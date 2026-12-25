@@ -490,6 +490,7 @@ B9와 같이 Eye의 문자열 보간 안에 남은 직접 참조도 따로 확�
 - `RunConditions`는 그대로 못 내린다. 필드가 `LocalModel.Tier`·`LocalHands.Tools`(`hands`), `SteerChannel`(`steering`), `NativePermission`·`NativeVerdict`(`permission`), `ScreenTools`, `Folders`, `DebateCancellation`을 직접 쓴다(Answerer.swift 77~128행). 그래서 D1을 둘로 나눈다. **D1a**: 취소 토큰을 closure 방식으로 바꾸고, 필드마다 값 타입이면 AIModels로 같이 내리고(`LocalModel.Tier` → `ModelTier`, 값이면 `NativePermission`·`NativeVerdict`), 프로세스·세션을 잡는 것(`SteerChannel`, `LocalHands.Tools`, `ScreenTools`)은 AIModels의 작은 protocol로 바꿔 AICloud·AILocal이 구현하게 한다. protocol로 못 바꾸는 것이 남으면 그 필드를 `RunConditions`에서 빼서 AIRuntime의 `RunHooks`로 옮기고 `ModelRequest`가 둘을 같이 담는다. **D1b**: 그 뒤 타입 이동.
 - AIRuntime에 `public typealias DebateCancellation = RunCancellation` 등을 남긴다. 그래서 AIProjects(55곳)·AIChat(44곳)은 이 TODO에서 안 고친다. typealias 정리는 E단계 뒤 별도.
 - AGENTS.md·MODULES.md의 AIModels 설명: "모델 목록·role·선택값·실행 계약 값. 프로세스·네트워크 없음".
+- 36b/40(D1b) 결과(2026-12-26, HEAD 81fce56): D0 재측정 "결정: NO-GO"라 할 일 없음. 타입 이동·typealias·AIModels 설명 변경은 하지 않았다(AICloud·AILocal 모듈이 없어 공용 계약을 AIModels로 내릴 이유가 없다).
 
 D2·D3는 각자 자기 모듈의 `module_graph.txt` 줄, AIRuntime 줄의 새 의존, `dependencies`, `module_guard.sha256`을 그 TODO에서 같이 바꾼다. 그래야 그 TODO의 빌드와 G1이 통과한다. D4는 ②·③ 줄 정리와 최종 확인만 한다.
 

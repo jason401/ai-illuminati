@@ -720,7 +720,8 @@ private struct SettingsAction: View {
 
     var body: some View {
         SettingsPage {
-            EyeModelCard(eye: eye)
+            EyeModelCard(eye: eye, card: { title, help, content in SettingsCard(title: title, help: help) { content } },
+                         row: { title, content in SettingsRow(title: title) { content } })
             SettingsCard(title: "Eye of Providence") {
                 SettingsRow(title: L("손", "Hands")) {
                     Toggle(L("마우스·키보드 조작 켜기", "Enable mouse and keyboard control"),
@@ -800,7 +801,7 @@ private struct SettingsAction: View {
                         Text(L("클라우드는 호출 최대 \(EyeController.cloudLimit)번 · 행동 \(EyeRun.goalLimits(cloud: true, limit: eye.limit).actions)번", "cloud at most \(EyeController.cloudLimit) calls · \(EyeRun.goalLimits(cloud: true, limit: eye.limit).actions) actions")).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(L("패널 열기", "Open Panel")) { EyePanel.shared.show(focus: true) }
+                    Button(L("패널 열기", "Open Panel")) { eye.showPanel(focus: true) }
                 }
             }
             SettingsCard(title: L("Eye에게 하는 지시", "Instructions for Eye")) {

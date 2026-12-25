@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import AIAccounts
 import AILocalization
-import AIEye
 
 // Eye of Providence's persistent screen guidance overlays (W5) and answer speech bubbles (W6):
 // - One click-through transparent NSPanel per display (ignoresMouseEvents = true), each drawing the marks on its own
@@ -11,9 +10,9 @@ import AIEye
 // - Each annotation stays until cleared ("지워", Settings [모두 지우기], or clicking its own small clickable X window).
 // - Stores `lastPointed` so "그거 눌러" clicks the target Eye just pointed at.
 // - Customizable background/foreground colors via UserDefaults and voice ("메모 배경 노랗게").
-struct EyeOverlayStyle: Equatable {
-    var bgName: String
-    var fgName: String
+public struct EyeOverlayStyle: Equatable {
+    public var bgName: String
+    public var fgName: String
 
     static let namedColors: [String: NSColor] = [
         "yellow": .systemYellow, "노랑": .systemYellow, "노랗게": .systemYellow, "노란": .systemYellow, "노란색": .systemYellow,
@@ -65,11 +64,11 @@ struct EyeAnnotation: Identifiable, Equatable {
     let mark: EyeMark?
 }
 
-@MainActor final class EyeOverlay {
-    static let shared = EyeOverlay()
+@MainActor public final class EyeOverlay {
+    public static let shared = EyeOverlay()
 
     private(set) var items: [EyeAnnotation] = []
-    private(set) var style = EyeOverlayStyle.load()
+    public private(set) var style = EyeOverlayStyle.load()
     private(set) var lastPointed: (mark: EyeMark?, point: CGPoint)?
 
     private var canvases: [(panel: NSPanel, view: EyeOverlayCanvas)] = []   // one per display, in NSScreen.screens' order
@@ -78,7 +77,7 @@ struct EyeAnnotation: Identifiable, Equatable {
 
     // MARK: Style
 
-    func setStyle(_ newStyle: EyeOverlayStyle) {
+    public func setStyle(_ newStyle: EyeOverlayStyle) {
         style = newStyle
         style.save()
         redraw()
@@ -146,7 +145,7 @@ struct EyeAnnotation: Identifiable, Equatable {
     }
 
     @discardableResult
-    func clearAll() -> Int {
+    public func clearAll() -> Int {
         let n = items.count
         items.removeAll()
         lastPointed = nil

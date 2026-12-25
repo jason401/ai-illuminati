@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import AIAccounts
 import AILocalization
 import AIModels
@@ -33,20 +34,20 @@ enum EyeConsent {
 }
 
 /// One row of the menu.
-public struct EyeMenuRow: Identifiable {
-    public enum Kind { case header, pick(ModelChoice, repo: String?), info, recheck, manage }
-    public let id: String
-    public let kind: Kind
-    public let title: String
-    public private(set) var detail: String? = nil       // the order, a tag, or why it cannot be picked
-    public private(set) var tip: String? = nil          // the bench's numbers
-    public private(set) var enabled = true
-    public private(set) var checked = false
+struct EyeMenuRow: Identifiable {
+    enum Kind { case header, pick(ModelChoice, repo: String?), info, recheck, manage }
+    let id: String
+    let kind: Kind
+    let title: String
+    private(set) var detail: String? = nil       // the order, a tag, or why it cannot be picked
+    private(set) var tip: String? = nil          // the bench's numbers
+    private(set) var enabled = true
+    private(set) var checked = false
 }
 
 extension EyeController {
     /// The menu's rows, in order (EyeController owns the choice; the rows are only what the menu shows).
-    public func menuRows() -> [EyeMenuRow] {
+    func menuRows() -> [EyeMenuRow] {
         let (accounts, usage) = link?.eyeSource ?? ([], [:])
         var rows: [EyeMenuRow] = []
         for tier in [ModelTier.small, .medium] {
@@ -114,7 +115,7 @@ extension EyeController {
     }
 
     /// What the menu button says: Auto with the model it would use now, a picked model, or the local one.
-    public var choiceTitle: String {
+    var choiceTitle: String {
         switch choice {
         case .auto(let tier):
             let now = (cloud ?? (isOn ? nil : cloudPick())).map(Self.modelTitle) ?? (isOn || !localReady ? L("로컬", "local") : ModelRecord.shortTitle(Self.screenRepo()))
@@ -130,12 +131,126 @@ extension EyeController {
     }
 
     /// The menu's pick, from the panel or the settings card.
-    public func picked(_ row: EyeMenuRow) {
+    func picked(_ row: EyeMenuRow) {
         switch row.kind {
         case .pick(let choice, let repo): setChoice(choice, local: repo)
         case .manage: link?.openEyeModels()
         case .recheck: recheck()
         case .header, .info: break
         }
+    }
+}
+
+// Eye's model menu, one list for the panel's second line and Settings › Eye › Model: Auto · fast and Auto · accurate,
+// each personal Claude or ChatGPT account's models that Eye supports (the model hub's eye.step candidates, greyed with
+// the same check every step of a picked model runs), the local models this Mac has, and the accounts that never get the
+// screen, grey with why.
+// Tags come from the 2026-12 bench; its numbers are only in the tooltips (they belong to that date and those screens).
+
+/// The panel's menu as an AppKit menu: a pull-down whose first item is the button's title.
+@MainActor enum EyeModelMenu {
+    static func fill(_ menu: NSMenu, rows: [EyeMenuRow], title: String, target: AnyObject, action: Selector) {
+        menu.removeAllItems()
+        menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+        for row in rows {
+            switch row.kind {
+            case .header:
+                if menu.items.count > 1 { menu.addItem(.separator()) }
+                let item = NSMenuItem(title: row.title, action: nil, keyEquivalent: "")
+                item.isEnabled = false
+                item.attributedTitle = NSAttributedString(string: row.title, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor])
+                menu.addItem(item)
+            case .manage, .recheck:
+                if menu.items.last?.representedObject as? String != "recheck" { menu.addItem(.separator()) }
+                fallthrough
+            case .pick, .info:
+                let item = NSMenuItem(title: row.title, action: row.enabled ? action : nil, keyEquivalent: "")
+                item.target = target
+                item.isEnabled = row.enabled
+                item.state = row.checked ? .on : .off
+                item.toolTip = row.tip
+                item.representedObject = row.id
+                if let detail = row.detail {
+                    let text = NSMutableAttributedString(string: row.title, attributes: [.font: NSFont.menuFont(ofSize: 0)])
+                    text.append(NSAttributedString(string: "   " + detail, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]))
+                    item.attributedTitle = text
+                }
+                item.setAccessibilityLabel([row.title, row.detail].compactMap { $0 }.joined(separator: ", "))
+                menu.addItem(item)
+            }
+        }
+    }
+}
+
+/// Settings › Eye › Model: the same menu, the offline local model (Auto only), who decides now and the bench line.
+/// App lays it out in its own settings card and rows (`card`, `row`), so the page keeps one look.
+@MainActor public struct EyeModelCard<Card: View, Row: View>: View {
+    @ObservedObject var eye: EyeController
+    let card: (_ title: String, _ help: String, _ content: AnyView) -> Card
+    let row: (_ title: String, _ content: AnyView) -> Row
+
+    public init(eye: EyeController, card: @escaping (_ title: String, _ help: String, _ content: AnyView) -> Card,
+                row: @escaping (_ title: String, _ content: AnyView) -> Row) {
+        self.eye = eye; self.card = card; self.row = row
+    }
+
+    public var body: some View {
+        card(L("판단 모델", "Model"),
+             L("자동 · 빠름: Haiku → ChatGPT 소형 → 로컬. 자동 · 정확: Sonnet → Terra(없으면 Sol) → 로컬. 직접 고른 클라우드 모델은 못 쓰면 멈추고 다른 계정·모델로 보내지 않아요. 로컬 모델은 화면이 이 Mac 밖으로 나가지 않아요. 클라우드는 모델이 필요한 단계마다 화면을 보내고 구독 사용량을 써요. 학교·회사 계정, Gemini, AI별 권한에서 '화면'이 꺼진 계정은 쓰지 않아요. 앱 열기·스크롤·단축키 같은 규칙 단계는 모델 없이 바로 해요.",
+             "Auto · fast: Haiku → small ChatGPT → local. Auto · accurate: Sonnet → Terra (else Sol) → local. A cloud model you pick stops when it cannot answer and nothing goes to another account or model. A local model keeps the screen on this Mac. A cloud model gets the screen at each step that needs a model and uses your subscription. School or work accounts, Gemini and accounts whose Screen permission is off are never used. Rule steps (opening apps, scrolling, shortcuts) need no model."),
+             AnyView(content))
+    }
+
+    @ViewBuilder private var content: some View {
+        let rows = eye.menuRows()
+        row(L("모델", "Model"), AnyView(
+            Menu {
+                ForEach(rows) { row in
+                    switch row.kind {
+                    case .header: Divider(); Text(row.title)
+                    case .manage, .recheck: Divider(); Button(row.title) { eye.picked(row) }.help(row.tip ?? "")
+                    case .pick, .info:
+                        Button { eye.picked(row) } label: {
+                            if row.checked { Image(systemName: "checkmark") }
+                            Text(row.title + (row.detail.map { "   " + $0 } ?? ""))
+                        }.disabled(!row.enabled).help(row.tip ?? "")
+                    }
+                }
+            } label: { Text(eye.choiceTitle).lineLimit(1).truncationMode(.middle) }
+                .disabled(!eye.canSwitch)
+                .help(eye.canSwitch ? "" : L("작업 중에는 바꿀 수 없어요", "Locked while Eye is working"))))
+        row(L("오프라인용 로컬", "Local when offline"), AnyView(Group {
+            let ref = ModelHub.screenModel
+            Text(ModelRecord.shortTitle(EyeController.screenRepo(ref))).foregroundStyle(eye.isAuto ? .primary : .secondary)
+            if !ModelHub.screenEngineReady {
+                Button(L("엔진 설치", "Install Engine")) { EyePanel.shared.show(focus: false); eye.install() }.disabled(eye.busy || eye.isOn)
+            } else if !ModelHub.screenModelReady(ref) {
+                Button(L("모델 받기", "Get Model")) { EyePanel.shared.show(focus: false); eye.pullModel() }.disabled(eye.busy || eye.isOn)
+            }
+            Spacer()
+            Button(L("모델 관리…", "Manage Models…")) { eye.link?.openEyeModels() }
+        }))
+        Text(eye.isFixedCloud ? L("직접 고른 클라우드 모델은 못 쓰면 멈춰서 로컬을 쓰지 않아요", "A picked cloud model stops instead of using the local one")
+             : eye.isAuto ? L("자동일 때 클라우드를 못 쓰면 이 모델을 써요", "Auto uses it when no cloud model can answer")
+             : L("지금 판단하는 모델이에요", "It decides now"))
+            .font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 10)
+        Divider()
+        VStack(alignment: .leading, spacing: 3) {
+            Text(eye.brainLine)
+            if let note = benchLine { Text(note) }
+            Text(L("목표당 클라우드 호출 최대 \(EyeController.cloudLimit)번", "At most \(EyeController.cloudLimit) cloud calls a goal"))
+        }
+        .font(.system(size: 11)).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+    }
+
+    /// The bench line of the model that decides (or would): the same words as its tooltip.
+    private var benchLine: String? {
+        if let pick = eye.cloud ?? eye.cloudPick() { return EyeBench.benchNote(pick.model ?? "", title: EyeController.modelTitle(pick)) }
+        if let (_, model) = eye.fixedCloud { return EyeBench.benchNote(model, title: model) }
+        let repo = EyeController.screenRepo()
+        return EyeBench.benchNote(repo, title: ModelRecord.shortTitle(repo))
     }
 }

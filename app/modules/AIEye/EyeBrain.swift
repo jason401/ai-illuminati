@@ -82,7 +82,7 @@ public struct EyeAnswer: Sendable {
     func stopWatchingEscape()
     func setContextWords(_ labels: [String])
     func speakAnswer(_ text: String)
-    var overlay: (any EyeRunOverlay)? { get }
+    var overlay: EyeOverlay? { get }
 
     var usingCloud: Bool { get }
     var cloudMarks: Int { get }
@@ -122,15 +122,4 @@ public enum EyeCloudEvent: Sendable {
 public struct EyeReached: Sendable, Equatable {
     let reached: Bool, why: String
     public init(reached: Bool, why: String) { self.reached = reached; self.why = why }
-}
-
-/// The App owns the overlay windows and the last target they displayed.
-@MainActor public protocol EyeRunOverlay: AnyObject {
-    var lastPointed: (mark: EyeMark?, point: CGPoint)? { get }
-    func clearAll() -> Int
-    func applyStyle(from text: String) -> Bool
-    func showCursor(at point: CGPoint)
-    func hideCursor()
-    @discardableResult func showPointer(rect: CGRect, text: String, mark: EyeMark?) -> UUID
-    @discardableResult func showBubble(text: String, on display: CGRect?) -> UUID
 }

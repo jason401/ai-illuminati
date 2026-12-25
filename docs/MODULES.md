@@ -1707,7 +1707,7 @@ Eye guidance overlays and voice answers (2026-12-22, W5+W6): `EyeIntent.styleOve
 `EyeSpeech.BargeIn` / `bargeInAction(speaking:aecActive:text:)` plus `EyeVoice.speak(_:)`, `stopSpeaking()`, `isSpeaking`,
 `aecActive` (Voice Processing AEC playback via `AVSpeechSynthesizer.write` -> `AVAudioPlayerNode` on the listening
 `AVAudioEngine` for <0.3 s barge-in, dropping mic audio while speaking when AEC is unavailable); persistent overlays live
-in App `EyeOverlay.swift`; tested in mode2 `testEye`.
+in AIEye's `EyeOverlay.swift` (App until C5b); tested in mode2 `testEye`.
 Eye voice correction (2026-12-22, W10): `EyeHearing.correct(_:apps:visibleLabels:)`, `EyeHearingResult` and `EyeHearingChange` fix common
 Korean/English SpeechAnalyzer confusions ("서 애플 닷컴", "내일 열어", "샌드 버튼", "리프레시") using installed apps,
 visible labels (`EyeVoice.setContextWords`), English transliteration and Jamo edit distance without touching quoted text;
@@ -1926,7 +1926,7 @@ EyeEngine), `EyeProfile` (the current model's budget, contextCrop and rekeyShare
 (background, app change, speech and pre-action feeds), `EyeFeed` (tokens, timing, tile scale, skip and re-key flags),
 `EyeAnswer` (the proposed action, target, validity and timings for the existing checks), `EyeFailure` (the model's error
 words), `EyeRun` and `EyeRun.State` (runs a goal; the phase and failure the panel and settings show), `EyeRunHost` (live App
-settings, chat, voice, UI events and the cloud calls) and `EyeRunOverlay` (App-owned overlay windows and the last pointed
+settings, chat, voice, UI events and the cloud calls) and `EyeRunOverlay` (App-owned overlay windows, gone in C5b, and the last pointed
 target). The cloud brain stays an App call per step (account choice and CLI cancellation, no checkpoints). These seams are
 where a later Eye helper app would cut. Tested in testEye, testEyeIntent, testMacHands, testMacElements.
 `EyeRunHost.decideCloud` (2026-12-23, 6/9) gives a call's answers in order, never empty: the loop keeps the later lines in
@@ -1984,11 +1984,11 @@ changed beyond what a line expected drops the rest and `cancelCloud` stops the C
 first action after the call began). testEyeStreaming checks the first action runs while the fake CLI still writes and that
 a call stopped while it writes leaves no process.
 
-### AIEye (`app/modules/AIEye/`: EyeController, EyeModelMenu, EyeRun, EyeBrain, EyeTurn, EyeHands, EyeHearing, EyeVoice, EyeScreen, EyeMarks, EyeIntent, EyeApps, EyeWorkflow, EyeGoalState, EyeRecovery, EyeTiming, EyeToolText, EyeAnswerMap, EyeCloudCall, EyePrompt, EyeBench, EyeAppLink, EyeCheck, MacControl, MacElements), C4 (2026-12-26)
+### AIEye (`app/modules/AIEye/`: EyeController, EyePanel, EyeOverlay, EyeModelMenu, EyeRun, EyeBrain, EyeTurn, EyeHands, EyeHearing, EyeVoice, EyeScreen, EyeMarks, EyeIntent, EyeApps, EyeWorkflow, EyeGoalState, EyeRecovery, EyeTiming, EyeToolText, EyeAnswerMap, EyeCloudCall, EyePrompt, EyeBench, EyeAppLink, EyeCheck, MacControl, MacElements), C4 (2026-12-26)
 Eye's core and Mac control in one module (docs/THREE_PART_PLAN.md C4). Moved with `git mv` and no content change from
 AIIntegrations (the Eye files, MacControl and MacElements, which use each other) and from AIRuntime (`EyeCheck`). Eye gets
 its models only through AIRuntime's `ModelHub` (`screenSession`, `stream`, `ask`, `pick`); it imports no AIWorkspace,
-AIChat or AIProjects. Only App imports AIEye (EyeApp, EyeModelSettings, EyeOverlay, ToolHub, Settings, RunConditionsApp,
+AIChat or AIProjects. Only App imports AIEye (ToolHub, Settings, RunConditionsApp,
 main, ModelsEngines). AppDelegate supplies `EyeAppLink` at startup. The notes on each C4 name stay in the AIIntegrations
 section above (Eye, Mac hands, Mac control as text) and in AIRuntime's (EyeCheck).
 
@@ -1996,14 +1996,21 @@ C5a (30/40, 2026-12-26) moves `LocalEyeBrain` and `EyeController` into AIEye. Th
 
 - Startup and the menu use `shared`, `link`, `installHotKey`, `busy`, `isOn`, `canTurnOn`, `turnOn` and `turnOff`.
 - Settings observes `state` and binds the display, limit, hands rules, speed, sound, voice, listening, shortcut and instructions.
-- Until C5b, App supplies `EyeAppLink.eyePanel` and `.eyeOverlay`. `EyePanelLink` covers visibility, refresh, placement,
-  keyboard and voice actions and the transition after shutdown. The panel reads `State`, status, turns, lag, voice and
-  shortcut state, updates docking and listening, submits text and stops goals.
-- The panel and settings card render `EyeMenuRow` (kind, identity, labels and flags) from `menuRows`, show the choice,
-  `CloudStep` account and model, availability, titles, local repo and limits, and call `picked`, `install` and `pullModel`.
-  Consent and the controller's menu extension moved together so these views share the same selection rules.
+- Consent and the controller's menu extension moved together so the panel and the settings card share the same selection rules.
 - `EyeRunHost` and `EyeRun.init(host:brain:)` are internal now that only the controller constructs the loop.
   `LocalEyeBrain` and `EyeConsent` stay internal. Covered by testEye, testEyeCloudCLI, testModelHubRun and testModelHubList.
+
+C5b (31/40, 2026-12-26) moves the panel (`EyePanel`, `EyeWindow`), the overlay (`EyeOverlay`) and the model menu's
+AppKit menu and settings card into AIEye; App keeps no `Eye*.swift`. Public names, each for one App caller:
+- `EyeController.showPanel(focus:)` and `hidePanel()`: the menu item and Settings' Open Panel button. `EyePanel` stays
+  internal because its AppKit delegate methods would have to be public with it.
+- `EyeOverlay` (`shared`, `style`, `setStyle`, `clearAll`) and `EyeOverlayStyle` (`bgName`, `fgName`): Settings' overlay
+  colours and Clear All.
+- `EyeModelCard(eye:card:row:)`: Settings › Eye › Model. Eye fills it; App passes its `SettingsCard` and `SettingsRow` so the
+  page keeps one look.
+Closed again: `EyeAppLink.eyePanel`/`.eyeOverlay`, `EyePanelLink` and `EyeRunOverlay` (the controller and the loop use the
+module's own panel and overlay, still none without a link), `EyeMenuRow` and the controller members only the panel and the
+card read (choice, cloud step, voice, docking, status, turns, submit, stop, install, pull). Same tests as C5a.
 
 C4 public names: the same ones AIIntegrations and AIRuntime opened before (`docs/api/AIEye.txt` = the lines removed from
 `docs/api/AIIntegrations.txt` and `EyeCheck` from `docs/api/AIRuntime.txt`); no new public name. One changed signature:
@@ -2015,7 +2022,7 @@ window reads only `message` of the failure, as before.
 | Promise | Users | Module test (`eye_contract.swift`) | User tests |
 |---|---|---|---|
 | Mac control: tools only for an account whose screen, input or apps rule allows them (a model on this Mac only Illuminati or Eye's hands); every hand action goes through the per-app card, the always-ask list and Esc; the bridge waits longer only for hands, `mac_wait` and `mac_run`. | App (ToolHub, RunConditionsApp, Settings) | no tools without an account or for an Ollama entry; slow names and waits | testMacHands, testMacHandsReview, testMacElements (mac_hands.swift, mac_elements.swift), testToolHub, testRunConditions |
-| Eye: a spoken or typed request is split into clauses, rule clauses run by rule and the rest goes to the step model; the loop, marks, recovery and cloud calls behave as before the move. Esc twice within a second stops. | App (EyeApp) | clause split and rule/model choice; Esc guard | testEye, testEyeCloudCLI, testEyeRecovery, testEyeIntent, testEyeToolText (eye.swift, eye_intent.swift) |
+| Eye: a spoken or typed request is split into clauses, rule clauses run by rule and the rest goes to the step model; the loop, marks, recovery and cloud calls behave as before the move. Esc twice within a second stops. | App (main, Settings) | clause split and rule/model choice; Esc guard | testEye, testEyeCloudCLI, testEyeRecovery, testEyeIntent, testEyeToolText (eye.swift, eye_intent.swift) |
 | The models window's Eye check runs an Eye model through `ModelHub.screenSession` on the fixed screen of `mlx_eye/check.json` (Eye must be off) and marks it verified at 4 of 5 hits. | App (ModelsEngines) | the fixture is in the app's resources | testModelSources |
 
 ### AIRemote (`app/modules/AIRemote/`: AIRemote, RemotePage, RemotePush), 2026-11-17

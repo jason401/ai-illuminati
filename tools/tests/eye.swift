@@ -22,8 +22,6 @@ import AIModels
          record: @escaping (UUID, String?, String) -> UUID? = { _, _, _ in nil }) {
         self.source = source; self.record = record
     }
-    var eyePanel: any EyePanelLink { EyePanel.shared }
-    var eyeOverlay: any EyeRunOverlay { EyeOverlay.shared }
     var eyeSource: (accounts: [Account], usage: [String: AIUsage]) { source() }
     func eyeRun(_ account: Account) -> RunConditions { .app(account) }
     func recordEye(_ turn: UUID, goal: String?, line: String) -> UUID? { record(turn, goal, line) }

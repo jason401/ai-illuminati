@@ -148,17 +148,17 @@ import AIModels
     public nonisolated static let cloudLimit = EyeRun.cloudLimit
     @Published private(set) var choice = EyeController.savedChoice()
     /// One cloud model selected for Eye steps: its account, model id and effort.
-    public struct CloudStep: Equatable {
-        public let account: Account
-        public let model: String?
+    struct CloudStep: Equatable {
+        let account: Account
+        let model: String?
         let effort: String?
         var ref: ModelRef { .cloud(accountID: account.id, model: model, effort: effort) }
-        public static func == (a: CloudStep, b: CloudStep) -> Bool {
+        static func == (a: CloudStep, b: CloudStep) -> Bool {
             a.account.id == b.account.id && a.model == b.model && a.effort == b.effort
         }
     }
     /// The cloud model this session's steps go to; nil: the local model.
-    @Published public private(set) var cloud: CloudStep?
+    @Published private(set) var cloud: CloudStep?
     /// Models that refused a call this session ("<account id>|<model>" → why), grey in the menu (Fable's usage credits).
     @Published private(set) var broken: [String: String] = [:]
     private var cloudCancel: RunCancellation?
@@ -204,7 +204,7 @@ import AIModels
     @Published public var listenWhenMinimized = UserDefaults.app.object(forKey: "eyeListenMinimized") as? Bool ?? true {
         didSet { UserDefaults.app.set(listenWhenMinimized, forKey: "eyeListenMinimized"); updateEars() }
     }
-    @Published public var dockEdge: EyeDockEdge = EyeDockEdge(rawValue: UserDefaults.app.string(forKey: "eyeDockEdge") ?? "") ?? .center {
+    @Published var dockEdge: EyeDockEdge = EyeDockEdge(rawValue: UserDefaults.app.string(forKey: "eyeDockEdge") ?? "") ?? .center {
         didSet { UserDefaults.app.set(dockEdge.rawValue, forKey: "eyeDockEdge") }
     }
     /// Whether a chat is answering now, for the main-thread measurement.
@@ -212,7 +212,8 @@ import AIModels
     private var handler: EventHandlerRef?
     private var escGuard = EyeEscGuard()
     private var escWatch: [Any] = []
-    private var panel: (any EyePanelLink)? { link?.eyePanel }
+    // The windows come with the app's link: a controller without one (tests between their links) shows none.
+    private var panel: EyePanel? { link == nil ? nil : EyePanel.shared }
 
     public var isOn: Bool { state != .off && !{ if case .failed = state { return true }; return false }() }
 
@@ -221,7 +222,7 @@ import AIModels
     // ⌃Space as Skydive; ⌥⌘E stays for a Mac where ⌃Space is another app's or macOS's (the input source shortcut).
     private var hotKeys: [EventHotKeyRef] = []
     private var controlSpaceRegistered = false
-    public private(set) var controlSpaceTaken = false
+    private(set) var controlSpaceTaken = false
     public func installHotKey() {
         guard hotKeys.isEmpty else { return }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -250,7 +251,7 @@ import AIModels
     }
 
     /// macOS takes ⌃Space before any app while "Select the previous input source" is on; the panel then says so.
-    public func checkControlSpace() {
+    func checkControlSpace() {
         // Read only, from macOS's own settings (not the app's): no UserDefaults suite.
         let symbolic = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString, "com.apple.symbolichotkeys" as CFString) as? [String: Any]
         controlSpaceTaken = shortcut == 0 && (!controlSpaceRegistered || EyeHands.systemTakesControlSpace(symbolic))
@@ -280,17 +281,20 @@ import AIModels
 
     // MARK: EyeRun wiring
 
-    var overlay: (any EyeRunOverlay)? { link?.eyeOverlay }
-    public var status: String { run.status }
-    public var turns: EyeTurns { run.turns }
-    public var lagSummary: String { run.lagSummary }
+    var overlay: EyeOverlay? { link == nil ? nil : EyeOverlay.shared }
+    var status: String { run.status }
+    var turns: EyeTurns { run.turns }
+    var lagSummary: String { run.lagSummary }
     func refreshPanel() { panel?.refresh() }
+    /// The app's menu item and Settings' Open Panel button (the panel itself stays inside: its delegates are AppKit's).
+    public func showPanel(focus: Bool) { EyePanel.shared.show(focus: focus) }
+    public func hidePanel() { EyePanel.shared.hide() }
     func placePanel() { panel?.place() }
     func isSubmitting(_ event: NSEvent) -> Bool { panel?.isSubmitting(event) == true }
     func say(_ text: String) { run.say(text) }
-    public func stopGoal(_ why: String) { run.stopGoal(why) }
+    func stopGoal(_ why: String) { run.stopGoal(why) }
     @discardableResult
-    public func submit(_ text: String, voice: Bool, as given: EyeSpeech.Heard? = nil) -> UUID? {
+    func submit(_ text: String, voice: Bool, as given: EyeSpeech.Heard? = nil) -> UUID? {
         run.submit(text, voice: voice, as: given)
     }
 
@@ -309,7 +313,7 @@ import AIModels
 
     // MARK: The brain
 
-    public nonisolated static func screenRepo(_ ref: ModelRef = ModelHub.screenModel) -> String {
+    nonisolated static func screenRepo(_ ref: ModelRef = ModelHub.screenModel) -> String {
         let prefix = ModelRecord.id(.eye, "")
         guard case .local(let id) = ref, id.hasPrefix(prefix) else { return "" }
         return String(id.dropFirst(prefix.count))
@@ -351,7 +355,7 @@ import AIModels
         if case .fixed(.cloud(let id, let model, _)) = choice { return (id, model ?? "") }
         return nil
     }
-    public var fixedCloud: (account: String, model: String)? { Self.fixedCloud(choice) }
+    var fixedCloud: (account: String, model: String)? { Self.fixedCloud(choice) }
     public var isFixedCloud: Bool { fixedCloud != nil }
     public var isAuto: Bool { if case .auto = choice { return true }; return false }
     nonisolated static func autoTitle(_ tier: ModelTier) -> String { tier == .medium ? L("자동 · 정확", "Auto · accurate") : L("자동 · 빠름", "Auto · fast") }
@@ -394,7 +398,7 @@ import AIModels
     }
     /// The cloud model the choice would use now; nil when local, offline, no account may see the screen, or the picked
     /// model cannot answer (`pickedProblem` says why).
-    public func cloudPick() -> CloudStep? { cloud(of: brainPick()) }
+    func cloudPick() -> CloudStep? { cloud(of: brainPick()) }
     /// Why a model the user picked stops: the hub's .unavailable, in the menu's words when it has them. nil for Auto and
     /// local, and for a picked model that can answer.
     private func stopped(_ pick: ModelPick) -> String? {
@@ -428,7 +432,7 @@ import AIModels
                 "Offline, and no local model is installed. Check the connection or get the local model in Settings › Eye.")
     }
     /// The settings line: who decides now, and what happens when it cannot.
-    public var brainLine: String {
+    var brainLine: String {
         let goes = L(" · 화면을 이 계정으로 보내요", " · the screen goes to this account")
         if let cloud, isOn { return L("지금 사용: ", "Now: ") + Self.title(cloud) + goes + stopsLine }
         if let pick = cloudPick() { return L("켜면 사용: ", "When on: ") + Self.title(pick) + goes + stopsLine }
@@ -442,7 +446,7 @@ import AIModels
     }
     /// The menu may change the model now: Eye is off, or on with nothing going on (no goal, no voice being heard, no
     /// card or question waiting, nothing starting or installing).
-    public var canSwitch: Bool { !busy && hearing.isEmpty && (!isOn || (state == .idle && run.quiet)) }
+    var canSwitch: Bool { !busy && hearing.isEmpty && (!isOn || (state == .idle && run.quiet)) }
 
     /// The menu's pick (the panel's or the settings card's). A cloud choice first asks the accounts it may send the
     /// screen to that the user has not agreed to (cancel keeps the old choice). While Eye is on and quiet it switches at
@@ -567,7 +571,7 @@ import AIModels
         return true
     }
     /// "Claude (개인)": an account as the panel names it.
-    public nonisolated static func who(_ account: Account) -> String {
+    nonisolated static func who(_ account: Account) -> String {
         account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
     }
     /// "Sonnet 5.5": a model id as its account's list names it.
@@ -575,7 +579,7 @@ import AIModels
         ModelHub.models(for: account).first { Self.model($0) == model }?.shortTitle ?? model
     }
     /// "Sonnet 5.5": a pick's model as its account's list names it.
-    public nonisolated static func modelTitle(_ pick: CloudStep) -> String {
+    nonisolated static func modelTitle(_ pick: CloudStep) -> String {
         pick.model.map { modelTitle(pick.account, $0) } ?? pick.account.provider.title
     }
     /// "Claude (개인) · Haiku": who answers, as the settings line and Eye's panel name it.
@@ -749,14 +753,14 @@ import AIModels
     // MARK: Voice
 
     /// The user's mic button and ⌘D: listening is wanted (it runs only while the panel is up and Eye is on).
-    public private(set) var voiceWanted = true
+    private(set) var voiceWanted = true
     /// What is being heard right now, gray in the panel.
-    public private(set) var hearing = ""
+    private(set) var hearing = ""
     private var ears: AnyObject?                    // EyeVoice (macOS 26+)
-    public var listening: Bool { ears != nil }
-    public var voiceAvailable: Bool { if #available(macOS 26.0, *) { return true } else { return false } }
+    var listening: Bool { ears != nil }
+    var voiceAvailable: Bool { if #available(macOS 26.0, *) { return true } else { return false } }
 
-    public func toggleVoice() {
+    func toggleVoice() {
         voiceWanted.toggle()
         updateEars()
         say(voiceWanted ? L("듣는 중", "Listening") : L("마이크 끔 · 할 일을 쓰세요", "Mic off · type a goal"))
@@ -764,7 +768,7 @@ import AIModels
 
     // Listen while expanded (or minimized when listenWhenMinimized is on), Eye is on and mic is not muted.
     // ⌘D is handled ONLY by EyeWindow.performKeyEquivalent when the panel is key window — never globally (W8).
-    public func updateEars() {
+    func updateEars() {
         guard #available(macOS 26.0, *) else { return }
         let shown = panel?.isVisible == true || (panel?.isMinimized == true && listenWhenMinimized)
         let want = voiceWanted && shown && (state == .idle || state == .working)
@@ -868,7 +872,7 @@ import AIModels
 
     // MARK: Setup from the panel
 
-    public func install() {
+    func install() {
         guard !busy, !isOn else { return }
         installing = true
         say(L("엔진 설치 중", "Installing the engine"))
@@ -879,7 +883,7 @@ import AIModels
     }
 
     @Published private var pulling: RunCancellation?
-    public func pullModel() {
+    func pullModel() {
         guard !busy, !isOn else { return }
         let ref = ModelHub.screenModel, token = RunCancellation()
         pulling = token

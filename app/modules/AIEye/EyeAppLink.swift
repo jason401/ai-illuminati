@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import AIAccounts
 
 /// What Eye's controller reads from the app around it (C3, 28/40): the accounts and their usage for the cloud pick, a
@@ -7,9 +7,6 @@ import AIAccounts
 @MainActor public protocol EyeAppLink<Usage, Run> {
     associatedtype Usage
     associatedtype Run
-    /// The two App views until they move alongside the controller in C5b.
-    var eyePanel: any EyePanelLink { get }
-    var eyeOverlay: any EyeRunOverlay { get }
     /// The app's accounts and their usage, read for each cloud pick and the model menu.
     var eyeSource: (accounts: [Account], usage: Usage) { get }
     /// The app's plain run conditions for one cloud step of this account: no folders, no Mac tools.
@@ -22,18 +19,4 @@ import AIAccounts
     func openEyeModels()
     /// Eye turned on or off, or an install or model download ended (`on` is false then).
     func eyeChanged(on: Bool)
-}
-
-/// The panel operations used by the controller while App owns the windows.
-@MainActor public protocol EyePanelLink: AnyObject {
-    var isVisible: Bool { get }
-    var isMinimized: Bool { get }
-    func refresh()
-    func place()
-    func isSubmitting(_ event: NSEvent) -> Bool
-    func toggle()
-    func voicePressed()
-    func showPillNote(_ text: String)
-    func giveBackKeyboard()
-    func finishTurnOff(wasVisible: Bool, wasMinimized: Bool, failed: Bool)
 }

@@ -3,9 +3,6 @@ import Carbon.HIToolbox
 import AILocalization
 import AIModels
 @preconcurrency import AIRuntime
-import AIEye
-
-extension EyeOverlay: EyeRunOverlay {}
 
 // ⌘D while the panel has the keyboard: mic on or off (Skydive's voice ↔ typing).
 private final class EyeWindow: NSPanel {
@@ -22,7 +19,7 @@ private final class EyeWindow: NSPanel {
 // The panel: Spotlight-like, it takes typing without making AI Illuminati the front app, so the app the user was in
 // stays in front for Eye to act on. AI Illuminati's windows are left out of Eye's screen, so the panel never counts as
 // a change, and MacControl never clicks it.
-@MainActor final class EyePanel: NSObject, EyePanelLink, NSTextFieldDelegate, NSWindowDelegate, NSMenuDelegate {
+@MainActor final class EyePanel: NSObject, NSTextFieldDelegate, NSWindowDelegate, NSMenuDelegate {
     static let shared = EyePanel(controller: .shared)
     private unowned let controller: EyeController
     private var window: NSPanel?
@@ -184,7 +181,7 @@ private final class EyeWindow: NSPanel {
         understoodLine.textColor = .secondaryLabelColor
         power.bezelStyle = .rounded; power.controlSize = .small; power.target = self; power.action = #selector(powerPressed)
         setup.bezelStyle = .rounded; setup.controlSize = .small; setup.target = self; setup.action = #selector(setupPressed)
-        // One menu for every model (EyeModelSettings.swift): rebuilt each time it opens, its button names the choice.
+        // One menu for every model (EyeModelMenu.swift): rebuilt each time it opens, its button names the choice.
         model.controlSize = .small
         model.pullsDown = true
         model.menu?.delegate = self

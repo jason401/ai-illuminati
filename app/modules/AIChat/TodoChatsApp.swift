@@ -23,12 +23,12 @@ extension Discussion: TodoChats {
         if onlyLocal(allowed) {
             guard model.localEnabled,
                   let reviewer = Self.localReviewer(members: [], accounts: model.accounts, usage: model.latestUsage, lock: lock, off: autoOff, purpose: .todo),
-                  let hands = model.accounts.first(where: { allowed.contains($0.id) && LocalHands.enabled($0) && Enterprise.permits($0, lock: lock) }) else { return nil }
+                  let hands = model.accounts.first(where: { allowed.contains($0.id) && ModelHub.localTools($0) && Enterprise.permits($0, lock: lock) }) else { return nil }
             return (hands, reviewer)
         }
         let cloud = AutoPick.todoCrew(allowed.isEmpty ? model.accounts.filter { !autoOff.contains($0.id) } : model.accounts, usage: model.latestUsage, lock: lock, allowed: allowed)
         guard local, model.localEnabled, let cloud,
-              let hands = model.accounts.first(where: { LocalHands.enabled($0) && Enterprise.permits($0, lock: lock) && model.latestUsage[$0.id]?.needsLogin != true
+              let hands = model.accounts.first(where: { ModelHub.localTools($0) && Enterprise.permits($0, lock: lock) && model.latestUsage[$0.id]?.needsLogin != true
                   && (allowed.isEmpty ? model.autoTeamPicks[$0.id] != false : allowed.contains($0.id)) })   // a local model is off for automatic picks unless turned on, so only a switch turned off counts
         else { return cloud }
         return (hands, cloud.lead)
@@ -40,7 +40,7 @@ extension Discussion: TodoChats {
     public func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String {
         if onlyLocal(allowed) {
             if !model.localEnabled { return L("로컬 모델이 꺼져 있어서 기다려요. 설정에서 로컬 모델을 켜 주세요.", "Waiting: local models are off. Turn them on in Settings.") }
-            if !model.accounts.contains(where: { allowed.contains($0.id) && LocalHands.enabled($0) && Enterprise.permits($0, lock: lock) }) {
+            if !model.accounts.contains(where: { allowed.contains($0.id) && ModelHub.localTools($0) && Enterprise.permits($0, lock: lock) }) {
                 return L("고른 로컬 모델의 \"손 (파일 고치기)\"이 꺼져 있어서 기다려요. 설정 → 채팅 → AI별 설정에서 켜 주세요.",
                          "Waiting: the picked local model's \"Hands (edit files)\" is off. Turn it on in Settings → Chat → Settings by AI.")
             }

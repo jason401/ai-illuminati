@@ -37,7 +37,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
         public var accountID: String?    // mode 0, several AIs at once: whose reply this is (labels can repeat)
         public var meeting: UUID?        // a meeting an AI convened (convene_meeting): its hidden chat, shown as "Show the meeting"
         public var model: String?        // the model this reply ran on, when the CLI's output named it (never in `speaker`: colors and matching use it)
-        public var stats: LocalStats?    // a model on this Mac: how fast this reply came (shown under it)
+        public var stats: AnswerStats?    // a model on this Mac: how fast this reply came (shown under it)
         public init(id: UUID = UUID(), round: Int, speaker: String, text: String, failed: Bool, focus: String? = nil, headline: String? = nil, images: [ChatImage]? = nil, accountID: String? = nil, meeting: UUID? = nil, model: String? = nil) {
             self.id = id
             self.round = round
@@ -62,7 +62,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     public var finalImages: [ChatImage]?
     public var finalBy: String?
     public var finalModel: String?   // the model `final` ran on, when the CLI's output named it (beside finalBy, not in it)
-    public var finalStats: LocalStats?  // `final` from a model on this Mac: how fast it came (shown under it)
+    public var finalStats: AnswerStats?  // `final` from a model on this Mac: how fast it came (shown under it)
     public var error: String?
     public var mode: Int?  // missing in older chats means mode 1
     public var orderNote: String?
@@ -406,22 +406,22 @@ public struct QueuedMessage: Identifiable, Codable, Equatable {
     }
 }
 
-// Chats saved before Illuminati name the old local models' accounts: read as Illuminati (Illuminati.alias), each list
+// Chats saved before Illuminati name the old local models' accounts: read as Illuminati (ModelHub.localID(oldID:)), each list
 // without repeats, and an answer without its model name gets the old model's (so it still says which model answered).
 // Saved with the new ids the next time the chat changes. A vote skipped Illuminati only when it skipped every old model.
 extension Conversation {
     func illuminatiAliased() -> Conversation {
-        func old(_ id: String?) -> Bool { id.map(Illuminati.isOld) == true }
-        func title(_ id: String?) -> String? { id.flatMap(Illuminati.spec(id:))?.title }
+        func old(_ id: String?) -> Bool { id.map(ModelHub.isOldLocalID) == true }
+        func title(_ id: String?) -> String? { id.flatMap(ModelHub.displayName(oldID:)) }
         var chat = self
         if var c = chat.configuration {
-            let skippedAll = c.voteSkippedIDs.map { skipped in Illuminati.models.allSatisfy { skipped.contains($0.id) } && skipped.contains(where: Illuminati.isOld) } ?? false
-            c.memberIDs = c.memberIDs.map(Illuminati.alias); c.accountIDs = c.accountIDs.map(Illuminati.alias)
-            c.voteSkippedIDs = c.voteSkippedIDs.map { list in Illuminati.alias(list.filter { !Illuminati.isOld($0) } + (skippedAll ? [Illuminati.id] : [])) }
+            let skippedAll = c.voteSkippedIDs.map { skipped in ModelHub.localModelTitles.allSatisfy { skipped.contains($0.id) } && skipped.contains(where: ModelHub.isOldLocalID) } ?? false
+            c.memberIDs = c.memberIDs.map(ModelHub.localIDs(oldIDs:)); c.accountIDs = c.accountIDs.map(ModelHub.localIDs(oldIDs:))
+            c.voteSkippedIDs = c.voteSkippedIDs.map { list in ModelHub.localIDs(oldIDs: list.filter { !ModelHub.isOldLocalID($0) } + (skippedAll ? [Illuminati.id] : [])) }
             if old(c.soloAccountID) { c.model = nil }
-            c.soloAccountID = c.soloAccountID.map(Illuminati.alias); c.leadID = c.leadID.map(Illuminati.alias)
-            c.leaderAccountID = c.leaderAccountID.map(Illuminati.alias); c.lastSoloAccountID = c.lastSoloAccountID.map(Illuminati.alias)
-            c.peerAccountID = c.peerAccountID.map(Illuminati.alias)
+            c.soloAccountID = c.soloAccountID.map(ModelHub.localID(oldID:)); c.leadID = c.leadID.map(ModelHub.localID(oldID:))
+            c.leaderAccountID = c.leaderAccountID.map(ModelHub.localID(oldID:)); c.lastSoloAccountID = c.lastSoloAccountID.map(ModelHub.localID(oldID:))
+            c.peerAccountID = c.peerAccountID.map(ModelHub.localID(oldID:))
             chat.configuration = c
         }
         func entry(_ e: ChatTurn.Entry) -> ChatTurn.Entry {
@@ -434,16 +434,16 @@ extension Conversation {
             var turn = chat.turns[t]
             turn.entries = turn.entries.map(entry); turn.moreAnswers = turn.moreAnswers?.map(entry); turn.peerNotes = turn.peerNotes?.map(entry)
             if old(turn.finalAccountID) { turn.finalModel = turn.finalModel ?? title(turn.finalAccountID); turn.finalAccountID = Illuminati.id }
-            turn.digestAccountID = turn.digestAccountID.map(Illuminati.alias)
-            turn.answerOrder = turn.answerOrder?.map { Illuminati.alias($0) }   // kept in step with answerNames
-            turn.mentions = turn.mentions.map(Illuminati.alias)
-            if let partials = turn.partials, partials.keys.contains(where: Illuminati.isOld) {
-                turn.partials = Dictionary(partials.map { (Illuminati.alias($0.key), $0.value) }) { a, _ in a }
+            turn.digestAccountID = turn.digestAccountID.map(ModelHub.localID(oldID:))
+            turn.answerOrder = turn.answerOrder?.map { ModelHub.localID(oldID: $0) }   // kept in step with answerNames
+            turn.mentions = turn.mentions.map(ModelHub.localIDs(oldIDs:))
+            if let partials = turn.partials, partials.keys.contains(where: ModelHub.isOldLocalID) {
+                turn.partials = Dictionary(partials.map { (ModelHub.localID(oldID: $0.key), $0.value) }) { a, _ in a }
             }
-            turn.tasks = turn.tasks?.map { task in var task = task; task.accountID = Illuminati.alias(task.accountID); return task }
+            turn.tasks = turn.tasks?.map { task in var task = task; task.accountID = ModelHub.localID(oldID: task.accountID); return task }
             chat.turns[t] = turn
         }
-        chat.queued = chat.queued?.map { message in var message = message; message.mentions = message.mentions.map(Illuminati.alias); return message }
+        chat.queued = chat.queued?.map { message in var message = message; message.mentions = message.mentions.map(ModelHub.localIDs(oldIDs:)); return message }
         return chat
     }
 }

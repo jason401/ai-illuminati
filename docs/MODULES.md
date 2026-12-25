@@ -819,6 +819,14 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   facts of LocalModel.budget) and `encodeChat(_:small:)` (LocalChat.encode with the small model's prompt).
   `AnswerStats` (= LocalStats) is the name features use for a reply's speed; the type becomes an AIModels value in D2.
   Tested in testModelHubLocal (model_hub_run.swift: each call against its old one).
+  B5b (2026-12-25, same file) answers the rest of AIChat (ChatRecords, ChatWindow, Meeting, Peer, Discussion, the TODO
+  crew): `pairEntry` (MLXCluster.isPair: an old two-Mac entry that starts only by name; `info(account).pair` reads the local
+  AI's default model instead, so it is not the same), `localModelTitles` (the local AI's model ids and titles, no size
+  measured), `localFit` with `LocalFit`/`LocalFitCheck`/`LocalFreeMemory`/`LocalPressure` (= Illuminati.checks and its
+  values, the chat's model menu), `pairTwin(of:)` (Illuminati.twin), `peerMemory`/`peerName`/`refreshPeer(done:)` with
+  `PeerMemory` (= MLXCluster.Memory, the other Mac's reading), `unloadLocalWhenIdle(busy:reopened:)`
+  (LocalModel.unloadWhenIdle when the chat window closes), and the old-chat id reading `isOldLocalID`, `localID(oldID:)`,
+  `localIDs(oldIDs:)` and `displayName(oldID:)` (Illuminati.isOld/alias/spec title). Tested in testModelHubLocal.
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

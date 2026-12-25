@@ -527,7 +527,7 @@ public enum RemoteChats {
             if let expected = body["modelAccount"] as? String, expected != account?.id {
                 return L("계정이 바뀌었어요. 모델 메뉴를 다시 열어 주세요.", "The account changed. Reopen the models menu.")
             }
-            guard let account, account.isCloud || Illuminati.isIt(account) else { return L("계정을 하나 고르면 모델을 정할 수 있어요.", "Pick one account to choose its model.") }
+            guard let account, account.isCloud || ModelHub.isLocalAI(account) else { return L("계정을 하나 고르면 모델을 정할 수 있어요.", "Pick one account to choose its model.") }
             if pick.isEmpty { d.pickModel(nil, room: room); return nil }
             guard ChatModelChoices.shared.choices(account).contains(where: { $0.id == pick }) else { return L("그 계정에 없는 모델이에요.", "That account has no such model.") }
             d.pickModel(pick, room: room)

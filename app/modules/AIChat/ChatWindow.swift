@@ -1663,7 +1663,7 @@ struct ChatView<Model: ChatSettings>: View {
             names = accounts.filter { config.accountIDs?.contains($0.id) ?? false }
                 .map { ($0.id == config.leaderAccountID ? "👑 " : "") + discussion.label($0) }
         case 4:
-            names = accounts.filter { !(config.voteSkippedIDs ?? []).contains($0.id) && !MLXCluster.isPair($0) }.map { discussion.label($0) }
+            names = accounts.filter { !(config.voteSkippedIDs ?? []).contains($0.id) && !ModelHub.pairEntry($0) }.map { discussion.label($0) }
         default:
             names = config.order.filter { config.participants.contains($0) }
                 .map { ($0 == config.leader ? "👑 " : "") + $0.title }
@@ -2383,7 +2383,7 @@ struct ChatView<Model: ChatSettings>: View {
         let picked = account == nil ? nil : discussion.configuration.model
         let choices = account.map { ChatModelChoices.shared.choices($0) } ?? []
         let title = picked.map { p in choices.first { $0.id == p }?.title ?? p } ?? L("자동", "Auto")
-        let local = account.map(Illuminati.isIt) == true ? modelChoices.memory : nil
+        let local = account.map(ModelHub.isLocalAI) == true ? modelChoices.memory : nil
         return Menu {
             if let local {
                 ForEach(ModelMemoryText.header(local), id: \.self) { Text($0) }
@@ -2416,11 +2416,11 @@ struct ChatView<Model: ChatSettings>: View {
         .menuIndicator(.hidden)
         .fixedSize()
         // Read just before the menu opens (the pointer reaches the chip first), so its numbers are the Mac's now.
-        .onHover { inside in if inside, let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
-        .onAppear { if let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
+        .onHover { inside in if inside, let account, ModelHub.isLocalAI(account) { modelChoices.readMemory() } }
+        .onAppear { if let account, ModelHub.isLocalAI(account) { modelChoices.readMemory() } }
         // The chip stays on screen while the AI chip changes, so switching to Illuminati reads too (a click with no hover).
-        .onChange(of: account?.id) { _ in if let account, Illuminati.isIt(account) { modelChoices.readMemory() } }
-        .disabled(account == nil || account.map { $0.isLocal && !Illuminati.isIt($0) } == true)
+        .onChange(of: account?.id) { _ in if let account, ModelHub.isLocalAI(account) { modelChoices.readMemory() } }
+        .disabled(account == nil || account.map { $0.isLocal && !ModelHub.isLocalAI($0) } == true)
         .help(account == nil ? L("모델: 계정을 하나 고르면 그 계정의 모델을 정할 수 있어요", "Model: pick one account to choose its model")
               : L("이 채팅에서 쓸 모델. 계정을 바꾸거나 자동으로 돌리면 모델도 자동이 돼요.", "The model for this chat. Changing the account, or setting it to automatic, sets the model back to automatic."))
     }
@@ -2451,7 +2451,7 @@ struct ChatView<Model: ChatSettings>: View {
     private var voteControls: some View {
         ScrollView(.horizontal, showsIndicators: true) {
             HStack {
-                ForEach(discussion.model.accounts.filter { !MLXCluster.isPair($0) }, id: \.id) { account in
+                ForEach(discussion.model.accounts.filter { !ModelHub.pairEntry($0) }, id: \.id) { account in
                     let config = discussion.configuration
                     let moderator = config.leaderAccountID ?? discussion.model.accounts.first { $0.provider == config.leader }?.id
                     HStack(spacing: 3) {
@@ -3163,7 +3163,7 @@ private struct TurnView: View, Equatable {
         Text(time).font(.system(size: 11)).foregroundColor(.secondary)
     }
     // A local model's speed under its reply ("24.0 tok/s · first word 1.8 s"); the rest on hover.
-    static func statsText(_ stats: LocalStats) -> some View {
+    static func statsText(_ stats: AnswerStats) -> some View {
         Text(verbatim: stats.line).font(.system(size: 11)).foregroundColor(.secondary.opacity(0.8)).help(stats.details)
     }
 
@@ -3293,7 +3293,7 @@ public final class ChatWindow {
                 ChatNotes.shared.flush()
                 // No chat open: Gemma need not hold its memory (an answer under way finishes first).
                 if discussion.model.hasLocal {
-                    LocalModel.unloadWhenIdle(busy: { discussion.anyRunning }, reopened: { self?.window?.isVisible == true })
+                    ModelHub.unloadLocalWhenIdle(busy: { discussion.anyRunning }, reopened: { self?.window?.isVisible == true })
                 }
             }
         }
@@ -4829,17 +4829,17 @@ final class ChatModelChoices: ObservableObject {
     }
 
     func readMemory() {
-        let read = Illuminati.checks()
+        let read = ModelHub.localFit()
         memory = ModelMemoryText.Reading(checks: read.checks, mlx: read.mlx, ollama: read.ollama, pressure: read.pressure,
-                                         peer: MLXCluster.peerMemorySeen, peerName: MLXCluster.peerName,
+                                         peer: ModelHub.peerMemory, peerName: ModelHub.peerName,
                                          pairs: read.checks.values.contains { $0.pair }, mlxAny: read.checks.values.contains { $0.mlx })
-        if memory?.pairs == true { MLXCluster.refreshPeer { [weak self] in self?.readMemory() } }
+        if memory?.pairs == true { ModelHub.refreshPeer { [weak self] in self?.readMemory() } }
     }
 
     // Illuminati's: its text models, then the picture models on this Mac ("picture:<repo>", Discussion.picturePick), which
-    // draw the chat's messages as written. The automatic pick never takes a picture model (it reads Illuminati.models).
+    // draw the chat's messages as written. The automatic pick never takes a picture model (it reads the local AI's models).
     func choices(_ account: Account) -> [CloudModels.Choice] {
-        if Illuminati.isIt(account) { return Illuminati.models.map { CloudModels.Choice(id: $0.id, title: $0.title) } + Self.pictures() }
+        if ModelHub.isLocalAI(account) { return ModelHub.localModelTitles.map { CloudModels.Choice(id: $0.id, title: $0.title) } + Self.pictures() }
         return CloudModels.choices(account)
     }
     static func pictures() -> [CloudModels.Choice] {
@@ -4855,10 +4855,10 @@ enum ModelMemoryText {
             a.checks == b.checks && a.mlx == b.mlx && a.ollama == b.ollama && a.pressure == b.pressure && a.peer?.memory == b.peer?.memory
                 && a.peer?.at == b.peer?.at && a.peerName == b.peerName && a.pairs == b.pairs && a.mlxAny == b.mlxAny
         }
-        let checks: [String: Illuminati.Check]
-        let mlx: Illuminati.Free, ollama: Illuminati.Free
-        let pressure: LocalGauge.Pressure
-        let peer: (memory: MLXCluster.Memory, at: Date)?
+        let checks: [String: LocalFitCheck]
+        let mlx: LocalFreeMemory, ollama: LocalFreeMemory
+        let pressure: LocalPressure
+        let peer: (memory: PeerMemory, at: Date)?
         let peerName: String
         let pairs: Bool, mlxAny: Bool
     }
@@ -4886,10 +4886,10 @@ enum ModelMemoryText {
         }
         return lines
     }
-    static func dot(_ fit: Illuminati.Fit) -> String {
+    static func dot(_ fit: LocalFit) -> String {
         switch fit { case .fits: return "🟢"; case .tight: return "🟡"; case .unknown: return "⚪️"; case .short, .overLimit: return "🔴" }
     }
-    static func verdict(_ fit: Illuminati.Fit, loaded: Bool) -> String {
+    static func verdict(_ fit: LocalFit, loaded: Bool) -> String {
         switch fit {
         case .fits: return loaded ? L("지금 켜져 있음", "in memory now") : L("여유 있음", "fits")
         case .tight(let gb): return gb >= 0.1 ? L("다른 앱 약 \(Self.gb(gb))GB 밀어내고 켜짐", "starts by pushing about \(Self.gb(gb)) GB of other apps out")
@@ -4901,7 +4901,6 @@ enum ModelMemoryText {
     }
     static func line(_ choice: CloudModels.Choice, _ r: Reading) -> String {
         guard let check = r.checks[choice.id] else { return choice.title }
-        let spec = Illuminati.spec(id: choice.id)
         let pair = check.pair
         let need = pair ? L("대당 \(gb(check.need))GB", "\(gb(check.need)) GB per Mac") : L("\(gb(check.need))GB 필요", "needs \(gb(check.need)) GB")
         var why = verdict(check.fit, loaded: check.loaded)
@@ -4911,14 +4910,14 @@ enum ModelMemoryText {
         switch check.fit {
         case .short, .overLimit:
             // Its two-Mac entry answers instead (ModelHub.ask) when that one may start.
-            if let twin = spec.flatMap(Illuminati.twin), let other = r.checks[twin.id], Self.starts(other.fit) {
+            if let twin = ModelHub.pairTwin(of: choice.id), let other = r.checks[twin], Self.starts(other.fit) {
                 why += L(" → 두 대로 켜요", " → runs on two Macs")
             }
         default: break
         }
         return dot(check.fit) + " " + choice.title + "   " + need + " · " + why
     }
-    static func starts(_ fit: Illuminati.Fit) -> Bool {
+    static func starts(_ fit: LocalFit) -> Bool {
         switch fit { case .fits, .tight, .unknown: return true; case .short, .overLimit: return false }
     }
     static let legend = L("🟢 바로 켜짐 · 🟡 다른 앱을 밀어내고 켜짐 · 🔴 지금은 다른 모델이 대신 답함",

@@ -33,7 +33,7 @@ extension Discussion {
         var seen = Set<String>(), team: [Account] = []
         for id in chosen {
             // Called by hand (@ or checked), a model on this Mac meets too; the Settings switch only rules automatic picks.
-            guard let account = model.accounts.first(where: { $0.id == id }), Self.meets(account) && (!Illuminati.isIt(account) || model.localEnabled),
+            guard let account = model.accounts.first(where: { $0.id == id }), Self.meets(account) && (!ModelHub.isLocalAI(account) || model.localEnabled),
                   permits(account, room: room), model.latestUsage[id]?.needsLogin != true, seen.insert(id).inserted else { continue }
             team.append(account)
         }
@@ -41,7 +41,7 @@ extension Discussion {
     }
 
     // Claude, ChatGPT, Gemini and Illuminati (the models on this Mac as one AI) meet, vote and give views alike.
-    public static func meets(_ account: Account) -> Bool { account.isCloud || Illuminati.isIt(account) }
+    public static func meets(_ account: Account) -> Bool { account.isCloud || ModelHub.isLocalAI(account) }
 
     // Whether the app may pick this account for an automatic team: as set in Settings → Chat (`picks` holds only the
     // switches the user changed), else on.
@@ -63,7 +63,7 @@ extension Discussion {
         func left(_ account: Account) -> Double { min(AutoPick.fiveHour(usage[account.id], now: now), AutoPick.weekly(usage[account.id], now: now)) }
         // Illuminati has no usage limit: it takes a seat while a model fits in memory, after one of each cloud kind.
         let ready = accounts.filter { autoPicked($0, picks: picks) && allowed($0) && usage[$0.id]?.needsLogin != true && left($0) > 0
-                                      && (!Illuminati.isIt($0) || Illuminati.ready()) }
+                                      && (!ModelHub.isLocalAI($0) || ModelHub.localReady($0)) }
             .enumerated().sorted { a, b in
                 let x = left(a.element) + (a.element.isSchool ? AutoPick.enterpriseBonus : 0), y = left(b.element) + (b.element.isSchool ? AutoPick.enterpriseBonus : 0)
                 return x != y ? x > y : a.offset < b.offset
@@ -72,7 +72,7 @@ extension Discussion {
         for account in ready {
             if kinds.insert(account.provider).inserted { first.append(account) } else { rest.append(account) }
         }
-        first = first.filter { !Illuminati.isIt($0) } + first.filter(Illuminati.isIt)
+        first = first.filter { !ModelHub.isLocalAI($0) } + first.filter(ModelHub.isLocalAI)
         return Array((first + rest).prefix(most))
     }
 
@@ -302,7 +302,7 @@ extension Discussion {
         for wanted in members {
             let key = wanted.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !key.isEmpty else { continue }
-            let able = others.filter { Self.meets($0) && (!Illuminati.isIt($0) || model.localEnabled) && permits($0, room: room) && model.latestUsage[$0.id]?.needsLogin != true }
+            let able = others.filter { Self.meets($0) && (!ModelHub.isLocalAI($0) || model.localEnabled) && permits($0, room: room) && model.latestUsage[$0.id]?.needsLogin != true }
             if let hit = able.first(where: { label($0).lowercased() == key || $0.name.lowercased() == key })
                 ?? able.first(where: { label($0).lowercased().contains(key) || $0.provider.title.lowercased() == key }) {
                 if !team.contains(where: { $0.id == hit.id }) { team.append(hit) }

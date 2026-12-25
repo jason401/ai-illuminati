@@ -121,10 +121,10 @@ final class AnswerModel {
     private let lock = NSLock()
     private var seen: String?
     private var ranIn: [String] = []
-    private var speed: LocalStats?
+    private var speed: AnswerStats?
     var name: String? { lock.lock(); defer { lock.unlock() }; return seen }
     // A model on this Mac: how fast the reply came (the last call's, after any file reads).
-    var stats: LocalStats? { lock.lock(); defer { lock.unlock() }; return speed }
+    var stats: AnswerStats? { lock.lock(); defer { lock.unlock() }; return speed }
     // The Codex threads / agy conversations the answer ran in: its image tool's pictures are only looked for there.
     var sessions: [String] { lock.lock(); defer { lock.unlock() }; return ranIn }
     func note(_ update: AnswerProgress) {

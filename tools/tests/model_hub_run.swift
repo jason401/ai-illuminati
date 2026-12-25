@@ -374,4 +374,31 @@ func testModelHubLocal() {
            && read(chat, .medium).map { $0["role"] ?? "" } == ["system", "user", "assistant", "user"]
            && read(both, .medium) == read(was, .medium) && read(both, .small) == read(was, .small) && read(both, .small) != read(both, .medium),
            "encodeChat = LocalChat.encode, with and without the small prompt")
+    // B5b: the rest of the chat's questions, over a list of the local AI's models (the test home has none).
+    let keptModels = Illuminati.models
+    Illuminati.save([Illuminati.Spec(id: "hub-b5-mid", model: "qwen3:8b", title: "Qwen3 8B", sizeGB: 5),
+                     Illuminati.Spec(id: "hub-b5-pair", model: "big-mlx", title: "Big pair", server: "http://127.0.0.1:8130",
+                                     serverCommand: "\"$AI_ILLUMINATI_MLX\" serve --pair", sizeGB: 40)])
+    Illuminati.roomForTests = Illuminati.Room(total: 64, used: 10, freeable: 0)
+    defer { Illuminati.save(keptModels); Illuminati.roomForTests = nil }
+    expect(Illuminati.models.count == 2, "the B5b fixture list is saved")
+    expect([local, old, pair, cloud].allSatisfy { ModelHub.pairEntry($0) == MLXCluster.isPair($0) } && ModelHub.pairEntry(pair)
+           && !ModelHub.pairEntry(local), "pairEntry = MLXCluster.isPair")
+    expect(ModelHub.localModelTitles.map(\.id) == Illuminati.models.map(\.id)
+           && ModelHub.localModelTitles.map(\.title) == ["Qwen3 8B", "Big pair"], "localModelTitles = Illuminati.models")
+    let fit = ModelHub.localFit(), checks = Illuminati.checks()
+    expect(fit.checks.keys.sorted() == ["hub-b5-mid", "hub-b5-pair"] && fit.checks == checks.checks && fit.mlx.limit == checks.mlx.limit
+           && fit.ollama.limit == checks.ollama.limit, "localFit = Illuminati.checks")
+    expect(Illuminati.models.allSatisfy { ModelHub.pairTwin(of: $0.id) == Illuminati.twin($0)?.id } && ModelHub.pairTwin(of: "no-such") == nil,
+           "pairTwin = Illuminati.twin")
+    expect(ModelHub.peerName == MLXCluster.peerName && ModelHub.peerMemory?.memory == MLXCluster.peerMemorySeen?.memory,
+           "peerName, peerMemory = MLXCluster's")
+    let ids = ["ollama-local", "ollama:qwen3:8b", "server-x-8080", Illuminati.id, "hub-local-c", "ollama-12b", "hub-b5-mid", "hub-b5-pair"]
+    expect(ids.allSatisfy { ModelHub.isOldLocalID($0) == Illuminati.isOld($0) && ModelHub.localID(oldID: $0) == Illuminati.alias($0)
+                            && ModelHub.displayName(oldID: $0) == Illuminati.spec(id: $0)?.title }
+           && ModelHub.localIDs(oldIDs: ids) == Illuminati.alias(ids) && ModelHub.localIDs(oldIDs: ids).count == 2
+           && ModelHub.localID(oldID: "ollama-local") == Illuminati.id && ModelHub.localID(oldID: "hub-local-c") == "hub-local-c"
+           && ModelHub.isOldLocalID("hub-b5-mid") && ModelHub.displayName(oldID: "hub-b5-pair") == "Big pair"
+           && ModelHub.displayName(oldID: "ollama-local") == nil,
+           "old local ids read as Illuminati.alias/isOld")
 }

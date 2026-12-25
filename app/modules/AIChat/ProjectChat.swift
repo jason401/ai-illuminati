@@ -457,7 +457,7 @@ extension Discussion {
                 return finish(id, index, error: L("로컬 모델이 꺼져 있어서 \(name)가 작업을 시작하지 못했어요. 설정에서 로컬 모델을 켜 주세요.",
                                                  "Local models are off, so \(name) could not start. Turn local models on in Settings."))
             }
-            if !LocalHands.enabled(pickedLocal) {
+            if !ModelHub.localTools(pickedLocal) {
                 return finish(id, index, error: L("\(name)의 \"손 (파일 고치기)\"이 꺼져 있어요. 설정 → 채팅 → AI별 설정에서 켜 주세요.",
                                                  "\(name)'s \"Hands (edit files)\" is off. Turn it on in Settings → Chat → Settings by AI."))
             }

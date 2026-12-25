@@ -1788,7 +1788,7 @@ public final class Discussion: ObservableObject {
             let skipped = configuration.voteSkippedIDs ?? []
             // Two-Mac MLX models start only when asked by name: a vote would take the other Mac for one ballot.
             let voters = model.accounts.filter { account in
-                !skipped.contains(account.id) && (account.isCloud || model.localEnabled && !MLXCluster.isPair(account))
+                !skipped.contains(account.id) && (account.isCloud || model.localEnabled && !ModelHub.pairEntry(account))
                 && model.latestUsage[account.id]?.needsLogin != true && (model.latestUsage[account.id]?.leftNow ?? 50) > 0
             }
             // One Gemma at most (only one fits in memory): the first one not turned off for this vote.
@@ -1824,7 +1824,7 @@ public final class Discussion: ObservableObject {
 
     public func label(_ account: Account) -> String {
         // Illuminati is "Illuminati" (its model shows beside the reply); an entry of the old kind (one model) "Local (Qwen3 8B)".
-        if Illuminati.isIt(account) { return account.name.isEmpty ? Illuminati.name : account.name }
+        if ModelHub.isLocalAI(account) { return account.name.isEmpty ? Illuminati.name : account.name }
         if account.isLocal {
             var name = account.name
             for tail in [" (내 Mac)", " (this Mac)"] where name.hasSuffix(tail) { name = String(name.dropLast(tail.count)) }

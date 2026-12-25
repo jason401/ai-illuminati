@@ -5,6 +5,13 @@ import AIModels
 /// One reply's speed on this Mac (tokens, tok/s, first word), kept with the reply. The name features use (B5); the type
 /// becomes an AIModels value under it when the engines move to AILocal (D2).
 public typealias AnswerStats = LocalStats
+/// How one local model fits in memory now, and this Mac's free memory (the chat's model menu, B5b): Illuminati's values.
+public typealias LocalFit = Illuminati.Fit
+public typealias LocalFitCheck = Illuminati.Check
+public typealias LocalFreeMemory = Illuminati.Free
+public typealias LocalPressure = LocalGauge.Pressure
+/// The other Mac's memory as its helper last reported it (two-Mac MLX).
+public typealias PeerMemory = MLXCluster.Memory
 
 /// The model on this Mac that answers one chat turn (`ModelHub.localModel`): its size and whether it answers with the
 /// tools loop.
@@ -62,6 +69,37 @@ extension ModelHub {
 
     /// `chat` with `small` (both from `encodeChat`), for when a small model answers instead (LocalChat.encode(_:small:)).
     public static func encodeChat(_ chat: String, small: String) -> String { LocalChat.encode(chat, small: small) }
+
+    /// A two-Mac MLX entry of the old kind (MLXCluster.isPair): it starts only when asked by name, so votes, reviews
+    /// and the last resort skip it. Not `info(account).pair`, which reads the local AI's default model instead.
+    public static func pairEntry(_ account: Account) -> Bool { MLXCluster.isPair(account) }
+
+    /// The local AI's models, id and title, in its list's order (Illuminati.models); no size is measured.
+    public static var localModelTitles: [(id: String, title: String)] { Illuminati.models.map { ($0.id, $0.title) } }
+    /// How each local model fits now, by id, with this Mac's free memory (Illuminati.checks).
+    public static func localFit() -> (checks: [String: LocalFitCheck], mlx: LocalFreeMemory, ollama: LocalFreeMemory,
+                                      pressure: LocalPressure) { Illuminati.checks() }
+    /// The two-Mac entry that answers for the model `id` when it does not fit on this Mac alone (Illuminati.twin).
+    public static func pairTwin(of id: String) -> String? { Illuminati.spec(id: id).flatMap(Illuminati.twin)?.id }
+    /// The other Mac's last memory reading and name; `refreshPeer` reads it again (at most once a minute), then `done`.
+    public static var peerMemory: (memory: PeerMemory, at: Date)? { MLXCluster.peerMemorySeen }
+    public static var peerName: String { MLXCluster.peerName }
+    public static func refreshPeer(done: @escaping () -> Void) { MLXCluster.refreshPeer(done: done) }
+    /// Frees the local model's memory once nothing answers and the window stays closed (LocalModel.unloadWhenIdle).
+    public static func unloadLocalWhenIdle(busy: @escaping () -> Bool, reopened: @escaping () -> Bool) {
+        LocalModel.unloadWhenIdle(busy: busy, reopened: reopened)
+    }
+
+    // Chats saved before Illuminati name each local model's own entry. These read such an id as the local AI's
+    // (Illuminati.alias/isOld), so old chats keep their members and say which model answered.
+    /// An id of an old local entry, or of one of the local AI's models.
+    public static func isOldLocalID(_ id: String) -> Bool { Illuminati.isOld(id) }
+    /// `id` as it is saved now: the local AI's id for an old local entry, else itself.
+    public static func localID(oldID id: String) -> String { Illuminati.alias(id) }
+    /// Each id as saved now, without repeats (two old models in one list become the one local AI).
+    public static func localIDs(oldIDs ids: [String]) -> [String] { Illuminati.alias(ids) }
+    /// The title of the local model an old id named; nil when the local AI has no such model.
+    public static func displayName(oldID id: String) -> String? { Illuminati.spec(id: id)?.title }
 
     static func modelTier(_ tier: LocalModel.Tier) -> ModelTier { tier == .large ? .large : tier == .medium ? .medium : .small }
     static func localTier(_ tier: ModelTier) -> LocalModel.Tier { tier == .large ? .large : tier == .medium ? .medium : .small }

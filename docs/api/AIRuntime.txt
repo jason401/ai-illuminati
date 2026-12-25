@@ -359,6 +359,9 @@ LocalChat | enum LocalChat
 LocalChat.encode(_:small:) | static func encode(_ chat: String, small: String) -> String
 LocalChat.encode(system:turns:user:) | static func encode(system: String, turns: [(user: String, assistant: String)], user: String) -> String
 LocalChat.isEncoded(_:) | static func isEncoded(_ prompt: String) -> Bool
+LocalFit | typealias LocalFit = Illuminati.Fit
+LocalFitCheck | typealias LocalFitCheck = Illuminati.Check
+LocalFreeMemory | typealias LocalFreeMemory = Illuminati.Free
 LocalGauge | enum LocalGauge
 LocalGauge.Memory | struct Memory
 LocalGauge.Memory.free | var free: Int64 { get }
@@ -495,6 +498,7 @@ LocalModel.unloadWhenIdle(busy:reopened:) | static func unloadWhenIdle(busy: @es
 LocalModel.unsuitable(downloadGB:) | static func unsuitable(downloadGB: Double = 0) -> String?
 LocalModel.variant(_:) | static func variant(_ account: Account) -> LocalModel.Variant
 LocalModel.version(timeout:) | static func version(timeout: TimeInterval = 2) -> String?
+LocalPressure | typealias LocalPressure = LocalGauge.Pressure
 LocalServer | enum LocalServer
 LocalServer.Preset | struct Preset
 LocalServer.Preset.address | let address: String
@@ -732,6 +736,7 @@ ModelHub.candidates(_:_:) | static func candidates(_ role: ModelRole, _ ask: Mod
 ModelHub.catalog | static var catalog: [ModelCatalogEntry] { get }
 ModelHub.choice(_:) | static func choice(_ role: ModelRole) -> ModelChoice
 ModelHub.chromeTools | static let chromeTools: String
+ModelHub.displayName(oldID:) | static func displayName(oldID id: String) -> String?
 ModelHub.draw(_:edit:cancel:progress:steps:) | static func draw(_ request: String, edit: URL?, cancel: RunCancellation, progress: ((RunProgress) -> Void)?, steps: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
 ModelHub.draw(_:prompt:edit:cancel:progress:) | static func draw(_ ref: ModelRef, prompt: String, edit: URL?, cancel: RunCancellation, progress: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
 ModelHub.encodeChat(_:small:) | static func encodeChat(_ chat: String, small: String) -> String
@@ -740,10 +745,15 @@ ModelHub.info(_:) | static func info(_ account: Account) -> ModelInfo
 ModelHub.info(_:) | static func info(_ ref: ModelRef) -> ModelInfo?
 ModelHub.install(_:cancel:progress:) | static func install(_ ref: ModelRef, cancel: RunCancellation, progress: @escaping (String, Double?) -> Void) -> String?
 ModelHub.isLocalAI(_:) | static func isLocalAI(_ account: Account) -> Bool
+ModelHub.isOldLocalID(_:) | static func isOldLocalID(_ id: String) -> Bool
 ModelHub.localBudget(_:) | static func localBudget(_ tier: ModelTier) -> (turns: Int, facts: Int)
 ModelHub.localFallback(_:) | static func localFallback(_ entries: [Account]) -> Account?
+ModelHub.localFit() | static func localFit() -> (checks: [String : LocalFitCheck], mlx: LocalFreeMemory, ollama: LocalFreeMemory, pressure: LocalPressure)
+ModelHub.localID(oldID:) | static func localID(oldID id: String) -> String
+ModelHub.localIDs(oldIDs:) | static func localIDs(oldIDs ids: [String]) -> [String]
 ModelHub.localLoad | static var localLoad: LocalLoad { get }
 ModelHub.localModel(_:room:picked:hands:probe:unknown:) | static func localModel(_ account: Account, room: UUID? = nil, picked: String? = nil, hands: Bool = false, probe: Bool = true, unknown: ModelTier = .small) -> LocalTurnModel
+ModelHub.localModelTitles | static var localModelTitles: [(id: String, title: String)] { get }
 ModelHub.localOn | static var localOn: Bool { get }
 ModelHub.localReady(_:) | static func localReady(_ account: Account) -> Bool
 ModelHub.localSize(_:) | static func localSize(_ account: Account) -> ModelTier
@@ -751,6 +761,10 @@ ModelHub.localTools(_:) | static func localTools(_ account: Account) -> Bool
 ModelHub.models(for:) | static func models(for account: Account) -> [ModelInfo]
 ModelHub.newPictures(_:since:sessions:) | static func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 ModelHub.online | static var online: Bool { get }
+ModelHub.pairEntry(_:) | static func pairEntry(_ account: Account) -> Bool
+ModelHub.pairTwin(of:) | static func pairTwin(of id: String) -> String?
+ModelHub.peerMemory | static var peerMemory: (memory: PeerMemory, at: Date)? { get }
+ModelHub.peerName | static var peerName: String { get }
 ModelHub.pick(_:_:) | static func pick(_ role: ModelRole, _ ask: ModelAsk) -> ModelPick
 ModelHub.pick(_:_:accounts:usage:probe:) | static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String : AIUsage], probe: Bool = true) -> ModelPick
 ModelHub.pictureModel(_:) | static func pictureModel(_ role: ModelRole) -> PictureModel?
@@ -758,12 +772,14 @@ ModelHub.pictureModel(for:) | static func pictureModel(for options: PictureOptio
 ModelHub.pictureModel(named:) | static func pictureModel(named name: String) -> PictureModel?
 ModelHub.pictureModels | static var pictureModels: [PictureModel] { get }
 ModelHub.pictureOrder | static var pictureOrder: PictureOrder { get }
+ModelHub.refreshPeer(done:) | static func refreshPeer(done: @escaping () -> Void)
 ModelHub.remove(_:) | static func remove(_ ref: ModelRef) -> String?
 ModelHub.screenSession(_:) | static func screenSession(_ ref: ModelRef) -> (any ScreenModelSession)?
 ModelHub.sessions(_:) | static func sessions(_ account: Account) -> SessionStore?
 ModelHub.set(_:_:) | static func set(_ role: ModelRole, _ choice: ModelChoice)
 ModelHub.startingPicture(_:) | static func startingPicture(_ request: String) -> String?
 ModelHub.stream(_:_:cancel:onText:) | static func stream(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?, onText: @escaping (String) -> Void) -> Result<String, ModelFailure>
+ModelHub.unloadLocalWhenIdle(busy:reopened:) | static func unloadLocalWhenIdle(busy: @escaping () -> Bool, reopened: @escaping () -> Bool)
 ModelHub.update(accounts:usage:) | static func update(accounts: [Account], usage: [String : AIUsage])
 ModelHub.usage(_:) | static func usage(_ account: Account) -> AIUsage?
 ModelHub.wholeAnswer(_:stream:from:to:) | static func wholeAnswer(_ answer: String, stream: String, from: Int, to: Int) -> String
@@ -804,6 +820,7 @@ NativeSessions.turnMarker | static let turnMarker: String
 NativeVerdict | enum NativeVerdict
 NativeVerdict.allow | case allow
 NativeVerdict.deny(_:) | case deny(String)
+PeerMemory | typealias PeerMemory = MLXCluster.Memory
 PictureMade | typealias PictureMade = PictureMade
 PictureModel | typealias PictureModel = ImageEngine.Model
 PictureOptions | typealias PictureOptions = PictureSettings

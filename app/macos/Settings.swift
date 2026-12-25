@@ -800,7 +800,7 @@ private struct SettingsAction: View {
                         Text(L("클라우드는 호출 최대 \(EyeController.cloudLimit)번 · 행동 \(EyeRun.goalLimits(cloud: true, limit: eye.limit).actions)번", "cloud at most \(EyeController.cloudLimit) calls · \(EyeRun.goalLimits(cloud: true, limit: eye.limit).actions) actions")).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(L("패널 열기", "Open Panel")) { eye.panel.show(focus: true) }
+                    Button(L("패널 열기", "Open Panel")) { EyePanel.shared.show(focus: true) }
                 }
             }
             SettingsCard(title: L("Eye에게 하는 지시", "Instructions for Eye")) {

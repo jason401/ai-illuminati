@@ -11,8 +11,8 @@ import AILocalization
     private unowned let host: any EyeRunHost
     private let brain: any EyeBrain
 
-    /// The App's controller owns the run and outlives its callbacks.
-    public init(host: any EyeRunHost, brain: any EyeBrain) {
+    /// EyeController owns the run and outlives its callbacks.
+    init(host: any EyeRunHost, brain: any EyeBrain) {
         self.host = host
         self.brain = brain
     }
@@ -591,12 +591,12 @@ import AILocalization
             case .clear:
                 earlyDone = nil; speculative = nil
                 turns.understood(scope, [EyeStep(Self.describe(only.intent))])
-                let n = host.overlay.clearAll()
+                let n = host.overlay?.clearAll() ?? 0
                 return finish(scope, n > 0 ? .done(L("표시 \(n)개를 지웠어.", "Cleared \(n) overlay(s).")) : .answered(L("지울 표시가 없어.", "Nothing to clear.")))
             case .styleOverlay(let text):
                 earlyDone = nil; speculative = nil
                 turns.understood(scope, [EyeStep(Self.describe(only.intent))])
-                if host.overlay.applyStyle(from: text) {
+                if host.overlay?.applyStyle(from: text) == true {
                     return finish(scope, .done(L("오버레이 색을 바꿨어.", "Updated overlay color.")))
                 }
                 return finish(scope, .failed(L("알아볼 수 있는 색 이름이 없어.", "Could not find a recognized color name.")))
@@ -652,7 +652,7 @@ import AILocalization
                 }
             }
             self.hands = EyeHands.begin(room: self.room, speed: self.host.speed, cursorMove: { pt in
-                Task { @MainActor in self.host.overlay.showCursor(at: pt) }
+                Task { @MainActor in self.host.overlay?.showCursor(at: pt) }
             }, stop: { Task { @MainActor in
                 if self.scope == scope { self.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
             } }, note: { line in Task { @MainActor in
@@ -689,7 +689,7 @@ import AILocalization
         appendedClauses = []
         if let hands { EyeHands.finish(hands) }
         hands = nil
-        host.overlay.hideCursor()
+        host.overlay?.hideCursor()
         cardOpen = false
         self.scope = nil
         lastCrop = nil
@@ -805,7 +805,7 @@ import AILocalization
                     if let snap = await EyeMarks.collect(display: eyes.screen, goal: steps[step].text, png: eyes.png()) {
                         currentMarks = snap
                         if let hit = EyeMarks.directMatch(label: label, in: snap.marks) {
-                            host.overlay.showPointer(rect: hit.box, text: hit.label, mark: hit)
+                            host.overlay?.showPointer(rect: hit.box, text: hit.label, mark: hit)
                             turns.mark(scope, step: stepOffset + step, .done)
                             return .shown(hit.label)
                         }
@@ -822,7 +822,7 @@ import AILocalization
                 }
                 // W5: "그거 눌러" acts on the last pointed target through normal EyeHands checks.
                 else if case .click(let label) = steps[step].intent, label == "__pointed__" {
-                    if let pointed = host.overlay.lastPointed {
+                    if let pointed = host.overlay?.lastPointed {
                         if let m = pointed.mark, let snap = await EyeMarks.collect(display: eyes.screen, goal: m.label, png: eyes.png()) {
                             currentMarks = snap
                             EyeHands.registerMarks(snap, scope: hands)
@@ -1030,11 +1030,11 @@ import AILocalization
                 case .act(let first, let then): proposed = first; bundledSecond = then
                 case .point(let rect, let caption, let mark, let shown):
                     timing.write()
-                    host.overlay.showPointer(rect: rect, text: caption, mark: mark)
+                    host.overlay?.showPointer(rect: rect, text: caption, mark: mark)
                     return .shown(shown)
                 case .say(let text):
                     timing.write()
-                    host.overlay.showBubble(text: text, on: eyes.screen)
+                    host.overlay?.showBubble(text: text, on: eyes.screen)
                     if voiceTurn && host.speakAnswers { host.speakAnswer(text) }
                     return .answered(text)
                 case .done(let text):

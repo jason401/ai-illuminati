@@ -273,9 +273,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             case .eye:
                 Task { @MainActor in
                     let eye = EyeController.shared
-                    if eye.isOn { eye.turnOff(); eye.panel.hide() }
+                    if eye.isOn { eye.turnOff(); EyePanel.shared.hide() }
                     else {
-                        eye.panel.show(focus: true)
+                        EyePanel.shared.show(focus: true)
                         if eye.canTurnOn { eye.turnOn() }
                     }
                 }
@@ -538,8 +538,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
 
 }
 
-/// What Eye's controller reads from the app (C3): its only way in, so EyeController can leave App.
+/// EyeController's only link to the app.
 extension AppDelegate: EyeAppLink {
+    var eyePanel: any EyePanelLink { EyePanel.shared }
+    var eyeOverlay: any EyeRunOverlay { EyeOverlay.shared }
     var eyeSource: (accounts: [Account], usage: [String: AIUsage]) { (model.accounts, model.latestUsage) }
     func eyeRun(_ account: Account) -> RunConditions { .app(account) }
     func recordEye(_ turn: UUID, goal: String?, line: String) -> UUID? { discussion.recordEye(turn, goal: goal, line: line) }

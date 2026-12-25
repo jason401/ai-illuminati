@@ -249,7 +249,7 @@ The map below is the final ownership; step reports are in `docs/modules-history.
 | AIChatRecords | chat record values (pictures, documents, sync origins…), the chats/ path, dropped files, collab log, disk report; no providers; knows no Discussion | AIAccounts, AILocalization, AIRuntime, AIWorkspace |
 | AIChat | chat records/state/storage, routing, meetings/reviews, ask_ai, attachments, DeviceSync, chat/Space views; Peer/Convene/Delegate/Chat/Memory/Storage/Skill providers | AIAccounts, AILocalization, AIRuntime, AIWorkspace, AIProjects, AISpaces, AIChatRecords |
 | AIIntegrations | external MCP connections and their sign-in (AI Face is one the user adds), Codex's MCP switch; no providers | AIAccounts, AILocalization, AIRuntime (interface only), AIWorkspace |
-| AIEye | Eye's goal loop, hands, ears, screen, marks, prompt and bench, the models window's Eye check, Mac control (MacControl, MacElements); no providers | AIAccounts, AILocalization, AIModels, AIRuntime |
+| AIEye | Eye's controller, goal loop, hands, ears, screen, marks, prompt and bench, the models window's Eye check, Mac control (MacControl, MacElements); no providers | AIAccounts, AILocalization, AIModels, AIRuntime |
 | AIRemote | the iPhone page and its 127.0.0.1 server (key check, HTTP parsing); knows no chat | AILocalization |
 | AIAssistant | assistant identity, lane, wake schedule, and scoped tool policy | AIAccounts, AILocalization, AIWorkspace, AIRuntime (interface only) |
 | App (app/macos) | startup, menu/settings, screens, update/login, wiring and explicit provider list; ExternalMCP conformance | all thirteen modules, each imported directly by the files that use it |
@@ -1984,16 +1984,28 @@ changed beyond what a line expected drops the rest and `cancelCloud` stops the C
 first action after the call began). testEyeStreaming checks the first action runs while the fake CLI still writes and that
 a call stopped while it writes leaves no process.
 
-### AIEye (`app/modules/AIEye/`: EyeRun, EyeBrain, EyeTurn, EyeHands, EyeHearing, EyeVoice, EyeScreen, EyeMarks, EyeIntent, EyeApps, EyeWorkflow, EyeGoalState, EyeRecovery, EyeTiming, EyeToolText, EyeAnswerMap, EyeCloudCall, EyePrompt, EyeBench, EyeAppLink, EyeCheck, MacControl, MacElements), C4 (2026-12-26)
+### AIEye (`app/modules/AIEye/`: EyeController, EyeModelMenu, EyeRun, EyeBrain, EyeTurn, EyeHands, EyeHearing, EyeVoice, EyeScreen, EyeMarks, EyeIntent, EyeApps, EyeWorkflow, EyeGoalState, EyeRecovery, EyeTiming, EyeToolText, EyeAnswerMap, EyeCloudCall, EyePrompt, EyeBench, EyeAppLink, EyeCheck, MacControl, MacElements), C4 (2026-12-26)
 Eye's core and Mac control in one module (docs/THREE_PART_PLAN.md C4). Moved with `git mv` and no content change from
 AIIntegrations (the Eye files, MacControl and MacElements, which use each other) and from AIRuntime (`EyeCheck`). Eye gets
 its models only through AIRuntime's `ModelHub` (`screenSession`, `stream`, `ask`, `pick`); it imports no AIWorkspace,
-AIChat or AIProjects: the App hands it what it needs through `EyeAppLink` and `EyeRunHost`. No module imports it; the App
-does (EyeApp, EyeModelSettings, EyeOverlay, ToolHub, Settings, RunConditionsApp, main, ModelsEngines). The App's Eye
-files (EyeController, EyePanel, the model menu, the overlay) move in C5. The notes on each name stay in the AIIntegrations
+AIChat or AIProjects. Only App imports AIEye (EyeApp, EyeModelSettings, EyeOverlay, ToolHub, Settings, RunConditionsApp,
+main, ModelsEngines). AppDelegate supplies `EyeAppLink` at startup. The notes on each C4 name stay in the AIIntegrations
 section above (Eye, Mac hands, Mac control as text) and in AIRuntime's (EyeCheck).
 
-Public names: the same ones AIIntegrations and AIRuntime opened before (`docs/api/AIEye.txt` = the lines removed from
+C5a (30/40, 2026-12-26) moves `LocalEyeBrain` and `EyeController` into AIEye. The public controller members serve these callers.
+
+- Startup and the menu use `shared`, `link`, `installHotKey`, `busy`, `isOn`, `canTurnOn`, `turnOn` and `turnOff`.
+- Settings observes `state` and binds the display, limit, hands rules, speed, sound, voice, listening, shortcut and instructions.
+- Until C5b, App supplies `EyeAppLink.eyePanel` and `.eyeOverlay`. `EyePanelLink` covers visibility, refresh, placement,
+  keyboard and voice actions and the transition after shutdown. The panel reads `State`, status, turns, lag, voice and
+  shortcut state, updates docking and listening, submits text and stops goals.
+- The panel and settings card render `EyeMenuRow` (kind, identity, labels and flags) from `menuRows`, show the choice,
+  `CloudStep` account and model, availability, titles, local repo and limits, and call `picked`, `install` and `pullModel`.
+  Consent and the controller's menu extension moved together so these views share the same selection rules.
+- `EyeRunHost` and `EyeRun.init(host:brain:)` are internal now that only the controller constructs the loop.
+  `LocalEyeBrain` and `EyeConsent` stay internal. Covered by testEye, testEyeCloudCLI, testModelHubRun and testModelHubList.
+
+C4 public names: the same ones AIIntegrations and AIRuntime opened before (`docs/api/AIEye.txt` = the lines removed from
 `docs/api/AIIntegrations.txt` and `EyeCheck` from `docs/api/AIRuntime.txt`); no new public name. One changed signature:
 `EyeCheck.run` takes a `RunCancellation?` (the same type, AIRuntime's typealias) and fails with AIModels' `ScreenFailure`
 instead of `EyeEngine.Failure`, because the check now runs on `ModelHub.screenSession(eye:<repo>)` instead of calling

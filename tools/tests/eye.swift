@@ -22,6 +22,8 @@ import AIModels
          record: @escaping (UUID, String?, String) -> UUID? = { _, _, _ in nil }) {
         self.source = source; self.record = record
     }
+    var eyePanel: any EyePanelLink { EyePanel.shared }
+    var eyeOverlay: any EyeRunOverlay { EyeOverlay.shared }
     var eyeSource: (accounts: [Account], usage: [String: AIUsage]) { source() }
     func eyeRun(_ account: Account) -> RunConditions { .app(account) }
     func recordEye(_ turn: UUID, goal: String?, line: String) -> UUID? { record(turn, goal, line) }
@@ -810,11 +812,14 @@ func testEye() {
     MainActor.assumeIsolated {
         // Headless check (no desktop NSPanel shown): off-state minimize stays hidden and turnOff clears overlays.
         let eye = EyeController.shared
-        eye.panel.minimize()
-        expect(!eye.panel.isMinimized && !eye.panel.isVisible, "closing/minimizing while Eye is off hides completely with no Off pill")
+        let savedLink = eye.link
+        eye.link = TestEyeLink()
+        defer { eye.link = savedLink }
+        EyePanel.shared.minimize()
+        expect(!EyePanel.shared.isMinimized && !EyePanel.shared.isVisible, "closing/minimizing while Eye is off hides completely with no Off pill")
         _ = EyeOverlay.shared.showNote(at: CGPoint(x: 10, y: 10), text: "tmp")
         eye.turnOff()
-        expect(!eye.panel.isMinimized && !eye.panel.isVisible && EyeOverlay.shared.items.isEmpty,
+        expect(!EyePanel.shared.isMinimized && !EyePanel.shared.isVisible && EyeOverlay.shared.items.isEmpty,
                "explicit turnOff clears overlays and never leaves a pill")
     }
 }
@@ -943,10 +948,10 @@ private func testEyeModelChoice() {
         expect(EyeConsent.covers(EyeConsent.read(accounts: all), codex.id, any: true) == false, "small consent does not cover accurate")
         eye.setChoice(.localOnly)
         expect(eye.choice == .localOnly && eye.cloudPick() == nil, "back to local: nothing is picked")
-        eye.link = savedLink
         ModelStore.change { $0.roles[ModelRole.eyeStep.id] = savedChoice }
         UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
         eye.turnOff()
+        eye.link = savedLink
     }
 }
 
@@ -991,10 +996,10 @@ private func testEyeBrainMove() {
         let eye = EyeController.shared
         let savedLink = eye.link, savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
         defer {
-            eye.link = savedLink
             UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
             eye.setChoice(.localOnly)
             eye.turnOff()
+            eye.link = savedLink
         }
         UserDefaults.app.set([claude.id: "any", codex.id: "any", work.id: "any"], forKey: EyeConsent.key)
         var usage: [String: AIUsage] = [:]
@@ -1855,12 +1860,12 @@ private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
         let savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
         let savedRule = AICapabilities.rule(pick.account, .screen)
         defer {
-            eye.link = savedLink
             ModelStore.change { $0.roles[ModelRole.eyeStep.id] = savedChoice }
             UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
             AICapabilities.set(savedRule, for: pick.account, .screen)
             eye.setChoice(.localOnly)
             eye.turnOff()
+            eye.link = savedLink
         }
         AICapabilities.set(.ask, for: pick.account, .screen)
         UserDefaults.app.set([pick.account.id: "any"], forKey: EyeConsent.key)

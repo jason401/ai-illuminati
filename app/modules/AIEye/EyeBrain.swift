@@ -61,7 +61,7 @@ public struct EyeAnswer: Sendable {
 }
 
 /// Live settings and App callbacks. Cloud steps are stateless and use the App's account and CLI cancellation.
-@MainActor public protocol EyeRunHost: AnyObject {
+@MainActor protocol EyeRunHost: AnyObject {
     var state: EyeRun.State { get set }
     var isOn: Bool { get }
     var display: Int { get }
@@ -82,7 +82,7 @@ public struct EyeAnswer: Sendable {
     func stopWatchingEscape()
     func setContextWords(_ labels: [String])
     func speakAnswer(_ text: String)
-    var overlay: any EyeRunOverlay { get }
+    var overlay: (any EyeRunOverlay)? { get }
 
     var usingCloud: Bool { get }
     var cloudMarks: Int { get }

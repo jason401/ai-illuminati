@@ -11,6 +11,8 @@ EyeAppLink.Run | associatedtype Run
 EyeAppLink.Usage | associatedtype Usage
 EyeAppLink.eyeChanged(on:) | @MainActor func eyeChanged(on: Bool)
 EyeAppLink.eyeChatBusy | @MainActor var eyeChatBusy: Bool { get }
+EyeAppLink.eyeOverlay | @MainActor var eyeOverlay: any EyeRunOverlay { get }
+EyeAppLink.eyePanel | @MainActor var eyePanel: any EyePanelLink { get }
 EyeAppLink.eyeRun(_:) | @MainActor func eyeRun(_ account: Account) -> Self.Run
 EyeAppLink.eyeSource | @MainActor var eyeSource: (accounts: [Account], usage: Self.Usage) { get }
 EyeAppLink.openEyeModels() | @MainActor func openEyeModels()
@@ -87,6 +89,63 @@ EyeCheck.run(repo:png:fixture:cancellation:progress:) | static func run(repo: St
 EyeCloudEvent | enum EyeCloudEvent
 EyeCloudEvent.end(_:) | case end(Result<[EyeAnswer], EyeFailure>?)
 EyeCloudEvent.lines(_:) | case lines([EyeAnswer])
+EyeController | @MainActor final class EyeController
+EyeController.CloudStep | struct CloudStep
+EyeController.CloudStep.==(_:_:) | static func == (a: EyeController.CloudStep, b: EyeController.CloudStep) -> Bool
+EyeController.CloudStep.account | let account: Account
+EyeController.CloudStep.model | let model: String?
+EyeController.State | typealias State = EyeRun.State
+EyeController.brainLine | @MainActor var brainLine: String { get }
+EyeController.busy | @MainActor var busy: Bool { get }
+EyeController.canSwitch | @MainActor var canSwitch: Bool { get }
+EyeController.canTurnOn | @MainActor var canTurnOn: Bool { get }
+EyeController.checkControlSpace() | @MainActor func checkControlSpace()
+EyeController.choiceTitle | @MainActor var choiceTitle: String { get }
+EyeController.cloud | @Published @MainActor var cloud: EyeController.CloudStep? { get set }
+EyeController.cloudLimit | nonisolated static let cloudLimit: Int
+EyeController.cloudPick() | @MainActor func cloudPick() -> EyeController.CloudStep?
+EyeController.controlSpaceTaken | @MainActor var controlSpaceTaken: Bool { get }
+EyeController.display | @Published @MainActor var display: Int { get set }
+EyeController.dockEdge | @Published @MainActor var dockEdge: EyeDockEdge { get set }
+EyeController.fixedCloud | @MainActor var fixedCloud: (account: String, model: String)? { get }
+EyeController.handsAskAlways | @MainActor var handsAskAlways: Bool { get }
+EyeController.handsOn | @MainActor var handsOn: Bool { get }
+EyeController.hearing | @MainActor var hearing: String { get }
+EyeController.install() | @MainActor func install()
+EyeController.installHotKey() | @MainActor func installHotKey()
+EyeController.instructions | @Published @MainActor var instructions: String { get set }
+EyeController.isAuto | @MainActor var isAuto: Bool { get }
+EyeController.isFixedCloud | @MainActor var isFixedCloud: Bool { get }
+EyeController.isOn | @MainActor var isOn: Bool { get }
+EyeController.lagSummary | @MainActor var lagSummary: String { get }
+EyeController.limit | @Published @MainActor var limit: Int { get set }
+EyeController.link | @MainActor var link: (any EyeAppLink<[String : AIUsage], RunConditions>)?
+EyeController.listenWhenMinimized | @Published @MainActor var listenWhenMinimized: Bool { get set }
+EyeController.listening | @MainActor var listening: Bool { get }
+EyeController.menuRows() | @MainActor func menuRows() -> [EyeMenuRow]
+EyeController.modelTitle(_:) | nonisolated static func modelTitle(_ pick: EyeController.CloudStep) -> String
+EyeController.picked(_:) | @MainActor func picked(_ row: EyeMenuRow)
+EyeController.pullModel() | @MainActor func pullModel()
+EyeController.screenRepo(_:) | nonisolated static func screenRepo(_ ref: ModelRef = ModelHub.screenModel) -> String
+EyeController.setHands(_:askAlways:) | @MainActor func setHands(_ on: Bool, askAlways: Bool = false)
+EyeController.shared | @MainActor static let shared: EyeController
+EyeController.shortcut | @Published @MainActor var shortcut: Int { get set }
+EyeController.sound | @Published @MainActor var sound: Bool { get set }
+EyeController.speakAnswers | @Published @MainActor var speakAnswers: Bool { get set }
+EyeController.speed | @Published @MainActor var speed: EyeSpeed { get set }
+EyeController.state | @Published @MainActor var state: EyeRun.State { get set }
+EyeController.status | @MainActor var status: String { get }
+EyeController.stopGoal(_:) | @MainActor func stopGoal(_ why: String)
+EyeController.submit(_:voice:as:) | @discardableResult @MainActor func submit(_ text: String, voice: Bool, as given: EyeSpeech.Heard? = nil) -> UUID?
+EyeController.toggleVoice() | @MainActor func toggleVoice()
+EyeController.turnOff(why:) | @MainActor func turnOff(why: String? = nil)
+EyeController.turnOn() | @MainActor func turnOn()
+EyeController.turns | @MainActor var turns: EyeTurns { get }
+EyeController.updateEars() | @MainActor func updateEars()
+EyeController.voiceAvailable | @MainActor var voiceAvailable: Bool { get }
+EyeController.voiceLanguage | @Published @MainActor var voiceLanguage: String { get set }
+EyeController.voiceWanted | @MainActor var voiceWanted: Bool { get }
+EyeController.who(_:) | nonisolated static func who(_ account: Account) -> String
 EyeDockEdge | enum EyeDockEdge
 EyeDockEdge.center | case center
 EyeDockEdge.init(rawValue:) | init?(rawValue: String)
@@ -224,6 +283,20 @@ EyeMarks.promptLines(_:) | static func promptLines(_ snapshot: EyeMarkSnapshot) 
 EyeMarks.readBudget | static let readBudget: TimeInterval
 EyeMarks.relocate(_:in:) | static func relocate(_ old: EyeMark, in snapshot: EyeMarkSnapshot) -> EyeMark?
 EyeMarks.select(_:goal:display:limit:) | static func select(_ candidates: [EyeMark], goal: String, display: CGRect, limit: Int = maxCount) -> [EyeMark]
+EyeMenuRow | struct EyeMenuRow
+EyeMenuRow.Kind | enum Kind
+EyeMenuRow.Kind.header | case header
+EyeMenuRow.Kind.info | case info
+EyeMenuRow.Kind.manage | case manage
+EyeMenuRow.Kind.pick(_:repo:) | case pick(ModelChoice, repo: String?)
+EyeMenuRow.Kind.recheck | case recheck
+EyeMenuRow.checked | var checked: Bool { get }
+EyeMenuRow.detail | var detail: String? { get }
+EyeMenuRow.enabled | var enabled: Bool { get }
+EyeMenuRow.id | let id: String
+EyeMenuRow.kind | let kind: EyeMenuRow.Kind
+EyeMenuRow.tip | var tip: String? { get }
+EyeMenuRow.title | let title: String
 EyeMinimizedFilter | enum EyeMinimizedFilter
 EyeMinimizedFilter.allow(_:isApp:) | static func allow(_ text: String, isApp: (String) -> Bool) -> Bool
 EyeOutcome | enum EyeOutcome
@@ -237,6 +310,17 @@ EyeOutcome.shown(_:) | case shown(String)
 EyeOutcome.stopped(_:) | case stopped(String)
 EyeOutcome.terminal | var terminal: Bool { get }
 EyeOutcome.working(_:) | case working(String)
+EyePanelLink | @MainActor protocol EyePanelLink : AnyObject
+EyePanelLink.finishTurnOff(wasVisible:wasMinimized:failed:) | @MainActor func finishTurnOff(wasVisible: Bool, wasMinimized: Bool, failed: Bool)
+EyePanelLink.giveBackKeyboard() | @MainActor func giveBackKeyboard()
+EyePanelLink.isMinimized | @MainActor var isMinimized: Bool { get }
+EyePanelLink.isSubmitting(_:) | @MainActor func isSubmitting(_ event: NSEvent) -> Bool
+EyePanelLink.isVisible | @MainActor var isVisible: Bool { get }
+EyePanelLink.place() | @MainActor func place()
+EyePanelLink.refresh() | @MainActor func refresh()
+EyePanelLink.showPillNote(_:) | @MainActor func showPillNote(_ text: String)
+EyePanelLink.toggle() | @MainActor func toggle()
+EyePanelLink.voicePressed() | @MainActor func voicePressed()
 EyePriority | enum EyePriority
 EyePriority.appChange | case appChange
 EyePriority.background | case background
@@ -271,7 +355,6 @@ EyeRun.cancelSpeculation(discard:) | @MainActor func cancelSpeculation(discard: 
 EyeRun.cloudLimit | nonisolated static let cloudLimit: Int
 EyeRun.goalLimits(cloud:limit:) | nonisolated static func goalLimits(cloud: Bool, limit: Int) -> (actions: Int, waits: Int, calls: Int)
 EyeRun.handleEarlyClause(turnID:text:) | @MainActor func handleEarlyClause(turnID: UUID, text: String)
-EyeRun.init(host:brain:) | @MainActor init(host: any EyeRunHost, brain: any EyeBrain)
 EyeRun.instructionsChanged() | @MainActor func instructionsChanged()
 EyeRun.lagSummary | @MainActor var lagSummary: String { get }
 EyeRun.lastVisibleLabels | @MainActor var lastVisibleLabels: [String] { get }
@@ -289,40 +372,6 @@ EyeRun.stop() | @MainActor func stop()
 EyeRun.stopGoal(_:) | @MainActor func stopGoal(_ why: String)
 EyeRun.submit(_:voice:as:) | @discardableResult @MainActor func submit(_ text: String, voice: Bool, as given: EyeSpeech.Heard? = nil) -> UUID?
 EyeRun.turns | @MainActor var turns: EyeTurns { get }
-EyeRunHost | @MainActor protocol EyeRunHost : AnyObject
-EyeRunHost.cancelCloud() | @MainActor func cancelCloud()
-EyeRunHost.chatBusy | @MainActor var chatBusy: (() -> Bool)? { get }
-EyeRunHost.cloudFailed(_:) | @MainActor func cloudFailed(_ why: String) -> Bool
-EyeRunHost.cloudMarks | @MainActor var cloudMarks: Int { get }
-EyeRunHost.cloudOnline | @MainActor var cloudOnline: Bool { get }
-EyeRunHost.cloudTitle | @MainActor var cloudTitle: String? { get }
-EyeRunHost.cloudUnavailable(_:) | @MainActor func cloudUnavailable(_ why: String) -> String
-EyeRunHost.decideCloud(png:screen:goal:note:) | @MainActor func decideCloud(png: Data, screen: CGSize, goal: String, note: String) -> AsyncStream<EyeCloudEvent>
-EyeRunHost.display | @MainActor var display: Int { get }
-EyeRunHost.handsOn | @MainActor var handsOn: Bool { get }
-EyeRunHost.hearing | @MainActor var hearing: String { get }
-EyeRunHost.instructions | @MainActor var instructions: String { get }
-EyeRunHost.isOn | @MainActor var isOn: Bool { get }
-EyeRunHost.isSubmitting(_:) | @MainActor func isSubmitting(_ event: NSEvent) -> Bool
-EyeRunHost.limit | @MainActor var limit: Int { get }
-EyeRunHost.modelTitle | @MainActor var modelTitle: String { get }
-EyeRunHost.overlay | @MainActor var overlay: any EyeRunOverlay { get }
-EyeRunHost.placePanel() | @MainActor func placePanel()
-EyeRunHost.record | @MainActor var record: ((UUID, String?, String) -> UUID?)? { get }
-EyeRunHost.refreshPanel() | @MainActor func refreshPanel()
-EyeRunHost.selectCloud() | @MainActor func selectCloud() -> String?
-EyeRunHost.setContextWords(_:) | @MainActor func setContextWords(_ labels: [String])
-EyeRunHost.sound | @MainActor var sound: Bool { get }
-EyeRunHost.speakAnswer(_:) | @MainActor func speakAnswer(_ text: String)
-EyeRunHost.speakAnswers | @MainActor var speakAnswers: Bool { get }
-EyeRunHost.speed | @MainActor var speed: EyeSpeed { get }
-EyeRunHost.state | @MainActor var state: EyeRun.State { get set }
-EyeRunHost.stopWatchingEscape() | @MainActor func stopWatchingEscape()
-EyeRunHost.turnOff(why:) | @MainActor func turnOff(why: String?)
-EyeRunHost.usingCloud | @MainActor var usingCloud: Bool { get }
-EyeRunHost.verifyBlocked() | @MainActor func verifyBlocked() -> String?
-EyeRunHost.verifyCloud(png:screen:goal:done:) | @MainActor func verifyCloud(png: Data, screen: CGSize, goal: String, done: String) async -> Result<EyeReached, EyeFailure>?
-EyeRunHost.watchEscape(scope:) | @MainActor func watchEscape(scope: UUID)
 EyeRunOverlay | @MainActor protocol EyeRunOverlay : AnyObject
 EyeRunOverlay.applyStyle(from:) | @MainActor func applyStyle(from text: String) -> Bool
 EyeRunOverlay.clearAll() | @MainActor func clearAll() -> Int

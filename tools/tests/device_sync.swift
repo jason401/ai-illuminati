@@ -196,7 +196,7 @@ func testDeviceSync() {
     expect(Discussion.recentCount(longSnap.turns, stateTurn: longSnap.stateTurn) == 4, "every turn after the state's turn is read in full")
     let longID = here.continueFromDevice(longSnap, device: "mac-a", deviceName: "Mac mini")
     var prompts: [String] = []
-    here.workspaceAnswer = { _, prompt, _, _, _ in prompts.append(prompt); return .success("Next answer") }
+    here.fakeModels.onWorkspace = { _, prompt, _, _, _ in prompts.append(prompt); return .success("Next answer") }
     here.draft = "NEXT question"
     here.send(); waitFor(here)
     let first = prompts.last ?? ""

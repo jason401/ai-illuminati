@@ -45,6 +45,42 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
     if !condition() { fatalError(message) }
     markProgress(check: message)
 }
+// A chat's models without the CLIs (ChatModelAccess): each kind of call a test sets is answered by it, every other
+// call reaches the real ChatModels as before. A value, so a worker keeps the hooks its chat had when it started.
+struct FakeModels: ChatModelAccess {
+    typealias Answer = Result<String, ModelFailure>
+    var onAnswer: ((Account, String, TimeInterval, RunCancellation, Bool) -> Answer)?
+    var onWorkspace: ((Account, String, WorkspaceBinding, RunCancellation, ((RunProgress) -> Void)?) -> Answer)?
+    var onPictures: ((Account, String, [URL], TimeInterval, RunCancellation, Bool) -> Answer)?
+    var onCollaboration: ((Account, String, [URL], RunCancellation) -> Answer)?
+    var onDraw: ((String, URL?, RunCancellation, @escaping (Int, Int) -> Void) -> Result<ImageEngine.Picture, ModelFailure>)?
+    let real = ChatModels()
+
+    func answer(_ account: Account, prompt: String, timeout: TimeInterval, cancel: RunCancellation, web: Bool) -> Answer {
+        onAnswer?(account, prompt, timeout, cancel, web) ?? real.answer(account, prompt: prompt, timeout: timeout, cancel: cancel, web: web)
+    }
+    func ask(_ account: Account, _ call: ChatCall, cancel: RunCancellation, progress: ((RunProgress) -> Void)?) -> Answer {
+        switch call.kind {
+        case .workspace(let binding): if let onWorkspace { return onWorkspace(account, call.prompt, binding, cancel, progress) }
+        case .pictures: if let onPictures { return onPictures(account, call.prompt, call.images, call.timeout, cancel, call.web) }
+        case .collaboration: if let onCollaboration { return onCollaboration(account, call.prompt, call.images, cancel) }
+        case .chat: break
+        }
+        return real.ask(account, call, cancel: cancel, progress: progress)
+    }
+    func draw(_ prompt: String, source: URL?, cancel: RunCancellation, progress: ((RunProgress) -> Void)?,
+              steps: @escaping (Int, Int) -> Void) -> Result<ImageEngine.Picture, ModelFailure> {
+        onDraw?(prompt, source, cancel, steps) ?? real.draw(prompt, source: source, cancel: cancel, progress: progress, steps: steps)
+    }
+}
+extension Discussion {
+    // `chat.fakeModels.onWorkspace = …` swaps one hook and keeps the others.
+    var fakeModels: FakeModels {
+        get { models as? FakeModels ?? FakeModels() }
+        set { models = newValue }
+    }
+}
+
 // AI_ILLUMINATI_TEST_ONLY (run_mode2.sh --affected): only these runTest names, comma-separated, in this file's
 // order ("-": none). Unset: every test. The checks outside runTest always run: they set up what the tests share
 // (model, chat links, test home) and hold the data-folder rules, so a selection never skips them.
@@ -309,7 +345,7 @@ var decisions = 0
 var debateCalls: [String] = []
 var openingSeen: [String] = []
 var webMismatch = false
-debate.debateAnswer = { account, prompt, _, _, web in
+debate.fakeModels.onAnswer = { account, prompt, _, _, web in
     testLock.lock(); defer { testLock.unlock() }
     debateCalls.append(prompt)
     if web != prompt.contains("[MODE3 SPEECH]") { webMismatch = true }
@@ -361,7 +397,7 @@ capped.useGemini = true
 capped.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3; $0.turnsPerAI = 2 }
 var spokenBy: [String: Int] = [:]
 var finalCount = 0
-capped.debateAnswer = { account, prompt, _, _, _ in
+capped.fakeModels.onAnswer = { account, prompt, _, _, _ in
     testLock.lock(); defer { testLock.unlock() }
     if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"speak","speaker":"claude","focus":"One more detail"}"#) }
     if prompt.contains("[MODE3 FINAL]") { finalCount += 1; return .success("Summary") }
@@ -390,7 +426,7 @@ exhausted.useGemini = true
 exhausted.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3; $0.turnsPerAI = 3 }
 var exhaustedCalls: [String: Int] = [:]
 var exhaustedDecisions = 0
-exhausted.debateAnswer = { account, prompt, _, _, _ in
+exhausted.fakeModels.onAnswer = { account, prompt, _, _, _ in
     testLock.lock(); defer { testLock.unlock() }
     if prompt.contains("[MODE3 MODERATION]") {
         exhaustedDecisions += 1
@@ -411,7 +447,7 @@ let broken = Discussion(model: model)
 broken.useGemini = true
 broken.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3 }
 var brokenCalls = 0
-broken.debateAnswer = { _, prompt, _, _, _ in
+broken.fakeModels.onAnswer = { _, prompt, _, _, _ in
     testLock.lock(); defer { testLock.unlock() }
     brokenCalls += 1
     if prompt.contains("[MODE3 MODERATION]") { return .success("invalid JSON") }
@@ -425,7 +461,7 @@ let stopped = Discussion(model: model)
 stopped.useGemini = true
 stopped.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3 }
 var stoppedCalls = 0
-stopped.debateAnswer = { _, _, _, token, _ in
+stopped.fakeModels.onAnswer = { _, _, _, token, _ in
     testLock.lock(); stoppedCalls += 1; testLock.unlock()
     while !token.isCancelled { Thread.sleep(forTimeInterval: 0.01) }
     return .failure(.failed("Cancelled"))
@@ -654,7 +690,7 @@ do {
     chat.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3; $0.leaderAccountID = "claude-test"; $0.accountIDs = m.accounts.map(\.id) }
     var assigned: Set<String> = [], active = 0, maximum = 0
     let lock = NSLock()
-    chat.collaborationAnswer = { account, prompt, _, _ in
+    chat.fakeModels.onCollaboration = { account, prompt, _, _ in
         expect(prompt.contains("language of the latest user request") && prompt.contains("[source: URL]"), "collaboration missing language/search contract")
         if prompt.contains("[COLLAB PLAN]") { return .success("{\"assignments\":[{\"id\":\"design\",\"accountID\":\"personal-test\",\"task\":\"Design option\"},{\"id\":\"cost\",\"accountID\":\"school-test\",\"task\":\"Cost analysis\"},{\"id\":\"risk\",\"accountID\":\"claude-test\",\"task\":\"Risk analysis\"}]}") }
         if prompt.contains("[Your assignment]") {
@@ -692,7 +728,7 @@ do {
     let document = try! MaterialReader.read(fixture, room: chat.currentID)
     chat.change(chat.currentID, save: true) { $0.documents = [document] }
     var sourceCalls = 0, order: [String] = []
-    chat.collaborationAnswer = { account, prompt, _, _ in
+    chat.fakeModels.onCollaboration = { account, prompt, _, _ in
         if prompt.contains("[COLLAB PLAN]") {
             return .success("{\"assignments\":[{\"id\":\"requirements\",\"accountID\":\"school-claude-fake\",\"task\":\"Requirements\",\"dependsOn\":[]},{\"id\":\"proposal\",\"accountID\":\"school-codex-fake\",\"task\":\"Proposal\",\"dependsOn\":[\"requirements\"]}]}")
         }
@@ -724,7 +760,7 @@ do {
     let chat = Discussion(model: m)
     chat.useGemini = true
     chat.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 1; $0.leader = .gemini; $0.turnsPerAI = 2 }
-    chat.debateAnswer = { _, prompt, _, _, _ in
+    chat.fakeModels.onAnswer = { _, prompt, _, _, _ in
         if prompt.contains("[MODE3 MODERATION]") { return .success("{\"action\":\"finish\",\"reason\":\"Enough evidence\"}") }
         return .success("TL;DR: A contribution\n\nA concrete contribution.")
     }
@@ -745,7 +781,7 @@ do {
     chat.useGemini = true
     chat.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 1; $0.leader = .claude; $0.turnsPerAI = 2 }
     var speeches: [String] = []
-    chat.debateAnswer = { _, prompt, _, _, _ in
+    chat.fakeModels.onAnswer = { _, prompt, _, _, _ in
         if prompt.contains("[MODE3 MODERATION]") { return .success("{\"action\":\"finish\",\"reason\":\"Enough\"}") }
         if prompt.contains("[MODE3 SPEECH]") { recording { speeches.append(prompt) } }
         return .success("TL;DR: Point\n\nDetail.")
@@ -1089,11 +1125,11 @@ do {
     chat.useGemini = true
     chat.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3 }
     var calls = 0, work: [String] = []
-    chat.collaborationAnswer = { _, _, _, _ in calls += 1; return .success("Unexpected") }
+    chat.fakeModels.onCollaboration = { _, _, _, _ in calls += 1; return .success("Unexpected") }
     chat.draft = "한국어로 작업해줘"; chat.send(); waitFor(chat)
     expect(calls == 0, "nil account selection must not run all accounts")
     chat.configure { $0.accountIDs = ["chosen"] }
-    chat.collaborationAnswer = { account, prompt, _, _ in
+    chat.fakeModels.onCollaboration = { account, prompt, _, _ in
         expect(account.id == "chosen", "unselected account called")
         if prompt.contains("[COLLAB PLAN]") { return .success("{\"assignments\":[{\"id\":\"first\",\"accountID\":\"chosen\",\"task\":\"자료 확인\"},{\"id\":\"second\",\"accountID\":\"chosen\",\"task\":\"초안\",\"dependsOn\":[\"first\"]}]}") }
         if prompt.contains("[Your assignment]") {
@@ -1105,7 +1141,7 @@ do {
     chat.draft = "한국어로 두 작업을 이어서 해줘"; chat.send(); waitFor(chat)
     expect(work == ["first","second"], "one account must support multiple task IDs")
     expect(chat.current.turns.last?.tasks?.compactMap(\.planID) == ["first","second"], "task IDs must persist separately from accounts")
-    chat.collaborationAnswer = { _, prompt, _, _ in
+    chat.fakeModels.onCollaboration = { _, prompt, _, _ in
         if prompt.contains("[COLLAB PLAN]") { return .success("{\"assignments\":[{\"id\":\"cycle\",\"accountID\":\"chosen\",\"task\":\"bad\",\"dependsOn\":[\"cycle\"]}]}") }
         fatalError("invalid cyclic plan executed")
     }
@@ -1277,7 +1313,7 @@ do {
     let png = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='green'/></svg>")!
     let promptLock = NSLock()
     var prompts: [String] = []
-    chat.debateAnswer = { account, prompt, _, _, _ in
+    chat.fakeModels.onAnswer = { account, prompt, _, _, _ in
         promptLock.lock(); prompts.append(prompt); promptLock.unlock()
         if prompt.contains("[MODE3 MODERATION]") { return .success("{\"action\":\"finish\",\"reason\":\"Done\"}") }
         if prompt.contains("[MODE3 FINAL]") { return .success("가장 좋은 그림은 [그림 2]입니다.") }
@@ -1290,9 +1326,9 @@ do {
         return .success("TL;DR: 그렸어요\n\n초록 네모를 그렸어요.")
     }
     var pictureCounts: [Int] = []
-    chat.pictureAnswer = { account, prompt, pictures, timeout, token, web in
+    chat.fakeModels.onPictures = { account, prompt, pictures, timeout, token, web in
         promptLock.lock(); pictureCounts.append(pictures.count); promptLock.unlock()
-        return chat.debateAnswer(account, prompt, timeout, token, web)
+        return chat.models.answer(account, prompt: prompt, timeout: timeout, cancel: token, web: web)
     }
     chat.draft = "사과 그림 그려줘"; chat.send(); waitFor(chat)
     let turn = chat.current.turns[0]
@@ -1351,8 +1387,8 @@ do {
         lock.lock(); writerPrompts.append(prompt); lock.unlock()
         return .success("개념도예요.\n```picture\nA lens focusing light, labels 'lens' and 'focus'\n```\n끝.")
     }
-    chat.workspaceAnswer = { _, prompt, _, _, _ in writer(prompt) }
-    chat.debateAnswer = { account, prompt, _, _, _ in
+    chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in writer(prompt) }
+    chat.fakeModels.onAnswer = { account, prompt, _, _, _ in
         guard prompt.contains("[PICTURE REQUEST]") else { return writer(prompt) }
         lock.lock(); makers.append(account.id); makerPrompts.append(prompt); lock.unlock()
         if failing.contains(account.id) { return .failure(.failed("You've hit your usage limit (429)")) }
@@ -1414,8 +1450,8 @@ do {
     let png = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='green'/></svg>")!
     var makers: [String] = [], makerPrompts: [String] = []
     let writer: Result<String, Answerer.Failure> = .success("그림이에요.\n```picture\nA transducer and its focus, label 'focus'\n```")
-    chat.workspaceAnswer = { _, _, _, _, _ in writer }
-    chat.debateAnswer = { account, prompt, _, _, _ in
+    chat.fakeModels.onWorkspace = { _, _, _, _, _ in writer }
+    chat.fakeModels.onAnswer = { account, prompt, _, _, _ in
         guard prompt.contains("[PICTURE REQUEST]") else { return writer }
         makers.append(account.id); makerPrompts.append(prompt)
         if account.provider == .gemini {
@@ -1464,8 +1500,8 @@ do {
         try? png.write(to: URL(fileURLWithPath: folder + "/\(UUID().uuidString).png"))
         return .success("Made it.")
     }
-    chat.debateAnswer = { account, prompt, _, _, _ in prompts.append(prompt); return draw(account) }
-    chat.pictureAnswer = { account, prompt, files, _, _, _ in
+    chat.fakeModels.onAnswer = { account, prompt, _, _, _ in prompts.append(prompt); return draw(account) }
+    chat.fakeModels.onPictures = { account, prompt, files, _, _, _ in
         prompts.append(prompt); attached.append(files)
         expect(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "the kept picture is attached as a file")
         return draw(account)
@@ -1573,7 +1609,7 @@ do {
     chat.configure { $0.participants = [.claude, .codex, .gemini]; $0.order = [.claude, .codex, .gemini]; $0.mode = 4; $0.leader = .claude; $0.keepSessions = false }
     let lock = NSLock()
     var prompts: [String] = []
-    chat.debateAnswer = { account, prompt, _, _, web in
+    chat.fakeModels.onAnswer = { account, prompt, _, _, web in
         lock.lock(); prompts.append(prompt); lock.unlock()
         if prompt.contains("[MODE4 OPTIONS]") { return .success("{\"options\":[\"Swift\",\"Rust\"]}") }
         expect(prompt.contains("[MODE4 VOTE]") && web, "ballots must use the vote prompt with web search")
@@ -1598,7 +1634,7 @@ do {
     expect(first.entries.contains { $0.headline?.contains("Simple to ship") == true }, "ballot headline shown")
 
     prompts.removeAll()
-    chat.debateAnswer = { account, prompt, _, _, _ in
+    chat.fakeModels.onAnswer = { account, prompt, _, _, _ in
         lock.lock(); prompts.append(prompt); lock.unlock()
         if prompt.contains("[MODE4 OPTIONS]") {
             expect(account.provider == .claude, "the moderator drafts the choices")
@@ -1616,7 +1652,7 @@ do {
     let headline = second.final?.components(separatedBy: "\n").first ?? ""
     expect(headline.contains("Swift") && headline.contains("Rust"), "a tie names every leading choice")
 
-    chat.debateAnswer = { _, _, _, _, _ in .success("no json") }
+    chat.fakeModels.onAnswer = { _, _, _, _, _ in .success("no json") }
     chat.draft = "Pick something"
     chat.send(); waitFor(chat)
     expect(chat.current.turns[2].error != nil && chat.current.turns[2].votes == nil, "no choices: explain instead of voting")
@@ -1633,7 +1669,7 @@ do {
     let all = Discussion(model: many)
     all.configure { $0.mode = 4; $0.leaderAccountID = "vote-s-claude" }
     var voters: [String] = [], drafters: [String] = []
-    all.debateAnswer = { account, prompt, _, _, _ in
+    all.fakeModels.onAnswer = { account, prompt, _, _, _ in
         lock.lock(); defer { lock.unlock() }
         if prompt.contains("[MODE4 OPTIONS]") { drafters.append(account.id); return .success("{\"options\":[\"Yes\",\"No\"]}") }
         voters.append(account.id)
@@ -1776,14 +1812,14 @@ do {
     let lock = NSLock()
     var asked: [(String, String, WorkspaceBinding)] = []
     var limitHit: Set<String> = ["solo-p-codex"]
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         lock.lock(); asked.append((account.id, prompt, binding)); lock.unlock()
         if limitHit.contains(account.id) { return .failure(.failed("You've hit your usage limit (429)")) }
         try? "draft".write(to: Discussion.chatFolder(chat.currentID).appendingPathComponent("methods.md"), atomically: true, encoding: .utf8)
         return .success("Saved methods.md")
     }
     var geminiPrompts: [String] = []
-    chat.debateAnswer = { account, prompt, _, _, web in
+    chat.fakeModels.onAnswer = { account, prompt, _, _, web in
         expect(account.provider == .gemini && web, "only Gemini is asked directly, with web search")
         geminiPrompts.append(prompt)
         return .success("TL;DR: Two videos\n\nFound: lens focusing lecture (youtube.com/watch?v=abc)")
@@ -1861,7 +1897,7 @@ do {
     asked.removeAll(); limitHit = []
     chat.newConversation()
     chat.change(chat.currentID, save: true) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: linkedDir.path, directory: true)]) }
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         lock.lock(); asked.append((account.id, prompt, binding)); lock.unlock()
         try? "v2".write(to: linkedDir.appendingPathComponent("paper.md"), atomically: true, encoding: .utf8)
         try? "new".write(to: linkedDir.appendingPathComponent("notes.md"), atomically: true, encoding: .utf8)
@@ -2118,7 +2154,7 @@ do {
     expect(CodexMCP.off(Account(id: "codex-n", provider: .codex, name: "n", dir: codexHome.path + "/none")).isEmpty, "no config, nothing switched off")
     // No face tag any more: a reply is shown as written and no face rule goes out.
     var facePrompt = ""
-    chat.workspaceAnswer = { _, prompt, _, _, _ in facePrompt = prompt; return .success("Still here.") }
+    chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in facePrompt = prompt; return .success("Still here.") }
     let faceTurns = chat.current.turns.count
     chat.draft = "are you there?"
     chat.send(); waitFor(chat)
@@ -2339,7 +2375,7 @@ do {
     let lock = NSLock()
     var prompts: [(String, String)] = []
     var step = 0
-    chat.workspaceAnswer = { account, prompt, _, _, progress in
+    chat.fakeModels.onWorkspace = { account, prompt, _, _, progress in
         lock.lock(); prompts.append((account.id, prompt)); step += 1; let n = step; lock.unlock()
         if account.id == "st-claude" && prompt.contains("CUT-ME") {
             progress?(.text("Half of the summary about lenses"))
@@ -2376,7 +2412,7 @@ do {
 
     // Any other failure (a crash, the network) is continued by another account the same way.
     prompts.removeAll()
-    chat.workspaceAnswer = { account, prompt, _, _, progress in
+    chat.fakeModels.onWorkspace = { account, prompt, _, _, progress in
         lock.lock(); prompts.append((account.id, prompt)); lock.unlock()
         if account.id == "st-claude" { progress?(.text("Half of it")); return .failure(.failed("socket closed")) }
         return .success("Whole answer")
@@ -2403,7 +2439,7 @@ do {
     let gate = DispatchSemaphore(value: 0)
     let lock = NSLock()
     var seen: [String] = []
-    chat.workspaceAnswer = { _, prompt, _, _, _ in
+    chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in
         let question = prompt.range(of: #"q\d+ question"#, options: .regularExpression).map { String(prompt[$0].dropLast(9)) } ?? "?"
         lock.lock(); seen.append(question); lock.unlock()
         gate.wait()
@@ -2483,7 +2519,7 @@ do {
     var asked: [(String, String)] = []
     // Both called AIs must be asking before either answers: they answer at the same time.
     var waitForBoth = 2
-    chat.workspaceAnswer = { account, prompt, _, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, _, _, _ in
         lock.lock(); asked.append((account.id, prompt)); lock.unlock()
         let deadline = Date().addingTimeInterval(5)
         while Date() < deadline { lock.lock(); let n = asked.count; lock.unlock(); if n >= waitForBoth { break }; usleep(10_000) }
@@ -2555,7 +2591,7 @@ do {
     let lock = NSLock()
     var asked: [(String, String)] = []
     var bindings: [String: WorkspaceBinding] = [:]
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         lock.lock(); asked.append((account.id, prompt)); bindings[account.id] = binding; lock.unlock()
         return .success("Reply from \(account.id)")
     }
@@ -2586,7 +2622,7 @@ do {
     // Both write at the same time: each column shows its own reply so far; text arriving after a reply is
     // done does not bring the partial back.
     var seen: [[String: String]] = []
-    chat.workspaceAnswer = { account, prompt, binding, _, progress in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, progress in
         lock.lock(); asked.append((account.id, prompt)); lock.unlock()
         progress?(.text("so far \(account.id)"))
         let until = Date().addingTimeInterval(0.5)
@@ -2614,7 +2650,7 @@ do {
     expect(kept.final == "half of B" && kept.finalAccountID == "b" && kept.moreAnswers?.map(\.text) == ["half of C"] && kept.partials == nil
            && kept.columns(["a", "b", "c"]).map(\.done) == [false, true, true] && !kept.columns(["a", "b", "c"])[0].writing,
            "stopped: every reply written so far is kept in its column")
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         lock.lock(); asked.append((account.id, prompt)); bindings[account.id] = binding; lock.unlock()
         return .success("Reply from \(account.id)")
     }
@@ -2864,7 +2900,7 @@ do {
     m.sharedFolders = []
     let chat = Discussion(model: m)
     var asked: [String] = []
-    chat.workspaceAnswer = { account, _, _, _, _ in
+    chat.fakeModels.onWorkspace = { account, _, _, _, _ in
         lock.lock(); asked.append(account.id); lock.unlock()
         return account.provider == .ollama ? .success("Local answer") : .failure(.failed("usage limit reached (429)"))
     }
@@ -3693,20 +3729,20 @@ func testImageEngine() {
     expect(whole("Final", [said("Earlier"), tool, said("Final")]) == "Final", "without its result event in the stream the result is all there is")
     let png = Pictures.render(svg: "<svg viewBox='0 0 10 10'><rect width='10' height='10' fill='blue'/></svg>")!
     var asked: [String] = [], sources: [URL?] = []
-    chat.localDraw = { request, source, _, steps in
+    chat.fakeModels.onDraw = { request, source, _, steps in
         asked.append(request); sources.append(source); steps(1, 2)
         let parsed = ImageEngine.parse(request)
         return request.contains("fail") ? .failure(.failed("Not enough memory"))
             : .success(.init(png: png, made: PictureMade(prompt: parsed.prompt, width: 768, height: 768, steps: parsed.settings.steps ?? 8, seed: parsed.settings.seed ?? 9)))
     }
-    chat.pictureAnswer = { _, _, _, _, _, _ in expect(false, "no picture maker is asked while this Mac draws"); return .failure(.failed("no")) }
+    chat.fakeModels.onPictures = { _, _, _, _, _, _ in expect(false, "no picture maker is asked while this Mac draws"); return .failure(.failed("no")) }
     let reply = "Here:\n```picture\nA blue square on white\nratio: 1:1\nseed: 5\n```\nand\n```picture\nplease fail\n```"
     let harvest = chat.collectPictures(reply, account: claude, since: Date(), id: room)
     expect(asked.count == 2 && asked[0].contains("A blue square") && harvest.images.count == 1, "each request is drawn here: \(asked)")
     expect(harvest.images.first?.made?.seed == 5 && harvest.images.first?.made?.prompt == "A blue square on white", "an AI's picture keeps its settings")
     expect((harvest.text.contains("[그림 ") || harvest.text.contains("[Picture ")) && harvest.text.contains("Not enough memory") && !harvest.text.contains("```picture"),
            "the picture replaces its block; a failure keeps the request with its reason: \(harvest.text)")
-    chat.pictureAnswer = nil
+    chat.fakeModels.onPictures = nil
 
     // Last: the cloud makers with enough usage first; out of usage, this Mac draws for them and says so. A request that
     // starts from a chat picture stays here; a maker running low comes after this Mac. First: this Mac before them all.
@@ -3714,9 +3750,9 @@ func testImageEngine() {
     m.accounts = [claude, codex]
     var ample = AIUsage(name: "u"); ample.fiveHour = UsageWindow(usedPercent: 10, resetsAt: nil); ample.weekly = UsageWindow(usedPercent: 20, resetsAt: nil)
     m.latestUsage = ["img-codex": ample]
-    let savedDebate = chat.debateAnswer
+    let savedDebate = chat.fakeModels.onAnswer
     var makerCalls = 0
-    chat.debateAnswer = { _, _, _, _, _ in makerCalls += 1; return .failure(.failed("You've hit your usage limit (429)")) }
+    chat.fakeModels.onAnswer = { _, _, _, _, _ in makerCalls += 1; return .failure(.failed("You've hit your usage limit (429)")) }
     let drawers = chat.pictureDrawers(for: claude, chat: room)
     expect(drawers.count == 2 && drawers[0]?.id == "img-codex" && drawers[1] == nil, "Last: the cloud maker, then this Mac: \(drawers.map { $0?.id ?? "mac" })")
     let delegateRule = chat.pictureRule(claude, chat: room)
@@ -3762,7 +3798,7 @@ func testImageEngine() {
     expect(localOff.images.isEmpty && (localOff.text.contains("Settings by AI") || localOff.text.contains("AI별 설정")),
            "a local picture with this Mac not drawing for the AIs says where to turn it on: \(localOff.text)")
     m.localEnabled = true
-    chat.debateAnswer = savedDebate
+    chat.fakeModels.onAnswer = savedDebate
     m.accounts = []; m.latestUsage = [:]
 
     // "/draw …": the user's own words go straight to this Mac's picture model, with the switch off and no AI in between.
@@ -3857,8 +3893,8 @@ func testImageEngine() {
     chat.pickModel(nil, room: room)
     expect(chat.picturePick(room) == nil, "Auto again: Illuminati answers with a text model")
     m.accounts = []
-    chat.localDraw = nil
-    chat.pictureAnswer = nil
+    chat.fakeModels.onDraw = nil
+    chat.fakeModels.onPictures = nil
 
     // One picture through a pretend picture server: the local turn, the streamed steps, the PNG.
     let server = AccountStore.home + "/fake_image_server.py"
@@ -3960,8 +3996,8 @@ func testRoomDrafts() {
     let chat = Discussion(model: model)
     chat.configure { $0.mode = 0; $0.soloAccountID = "draft-claude" }
     chat.answer = { _, _, _ in .success("ok") }
-    chat.workspaceAnswer = { _, _, _, _, _ in .success("ok") }
-    chat.debateAnswer = { _, _, _, _, _ in .success("ok") }
+    chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("ok") }
+    chat.fakeModels.onAnswer = { _, _, _, _, _ in .success("ok") }
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 4,
                                   hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     let png = bitmap.representation(using: .png, properties: [:])!
@@ -4090,8 +4126,8 @@ func testUnreadChats() {
     let gate = DispatchSemaphore(value: 0)
     var hold = false
     chat.answer = { _, _, _ in if hold { gate.wait() }; return .success("ok") }
-    chat.workspaceAnswer = { _, _, _, _, _ in .success("ok") }
-    chat.debateAnswer = { _, _, _, _, _ in .success("ok") }
+    chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("ok") }
+    chat.fakeModels.onAnswer = { _, _, _, _, _ in .success("ok") }
     func settle() {
         let deadline = Date().addingTimeInterval(5)
         while !chat.runningRooms.isEmpty && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
@@ -4146,7 +4182,7 @@ func testUnreadChats() {
     let stale = Discussion.loadUnread(known: [])
     expect(stale.isEmpty, "a deleted chat drops out on start")
     chat.open(a)
-    chat.workspaceAnswer = { _, prompt, _, _, progress in
+    chat.fakeModels.onWorkspace = { _, prompt, _, _, progress in
         expect(prompt.contains("[Inbox]") && prompt.contains("<needs-you>"), "the writing AI can explicitly ask for required input")
         progress?(.text("Choose a branch.\n<needs-you>Which"))
         return .success("Choose a branch.\n<needs-you>Which branch should I use?</needs-you>\n<chat-state>waiting</chat-state>")
@@ -4168,7 +4204,7 @@ func testUnreadChats() {
            "a request taken out of Inbox stays out after a restart; its answer stays")
     expect(chat.restoreInputRequest(a) && pending(chat) == [a] && !chat.restoreInputRequest(a), "Undo brings the request back once")
     chat.dismissInputRequest(a)
-    chat.workspaceAnswer = { _, _, _, _, _ in .success("Done. Anything else?") }
+    chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("Done. Anything else?") }
     chat.draft = "use the current branch"; chat.send(); settle()
     expect(!chat.restoreInputRequest(a), "Undo after a reply brings nothing back")
     expect(pending(chat).isEmpty && chat.unreadRooms[a] != nil, "replying handles the request; a casual question stays in Unread when unseen")

@@ -104,7 +104,7 @@ func runConditionsCapture() -> String {
             for launch in launches { out += describe(launch, account) }
         }
     }
-    // Meetings, votes and several views ask with hard: true, through the plain hook (debateAnswer) or a folder.
+    // Meetings, votes and several views ask with hard: true, through the plain call (models.answer) or a folder.
     for account in accounts where account.provider == .claude {
         for binding in [nil, WorkspaceBinding(roots: folder)] {
             var launches: [Answerer.Launch] = []
@@ -544,7 +544,7 @@ private func testCapabilityLaunches() {
         let image = root.appendingPathComponent("screen-attachment.png")
         try! Data([0x89, 0x50, 0x4e, 0x47]).write(to: image)
         chat.activeImages = [image]
-        chat.pictureAnswer = { _, _, _, _, _, _ in
+        chat.fakeModels.onPictures = { _, _, _, _, _, _ in
             expect(false, "the attachment answer hook must not bypass the screen bridge")
             return .success("unexpected")
         }

@@ -396,7 +396,7 @@ func testTodoSplitExecution() {
     let gitRestricted: Set<String> = ["git_push", "git_pull", "git_branch", "git_switch", "git_publish_stable"]
     let delegation: Set<String> = ["delegate_plan", "delegate_status", "delegate_result", "delegate_message",
                                    "delegate_cancel", "delegate_resync", "git_merge_sub", "sub_report", "sub_blocked"]
-    chat.workspaceAnswer = { _, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
         if prompt.hasPrefix("[REVIEW]") {
             reviews.append(prompt)
             // The finish's review fails: the review is advice, so the group still pushes once, with a note on the TODO.
@@ -886,7 +886,7 @@ func testTodoScheduler() {
     chat.draft = "my own message"
     let scheduler = TodoScheduler(discussion: chat, store: store)
     var asked: [String] = [], toolsSeen: [String] = []
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         asked.append(account.id)
         let room = store.current.items.first { $0.state == .running }?.room ?? UUID()
         let context = ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
@@ -1047,7 +1047,7 @@ func testTodoOrder() {
     defer { NotificationCenter.default.removeObserver(watcher) }
     let a = try! store.add(title: "order A", project: project, projectName: "O")
     let b = try! store.add(title: "order B", project: project, projectName: "O")
-    chat.workspaceAnswer = { _, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
         let current = prompt.components(separatedBy: "[User]\n").last ?? ""
         let title = current.hasPrefix("TODO: order A") ? "A" : current.hasPrefix("TODO: order B") ? "B" : "?"
         events.append(title + (ProjectWork.isHeld(project.root) ? " (held)" : " (not held)"))
@@ -2783,7 +2783,7 @@ func testTodoChatMessage() {
     TodoScheduler.shared = scheduler
     defer { TodoStore.shared = saved; TodoScheduler.shared = savedScheduler }
     var asks: [String] = [], askReply = ""
-    chat.workspaceAnswer = { _, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
         let current = prompt.components(separatedBy: "[User]\n").last ?? ""
         asks.append(current)
         guard current.contains("TODO: chatty") else { return .success("You're welcome.") }

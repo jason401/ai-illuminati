@@ -480,9 +480,9 @@ extension Discussion {
     func peerAnswer(_ peer: Account, prompt: String, view: WorkspaceBinding, room: UUID, timeout: TimeInterval,
                     token: DebateCancellation, ran: AnswerModel = AnswerModel()) -> Result<String, Answerer.Failure> {
         guard permits(peer, room: room) else { return .failure(Enterprise.blocked(peer)) }
-        return workspaceAnswer?(peer, prompt, view, token, ran.watch())
-            ?? Answerer.ask(peer, prompt: prompt, timeout: timeout, cancellation: token, web: true,
-                            run: .app(peer, WorkspaceInvocation(binding: view, room: room)).tagged("ask_ai").thinkingHard(), progress: Discussion.notingEffort(ran.watch(), peer, hard: true))
+        return models.ask(peer, ChatCall(kind: .workspace(view), prompt: prompt, timeout: timeout, web: true,
+                                         run: { .app(peer, WorkspaceInvocation(binding: view, room: room)).tagged("ask_ai").thinkingHard() },
+                                         effort: (hard: true, harder: false, picks: (nil, nil))), cancel: token, progress: ran.watch())
     }
 
     // Starts ask_ai for one message in a mode-0 chat (every route: one, all, work, plain chat). Call `endPeer` when it is done.

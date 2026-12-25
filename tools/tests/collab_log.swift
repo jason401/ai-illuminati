@@ -84,7 +84,7 @@ func testCollabLog() {
     let offChat = Discussion(model: offModel)
     offChat.configure { $0.mode = 0 }
     var offAsked: [String] = []
-    offChat.workspaceAnswer = { account, _, _, _, _ in offAsked.append(account.id); return .success("ok") }
+    offChat.fakeModels.onWorkspace = { account, _, _, _, _ in offAsked.append(account.id); return .success("ok") }
     var work = WorkspaceBinding(roots: [])
     work.project = ProjectBinding(root: "/tmp/collab-none", common: "", remote: "", remoteURL: "")
     expect(offChat.beginPeer(id: offChat.currentID, index: 0, question: "q", binding: work, cancellation: DebateCancellation()) == nil, "off without reviewers: no session")
@@ -124,7 +124,7 @@ func testCollabLog() {
         chat.configure { $0.mode = 0 }
         var tools: [String] = [], instruction = ""
         let lock = NSLock()
-        chat.workspaceAnswer = { account, prompt, binding, _, _ in
+        chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
             if prompt.hasPrefix("[SECOND OPINION]") { return .success("Looks right.") }
             let context = ToolContext(room: chat.currentID, roots: binding.roots, asker: account, origin: binding.origin ?? .member)
             lock.lock(); instruction = prompt; tools = names(ToolHub.shared.handle(["session": ToolHub.shared.register(room: chat.currentID, roots: [], asker: account), "op": "tools"])["tools"] as? [[String: Any]] ?? []); lock.unlock()

@@ -743,18 +743,17 @@ extension Discussion {
                     }
                 }
                 guard permits(account, room: id) else { return .failure(Enterprise.blocked(account)) }
-                if let workspaceAnswer { return workspaceAnswer(account, prompt, workspace, run.attempt, progress) }
-                let invocation = WorkspaceInvocation(binding: workspace, room: id, readOnly: false, backupPath: activeWorkspaceBackupPath)
                 let picks = chatPicks(account, room: id)
-                let conditions = Discussion.steered(.app(account, invocation, screen: screenAnswer(account, room: id, index: index)), steer).thinkingHarder(run.bigWork)
-                    .picking(model: picks.model, effort: picks.effort, room: id.uuidString)
-                return nativeSessions.ask(account, room: id, prompt: prompt, images: activeImages,
-                                          timeout: run.deadline.timeIntervalSinceNow, token: run.attempt, web: true, speaker: speaker, fresh: freshPrompt,
-                                          persist: conditions.screenTools == nil, invoke: { text, images, session in
-                    Answerer.ask(account, prompt: text, timeout: run.deadline.timeIntervalSinceNow, cancellation: run.attempt,
-                                 images: images, web: true, session: session,
-                                 run: conditions, progress: Discussion.notingEffort(progress, account, hard: true, harder: run.bigWork, picks: picks))
-                }, note: { text in DispatchQueue.main.async { self.sessionNote = text } })
+                let conditions = { [steer] in
+                    let invocation = WorkspaceInvocation(binding: workspace, room: id, readOnly: false, backupPath: self.activeWorkspaceBackupPath)
+                    return Discussion.steered(.app(account, invocation, screen: self.screenAnswer(account, room: id, index: index)), steer).thinkingHarder(run.bigWork)
+                        .picking(model: picks.model, effort: picks.effort, room: id.uuidString)
+                }
+                let sessions = ChatCall.Sessions(native: nativeSessions, room: id, speaker: speaker, fresh: freshPrompt,
+                                                 note: { text in DispatchQueue.main.async { self.sessionNote = text } })
+                return models.ask(account, ChatCall(kind: .workspace(workspace), prompt: prompt, images: activeImages, timeout: 0, deadline: run.deadline,
+                                                    web: true, run: conditions, sessions: sessions, effort: (hard: true, harder: run.bigWork, picks: picks)),
+                                  cancel: run.attempt, progress: progress)
             }
             let started = Date()
             let ran = AnswerModel()
@@ -941,7 +940,9 @@ extension Discussion {
                     let reviewPrompt = Self.soloContext(rules: rules, transcript: transcript + "\n[Writer result]\n" + text) + "\n[SOLO TURN]\nReview the linked project read-only. Do not edit the project or run Git writes.\n" + run.checkpoint("Read-only review")
                     let reviewed = AnswerModel()
                     let reviewResult = !permits(reviewer, room: id) ? .failure(Enterprise.blocked(reviewer))
-                        : workspaceAnswer?(reviewer, reviewPrompt, view, run.attempt, reviewed.watch()) ?? Answerer.ask(reviewer, prompt: reviewPrompt, timeout: min(900, run.deadline.timeIntervalSinceNow), cancellation: run.attempt, run: .app(reviewer, WorkspaceInvocation(binding: view, room: id)).thinkingHarder(run.bigWork), progress: Discussion.notingEffort(reviewed.watch(), reviewer, hard: true, harder: run.bigWork))
+                        : models.ask(reviewer, ChatCall(kind: .workspace(view), prompt: reviewPrompt, timeout: min(900, run.deadline.timeIntervalSinceNow),
+                                                        run: { .app(reviewer, WorkspaceInvocation(binding: view, room: id)).thinkingHarder(run.bigWork) },
+                                                        effort: (hard: true, harder: run.bigWork, picks: (nil, nil))), cancel: run.attempt, progress: reviewed.watch())
                     run.attempt.cancel()
                     let reviewText: String, failed: Bool
                     switch reviewResult {

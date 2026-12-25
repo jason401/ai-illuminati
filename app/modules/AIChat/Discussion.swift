@@ -101,11 +101,8 @@ public final class Discussion: ObservableObject {
     private var partialSaveQueued = false
     private let partialSaveLock = NSLock()
     var debateCancellation: DebateCancellation? { host == nil ? workers[currentID]?.runCancellation : runCancellation }
-    var collaborationAnswer: ((Account, String, [URL], DebateCancellation) -> Result<String, Answerer.Failure>)?
-    var debateAnswer: (Account, String, TimeInterval, DebateCancellation, Bool) -> Result<String, Answerer.Failure> = {
-        Answerer.ask($0, prompt: $1, timeout: $2, cancellation: $3, web: $4, run: .app($0).tagged("meeting").thinkingHard(Discussion.thinkingHardHere)
-                        .picking(model: Discussion.picksHere.model, effort: Discussion.picksHere.effort))
-    }
+    // Every model call of this chat (ChatModelAccess.swift); tests set a fake.
+    var models: ChatModelAccess = ChatModels()
     // The open chat's message box; every other chat's unsent box waits in roomDrafts (RoomDrafts below).
     @Published var draft = "" { didSet { if draft != oldValue { draftsChanged() } } }
     @Published var pendingImages: [ChatImage] = [] { didSet { if pendingImages != oldValue { draftsChanged() } } }
@@ -128,16 +125,12 @@ public final class Discussion: ObservableObject {
     var activeSpeechLength = SpeechLength.unlimited
     var activeImages: [URL] = []
     var digestViews = false   // a worker answering in opinion mode: several answers are summed up (Route.swift, digestOpinions)
-    // Tests only: answers requests that have folders attached (mode 0 always does) without calling the real tools.
-    var workspaceAnswer: ((Account, String, WorkspaceBinding, DebateCancellation, ((AnswerProgress) -> Void)?) -> Result<String, Answerer.Failure>)?
     // Tests only: sorts a project chat's message (Route.swift) without calling an AI.
     var routeJudge: ((String) -> (route: RouteChoice, by: String?))?
     // Tests only, every chat: the picked judge's reply to the prompt (nil: no clear verdict), instead of calling it.
     static var judgeReplyForTests: ((RouteJudge, String) -> String?)?
     var forcedRoute: RouteChoice?   // "Run as work / opinion" under the last answer, for the next send only
     @Published var pickedRoute: RouteChoice?   // the way picked in the message box for the next message (nil: the app decides)
-    // Tests only: answers requests that carry pictures without calling the real tools.
-    var pictureAnswer: ((Account, String, [URL], TimeInterval, DebateCancellation, Bool) -> Result<String, Answerer.Failure>)?
     var imageContext = ""
     var imageNumber = 0   // pictures in the numbered list (activeImages holds only the ones sent)
     // Pictures made during a turn are added to activeImages/imageContext while other calls may be
@@ -186,9 +179,6 @@ public final class Discussion: ObservableObject {
         }
         return Pictures.rule(for: account.provider, paints: paints(account), local: true)
     }
-    // Tests only: draws without the picture engine.
-    var localDraw: ((String, URL?, DebateCancellation, @escaping (Int, Int) -> Void) -> Result<ImageEngine.Picture, Answerer.Failure>)?
-
     // `account` draws with its image tool: ChatGPT always, Gemini while it is a picture maker.
     func paints(_ account: Account) -> Bool {
         account.provider.traits.paints && (account.provider == .codex || model.pictureMakers.contains { $0.id == account.id })
@@ -235,7 +225,7 @@ public final class Discussion: ObservableObject {
                     guard permits(maker, room: id) else { excluded.insert(maker.id); continue }
                     if let index { changeTurn(id, index) { $0.status = L("\(self.label(maker))가 그림 그리는 중…", "\(self.label(maker)) is drawing…") } }
                     let started = Date()
-                    switch debateAnswer(maker, Pictures.makerPrompt(block.request, paints: maker.provider.traits.paints), 600, token, false) {
+                    switch models.answer(maker, prompt: Pictures.makerPrompt(block.request, paints: maker.provider.traits.paints), timeout: 600, cancel: token, web: false) {
                     case .success(let reply):
                         let made = Pictures.made(by: maker, reply: reply, since: started)
                         if made.isEmpty { excluded.insert(maker.id); tried.append(label(maker)) } else { files = made }
@@ -282,8 +272,7 @@ public final class Discussion: ObservableObject {
         let request = Pictures.forMac(request)
         // "from: image 2" starts from a picture of this chat; one that is not there draws from the words (ImageEngine says so).
         let source = ImageEngine.startingPicture(request).flatMap { Pictures.source($0, in: conversation(id).turns) }
-        let result = localDraw?(request, source?.url, token, steps)
-            ?? ImageEngine.draw(request, source: source?.url, cancellation: token, progress: nil, steps: steps)
+        let result = models.draw(request, source: source?.url, cancel: token, progress: nil, steps: steps)
         guard case .success(var picture) = result, let source else { return result }
         picture.made.from = Pictures.number(source)
         return .success(picture)
@@ -350,8 +339,7 @@ public final class Discussion: ObservableObject {
             let progress: (AnswerProgress) -> Void = { update in
                 if case .activity(let what) = update { worker.changeTurn(id, index) { $0.status = what } }
             }
-            let result = worker.localDraw?(request, source?.url, cancellation, steps)
-                ?? ImageEngine.draw(request, source: source?.url, cancellation: cancellation, progress: progress, steps: steps)
+            let result = worker.models.draw(request, source: source?.url, cancel: cancellation, progress: progress, steps: steps)
             if cancellation.isCancelled { return worker.finish(id, index, error: L("그림을 멈췄어요.", "Drawing stopped.")) }
             var picture: ImageEngine.Picture
             switch result {
@@ -659,12 +647,8 @@ public final class Discussion: ObservableObject {
         currentID = room
         self.host = host
         answer = host.answer
-        debateAnswer = host.debateAnswer
-        collaborationAnswer = host.collaborationAnswer
-        workspaceAnswer = host.workspaceAnswer
+        models = host.models
         routeJudge = host.routeJudge
-        pictureAnswer = host.pictureAnswer
-        localDraw = host.localDraw
         useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
     }
 
@@ -783,8 +767,8 @@ public final class Discussion: ObservableObject {
     }
     static let effortMark = " · "
 
-    // Meetings, votes and several views think hard (CloudEffort). They reach debateAnswer, a hook tests replace, so
-    // instead of a new parameter the asking thread is marked while it waits; the default hook reads the mark.
+    // Meetings, votes and several views think hard (CloudEffort). They reach models.answer, which tests replace, so
+    // instead of a new parameter the asking thread is marked while it waits; ChatModels reads the mark.
     private static let hardKey = "AIIlluminati.thinkHard"
     static var thinkingHardHere: Bool { Thread.current.threadDictionary[hardKey] as? Bool ?? false }
     static func thinkingHard<T>(_ on: Bool, _ body: () -> T) -> T {
@@ -793,7 +777,7 @@ public final class Discussion: ObservableObject {
         defer { dictionary[hardKey] = before }
         return body()
     }
-    // The chat's own model and thinking (chatPicks) reach debateAnswer the same way.
+    // The chat's own model and thinking (chatPicks) reach models.answer the same way.
     private static let picksKey = "AIIlluminati.chatPicks"
     static var picksHere: (model: String?, effort: String?) {
         let saved = Thread.current.threadDictionary[picksKey] as? [String: String] ?? [:]

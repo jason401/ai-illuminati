@@ -134,7 +134,7 @@ func testAskAI() {
     chat.configure { $0.mode = 0 }
     let answers = NSLock()
     var asked: [(peer: String, prompt: String)] = [], instructions: [String: String] = [:], sides: [String: ToolOrigin?] = [:]
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         if prompt.hasPrefix("[SECOND OPINION]") {
             answers.lock(); asked.append((account.id, prompt)); answers.unlock()
             return .success("Fine by \(account.name).")
@@ -174,7 +174,7 @@ func testAskAI() {
     alone.configure { $0.mode = 0 }
     var aloneInstruction = ""
     var aloneTools = -1
-    alone.workspaceAnswer = { account, prompt, binding, _, _ in
+    alone.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         aloneInstruction = prompt
         aloneTools = PeerLink.shared.tools(context: ToolContext(room: alone.currentID, roots: binding.roots, asker: account)).count
         return .success("ok")

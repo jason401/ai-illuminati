@@ -233,7 +233,7 @@ func testProjectHandoff() {
     chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: project) }
     let file = root.appendingPathComponent("unfinished.txt")
     var accounts: [String] = [], oldContext: ToolContext?
-    chat.workspaceAnswer = { account, prompt, binding, _, progress in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, progress in
         accounts.append(account.id)
         if account.id == "project-claude" {
             try! "partial work".write(to: file, atomically: true, encoding: .utf8)
@@ -286,7 +286,7 @@ func testProjectHandoff() {
            && !Discussion.errorTriage(by: "x", error: "y", todo: false).contains("task_ask"), "the next AI judges the error first; in a TODO it stops with task_ask")
     // Any other failure (a crash, the network) hands the work over as well, with what the AI wrote before it stopped.
     accounts = []
-    chat.workspaceAnswer = { account, prompt, _, _, progress in
+    chat.fakeModels.onWorkspace = { account, prompt, _, _, progress in
         accounts.append(account.id)
         if account.id == "project-claude" { progress?(.text("Fallback works. Now the story drawing in PlaceView.")); return .failure(.failed("socket closed")) }
         expect(prompt.contains("Stopped by an error: ") && prompt.contains("socket closed") && prompt.contains("Before you continue")
@@ -300,7 +300,7 @@ func testProjectHandoff() {
            "a failed project answer is continued by another AI: \(accounts) \(chat.current.turns.last?.error ?? "-")")
     // Nobody else: the turn ends with that error, as before.
     accounts = []
-    chat.workspaceAnswer = { account, _, _, _, _ in accounts.append(account.id); return .failure(.failed("socket closed")) }
+    chat.fakeModels.onWorkspace = { account, _, _, _, _ in accounts.append(account.id); return .failure(.failed("socket closed")) }
     chat.draft = "Again."; chat.send()
     let bothDeadline = Date().addingTimeInterval(30)
     while Date() < bothDeadline && (chat.anyRunning || chat.current.turns.last?.final == nil && chat.current.turns.last?.error == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
@@ -313,7 +313,7 @@ func testProjectHandoff() {
     model.latestUsage = ["project-claude": left(70), "project-codex": left(5)]
     chat.configure { $0.soloAccountID = nil; $0.lastSoloAccountID = "project-codex" }
     accounts = []
-    chat.workspaceAnswer = { account, _, _, _, _ in accounts.append(account.id); return .success("Picked.") }
+    chat.fakeModels.onWorkspace = { account, _, _, _, _ in accounts.append(account.id); return .success("Picked.") }
     func run() {
         chat.draft = "Next step."; chat.send()
         let until = Date().addingTimeInterval(30)
@@ -337,7 +337,7 @@ func testProjectHandoff() {
     expect(todos.current.workers(room: chat.currentID) == ["project-claude"] && todos.current.workers(room: UUID()) == nil, "a chat's workers come from the TODO running in it")
     chat.configure { $0.soloAccountID = "project-claude"; $0.lastSoloAccountID = nil }
     accounts = []
-    chat.workspaceAnswer = { account, _, _, _, _ in accounts.append(account.id); return .failure(.failed("usage limit reached (429)")) }
+    chat.fakeModels.onWorkspace = { account, _, _, _, _ in accounts.append(account.id); return .failure(.failed("usage limit reached (429)")) }
     run()
     expect(accounts == ["project-claude"] && chat.current.turns.last?.error?.contains(L("이 TODO에 고른 AI", "picked for this TODO")) == true,
            "a TODO's work is not handed to an AI outside its pick: \(accounts) \(chat.current.turns.last?.error ?? "-")")
@@ -350,7 +350,7 @@ func testProjectHandoff() {
     chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: pushing) }
     func remoteMain() -> String? { try? ProjectProcess.git(["rev-parse", "--verify", "--quiet", "refs/heads/main"], root: origin.path) }
     var asked = false, lose = false
-    chat.workspaceAnswer = { _, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
         let context = ToolContext(room: chat.currentID, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
         let remoteAtStart = remoteMain()
         try! "TODO change \(UUID())".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
@@ -543,7 +543,7 @@ func testPeerReview() {
     var judged: [String] = [], nextRoute = RouteChoice.work, opinionViews: [WorkspaceBinding] = [], busyAsked = 0
     var busyWrites: [String] = [], busyWrote: [String: Any]?   // titles the busy answer adds with todo_add, and the tool's reply
     chat.routeJudge = { prompt in judged.append(prompt); return (nextRoute, "Judge") }
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         if prompt.contains("[Project busy]") {
             busyAsked += 1
             // The user asked for TODOs: the AI writes them itself while the project is busy.
@@ -850,7 +850,7 @@ func testRequestReview() {
     var leadPrompts: [String] = [], reviewers: [String] = [], replies: [String] = [], again: [String] = [], offered: [String] = []
     var verdict = "No issues", failures = 0, delay: TimeInterval = 0, step = 0, change = true, took: TimeInterval = 0
     func text(_ result: [String: Any]) -> String { ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         if account.id != claude.id {
             lock.lock(); reviewers.append(account.id); let fail = failures > 0; if fail { failures -= 1 }; let wait = delay; let said = verdict; lock.unlock()
             if wait > 0 { Thread.sleep(forTimeInterval: wait) }
@@ -952,7 +952,7 @@ func testRouteJudged() {
     var asked: [String] = [], views: [WorkspaceBinding] = [], heldWhileAnswering: [Bool] = []
     Discussion.judgeReplyForTests = { judge, prompt in asked.append(prompt); expect(judge.model == "haiku" && judge.effort == "low", "Claude judges with Haiku"); return nil }
     defer { Discussion.judgeReplyForTests = { _, _ in "WORK" } }
-    chat.workspaceAnswer = { _, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
         views.append(binding)
         heldWhileAnswering.append(ProjectWork.busy(chat.soloBinding(chat.currentID)))
         if !prompt.contains("[Opinion mode]") {
@@ -1412,7 +1412,7 @@ func testStartTurn() {
     chat.draft = "half-written message"
     let gate = DispatchSemaphore(value: 0)
     var answered: [String] = []
-    chat.workspaceAnswer = { account, prompt, _, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, _, _, _ in
         answered.append(account.id)
         if answered.count == 1 { gate.wait() }   // only the first turn waits (later prompts repeat it in the transcript)
         return .success("Background done.")
@@ -1477,7 +1477,7 @@ func testQueuedMessages() {
     let room = chat.currentID
     let gate = DispatchSemaphore(value: 0), lock = NSLock()
     var prompts: [String] = [], hold = true
-    chat.workspaceAnswer = { _, prompt, _, _, _ in
+    chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in
         lock.lock(); prompts.append(prompt); let n = prompts.count, wait = hold; lock.unlock()
         if wait { _ = gate.wait(timeout: .now() + 30) }   // never stuck: a missed signal fails the checks below instead
         return .success("done \(n)")
@@ -1583,7 +1583,7 @@ func testPickedRoute() {
     let room = chat.currentID
     var judged = 0, asked: [(String, String)] = [], views: [WorkspaceBinding] = [], moderations = 0
     chat.routeJudge = { _ in judged += 1; return (.one, "Judge") }
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in recording {
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in recording {
         asked.append((account.id, prompt)); views.append(binding)
         if prompt.contains("[MEETING RESULT]") { return .success("결론: README는 그대로 두자.\n이견: PG는 나누자고 했어.\n가자라고 하면 README를 정리할게.") }
         if prompt.contains("[MODE3 MODERATION]") {
@@ -1675,7 +1675,7 @@ func testPickedRoute() {
     locked.change(locked.currentID) { $0.enterpriseLock = lock; $0.turns = [ChatTurn(question: "earlier")] }
     locked.toggleMember(school.id); locked.toggleMember(codex.id); locked.toggleMember(gemini.id)
     var lockedAsked: Set<String> = []
-    locked.workspaceAnswer = { account, prompt, _, _, _ in
+    locked.fakeModels.onWorkspace = { account, prompt, _, _, _ in
         lockedAsked.insert(account.id)
         if prompt.contains("[MEETING RESULT]") { return .success("결론: 됐어.") }
         if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough","board":""}"#) }
@@ -1743,7 +1743,7 @@ func testAutoMeeting() {
     let chat = Discussion(model: model)
     chat.configure { $0.mode = 0 }
     var asked: [String] = [], moderations = 0
-    chat.workspaceAnswer = { account, prompt, _, _, _ in recording {
+    chat.fakeModels.onWorkspace = { account, prompt, _, _, _ in recording {
         asked.append(account.id)
         if prompt.contains("[MEETING RESULT]") { return .success("결론: 둘 다 괜찮아.") }
         if prompt.contains("[MODE3 MODERATION]") {
@@ -1780,7 +1780,7 @@ func testAutoMeeting() {
     var viewAsked: [(String, String)] = []
     let views = Discussion(model: model)
     views.configure { $0.mode = 0 }
-    views.workspaceAnswer = { account, prompt, _, _, _ in
+    views.fakeModels.onWorkspace = { account, prompt, _, _, _ in
         if prompt.contains("[VIEWS SUMMARY]") { return .success("요약.") }   // the digest: testOpinionDigest
         recording { viewAsked.append((account.id, prompt)) }
         return .success("\(account.name) view.")
@@ -1813,7 +1813,7 @@ func testAutoMeeting() {
     one.configure { $0.mode = 0 }
     one.toggleMember(x1.id)
     var oneAsked: Set<String> = []
-    one.workspaceAnswer = { account, prompt, _, _, _ in
+    one.fakeModels.onWorkspace = { account, prompt, _, _, _ in
         _ = recording { oneAsked.insert(account.id) }
         if prompt.contains("[MEETING RESULT]") { return .success("결론: 혼자.") }
         if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }
@@ -1831,7 +1831,7 @@ func testAutoMeeting() {
     func localChat() -> Discussion {
         let chat = Discussion(model: model)
         chat.configure { $0.mode = 0 }
-        chat.workspaceAnswer = { account, prompt, _, _, _ in
+        chat.fakeModels.onWorkspace = { account, prompt, _, _, _ in
             if prompt.contains("[MEETING RESULT]") { return .success("결론: 같이.") }
             if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }
             recording { localAsked[account.id] = prompt }
@@ -1867,7 +1867,7 @@ func testAutoMeeting() {
     let geminis = Discussion(model: geminiModel)
     geminis.configure { $0.mode = 0 }
     var geminiAsked: Set<String> = []
-    geminis.workspaceAnswer = { account, prompt, _, _, _ in
+    geminis.fakeModels.onWorkspace = { account, prompt, _, _, _ in
         _ = recording { geminiAsked.insert(account.id) }
         if prompt.contains("[MEETING RESULT]") { return .success("결론: 제미나이 둘.") }
         if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }
@@ -1962,7 +1962,7 @@ func testDocumentsProject() {
     chat.change(chat.currentID) { $0.workspace = binding }
     chat.routeJudge = { _ in (.work, "Judge") }
     var prompts: [String] = [], reviews: [String] = [], reviewRoots: [[WorkspaceRoot]] = []
-    chat.workspaceAnswer = { account, prompt, view, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, view, _, _ in
         if account.id == codex.id { reviews.append(prompt); reviewRoots.append(view.roots); return .success("No issues") }
         prompts.append(prompt)
         try! "\\section{Results}\nThe phase velocity is 3.2 km/s.\n".write(to: paper.appendingPathComponent("main.tex"), atomically: true, encoding: .utf8)
@@ -2036,7 +2036,7 @@ func testDocumentsProject() {
     expect(chat.current.workspace?.roots.isEmpty == true, "a new folderless chat starts with no linked roots")
     let artifact = Discussion.chatFolder(emptyRoom).appendingPathComponent("result.md")
     prompts = []; reviews = []
-    chat.workspaceAnswer = { account, prompt, view, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, view, _, _ in
         expect(!view.roots.contains { $0.path == empty.root }, "internal workspace is not an allowed root")
         if account.id == codex.id { reviews.append(prompt); return .success("No issues") }
         prompts.append(prompt)
@@ -2333,7 +2333,7 @@ func testOpinionDigest() {
     var failing: Set<String> = [], digestFailure: Answerer.Failure?, stopDigest = false
     // The summary ends with the stances block the chips read (digestPrompt); one line names nobody who answered.
     var digestReply = "결론: B가 낫다.\n\n갈린 점: DC는 A, DX는 B.\n\n[stances]\n\(chat.label(c))=A\n\(chat.label(x)) = B\nNobody=C"
-    chat.workspaceAnswer = { account, prompt, view, token, _ in recording {
+    chat.fakeModels.onWorkspace = { account, prompt, view, token, _ in recording {
         if prompt.contains("[VIEWS SUMMARY]") {
             digests.append((account.id, prompt, view))
             if stopDigest { token.cancel() }
@@ -2451,7 +2451,7 @@ func testOpinionDigest() {
     // Several AIs that are not opinion mode (members answering every message): not summed up.
     let members = Discussion(model: model)
     members.configure { $0.mode = 0 }
-    members.workspaceAnswer = chat.workspaceAnswer
+    members.fakeModels.onWorkspace = chat.fakeModels.onWorkspace
     members.toggleMember(c.id); members.toggleMember(x.id)
     digests = []
     members.draft = "hello both"; members.send()
@@ -2805,7 +2805,7 @@ func testLocalLeadPicked() {
     let room = chat.currentID
     var asked: [String] = []
     var localFailure: Answerer.Failure?
-    chat.workspaceAnswer = { account, prompt, _, _, _ in recording {
+    chat.fakeModels.onWorkspace = { account, prompt, _, _, _ in recording {
         if prompt.hasPrefix("[REVIEW]") { return .success("No issues") }
         asked.append(account.id)
         if account.provider == .ollama {
@@ -2940,7 +2940,7 @@ func testPaperProject() {
     chat.routeJudge = { _ in (.work, "Judge") }
     let main = root.appendingPathComponent("manuscript/main.md")
     var fixPrompts: [String] = []
-    chat.workspaceAnswer = { _, prompt, _, _, _ in
+    chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in
         if prompt.contains("[paper_check found") {
             fixPrompts.append(prompt)
             try! "The width is [[1.0 mm|theory.x]].\n".write(to: main, atomically: true, encoding: .utf8)
@@ -2973,7 +2973,7 @@ func testPaperProject() {
     turn = chat.current.turns.last
     expect(turn?.paperCheck == nil && fixPrompts.count == 1, "an answer that leaves the manuscript and results alone runs no check")
     // An error the AI does not fix stays visible: the work is not done.
-    chat.workspaceAnswer = { _, _, _, _, _ in
+    chat.fakeModels.onWorkspace = { _, _, _, _, _ in
         try! "The width is [[5 mm|theory.x]].\n".write(to: main, atomically: true, encoding: .utf8)
         return .success("Changed it.")
     }
@@ -2983,7 +2983,7 @@ func testPaperProject() {
     // The error left reaches the next answer even when it is not the next turn that ran a check, and is checked again first.
     _ = git(["add", "-A"]); _ = git(["commit", "-qm", "Broken"])
     var prompts: [String] = []
-    chat.workspaceAnswer = { _, prompt, _, _, _ in prompts.append(prompt); return .success("Noted.") }
+    chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in prompts.append(prompt); return .success("Noted.") }
     for _ in 0..<2 {
         chat.draft = "only talk"; chat.send()
         expect(spin(60) { !chat.anyRunning && chat.current.turns.last?.final == "Noted." }, "a talking turn ends within 60 s")
@@ -3017,7 +3017,7 @@ func testPaperProject() {
     chat2.configure { $0.mode = 0; $0.soloAccountID = claude.id }
     chat2.change(chat2.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: gitPlain.path, directory: true)], project: try! ProjectProcess.inspect(gitPlain.path)) }
     chat2.routeJudge = { _ in (.work, "Judge") }
-    chat2.workspaceAnswer = { _, prompt, _, _, _ in
+    chat2.fakeModels.onWorkspace = { _, prompt, _, _, _ in
         if prompt.contains("[paper_check found") { return .success("Needs the author.\n<needs-you>Which width?</needs-you>") }
         _ = try! PaperProject.scaffold(gitPlain.path)
         try! #"{"x": {"value": 1.0, "unit": "mm"}}"#.write(to: gitPlain.appendingPathComponent("results/theory.json"), atomically: true, encoding: .utf8)
@@ -3076,7 +3076,7 @@ func testPaperProject() {
     // out of the folder is never marked.
     expect(PaperProject.hasRejected(root.path), "the rejected sentence is seen")
     prompts = []
-    chat.workspaceAnswer = { _, prompt, _, _, _ in prompts.append(prompt); return .success("Noted.") }
+    chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in prompts.append(prompt); return .success("Noted.") }
     chat.draft = "only talk"; chat.send()
     expect(spin(60) { !chat.anyRunning && prompts.count == 1 && chat.current.turns.last?.final == "Noted." }, "the turn after a rejection ends within 60 s")
     expect(prompts.first?.contains("[paper_check before this answer:") == true && prompts.first?.contains("rejected by the author") == true,
@@ -3404,7 +3404,7 @@ func testChatGoal() {
         calls.append(account.id); prompts.append(prompt); n += 1
         return handler(account, prompt, ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account), token)
     }
-    chat.workspaceAnswer = answer
+    chat.fakeModels.onWorkspace = answer
     func tool(_ name: String, _ args: [String: Any], _ context: ToolContext) -> Bool { GoalLink.shared.call(name, args, context: context)["isError"] as? Bool == false }
     var made = 0
     func commit() -> String {
@@ -3535,7 +3535,7 @@ func testChatGoal() {
     // The app starts again with the goal open: it goes on by itself.
     chat.change(room, save: true) { $0.goal?.pausedBy = nil; $0.goal?.pauseReason = nil }
     let again = Discussion(model: model)
-    again.workspaceAnswer = answer
+    again.fakeModels.onWorkspace = answer
     calls = []; n = 0
     handler = { _, _, context, _ in
         _ = tool("goal_update", ["updates": [["id": 1, "state": "done", "evidence": "commit " + commit()], ["id": 2, "state": "blocked", "reason": "실기기에서 확인해야 해"]]], context)
@@ -3622,7 +3622,7 @@ func testTodoGoal() {
     let scheduler = TodoScheduler(discussion: chat, store: store)
     var calls: [String] = [], n = 0, reviews: [String] = []
     var handler: (String, ToolContext) -> Result<String, Answerer.Failure> = { _, _ in .success("x") }
-    chat.workspaceAnswer = { account, prompt, binding, _, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         if prompt.hasPrefix("[REVIEW]") { reviews.append(prompt); return .success("No issues.") }
         calls.append(account.id); n += 1
         let room = store.current.items.first { $0.state == .running }?.room ?? UUID()

@@ -96,21 +96,21 @@ extension Discussion {
         }
         // Only dedicated Claude / ChatGPT accounts keep sessions; others (Gemini) take the normal path.
         if let room = activeSessionRoom, NativeSessions.eligible(account) {
-            let run = conditions()
-            return nativeSessions.ask(account, room: room, prompt: full, images: pictures, timeout: timeout,
-                                      token: token, web: web, speaker: label(account), fresh: fresh.map(wrap), persist: run.screenTools == nil, invoke: { text, images, session in
-                Answerer.ask(account, prompt: text, timeout: timeout, cancellation: token, images: images, web: web, session: session, run: run, progress: progress)
-            }, note: { text in DispatchQueue.main.async { self.sessionNote = text } })
+            let sessions = ChatCall.Sessions(native: nativeSessions, room: room, speaker: label(account), fresh: fresh.map(wrap),
+                                             note: { text in DispatchQueue.main.async { self.sessionNote = text } })
+            return models.ask(account, ChatCall(kind: .chat, prompt: full, images: pictures, timeout: timeout, web: web, run: conditions, sessions: sessions),
+                              cancel: token, progress: progress)
         }
-        if let workspaceAnswer, let binding = activeWorkspace { return workspaceAnswer(account, start, binding, token, progress) }
+        if let binding = activeWorkspace {
+            return models.ask(account, ChatCall(kind: .workspace(binding), prompt: start, images: pictures, timeout: timeout, web: web, run: conditions),
+                              cancel: token, progress: progress)
+        }
         let run = conditions()
-        if pictures.isEmpty && activeWorkspace == nil && run.screenTools == nil {
-            return Discussion.thinkingHard(hard) { Discussion.picking(picks) { debateAnswer(account, start, timeout, token, web) } }
+        if pictures.isEmpty && run.screenTools == nil {
+            return Discussion.thinkingHard(hard) { Discussion.picking(picks) { models.answer(account, prompt: start, timeout: timeout, cancel: token, web: web) } }
         }
-        if let pictureAnswer, activeWorkspace == nil, run.screenTools == nil {
-            return pictureAnswer(account, start, pictures, timeout, token, web)
-        }
-        return Answerer.ask(account, prompt: start, timeout: timeout, cancellation: token, images: pictures, web: web, run: run, progress: progress)
+        return models.ask(account, ChatCall(kind: run.screenTools == nil ? .pictures : .chat, prompt: start, images: pictures, timeout: timeout, web: web, run: { run }),
+                          cancel: token, progress: progress)
     }
 }
 

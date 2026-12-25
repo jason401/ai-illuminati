@@ -77,7 +77,7 @@ func testMeetingTool() {
     let own = WorkspaceBinding(roots: [WorkspaceRoot(path: AccountStore.home + "/meet-own", directory: true, writable: true)], face: true)
     let ownRoom = UUID()
     direct.activeWorkspace = own; direct.activeSessionRoom = ownRoom; direct.activeMeeting = false
-    direct.workspaceAnswer = { account, prompt, binding, token, _ in meetingReply(account, prompt, binding, token) ?? .success("?") }
+    direct.fakeModels.onWorkspace = { account, prompt, binding, token, _ in meetingReply(account, prompt, binding, token) ?? .success("?") }
     let token = DebateCancellation()
     let request = HeldMeeting.Request(agenda: "A or B?", brief: "A is simpler.", decision: "pick one", members: [], join: false)
     let (held, reply) = direct.holdMeeting(request, asker: claude, id: room, index: 0, question: "A와 B 중 뭐가 나아?", binding: own, cancellation: token)
@@ -131,7 +131,7 @@ func testMeetingTool() {
     chat.configure { $0.mode = 0 }
     var tools: [String] = [], instruction = "", steps: [String] = [], running: [Int] = [], gateway: [ToolOrigin: [String]] = [:]
     var joinNote = "", second = "", other = "", foreign = "", stopped = "", stopToken: DebateCancellation?
-    chat.workspaceAnswer = { account, prompt, binding, token, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, token, _ in
         if let reply = meetingReply(account, prompt, binding, token) { return reply }
         let context = ToolContext(room: chat.currentID, roots: binding.roots, asker: account, origin: binding.origin ?? .member)
         if prompt.contains("STOP ME") {

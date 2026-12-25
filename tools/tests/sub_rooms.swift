@@ -71,7 +71,7 @@ func testDelegate() {
         return nil
     }
     var subScript: (Account, String, ToolContext, String, DebateCancellation) -> Result<String, Answerer.Failure> = { _, _, _, _, _ in .success("?") }
-    chat.workspaceAnswer = { account, prompt, binding, token, _ in
+    chat.fakeModels.onWorkspace = { account, prompt, binding, token, _ in
         let root = binding.project?.root ?? ""
         guard let found = room(for: root) else { return .success("unknown room") }
         let context = ToolContext(room: found.room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account)

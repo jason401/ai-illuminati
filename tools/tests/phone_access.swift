@@ -220,8 +220,8 @@ func testPhoneServer() {
     chat.configure { $0.mode = 0; $0.soloAccountID = "phone-claude" }
     var asked: [String] = []
     chat.answer = { _, prompt, _ in asked.append(prompt); return .success("phone answer") }
-    chat.workspaceAnswer = { _, _, _, _, _ in .success("phone answer") }
-    chat.debateAnswer = { _, _, _, _, _ in .success("phone answer") }
+    chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("phone answer") }
+    chat.fakeModels.onAnswer = { _, _, _, _, _ in .success("phone answer") }
     let server = PhoneServer.shared
     let saved = server.discussion
     server.discussion = chat

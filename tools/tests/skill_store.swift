@@ -1256,7 +1256,7 @@ func testKnowledgeReview() {
     let promptLock = NSLock()
     var speeches: [String] = []
     var answer = "not JSON at all"
-    discussion.workspaceAnswer = { _, prompt, _, _, _ in
+    discussion.fakeModels.onWorkspace = { _, prompt, _, _, _ in
         if prompt.contains("[MEETING RESULT]") { return .success(answer) }
         if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }
         if prompt.contains("[MODE3 SPEECH]") { promptLock.lock(); speeches.append(prompt); promptLock.unlock() }
@@ -1862,7 +1862,7 @@ private func testKnowledgeScopeClassification() {
      {"candidate":"m:\(personalFact.shortID)","action":"classify","scope":"personal","reason":"취향"},
      {"candidate":"m:\(enterpriseFact.shortID)","action":"classify","scope":"work","reason":"조직"}]
     """
-    discussion.workspaceAnswer = { _, prompt, _, _, _ in
+    discussion.fakeModels.onWorkspace = { _, prompt, _, _, _ in
         if prompt.contains("[MEETING RESULT]") { return .success(classifyJSON) }
         if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }
         if prompt.contains("[MODE3 SPEECH]") { lock.lock(); seenPrompts.append(prompt); lock.unlock() }
@@ -2306,7 +2306,7 @@ private func testKnowledgeReviewIdleScheduling() {
     let promptLock = NSLock()
     var speakers = Set<String>()
     var nextDecisionJSON = "[]"
-    discussion.workspaceAnswer = { account, prompt, _, _, _ in
+    discussion.fakeModels.onWorkspace = { account, prompt, _, _, _ in
         if prompt.contains("[MEETING RESULT]") { return .success(nextDecisionJSON) }
         if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }
         if prompt.contains("[MODE3 SPEECH]") { promptLock.lock(); speakers.insert(account.id); promptLock.unlock() }
@@ -2569,7 +2569,7 @@ private func testKnowledgeReviewIdleScheduling() {
     nextDecisionJSON = addDecision(cManual)
     var failSecond = true
     var answerDelay: TimeInterval = 0
-    discussion.workspaceAnswer = { account, prompt, _, _, _ in
+    discussion.fakeModels.onWorkspace = { account, prompt, _, _, _ in
         if answerDelay > 0 { Thread.sleep(forTimeInterval: answerDelay) }
         if failSecond && account.id == claudePersonal.id { return .failure(.failed("simulated failure")) }
         if prompt.contains("[MEETING RESULT]") { return .success(nextDecisionJSON) }

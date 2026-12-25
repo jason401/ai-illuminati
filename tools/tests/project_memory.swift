@@ -356,7 +356,7 @@ func testProjectMemory() {
     m.accounts = [claude, codex, school]
     chat.configure(room: locked.id) { $0.mode = 0; $0.modeVersion = 2 }
     func enterpriseWork(_ subject: String) {
-        chat.workspaceAnswer = { account, _, _, _, _ in
+        chat.fakeModels.onWorkspace = { account, _, _, _, _ in
             expect(account.id == school.id, "the Enterprise organization handles the project turn")
             _ = git(["commit", "--allow-empty", "-m", subject])
             return .success("Fixture work complete.")
@@ -891,7 +891,7 @@ func testProjectMemoryCleanup() {
         """
         let promptLock = NSLock()
         var prompts: [(String, String, WorkspaceBinding)] = []
-        discussion.workspaceAnswer = { account, prompt, view, _, _ in
+        discussion.fakeModels.onWorkspace = { account, prompt, view, _, _ in
             promptLock.lock(); prompts.append((account.id, prompt, view)); promptLock.unlock()
             if prompt.contains("[MEETING RESULT]") { return .success(reply) }
             if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }
@@ -964,7 +964,7 @@ func testProjectMemoryCleanup() {
                && store.notes(key).filter { [staleText, keptText].contains($0.text) }.count == 2, "marked notes stay as they were")
         expect(!start(), "automatic cleanup does not immediately repeat")
 
-        discussion.workspaceAnswer = { _, prompt, _, _, _ in
+        discussion.fakeModels.onWorkspace = { _, prompt, _, _, _ in
             if prompt.contains("[MEETING RESULT]") { return .success("malformed JSON") }
             if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }
             return .success("No supported changes.")
@@ -974,7 +974,7 @@ func testProjectMemoryCleanup() {
         expect(ProjectMemoryCleanup.last(key)?.id == record?.id, "invalid output never advances the cleanup record")
         expect(!start(), "a failed manual run does not make automatic cleanup eligible")
 
-        discussion.workspaceAnswer = { _, prompt, _, _, _ in
+        discussion.fakeModels.onWorkspace = { _, prompt, _, _, _ in
             if prompt.contains("[MEETING RESULT]") {
                 guard prompt.contains("[Deferred from last cleanup]"), prompt.contains("deferred fixture change"),
                       prompt.contains("recent Git subject"), prompt.contains("changed fixture summary") else {
@@ -1008,7 +1008,7 @@ func testProjectMemoryCleanup() {
         expect(!start(manual: true), "a mixed-organization project skips cleanup")
         discussion.change(unchanged.id) { $0.enterpriseLock = schoolLock }
         var enterpriseSpeakers = Set<String>()
-        discussion.workspaceAnswer = { account, prompt, _, _, _ in
+        discussion.fakeModels.onWorkspace = { account, prompt, _, _, _ in
             promptLock.lock(); enterpriseSpeakers.insert(account.id); promptLock.unlock()
             if prompt.contains("[MEETING RESULT]") { return .success("[]") }
             if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"enough"}"#) }

@@ -30,7 +30,7 @@ func testEnterpriseMarks() {
     let chat = Discussion(model: m)
     let lock = NSLock()
     var asked: [String] = []
-    chat.workspaceAnswer = { account, _, _, _, _ in
+    chat.fakeModels.onWorkspace = { account, _, _, _, _ in
         lock.lock(); asked.append(account.id); lock.unlock()
         return .success("ok")
     }

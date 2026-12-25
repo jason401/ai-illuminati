@@ -553,8 +553,9 @@ extension Discussion {
                 changeTurn(id, index) { $0.status = L("\(self.label(drawer))가 Space 그림 \(request.n) 그리는 중…", "\(self.label(drawer)) is drawing Space picture \(request.n)…") }
                 let started = Date()
                 let answer = reference.map { file in
-                    pictureAnswer?(drawer, prompt, [file], 600, token, false) ?? Answerer.ask(drawer, prompt: prompt, timeout: 600, cancellation: token, images: [file], run: .app(drawer).tagged("picture"))
-                } ?? debateAnswer(drawer, prompt, 600, token, false)
+                    models.ask(drawer, ChatCall(kind: .pictures, prompt: prompt, images: [file], timeout: 600, run: { .app(drawer).tagged("picture") }),
+                               cancel: token, progress: nil)
+                } ?? models.answer(drawer, prompt: prompt, timeout: 600, cancel: token, web: false)
                 if case .success = answer { picture = Pictures.newImages(drawer, since: started).first.flatMap { Pictures.spaceDataURL($0) } }
             }
             guard let picture else {
@@ -875,13 +876,13 @@ extension Discussion {
            model.latestUsage[gemini.id]?.needsLogin != true, permits(gemini, room: id),
            AICapabilities.rule(gemini, .web) != .off {
             changeTurn(id, index) { $0.status = L("Gemini가 유튜브를 찾는 중…", "Gemini is searching YouTube…") }
-            let result = debateAnswer(gemini, """
+            let result = models.answer(gemini, prompt: """
                 \(GeminiLinks.toolNote)Find YouTube videos for the user's request below. For each useful one give the title, channel, link,
                 and what its page, description or transcript found by search says. Say plainly that you read pages and search
                 results, not the video itself. Write in the language of the request.
                 [Request]
                 \(question)
-                """, 240, cancellation, true)
+                """, timeout: 240, cancel: cancellation, web: true)
             if cancellation.isCancelled { return endSolo(id, index, stopped: true) }
             var entry: ChatTurn.Entry
             switch result {

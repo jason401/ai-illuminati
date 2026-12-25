@@ -117,9 +117,6 @@ EyeCloud.Entry.model | let model: String
 EyeCloud.Entry.title | let title: String
 EyeCloud.Entry.unusable | let unusable: String?
 EyeCloud.allowed(_:) | static func allowed(_ account: Account) -> Bool
-EyeCloud.check(_:png:prompt:run:cancellation:wait:read:fits:) | static func check<Verdict>(_ pick: CloudPick.Pick, png: Data, prompt: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval, read: (String) -> Verdict?, fits: (String) -> Bool) -> Result<Verdict, EyeEngine.Failure>
-EyeCloud.decide(_:png:prompt:run:cancellation:wait:lines:fits:) | static func decide<Answer>(_ pick: CloudPick.Pick, png: Data, prompt: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval, lines: (String) -> [Answer], fits: (String) -> Bool) -> Result<[Answer], EyeEngine.Failure>
-EyeCloud.decideStreaming(_:png:prompt:run:cancellation:wait:lines:fits:onText:) | static func decideStreaming<Answer>(_ pick: CloudPick.Pick, png: Data, prompt: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval, lines: (String) -> [Answer], fits: (String) -> Bool, onText: @escaping (String) -> Void) -> Result<[Answer], EyeEngine.Failure>
 EyeCloud.entries(_:usage:online:broken:choices:) | static func entries(_ accounts: [Account], usage: [String : AIUsage], online: Bool = CloudPick.online, broken: [String : String] = [:], choices: (Account) -> [CloudModels.Choice] = CloudModels.choices) -> [EyeCloud.Entry]
 EyeCloud.excluded(_:) | static func excluded(_ accounts: [Account]) -> [(account: Account, why: String)]
 EyeCloud.key(_:_:) | static func key(_ account: Account, _ model: String) -> String
@@ -727,6 +724,7 @@ ModelHub.encodeChat(system:turns:user:for:) | static func encodeChat(system: Str
 ModelHub.info(_:) | static func info(_ account: Account) -> ModelInfo
 ModelHub.info(_:) | static func info(_ ref: ModelRef) -> ModelInfo?
 ModelHub.install(_:cancel:progress:) | static func install(_ ref: ModelRef, cancel: RunCancellation, progress: @escaping (String, Double?) -> Void) -> String?
+ModelHub.installScreenEngine(progress:) | static func installScreenEngine(progress: @escaping (String) -> Void) -> String?
 ModelHub.isLocalAI(_:) | static func isLocalAI(_ account: Account) -> Bool
 ModelHub.isModelName(_:) | static func isModelName(_ name: String) -> Bool
 ModelHub.isOldLocalID(_:) | static func isOldLocalID(_ id: String) -> Bool
@@ -765,9 +763,15 @@ ModelHub.pictureModel(named:) | static func pictureModel(named name: String) -> 
 ModelHub.pictureModels | static var pictureModels: [PictureModel] { get }
 ModelHub.pictureOrder | static var pictureOrder: PictureOrder { get }
 ModelHub.pinnedLocalTitle(room:) | static func pinnedLocalTitle(room: UUID) -> String?
+ModelHub.plainPrefix(_:) | static func plainPrefix(_ account: Account) -> [String]
+ModelHub.pullScreenModel(_:cancel:progress:) | static func pullScreenModel(_ ref: ModelRef, cancel: RunCancellation, progress: @escaping (Double?) -> Void) -> String?
 ModelHub.refreshModels(_:force:) | static func refreshModels(_ account: Account, force: Bool = false)
 ModelHub.refreshPeer(done:) | static func refreshPeer(done: @escaping () -> Void)
 ModelHub.remove(_:) | static func remove(_ ref: ModelRef) -> String?
+ModelHub.screenEngineReady | static var screenEngineReady: Bool { get }
+ModelHub.screenIsOn | static var screenIsOn: Bool { get }
+ModelHub.screenModel | static var screenModel: ModelRef { get set }
+ModelHub.screenModelReady(_:) | static func screenModelReady(_ ref: ModelRef) -> Bool
 ModelHub.screenSession(_:) | static func screenSession(_ ref: ModelRef) -> (any ScreenModelSession)?
 ModelHub.sessions(_:) | static func sessions(_ account: Account) -> SessionStore?
 ModelHub.set(_:_:) | static func set(_ role: ModelRole, _ choice: ModelChoice)
@@ -776,12 +780,14 @@ ModelHub.startingPicture(_:) | static func startingPicture(_ request: String) ->
 ModelHub.stream(_:_:cancel:onText:) | static func stream(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?, onText: @escaping (String) -> Void) -> Result<String, ModelFailure>
 ModelHub.toolForTests | static var toolForTests: String? { get set }
 ModelHub.unloadLocalWhenIdle(busy:reopened:) | static func unloadLocalWhenIdle(busy: @escaping () -> Bool, reopened: @escaping () -> Bool)
+ModelHub.unusable(_:model:need:personal:usage:broken:allow:) | static func unusable(_ account: Account?, model: String?, need: Set<ModelAbility> = [], personal: Bool = false, usage: [String : AIUsage], broken: [String : String] = [:], allow: ((Account) -> String?)? = nil) -> String?
 ModelHub.update(accounts:usage:) | static func update(accounts: [Account], usage: [String : AIUsage])
 ModelHub.usage(_:) | static func usage(_ account: Account) -> AIUsage?
 ModelHub.wantLocalGPU(_:by:) | static func wantLocalGPU(_ on: Bool, by key: String)
 ModelHub.watchLocalLoad(_:) | static func watchLocalLoad(_ changed: @escaping () -> Void) -> AnyObject
 ModelHub.webSearch(_:query:run:found:) | static func webSearch(_ account: Account, query: String, run: RunConditions, found: (([(title: String, url: String)]) -> Int)? = nil) -> LocalAgent.Output
 ModelHub.wholeAnswer(_:stream:from:to:) | static func wholeAnswer(_ answer: String, stream: String, from: Int, to: Int) -> String
+ModelHub.withTemporaryImage(_:prefix:name:_:) | static func withTemporaryImage<T>(_ data: Data, prefix: String = "eye", name: String = "screen.png", _ body: (URL) throws -> T) throws -> T
 ModelPicture | typealias ModelPicture = ModelPicture
 ModelRequest | struct ModelRequest
 ModelRequest.ephemeral | var ephemeral: Bool

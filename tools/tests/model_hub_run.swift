@@ -158,6 +158,13 @@ func testModelHubRun() {
     }
     expect(ModelHub.assistantArguments(codex, ["a", "exec", "b"]) == ["a", "exec", "--ignore-user-config", "--ignore-rules", "b"]
            && ModelHub.assistantArguments(claude, ["a", "exec"]) == ["a", "exec"]
+           && ModelHub.plainPrefix(codex) == ["-c", "features.shell_tool=false", "-c", "web_search=\"disabled\""]
+           && ModelHub.plainPrefix(claude).isEmpty && ModelHub.plainPrefix(gemini).isEmpty && ModelHub.plainPrefix(local).isEmpty
+           && ModelHub.unusable(nil, model: "sonnet", usage: [:]) != nil
+           && ModelHub.unusable(codex, model: "gpt-image-2", need: [.vision, .ephemeral], usage: [:]) != nil
+           && ModelHub.unusable(gemini, model: "gemini-flash", need: [.vision, .ephemeral], usage: [:]) != nil
+           && ModelHub.unusable(claude, model: "sonnet", need: [.vision, .ephemeral], usage: [:], broken: ["\(claude.id)|sonnet": "credits"]) == "credits"
+           && ModelHub.unusable(claude, model: "sonnet", need: [.vision, .ephemeral], usage: [:], allow: { _ in "blocked" }) == "blocked"
            && ModelHub.assistantPrefix(codex, mcpOff: { ["MCP"] }) == ["MCP", "-a", "never", "-c", "web_search=\"disabled\"",
                 "-c", "features.multi_agent=false", "-c", "features.apps=false", "-c", "features.unified_exec=false",
                 "-c", "features.shell_snapshot=false", "-c", "allow_login_shell=false"],
@@ -293,6 +300,29 @@ private func modelHubDraw() {
 /// screenSession(ref) = EyeEngine's calls with their values as they are (LocalEyeBrain's conversion), through a pretend Eye server.
 private func modelHubScreen() {
     let repo = EyeEngine.choices[0]
+    let savedModel = ModelHub.screenModel
+    expect(savedModel == .local(recordID: ModelRecord.id(.eye, EyeEngine.model))
+           && ModelHub.screenIsOn == EyeEngine.isOn
+           && ModelHub.screenEngineReady == EyeEngine.engineReady
+           && ModelHub.screenModelReady(savedModel) == EyeEngine.modelReady(EyeEngine.model)
+           && !ModelHub.screenModelReady(.cloud(accountID: "hub-run-c", model: nil, effort: nil)),
+           "screenModel, screenIsOn and ready checks match EyeEngine")
+    var tempPath = ""
+    let tempOK = (try? ModelHub.withTemporaryImage(Data("PNG".utf8)) { url -> Bool in
+        tempPath = url.path
+        let fm = FileManager.default
+        let fileMode = (try? fm.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int) ?? 0
+        let dirMode = (try? fm.attributesOfItem(atPath: url.deletingLastPathComponent().path)[.posixPermissions] as? Int) ?? 0
+        return url.path.hasPrefix(Answerer.chatDir + "/eye-") && fileMode == 0o600 && dirMode == 0o700
+    }) ?? false
+    expect(tempOK && !tempPath.isEmpty && !FileManager.default.fileExists(atPath: (tempPath as NSString).deletingLastPathComponent),
+           "withTemporaryImage writes 0600 PNG in 0700 chatDir folder and removes both on exit")
+    if EyeEngine.choices.count > 1 {
+        let other = ModelRef.local(recordID: ModelRecord.id(.eye, EyeEngine.choices[1]))
+        ModelHub.screenModel = other
+        expect(EyeEngine.model == EyeEngine.choices[1] && ModelHub.screenModel == other, "setting screenModel updates eye.pointer")
+        ModelHub.screenModel = savedModel
+    }
     expect(ModelHub.screenSession(.cloud(accountID: "hub-run-c", model: nil, effort: nil)) == nil
            && ModelHub.screenSession(.local(recordID: "image:Tongyi-MAI/Z-Image-Turbo")) == nil, "only an Eye model has a screen session")
     guard let session = ModelHub.screenSession(.local(recordID: ModelRecord.id(.eye, repo))) else { return expect(false, "no screen session") }

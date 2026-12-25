@@ -791,6 +791,19 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   reads the same explicit accounts and usage as that `pick`, so Eye's menu and its steps read one source. Tested in
   testEye (testEyeBrainMove: the old `eyeBrain` values pick as before, a picked model with no usage or an Enterprise one
   is unavailable, the menu = EyeCloud.entries/excluded).
+  C2b (2026-12-25, 27/40, `LocalScreenSession.swift`, `ModelHub.swift`, `ModelHubRun.swift`): Eye runs local and cloud
+  steps through ModelHub alone (`LocalEyeBrain` caches the active `screenSession(screenModel)` across a run, and
+  `decideCloud`/`verifyCloud` call `stream`/`ask` with `ephemeral: true` and `images`), clearing G8 in
+  `app/macos/Eye*.swift` to 0: `screenModel` (`eye.pointer` as `ModelRef`, get/set for EyeEngine.model), `screenIsOn`
+  (O(1) `EyeEngine.isOn` check without re-reading `models.json`), `screenEngineReady`, `screenModelReady(_:)`,
+  `installScreenEngine(progress:)`, `pullScreenModel(_:cancel:progress:)` (the panel/settings engine and model checks
+  without naming EyeEngine), `unusable(_:model:need:personal:usage:broken:allow:)` (single unavailability check shared
+  by EyeController and EyeCloud.unusable: missing account, school lock, required abilities, caller's feature rule, then
+  CloudResolver.unusable), `plainPrefix(_:)` (Codex's shell/web off prefix for one-shot replies, so Eye needs no
+  `.codex` constant) and `withTemporaryImage(_:prefix:name:_:)` (writes a 0600 PNG in a 0700 folder under
+  `Answerer.chatDir` and removes both on return, keeping the path and file-mode rule in AIRuntime).
+  `LocalScreenSession.stop()` also refreshes LocalWatch. Tested in testEye, testEyeCloudCLI (including direct
+  EyeController.decideCloud/verifyCloud streaming and cancel checks), testEyeRecovery and testModelHubRun.
   A10 (2026-12-25) adds running a model through the hub, thin calls over the old paths (callers move in B and C):
   `ModelRequest` (Answerer.ask's arguments as one value plus `ephemeral`; here, not in AIModels, until RunConditions moves in
   D1), `ask(_:_:cancel:progress:)` for an account and `ask(_:_:cancel:)`/`stream(_:_:cancel:onText:)` for a `ModelRef` (a
@@ -924,6 +937,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   already shrunk; `decideStreaming` hands the raw text to `onText`. The App's EyeController passes EyePrompt's functions.
   What stays is every model's question (`allowed`, `supports`, `unusable`, `entries`, `excluded`, `key`, `needsCredits`,
   `pick`, `midModel`), which A9/12/40 absorbs into ModelHub.
+  C2b (2026-12-25, 27/40): `decide`, `decideStreaming`, `check` and the internal `send` (with its `Answerer.chatDir`
+  use) are removed now that Eye calls `ModelHub.stream`/`ask` directly; only the compatibility helpers above remain for
+  existing hub/Eye parity tests and `CodexCLI.readsScreen`.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from

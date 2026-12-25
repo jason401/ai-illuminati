@@ -75,6 +75,30 @@ public enum ModelHub {
     public static var online: Bool { CloudPick.online }
     /// The last usage reading the menu fed (`update`); nil before one.
     public static func usage(_ account: Account) -> AIUsage? { lock.withLock { latest.usage[account.id] } }
+    /// Why `account`'s `model` cannot answer now (gone, not personal, missing required `need`, caller's `allow` rule,
+    /// failed in this run, not in the account's list, offline, signed out, no usage left); nil when it can.
+    public static func unusable(_ account: Account?, model: String?, need: Set<ModelAbility> = [], personal: Bool = false,
+                                usage: [String: AIUsage], broken: [String: String] = [:],
+                                allow: ((Account) -> String?)? = nil) -> String? {
+        unusable(account, model: model, need: need, personal: personal, usage: usage, online: CloudPick.online,
+                 broken: broken, listed: account.map { CloudModels.choices($0).map(\.id) } ?? [], allow: allow)
+    }
+    static func unusable(_ account: Account?, model: String?, need: Set<ModelAbility>, personal: Bool,
+                         usage: [String: AIUsage], online: Bool, broken: [String: String], listed: [String],
+                         allow: ((Account) -> String?)?) -> String? {
+        guard let account else { return L("계정이 없어요 (삭제됨)", "The account is gone") }
+        if personal, account.isSchool { return L("학교·회사 계정은 화면을 받지 않아요", "School and work accounts never get the screen") }
+        if !need.isEmpty {
+            let has = account.isLocal ? info(account).abilities : CloudResolver.abilities(account.provider, model: model)
+            if !need.isSubset(of: has) {
+                return account.provider.traits.pictures == .files
+                    ? L("\(account.provider.title)는 지원하지 않아요", "\(account.provider.title) is not supported")
+                    : L("화면을 읽지 못하는 모델이에요", "This model cannot read the screen")
+            }
+        }
+        if let why = allow?(account) { return why }
+        return CloudResolver.unusable(account, model: model, usage: usage, online: online, broken: broken, listed: listed)
+    }
 
     /// Every model of one entry: a cloud account's catalog (CloudModels.choices), or the local AI's models
     /// (Illuminati.models), each with its tier, abilities and why it cannot answer now.

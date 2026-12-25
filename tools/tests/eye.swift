@@ -46,7 +46,7 @@ func testEye() {
     expect(RemoteChats.send(chat, room: room, text: "no", photos: []) != nil, "Eye history is read only remotely")
     let timing = EyeEngine.Answer.from(["decode_ms": 14, "prefill_ms": 9])
     expect(timing.decodeMS == 14 && timing.prefillMS == 9, "decision timings are separate")
-    let decision = LocalEyeBrain.answer(timing)
+    let decision = LocalEyeBrain.answer(LocalScreenSession.answer(timing))
     expect(decision.prefillMS == 9 && decision.decodeMS == 14 && !decision.valid, "the brain preserves decision timing and validity")
     let row = EyeTiming(kind: "delta", visionMS: 3, prefillMS: 7, decodeMS: 5, tokens: 100, decisionMS: 17)
     let data = (try? JSONEncoder().encode(row)) ?? Data()
@@ -91,7 +91,7 @@ func testEye() {
     let answer = EyeEngine.Answer.from(["action": ["do": "click", "x": 854, "y": 291], "point": [1291.2, 285.8], "text": "{…}", "valid": true,
                                         "total_ms": 253, "need_keyframe": false])
     expect(answer.action == "click" && answer.x == 854 && answer.point == CGPoint(x: 1291.2, y: 285.8) && answer.valid, "a click answer")
-    let click = LocalEyeBrain.answer(answer)
+    let click = LocalEyeBrain.answer(LocalScreenSession.answer(answer))
     expect(click.point == answer.point && click.action == "click" && click.valid && click.raw == answer.raw, "the brain keeps screen points and the original action")
     // Every answer line the cloud prompt shows, read like a reply (EyePrompt.parse), becomes an action
     // (EyeAnswerMap) unless the loop handles its verb itself. Lines come from the prompt, so a new verb is tested at once.
@@ -984,6 +984,7 @@ private func testEyeBrainMove() {
         var usage: [String: AIUsage] = [:]
         eye.cloudSource = { (all, usage) }
         func ref(_ pick: CloudPick.Pick?) -> String { pick.map { "\($0.account.id)|\($0.model ?? "")|\($0.effort ?? "")" } ?? "none" }
+        func ref(_ pick: EyeController.CloudStep?) -> String { pick.map { "\($0.account.id)|\($0.model ?? "")|\($0.effort ?? "")" } ?? "none" }
         // The same pick as before for each moved value: Auto as EyeCloud.pick chose, the fixed one itself, local none.
         let models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }
         for (value, want) in cases {
@@ -1206,30 +1207,31 @@ private func testEyeCloud() {
            "each display draws only its own marks")
 }
 
-/// EyeCloud's step and done check as EyeController makes them until 27/40: Eye's picture size, prompt and reader
-/// (EyePrompt) handed to the call. `lines` given: Claude's lines as it writes them (decideStreaming).
+/// Eye's cloud step and done check through ModelHub.stream/ask (EyeController.sendCloud + cloudRun, 27/40): Eye's
+/// picture size, prompt and reader (EyePrompt). `lines` given: Claude's lines as it writes them (`ModelHub.stream`).
 func eyeCloudDecide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String,
                     cancellation: DebateCancellation = DebateCancellation(), wait: TimeInterval = EyePrompt.timeout,
-                    lines give: (([EyeAnswer]) -> Void)? = nil) -> Result<[EyeAnswer], EyeEngine.Failure> {
+                    lines give: (([EyeAnswer]) -> Void)? = nil) -> Result<[EyeAnswer], EyeFailure> {
     let feed = EyePrompt.LineFeed(screen: screen, give: give)
-    let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen), run = RunConditions.app(pick.account)
-    guard give != nil else {
-        return EyeCloud.decide(pick, png: EyePrompt.shrunk(png), prompt: prompt, run: run, cancellation: cancellation, wait: wait,
-                               lines: feed.whole, fits: EyePrompt.fits)
-    }
-    return EyeCloud.decideStreaming(pick, png: EyePrompt.shrunk(png), prompt: prompt, run: run, cancellation: cancellation, wait: wait,
-                                    lines: feed.whole, fits: EyePrompt.fits, onText: feed.read)
+    let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen), run = EyeController.cloudRun(pick.account)
+    let ref = ModelRef.cloud(accountID: pick.account.id, model: pick.model, effort: pick.effort)
+    return EyeController.sendCloud(ref, accountTitle: pick.account.provider.title, png: png, prompt: prompt, run: run,
+                                   cancel: cancellation, wait: wait, onText: give == nil ? nil : feed.read).map(feed.whole)
 }
 func eyeCloudCheck(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, done: String,
-                   wait: TimeInterval = EyePrompt.checkTimeout) -> Result<EyeReached, EyeEngine.Failure> {
-    EyeCloud.check(pick, png: EyePrompt.shrunk(png), prompt: EyePrompt.checkPrompt(goal: goal, done: done, screen: screen),
-                   run: RunConditions.app(pick.account), cancellation: DebateCancellation(), wait: wait, read: EyePrompt.reached,
-                   fits: EyePrompt.fits)
+                   wait: TimeInterval = EyePrompt.checkTimeout) -> Result<EyeReached, EyeFailure> {
+    let prompt = EyePrompt.checkPrompt(goal: goal, done: done, screen: screen), run = EyeController.cloudRun(pick.account)
+    let ref = ModelRef.cloud(accountID: pick.account.id, model: pick.model, effort: pick.effort)
+    return EyeController.sendCloud(ref, accountTitle: pick.account.provider.title, png: png, prompt: prompt, run: run,
+                                   cancel: DebateCancellation(), wait: wait, onText: nil).flatMap { text in
+        EyePrompt.reached(text).map { .success($0) }
+            ?? .failure(EyeFailure(L("확인 답을 읽지 못했어요.", "Could not read the check's answer.")))
+    }
 }
 
 /// Eye's cloud step through the CLI, with tools/tests/fake_claude.py in place of claude (Answerer.toolForTests): the
-/// call EyeCloud.decide makes (the picture a 0600 file in a 0700 folder of the call, gone after it, no session kept, the
-/// account's own folder in the test home), the reply read (EyePrompt.lines) and made an action
+/// call ModelHub.stream/ask makes (the picture a 0600 file in a 0700 folder of the call, gone after it, no session kept,
+/// the account's own folder in the test home), the reply read (EyePrompt.lines) and made an action
 /// (EyeAnswerMap, EyeGoalState). Scenarios: click_type, open_app, a reply that is no JSON (a wait), no reply in time.
 /// The real ~/.claude is never named: every call gets an account folder inside AccountStore.home.
 struct FakeClaude {
@@ -1456,6 +1458,8 @@ func testEyeCloudCLI() {
     let folder = AccountStore.home + "/eye-cli-account"
     try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
     let account = Account(id: "eye-cli-\(UUID().uuidString)", provider: .claude, name: "개인", dir: folder)
+    ModelHub.update(accounts: [account], usage: [:])
+    defer { ModelHub.update(accounts: [], usage: [:]) }
     let pick = CloudPick.Pick(account: account, model: "haiku", effort: "low")
     let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
     let marks = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: display,
@@ -1470,7 +1474,7 @@ func testEyeCloudCLI() {
     let png = data as Data
     // One cloud step as EyeController.decideCloud makes it (its run conditions, its conversion), `wait` seconds at most.
     func steps(_ goal: String, note: String, wait: TimeInterval = EyePrompt.timeout) -> Result<[EyeAnswer], EyeFailure> {
-        fake.use { eyeCloudDecide(pick, png: png, screen: display.size, goal: goal, note: note, wait: wait) }.mapError { EyeFailure($0.message) }
+        fake.use { eyeCloudDecide(pick, png: png, screen: display.size, goal: goal, note: note, wait: wait) }
     }
     func step(_ goal: String, note: String, wait: TimeInterval = EyePrompt.timeout) -> Result<EyeAnswer, EyeFailure> {
         steps(goal, note: note, wait: wait).map { $0[0] }
@@ -1604,18 +1608,18 @@ func testEyeCloudCLI() {
     testEyeDoneCheck(fake, pick: pick, png: png, marks: marks, check: checkCall)
 }
 
-/// 9/9: a cloud `done` after an action is looked at once more on the settled screen (EyeCloud.check, as the App's
-/// verifyCloud makes it): not reached goes back to the model with "Not done yet: <why>", reached or a failed check ends
+/// 9/9: a cloud `done` after an action is looked at once more on the settled screen (`ModelHub.ask` via `verifyCloud`):
+/// not reached goes back to the model with "Not done yet: <why>", reached or a failed check ends
 /// the goal as done, two checks a goal at most. No check in question mode, before any action, or on the local model.
 private func testEyeDoneCheck(_ fake: FakeClaude, pick: CloudPick.Pick, png: Data, marks: EyeMarkSnapshot,
                               check checkCall: (FakeClaude.Call?, String) -> Void) {
     let display = marks.display, goal = "To에 San Francisco 입력해"
     func steps(_ note: String) -> Result<[EyeAnswer], EyeFailure> {
-        fake.use { eyeCloudDecide(pick, png: png, screen: display.size, goal: goal, note: note) }.mapError { EyeFailure($0.message) }
+        fake.use { eyeCloudDecide(pick, png: png, screen: display.size, goal: goal, note: note) }
     }
     // As EyeController.verifyCloud: the same account and run conditions, its own short prompt.
     func verify(_ done: String, wait: TimeInterval = EyePrompt.checkTimeout) -> Result<EyeReached, EyeFailure>? {
-        fake.use { eyeCloudCheck(pick, png: png, screen: display.size, goal: goal, done: done, wait: wait) }.mapError { EyeFailure($0.message) }
+        fake.use { eyeCloudCheck(pick, png: png, screen: display.size, goal: goal, done: done, wait: wait) }
     }
     let clickType = "{\"action\": \"click_type\", \"mark\": 7, \"text\": \"San Francisco\"}"
     let typedTo: [EyeHands.Action] = [.mark(7, label: "To", right: false, double: false), .type("San Francisco")]
@@ -1702,8 +1706,9 @@ private func testEyeDoneCheck(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
 }
 
 /// 7/9: Claude's lines as it writes them. The fake CLI writes three lines 1.5 s apart as stream-json deltas: the first
-/// line reaches the caller (EyeCloud.decideStreaming) and is acted on (EyeCloudCall into EyeGoalState's queue, as the loop)
-/// before the answer ends, the later ones join the queue as they come; a call stopped while it writes leaves no process.
+/// line reaches the caller (`ModelHub.stream` via `decideCloud`) and is acted on (EyeCloudCall into EyeGoalState's
+/// queue, as the loop) before the answer ends, the later ones join the queue as they come; a call stopped while it
+/// writes leaves no process.
 private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Data, form: EyeMarkSnapshot,
                               check: (FakeClaude.Call?, String) -> Void) {
     let display = form.display
@@ -1714,14 +1719,14 @@ private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     }
-    // As EyeController.decideCloud: decideStreaming on its own thread, its lines and then its end as events.
+    // As EyeController.decideCloud: ModelHub.stream on its own thread, its lines and then its end as events.
     func events(_ token: DebateCancellation) -> AsyncStream<EyeCloudEvent> {
         var out: AsyncStream<EyeCloudEvent>.Continuation!
         let stream = AsyncStream<EyeCloudEvent> { out = $0 }
         let sink = out!
         Thread.detachNewThread {
             let answer = eyeCloudDecide(pick, png: png, screen: display.size, goal: "SFO", note: "", cancellation: token) { sink.yield(.lines($0)) }
-            sink.yield(.end(token.isCancelled ? nil : answer.mapError { EyeFailure($0.message) }))
+            sink.yield(.end(token.isCancelled ? nil : answer))
             sink.finish()
         }
         return stream
@@ -1822,6 +1827,62 @@ private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
         let path = hungCall?.files.first?["path"] ?? "/"
         spin(5) { !FileManager.default.fileExists(atPath: (path as NSString).deletingLastPathComponent) }
         expect(!FileManager.default.fileExists(atPath: (path as NSString).deletingLastPathComponent), "cancel: the picture's folder is gone")
+
+        // 27/40: EyeController.decideCloud (streaming + cancelCloud on screen change) and verifyCloud directly through
+        // ModelHub.stream/ask, plus Codex plainPrefix in cloudRun.
+        let codex = Account(id: "eye-cli-codex", provider: .codex, name: "개인")
+        let codexPrefix = EyeController.cloudRun(codex).prefix
+        expect(codexPrefix.contains("features.shell_tool=false") && codexPrefix.contains("web_search=\"disabled\""),
+               "cloudRun disables Codex shell and web search via ModelHub.plainPrefix: \(codexPrefix)")
+        let eye = EyeController.shared
+        let savedSource = eye.cloudSource, savedChoice = ModelStore.choices.roles[ModelRole.eyeStep.id]
+        let savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
+        let savedRule = AICapabilities.rule(pick.account, .screen)
+        defer {
+            eye.cloudSource = savedSource
+            ModelStore.change { $0.roles[ModelRole.eyeStep.id] = savedChoice }
+            UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
+            AICapabilities.set(savedRule, for: pick.account, .screen)
+            eye.setChoice(.localOnly)
+            eye.turnOff()
+        }
+        AICapabilities.set(.ask, for: pick.account, .screen)
+        UserDefaults.app.set([pick.account.id: "any"], forKey: EyeConsent.key)
+        eye.cloudSource = { ([pick.account], [:]) }
+        eye.setChoice(.fixed(.cloud(accountID: pick.account.id, model: pick.model, effort: pick.effort)))
+        expect(eye.selectCloud() != nil, "controller selects the fake Claude account")
+        // decideCloud streams the first line before the CLI finishes, and cancelCloud stops a hung call on screen change.
+        fake.steps([["stream": Array(pieces.prefix(1)), "end": "hang"]])
+        let controllerCall = EyeCloudCall(eye.decideCloud(png: png, screen: display.size, goal: "SFO", note: ""))
+        var controllerEnd: String?, controllerActed: [(action: EyeHands.Action, running: Bool)] = []
+        Task { @MainActor in
+            var tally = EyeGoalState()
+            guard case .lines(let first) = await controllerCall.next(), let a = tally.plan(first) else { controllerEnd = "no line"; return }
+            if case .act(let action, _) = tally.next(a, screen: display, marks: form, asking: false, pointing: false, cloud: true, limit: 15) {
+                controllerActed.append((action, controllerCall.running))
+                tally.did(action, summary: EyeGoalState.name(action), message: "Done", ran: true, checked: "")
+            }
+            if case .dropped = await controllerCall.nextLine(&tally, fits: { false }, cancel: { eye.cancelCloud() }) {
+                controllerEnd = "dropped: " + tally.note
+            } else { controllerEnd = "unexpected" }
+        }
+        spin(10) { controllerEnd != nil && !controllerCall.running }
+        check(fake.calls().first, "EyeController.decideCloud")
+        expect(controllerActed.count == 1 && controllerActed[0].action == from && controllerActed[0].running
+               && controllerEnd == "dropped: Did: click #7; screen changed, rest dropped." && !controllerCall.running,
+               "EyeController.decideCloud streams first line immediately and cancelCloud drops on screen change: \(controllerActed) \(controllerEnd ?? "nil")")
+        // verifyCloud runs through ModelHub.ask and parses EyeReached.
+        fake.scenario(["{\"reached\": true, \"why\": \"SFO entered\"}"])
+        var verified: Result<EyeReached, EyeFailure>?
+        var verifyDone = false
+        Task { @MainActor in
+            verified = await eye.verifyCloud(png: png, screen: display.size, goal: "SFO", done: "입력했어")
+            verifyDone = true
+        }
+        spin(10) { verifyDone }
+        check(fake.calls().first, "EyeController.verifyCloud")
+        expect((try? verified?.get()) == EyeReached(reached: true, why: "SFO entered"),
+               "EyeController.verifyCloud parses EyeReached via ModelHub.ask: \(String(describing: verified))")
     }
 }
 

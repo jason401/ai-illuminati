@@ -2,18 +2,11 @@ import Foundation
 import AIAccounts
 import AILocalization
 
-// Eye of Providence's cloud brain: when the user chose a cloud model (Settings › Eye or the panel's menu: Auto · fast,
-// CloudPick's Claude Haiku else a small ChatGPT model; Auto · accurate, Sonnet else Terra or Sol; or one account's model)
-// and a personal Claude or ChatGPT account allows the screen, each step sends the whole screen once, with the numbered
-// controls, to that model at low effort and reads back up to four actions, one per line, in
-// the same JSON the local model writes, so the App's checks and cards stay the same. Offline, or no
-// such account, the local model answers (EyeEngine). Nothing is kept: Claude runs with --no-session-persistence and
-// Codex with --ephemeral (no session, no progress), and the picture is a 0600 file in a 0700 folder of this call, removed
-// when the call ends.
-// Gemini is left out: it reads pictures with a tool (two round trips) and has no flag that keeps no transcript.
-// It decides no permission: who may be picked is `allowed` (no Enterprise account, the account's screen rule not off).
-// What Eye asks, how it reads the reply, the picture's size, the waits and the bench are Eye's (AIIntegrations' EyePrompt
-// and EyeBench, 25/40): the calls here take the prompt and the reply's reader from the App until 27/40 removes them.
+// Compatibility helpers for Eye's cloud model rules: Eye itself runs cloud steps through ModelHub.stream/ask with
+// EyePrompt (AIIntegrations, 25/40 & 27/40) and chooses models through ModelHub.pick/candidates (26/40). Only the
+// general cloud-screen wrappers (`allowed`, `pick`, `midWords`/`midModel`, `supports`, `unusable`, `entries`, `excluded`,
+// `key`, `needsCredits`) kept for existing hub/Eye parity tests and `CodexCLI.readsScreen` (`parts`/`notForEye`) remain
+// here until those tests move to ModelHub (29/40+).
 public enum EyeCloud {
 
     /// Who may see the screen: a personal account (never Enterprise), its own screen rule in AI Settings not off.
@@ -58,14 +51,10 @@ public enum EyeCloud {
     public static func unusable(_ account: Account?, model: String, usage: [String: AIUsage], online: Bool = CloudPick.online,
                                 broken: [String: String] = [:],
                                 models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }) -> String? {
-        guard let account else { return L("계정이 없어요 (삭제됨)", "The account is gone") }
-        if account.isSchool { return L("학교·회사 계정은 화면을 받지 않아요", "School and work accounts never get the screen") }
-        guard supports(account.provider, model: model) else {
-            return account.provider == .gemini ? L("Gemini는 지원하지 않아요", "Gemini is not supported") : L("화면을 읽지 못하는 모델이에요", "This model cannot read the screen")
+        ModelHub.unusable(account, model: model, need: [.vision, .ephemeral], personal: true, usage: usage, online: online,
+                          broken: broken, listed: account.map(models) ?? []) {
+            AICapabilities.rule($0, .screen) == .off ? L("AI별 권한에서 '화면'이 꺼져 있어요", "Screen is off in AI Settings") : nil
         }
-        if AICapabilities.rule(account, .screen) == .off { return L("AI별 권한에서 '화면'이 꺼져 있어요", "Screen is off in AI Settings") }
-        // The rest is every model's (ModelHub's list asks the same).
-        return CloudResolver.unusable(account, model: model, usage: usage, online: online, broken: broken, listed: models(account))
     }
     /// The key of `broken`.
     public static func key(_ account: Account, _ model: String) -> String { CloudResolver.key(account, model) }
@@ -99,64 +88,6 @@ public enum EyeCloud {
             if account.isSchool { return (account, L("학교 계정은 화면을 받지 않음", "School accounts never get the screen")) }
             if account.provider == .gemini { return (account, L("지원 안 함", "Not supported")) }
             return nil
-        }
-    }
-
-    /// One step: the screen (a PNG, already at the size Eye sends: EyePrompt.shrunk) and `prompt` (EyePrompt.prompt) to
-    /// the picked model; the reply read by `lines` (EyePrompt's reader: the answers in order, never empty), or why not. A
-    /// reply that says the model needs usage credits and has no answer that `fits` is a failure.
-    /// `cancellation` stops the CLI at once (a new request, "멈춰", Off); `wait` is EyePrompt.timeout, shorter only in tests.
-    public static func decide<Answer>(_ pick: CloudPick.Pick, png: Data, prompt: String, run: RunConditions, cancellation: DebateCancellation,
-                                      wait: TimeInterval, lines: (String) -> [Answer], fits: (String) -> Bool) -> Result<[Answer], EyeEngine.Failure> {
-        send(pick, png: png, prompt: prompt, run: run, cancellation: cancellation, wait: wait, fits: fits, onText: nil).map(lines)
-    }
-
-    /// 7/9: `decide`, and Claude's reply as it is written (stream-json with partial messages) to `onText`, on a background
-    /// thread (Eye's EyePrompt.LineFeed gives each finished line's answers on and reads the whole as `lines`).
-    /// ChatGPT (Codex) answers whole: `onText` is never called.
-    public static func decideStreaming<Answer>(_ pick: CloudPick.Pick, png: Data, prompt: String, run: RunConditions,
-                                               cancellation: DebateCancellation, wait: TimeInterval, lines: (String) -> [Answer],
-                                               fits: (String) -> Bool, onText: @escaping (String) -> Void) -> Result<[Answer], EyeEngine.Failure> {
-        send(pick, png: png, prompt: prompt, run: run, cancellation: cancellation, wait: wait, fits: fits, onText: onText).map(lines)
-    }
-
-    /// One stateless call with the screen: the picture a 0600 file in a 0700 folder of this call, removed when it ends;
-    /// the reply's text (streamed to `onText` as it is written when given), or why not.
-    private static func send(_ pick: CloudPick.Pick, png: Data, prompt asked: String, run: RunConditions, cancellation: DebateCancellation,
-                             wait: TimeInterval, fits: (String) -> Bool, onText: ((String) -> Void)?) -> Result<String, EyeEngine.Failure> {
-        let folder = URL(fileURLWithPath: Answerer.chatDir).appendingPathComponent("eye-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent("screen.png")
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            guard FileManager.default.createFile(atPath: file.path, contents: png, attributes: [.posixPermissions: 0o600]) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-        } catch { return .failure(EyeEngine.Failure(message: L("화면을 보낼 준비를 못 했어요.", "Could not prepare the screen to send."))) }
-        let conditions = run.tagged("eye").picking(model: pick.model, effort: pick.effort)
-        let result = onText.map { onText in
-            Answerer.stream(pick.account, prompt: asked, timeout: wait, cancellation: cancellation, images: [file], run: conditions, onText: onText)
-        } ?? Answerer.ask(pick.account, prompt: asked, timeout: wait, cancellation: cancellation, images: [file], run: conditions)
-        switch result {
-        // Fable on a subscription answers this as its reply: a failure, so the App greys the model out.
-        case .success(let text) where needsCredits(text) && !fits(text):
-            return .failure(EyeEngine.Failure(message: L("이 모델은 usage credits가 필요해요", "This model needs usage credits")))
-        case .success(let text): return .success(text)
-        case .failure(.timedOut): return .failure(EyeEngine.Failure(message: L("클라우드 답이 늦어요.", "The cloud model did not answer in time.")))
-        case .failure(.missingTool): return .failure(EyeEngine.Failure(message: L("\(pick.account.provider.title) 도구가 없어요.", "\(pick.account.provider.title)'s tool is missing.")))
-        case .failure(.failed(let why)): return .failure(EyeEngine.Failure(message: why))
-        }
-    }
-
-    /// 9/9: the model said `done`; is the goal reached on the screen now? The same account, model and picture rules as
-    /// a step (`decide`, its `fits` too), its own short prompt (EyePrompt.checkPrompt) and no actions; `read` is
-    /// EyePrompt.reached. An unreadable reply is a failure (the loop then believes the done, as it did before the check).
-    /// `wait` is EyePrompt.checkTimeout.
-    public static func check<Verdict>(_ pick: CloudPick.Pick, png: Data, prompt: String, run: RunConditions, cancellation: DebateCancellation,
-                                      wait: TimeInterval, read: (String) -> Verdict?, fits: (String) -> Bool) -> Result<Verdict, EyeEngine.Failure> {
-        send(pick, png: png, prompt: prompt, run: run, cancellation: cancellation, wait: wait, fits: fits, onText: nil).flatMap { text in
-            read(text).map { .success($0) }
-                ?? .failure(EyeEngine.Failure(message: L("확인 답을 읽지 못했어요.", "Could not read the check's answer.")))
         }
     }
 }

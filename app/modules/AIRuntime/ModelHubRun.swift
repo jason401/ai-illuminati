@@ -181,6 +181,24 @@ extension ModelHub {
             "-c", "features.shell_snapshot=false",
             "-c", "allow_login_shell=false"]
     }
+    /// Extra CLI arguments before the tool's own to keep a one-shot call to a single reply (no shell, no web search even
+    /// when the account's AI Settings turn them on; Codex needs both disabled explicitly).
+    public static func plainPrefix(_ account: Account) -> [String] {
+        account.provider == .codex ? ["-c", "features.shell_tool=false", "-c", "web_search=\"disabled\""] : []
+    }
+    /// Writes a temporary image (`0600`) inside a private (`0700`) folder under the runtime's chat directory for a single
+    /// ephemeral call (`ModelRequest.images`) and removes both when `body` returns.
+    public static func withTemporaryImage<T>(_ data: Data, prefix: String = "eye", name: String = "screen.png",
+                                             _ body: (URL) throws -> T) throws -> T {
+        let folder = URL(fileURLWithPath: Answerer.chatDir).appendingPathComponent("\(prefix)-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return try body(file)
+    }
 
     // MARK: Inside
 

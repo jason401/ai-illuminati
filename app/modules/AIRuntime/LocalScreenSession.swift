@@ -1,4 +1,5 @@
 import Foundation
+import AILocalization
 import AIModels
 
 /// A model that keeps a warm memory of the screen: whole keyframes, changed parts, then decisions (Eye's local step).
@@ -25,9 +26,33 @@ extension ModelHub {
     /// The screen session of an Eye model on this Mac (`eye:<repo>`); nil for any other model (a cloud model sees the
     /// screen through `ask`/`stream`).
     public static func screenSession(_ ref: ModelRef) -> ScreenModelSession? {
+        guard let repo = screenRepo(ref) else { return nil }
+        return LocalScreenSession(repo: repo)
+    }
+
+    /// The `eye.pointer` role's local model on this Mac (`EyeEngine.model`), as a `ModelRef`.
+    public static var screenModel: ModelRef {
+        get { .local(recordID: ModelRecord.id(.eye, EyeEngine.model)) }
+        set { if let repo = screenRepo(newValue) { EyeEngine.model = repo } }
+    }
+    /// Whether the Eye engine server is currently running on this Mac (`EyeEngine.isOn`).
+    public static var screenIsOn: Bool { EyeEngine.isOn }
+    /// Whether the Eye engine venv is installed on this Mac (`EyeEngine.engineReady`).
+    public static var screenEngineReady: Bool { EyeEngine.engineReady }
+    /// Whether an Eye model's files are complete on this Mac (`EyeEngine.modelReady`).
+    public static func screenModelReady(_ ref: ModelRef) -> Bool { screenRepo(ref).map(EyeEngine.modelReady) ?? false }
+    /// Installs the Eye engine venv (`EyeEngine.install`); nil when done, else why not.
+    public static func installScreenEngine(progress: @escaping (String) -> Void) -> String? { EyeEngine.install(progress: progress) }
+    /// Downloads an Eye model (`EyeEngine.pull`); nil when done, else why not.
+    public static func pullScreenModel(_ ref: ModelRef, cancel: RunCancellation, progress: @escaping (Double?) -> Void) -> String? {
+        guard let repo = screenRepo(ref) else { return L("Eye 모델이 아니에요.", "Not an Eye model.") }
+        return EyeEngine.pull(repo, cancellation: cancel, progress: progress)
+    }
+
+    static func screenRepo(_ ref: ModelRef) -> String? {
         let prefix = ModelRecord.Engine.eye.rawValue + ":"
-        guard case .local(let id) = ref, id.hasPrefix(prefix) else { return nil }
-        return LocalScreenSession(repo: String(id.dropFirst(prefix.count)))
+        guard case .local(let id) = ref, id.hasPrefix(prefix), id.count > prefix.count else { return nil }
+        return String(id.dropFirst(prefix.count))
     }
 }
 
@@ -43,7 +68,10 @@ struct LocalScreenSession: ScreenModelSession {
     func start(cancel: RunCancellation?, progress: ((String) -> Void)?) -> String? {
         EyeEngine.start(repo: repo, cancellation: cancel, progress: progress)
     }
-    func stop() { if EyeEngine.isOn { EyeEngine.stop() } }
+    func stop() {
+        if EyeEngine.isOn { EyeEngine.stop() }
+        LocalWatch.shared.refresh()
+    }
 
     func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String,
                   saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> {

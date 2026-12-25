@@ -20,7 +20,7 @@ enum EyeConsent {
 
     /// Personal Claude and ChatGPT accounts: the ones Auto may ever send to (their screen rule is checked per step).
     static func personal(_ accounts: [Account]) -> [Account] {
-        accounts.filter { [.claude, .codex].contains($0.provider) && !$0.isSchool }
+        accounts.filter { $0.provider.traits.ephemeral && $0.provider.traits.pictures == .inline && !$0.isSchool }
     }
     /// The agreements, the old one moved over once (only when the accounts are known, so none is lost at start).
     static func read(accounts: [Account], defaults: UserDefaults = .app) -> [String: String] {
@@ -98,13 +98,14 @@ extension EyeController {
                                    enabled: false, checked: true))
         }
         rows.append(EyeMenuRow(id: "h-local", kind: .header, title: L("이 Mac · 화면이 Mac 밖으로 나가지 않음", "This Mac · the screen never leaves it")))
+        let currentRepo = Self.screenRepo()
         for repo in local {
-            let title = LocalServer.title(for: repo)
+            let title = ModelRecord.shortTitle(repo)
             rows.append(EyeMenuRow(id: "local:" + repo, kind: .pick(.localOnly, repo: repo), title: title, detail: EyeBench.tag(repo)?.title,
-                                   tip: EyeBench.benchNote(repo, title: title), checked: !isAuto && !isFixedCloud && EyeEngine.model == repo))
+                                   tip: EyeBench.benchNote(repo, title: title), checked: !isAuto && !isFixedCloud && currentRepo == repo))
         }
         if local.isEmpty {
-            rows.append(EyeMenuRow(id: "local-none", kind: .info, title: !EyeEngine.engineReady ? L("엔진 없음", "No engine") : L("받은 모델 없음", "No model installed"),
+            rows.append(EyeMenuRow(id: "local-none", kind: .info, title: !ModelHub.screenEngineReady ? L("엔진 없음", "No engine") : L("받은 모델 없음", "No model installed"),
                                    detail: L("모델 관리…에서 받기", "Get one in Manage Models…"), enabled: false))
         }
         if !excluded.isEmpty {
@@ -124,15 +125,15 @@ extension EyeController {
     var choiceTitle: String {
         switch choice {
         case .auto(let tier):
-            let now = (cloud ?? (isOn ? nil : cloudPick())).map(Self.modelTitle) ?? (isOn || !localReady ? L("로컬", "local") : LocalServer.title(for: EyeEngine.model))
+            let now = (cloud ?? (isOn ? nil : cloudPick())).map(Self.modelTitle) ?? (isOn || !localReady ? L("로컬", "local") : ModelRecord.shortTitle(Self.screenRepo()))
             return Self.autoTitle(tier) + " — " + now
         case .fixed(.cloud(let id, let model, _)):
             let model = model ?? ""
             let account = (cloudSource?().accounts ?? []).first { $0.id == id }
-            let title = account.map { Self.who($0) + " · " + Self.modelTitle(CloudPick.Pick(account: $0, model: model, effort: nil)) } ?? model
+            let title = account.map { Self.who($0) + " · " + Self.modelTitle($0, model) } ?? model
             return "☁︎ " + title + (pickedProblem == nil ? "" : " — " + L("사용 불가", "unavailable"))
         case .localOnly, .fixed(.local):
-            return LocalServer.title(for: EyeEngine.model)
+            return ModelRecord.shortTitle(Self.screenRepo())
         }
     }
 
@@ -209,10 +210,11 @@ extension EyeController {
                     .help(eye.canSwitch ? "" : L("작업 중에는 바꿀 수 없어요", "Locked while Eye is working"))
             }
             SettingsRow(title: L("오프라인용 로컬", "Local when offline")) {
-                Text(LocalServer.title(for: EyeEngine.model)).foregroundStyle(eye.isAuto ? .primary : .secondary)
-                if !EyeEngine.engineReady {
+                let ref = ModelHub.screenModel
+                Text(ModelRecord.shortTitle(EyeController.screenRepo(ref))).foregroundStyle(eye.isAuto ? .primary : .secondary)
+                if !ModelHub.screenEngineReady {
                     Button(L("엔진 설치", "Install Engine")) { eye.panel.show(focus: false); eye.install() }.disabled(eye.busy || eye.isOn)
-                } else if !EyeEngine.modelReady(EyeEngine.model) {
+                } else if !ModelHub.screenModelReady(ref) {
                     Button(L("모델 받기", "Get Model")) { eye.panel.show(focus: false); eye.pullModel() }.disabled(eye.busy || eye.isOn)
                 }
                 Spacer()
@@ -239,6 +241,7 @@ extension EyeController {
     private var benchLine: String? {
         if let pick = eye.cloud ?? eye.cloudPick() { return EyeBench.benchNote(pick.model ?? "", title: EyeController.modelTitle(pick)) }
         if let (_, model) = eye.fixedCloud { return EyeBench.benchNote(model, title: model) }
-        return EyeBench.benchNote(EyeEngine.model, title: LocalServer.title(for: EyeEngine.model))
+        let repo = EyeController.screenRepo()
+        return EyeBench.benchNote(repo, title: ModelRecord.shortTitle(repo))
     }
 }

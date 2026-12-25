@@ -27,27 +27,35 @@ import AIIntegrations
 // starting, locked or has its hands off: the panel's three lines show what was heard, what Eye understood and the
 // result. There is no observe-only mode; Eye acts through MacControl's cards.
 
-/// Keep runtime types, startup cancellation and local model ownership on the App side.
+/// Adapts ModelHub.screenSession (the eye.pointer model) to Eye's own types (EyeFeed, EyeAnswer), with startup
+/// cancellation serialized on the App side.
 @MainActor final class LocalEyeBrain: EyeBrain {
     private let powerQueue = DispatchQueue(label: "eye.power")
-    private var startup: DebateCancellation?
+    private let sessionLock = NSLock()
+    private nonisolated(unsafe) var activeSession: ScreenModelSession?
+    private var startup: RunCancellation?
     var starting: Bool { startup != nil }
-    nonisolated var isOn: Bool { EyeEngine.isOn }
+    private nonisolated var currentSession: ScreenModelSession? { sessionLock.withLock { activeSession } }
+    private nonisolated var session: ScreenModelSession? { currentSession ?? ModelHub.screenSession(ModelHub.screenModel) }
+    nonisolated var isOn: Bool { currentSession?.isOn ?? ModelHub.screenIsOn }
     nonisolated var profile: EyeProfile {
-        let p = EyeEngine.profile(EyeEngine.model)
+        let p = session?.profile ?? ScreenProfile(budget: 1280, contextCrop: false, rekeyShare: 0.35, measured: false)
         return EyeProfile(budget: p.budget, contextCrop: p.contextCrop, rekeyShare: p.rekeyShare)
     }
 
     func start(progress: @escaping @MainActor (String) -> Void, completion: @escaping @MainActor (String?) -> Void) {
-        let token = DebateCancellation()
+        let token = RunCancellation()
         startup = token
+        let started = ModelHub.screenSession(ModelHub.screenModel)
+        sessionLock.withLock { activeSession = started }
         powerQueue.async { [self] in
-            let why = EyeEngine.start(cancellation: token) { text in
+            let why = started?.start(cancel: token) { text in
                 Task { @MainActor in if self.startup === token { progress(text) } }
-            }
+            } ?? L("Eye 모델을 찾을 수 없어요.", "Could not find the Eye model.")
             Task { @MainActor in
                 guard self.startup === token else { return }
                 self.startup = nil
+                if why != nil { self.sessionLock.withLock { self.activeSession = nil } }
                 completion(why)
             }
         }
@@ -56,13 +64,15 @@ import AIIntegrations
     func stop() {
         startup?.cancel()
         startup = nil
-        powerQueue.async {
-            if EyeEngine.isOn { EyeEngine.stop() }
-            LocalWatch.shared.refresh()
-        }
+        let target = sessionLock.withLock {
+            let s = activeSession
+            activeSession = nil
+            return s
+        } ?? ModelHub.screenSession(ModelHub.screenModel)
+        powerQueue.async { target?.stop() }
     }
 
-    private nonisolated func priority(_ value: EyePriority) -> EyeEngine.Priority {
+    private nonisolated func priority(_ value: EyePriority) -> ScreenPriority {
         switch value {
         case .speechStart: return .speechStart
         case .appChange: return .appChange
@@ -71,41 +81,46 @@ import AIIntegrations
         }
     }
 
-    private nonisolated func feed(_ f: EyeEngine.Fed) -> EyeFeed {
+    private nonisolated func feed(_ f: ScreenFeed) -> EyeFeed {
         EyeFeed(tokens: f.tokens, visionMS: f.visionMS, prefillMS: f.prefillMS, unitPoints: f.unitPoints,
                 needKeyframe: f.needKeyframe, skipped: f.skipped)
     }
 
     nonisolated func keyframe(png: Data, screen: CGSize, budget: Int, priority: EyePriority, instructions: String,
                               saveCheckpoint: String?) -> Result<EyeFeed, EyeFailure> {
-        EyeEngine.keyframe(png: png, screen: screen, budget: budget, priority: self.priority(priority),
-                           instructions: instructions, saveCheckpoint: saveCheckpoint).map(feed).mapError { EyeFailure($0.message) }
+        guard let session else { return .failure(EyeFailure(L("Eye 모델을 찾을 수 없어요.", "Could not find the Eye model."))) }
+        return session.keyframe(png: png, screen: screen, budget: budget, priority: self.priority(priority),
+                                instructions: instructions, saveCheckpoint: saveCheckpoint).map(feed).mapError { EyeFailure($0.message) }
     }
 
     nonisolated func delta(_ crops: [(png: Data, rect: CGRect)], priority: EyePriority, budget: Int, allowMulti: Bool,
                            saveCheckpoint: String?) -> Result<EyeFeed, EyeFailure> {
-        EyeEngine.delta(crops, priority: self.priority(priority), budget: budget, allowMulti: allowMulti,
-                        saveCheckpoint: saveCheckpoint).map(feed).mapError { EyeFailure($0.message) }
+        guard let session else { return .failure(EyeFailure(L("Eye 모델을 찾을 수 없어요.", "Could not find the Eye model."))) }
+        return session.delta(crops, priority: self.priority(priority), budget: budget, allowMulti: allowMulti,
+                             saveCheckpoint: saveCheckpoint).map(feed).mapError { EyeFailure($0.message) }
     }
 
-    nonisolated static func answer(_ a: EyeEngine.Answer) -> EyeAnswer {
+    nonisolated static func answer(_ a: ScreenAnswer) -> EyeAnswer {
         EyeAnswer(action: a.action, mark: a.mark, point: a.point, destination: a.destination, direction: a.direction,
                   keys: a.keys, text: a.text, url: a.url, valid: a.valid, raw: a.raw, prefillMS: a.prefillMS,
                   decodeMS: a.decodeMS, needKeyframe: a.needKeyframe)
     }
 
     nonisolated func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<EyeAnswer, EyeFailure> {
-        EyeEngine.decide(goal: goal, note: note, maxTokens: maxTokens, fromCheckpoint: fromCheckpoint,
-                         restoreAfter: restoreAfter).map(Self.answer).mapError { EyeFailure($0.message) }
+        guard let session else { return .failure(EyeFailure(L("Eye 모델을 찾을 수 없어요.", "Could not find the Eye model."))) }
+        return session.decide(goal: goal, note: note, maxTokens: maxTokens, fromCheckpoint: fromCheckpoint,
+                              restoreAfter: restoreAfter).map(Self.answer).mapError { EyeFailure($0.message) }
     }
 
     nonisolated func checkpoint(_ name: String) -> Result<Int, EyeFailure> {
-        EyeEngine.checkpoint(name).mapError { EyeFailure($0.message) }
+        guard let session else { return .failure(EyeFailure(L("Eye 모델을 찾을 수 없어요.", "Could not find the Eye model."))) }
+        return session.checkpoint(name).mapError { EyeFailure($0.message) }
     }
     nonisolated func restore(_ name: String) -> Result<Int, EyeFailure> {
-        EyeEngine.restore(name).mapError { EyeFailure($0.message) }
+        guard let session else { return .failure(EyeFailure(L("Eye 모델을 찾을 수 없어요.", "Could not find the Eye model."))) }
+        return session.restore(name).mapError { EyeFailure($0.message) }
     }
-    nonisolated func reset() { EyeEngine.reset() }
+    nonisolated func reset() { session?.reset() }
 }
 
 // Which model decides Eye's steps (Settings › Eye and the panel's menu) is the eye.step role's ModelChoice in models.json:
@@ -132,15 +147,25 @@ import AIIntegrations
     }
     nonisolated static let cloudLimit = EyeRun.cloudLimit
     @Published private(set) var choice = EyeController.savedChoice()
+    /// One cloud model selected for Eye steps: its account, model id and effort.
+    struct CloudStep: Equatable {
+        let account: Account
+        let model: String?
+        let effort: String?
+        var ref: ModelRef { .cloud(accountID: account.id, model: model, effort: effort) }
+        static func == (a: CloudStep, b: CloudStep) -> Bool {
+            a.account.id == b.account.id && a.model == b.model && a.effort == b.effort
+        }
+    }
     /// The cloud model this session's steps go to; nil: the local model.
-    @Published private(set) var cloud: CloudPick.Pick?
+    @Published private(set) var cloud: CloudStep?
     /// Models that refused a call this session ("<account id>|<model>" → why), grey in the menu (Fable's usage credits).
     @Published private(set) var broken: [String: String] = [:]
     /// The app's accounts and their usage, for the cloud pick (set by the app).
     var cloudSource: (() -> (accounts: [Account], usage: [String: AIUsage]))?
     /// Opens the models window (set by the app): the menu's Manage Models… and the settings card's button.
     var openModels: (() -> Void)?
-    private var cloudCancel: DebateCancellation?
+    private var cloudCancel: RunCancellation?
     @Published var voiceLanguage = UserDefaults.app.string(forKey: "eyeVoiceLanguage") ?? EyeSpeech.languages[0].id {
         didSet { UserDefaults.app.set(voiceLanguage, forKey: "eyeVoiceLanguage"); restartEars() }
     }
@@ -288,7 +313,13 @@ import AIIntegrations
 
     // MARK: The brain
 
-    var localReady: Bool { EyeEngine.engineReady && EyeEngine.modelReady(EyeEngine.model) }
+    nonisolated static func screenRepo(_ ref: ModelRef = ModelHub.screenModel) -> String {
+        let prefix = ModelRecord.id(.eye, "")
+        guard case .local(let id) = ref, id.hasPrefix(prefix) else { return "" }
+        return String(id.dropFirst(prefix.count))
+    }
+    nonisolated static func screenRef(_ repo: String) -> ModelRef { .local(recordID: ModelRecord.id(.eye, repo)) }
+    var localReady: Bool { ModelHub.screenEngineReady && ModelHub.screenModelReady(ModelHub.screenModel) }
     private var source: (accounts: [Account], usage: [String: AIUsage]) { cloudSource?() ?? ([], [:]) }
 
     /// The old "eyeBrain" setting as the eye.step role's choice: "auto" Auto · fast, "accurate" Auto · accurate,
@@ -302,7 +333,7 @@ import AIIntegrations
             let rest = s.dropFirst("cloud:".count)
             guard let bar = rest.lastIndex(of: "|"), !rest[..<bar].isEmpty else { return .localOnly }
             let model = String(rest[rest.index(after: bar)...])
-            return CloudModels.valid(model) ? .fixed(.cloud(accountID: String(rest[..<bar]), model: model, effort: "low")) : .localOnly
+            return ModelHub.isModelName(model) ? .fixed(.cloud(accountID: String(rest[..<bar]), model: model, effort: "low")) : .localOnly
         default: return .localOnly
         }
     }
@@ -360,14 +391,14 @@ import AIIntegrations
         return pick
     }
     /// The cloud model of a pick; nil when it is local, none, or the picked model cannot answer.
-    private func cloud(of pick: ModelPick) -> CloudPick.Pick? {
+    private func cloud(of pick: ModelPick) -> CloudStep? {
         guard case .picked(let info, _) = pick, case .cloud(let id, let model, let effort) = info.ref,
               let account = source.accounts.first(where: { $0.id == id }) else { return nil }
-        return CloudPick.Pick(account: account, model: model, effort: effort)
+        return CloudStep(account: account, model: model, effort: effort)
     }
     /// The cloud model the choice would use now; nil when local, offline, no account may see the screen, or the picked
     /// model cannot answer (`pickedProblem` says why).
-    func cloudPick() -> CloudPick.Pick? { cloud(of: brainPick()) }
+    func cloudPick() -> CloudStep? { cloud(of: brainPick()) }
     /// Why a model the user picked stops: the hub's .unavailable, in the menu's words when it has them. nil for Auto and
     /// local, and for a picked model that can answer.
     private func stopped(_ pick: ModelPick) -> String? {
@@ -377,7 +408,9 @@ import AIIntegrations
     }
     /// Why this account's model cannot take the screen now (the menu's rows and a picked model ask the same).
     func unusable(_ account: Account?, _ model: String) -> String? {
-        EyeCloud.unusable(account, model: model, usage: source.usage, broken: broken)
+        ModelHub.unusable(account, model: model, need: [.vision, .ephemeral], personal: true, usage: source.usage, broken: broken) {
+            AICapabilities.rule($0, .screen) == .off ? L("AI별 권한에서 '화면'이 꺼져 있어요", "Screen is off in AI Settings") : nil
+        }
     }
     /// Why the model the user picked cannot take the screen now (the same check as the menu's); nil when it can or the
     /// choice is not one model.
@@ -393,19 +426,19 @@ import AIIntegrations
     var canTurnOn: Bool { localReady || cloudPick() != nil }
     /// Why Auto has no cloud model now.
     var cloudMissing: String {
-        CloudPick.online ? L("화면을 볼 수 있는 개인 Claude·ChatGPT 계정이 없고 로컬 모델도 없어요. 설정 › AI별 권한에서 그 계정의 '화면'을 켜거나 설정 › Eye에서 로컬 모델을 받아 주세요.",
-                             "No personal Claude or ChatGPT account may see the screen, and no local model is installed. Turn on Screen for that account in AI Settings, or get the local model in Settings › Eye.")
+        ModelHub.online ? L("화면을 볼 수 있는 개인 Claude·ChatGPT 계정이 없고 로컬 모델도 없어요. 설정 › AI별 권한에서 그 계정의 '화면'을 켜거나 설정 › Eye에서 로컬 모델을 받아 주세요.",
+                            "No personal Claude or ChatGPT account may see the screen, and no local model is installed. Turn on Screen for that account in AI Settings, or get the local model in Settings › Eye.")
             : L("오프라인이고 로컬 모델이 없어요. 연결을 확인하거나 설정 › Eye에서 로컬 모델을 받아 주세요.",
                 "Offline, and no local model is installed. Check the connection or get the local model in Settings › Eye.")
     }
     /// The settings line: who decides now, and what happens when it cannot.
     var brainLine: String {
         let goes = L(" · 화면을 이 계정으로 보내요", " · the screen goes to this account")
-        if let cloud, isOn { return L("지금 사용: ", "Now: ") + CloudPick.title(cloud) + goes + stopsLine }
-        if let pick = cloudPick() { return L("켜면 사용: ", "When on: ") + CloudPick.title(pick) + goes + stopsLine }
+        if let cloud, isOn { return L("지금 사용: ", "Now: ") + Self.title(cloud) + goes + stopsLine }
+        if let pick = cloudPick() { return L("켜면 사용: ", "When on: ") + Self.title(pick) + goes + stopsLine }
         if let why = pickedProblem { return L("지금 못 씀: ", "Cannot use now: ") + why + stopsLine }
-        let local = L("로컬: ", "Local: ") + LocalServer.title(for: EyeEngine.model) + (localReady ? "" : L(" (받지 않음)", " (not installed)"))
-        return isAuto ? local + " · " + (CloudPick.online ? L("화면을 볼 수 있는 개인 계정이 없어요", "no personal account may see the screen") : L("오프라인", "offline"))
+        let local = L("로컬: ", "Local: ") + ModelRecord.shortTitle(Self.screenRepo()) + (localReady ? "" : L(" (받지 않음)", " (not installed)"))
+        return isAuto ? local + " · " + (ModelHub.online ? L("화면을 볼 수 있는 개인 계정이 없어요", "no personal account may see the screen") : L("오프라인", "offline"))
             : local + L(" · 화면이 Mac 밖으로 나가지 않아요", " · the screen never leaves this Mac")
     }
     private var stopsLine: String {
@@ -420,14 +453,14 @@ import AIIntegrations
     /// once: a late answer is dropped, the local engine starts or stops, and the choice is saved only once that worked;
     /// a failure goes back to the old choice (`revert`). `repo` is a local model of the menu (the eye.pointer role).
     func setChoice(_ new: ModelChoice, local repo: String? = nil) {
-        let oldRepo = EyeEngine.model, newRepo = repo ?? oldRepo
+        let oldRepo = Self.screenRepo(), newRepo = repo ?? oldRepo
         // The same choice again: asks the accounts added since, and Auto that fell back to local tries the cloud again.
         if new == choice, newRepo == oldRepo {
             guard isAuto, canSwitch, agree(to: new) else { return }
             if isOn, cloud == nil, let pick = cloudPick() {
                 cloud = pick
                 run.leaveLocal()
-                say(L("준비됨 · ☁︎ ", "Ready · ☁︎ ") + CloudPick.title(pick))
+                say(L("준비됨 · ☁︎ ", "Ready · ☁︎ ") + Self.title(pick))
             }
             objectWillChange.send(); panel.refresh()
             return
@@ -439,7 +472,7 @@ import AIIntegrations
         guard agree(to: new) else { objectWillChange.send(); panel.refresh(); return }
         let old = choice
         guard isOn else {
-            if newRepo != oldRepo { EyeEngine.model = newRepo }
+            if newRepo != oldRepo { ModelHub.screenModel = Self.screenRef(newRepo) }
             choice = new
             return save()
         }
@@ -454,17 +487,17 @@ import AIIntegrations
         }
         cancelCloud()
         let wasLocal = cloud == nil
-        if newRepo != oldRepo { EyeEngine.model = newRepo }
+        if newRepo != oldRepo { ModelHub.screenModel = Self.screenRef(newRepo) }
         if let pick {
             cloud = pick
             if wasLocal { run.leaveLocal() }
-            say(L("준비됨 · ☁︎ ", "Ready · ☁︎ ") + CloudPick.title(pick))
+            say(L("준비됨 · ☁︎ ", "Ready · ☁︎ ") + Self.title(pick))
             return save()
         }
         // To the local model (picked, or Auto with no cloud model now): the engine starts (again with a new model).
         guard localReady else {
             choice = before
-            if newRepo != oldRepo { EyeEngine.model = oldRepo }
+            if newRepo != oldRepo { ModelHub.screenModel = Self.screenRef(oldRepo) }
             objectWillChange.send(); panel.refresh()
             return say(cloudMissing)
         }
@@ -486,7 +519,7 @@ import AIIntegrations
     private func revert(to old: ModelChoice, repo oldRepo: String, why: String) {
         let failed = L("모델을 바꾸지 못했어요: ", "Could not change the model: ") + why
         choice = old
-        if EyeEngine.model != oldRepo { EyeEngine.model = oldRepo }
+        if Self.screenRepo() != oldRepo { ModelHub.screenModel = Self.screenRef(oldRepo) }
         if let pick = cloudPick() {
             cloud = pick
             state = .idle
@@ -522,7 +555,7 @@ import AIIntegrations
         case .fixed(.cloud(let id, let picked, _)):
             let picked = picked ?? ""
             accounts = s.accounts.filter { $0.id == id }
-            model = accounts.first.map { account in CloudModels.choices(account).first { $0.id == picked }?.title ?? picked } ?? picked
+            model = accounts.first.map { Self.modelTitle($0, picked) } ?? picked
         }
         let missing = accounts.filter { !EyeConsent.covers(consent, $0.id, any: any) }
         guard !missing.isEmpty else { return true }
@@ -541,24 +574,57 @@ import AIIntegrations
     nonisolated static func who(_ account: Account) -> String {
         account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
     }
+    /// "Sonnet 5.5": a model id as its account's list names it.
+    nonisolated static func modelTitle(_ account: Account, _ model: String) -> String {
+        ModelHub.models(for: account).first { Self.model($0) == model }?.shortTitle ?? model
+    }
     /// "Sonnet 5.5": a pick's model as its account's list names it.
-    nonisolated static func modelTitle(_ pick: CloudPick.Pick) -> String {
-        pick.model.map { model in CloudModels.choices(pick.account).first { $0.id == model }?.title ?? model } ?? pick.account.provider.title
+    nonisolated static func modelTitle(_ pick: CloudStep) -> String {
+        pick.model.map { modelTitle(pick.account, $0) } ?? pick.account.provider.title
+    }
+    /// "Claude (개인) · Haiku": who answers, as the settings line and Eye's panel name it.
+    nonisolated static func title(_ pick: CloudStep) -> String {
+        who(pick.account) + (pick.model.map { " · " + modelTitle(pick.account, $0) } ?? "")
     }
     /// The run conditions of a cloud step: the app's plain ones (no folders, no Mac tools), and for Codex no shell and
     /// no web either, so one answer is one model reply.
-    private static func cloudRun(_ account: Account) -> RunConditions {
+    nonisolated static func cloudRun(_ account: Account) -> RunConditions {
         var run = RunConditions.app(account)
-        if account.provider == .codex { run.prefix += ["-c", "features.shell_tool=false", "-c", "web_search=\"disabled\""] }
+        run.prefix += ModelHub.plainPrefix(account)
         return run
     }
+    nonisolated static func needsCredits(_ text: String) -> Bool { text.lowercased().contains("usage credits") }
 
-    // EyeCloud is one stateless full-screen CLI call per step, with Eye's prompt and reader (EyePrompt) until 27/40.
+    /// One stateless cloud call with the screen (0600 PNG in a 0700 folder, removed when done) through ModelHub.
+    /// `onText` given: streams Claude's reply as written (`ModelHub.stream`), else reads the whole reply (`ModelHub.ask`).
+    nonisolated static func sendCloud(_ ref: ModelRef, accountTitle: String, png: Data, prompt: String, run: RunConditions,
+                                      cancel: RunCancellation, wait: TimeInterval,
+                                      onText: ((String) -> Void)?) -> Result<String, EyeFailure> {
+        let result: Result<String, ModelFailure>
+        do {
+            result = try ModelHub.withTemporaryImage(EyePrompt.shrunk(png)) { file in
+                let request = ModelRequest(prompt: prompt, images: [file], timeout: wait, run: run.tagged("eye"), ephemeral: true)
+                return onText.map { ModelHub.stream(ref, request, cancel: cancel, onText: $0) }
+                    ?? ModelHub.ask(ref, request, cancel: cancel)
+            }
+        } catch { return .failure(EyeFailure(L("화면을 보낼 준비를 못 했어요.", "Could not prepare the screen to send."))) }
+        switch result {
+        // Fable on a subscription answers this as its reply: a failure, so the App greys the model out.
+        case .success(let text) where needsCredits(text) && !EyePrompt.fits(text):
+            return .failure(EyeFailure(L("이 모델은 usage credits가 필요해요", "This model needs usage credits")))
+        case .success(let text): return .success(text)
+        case .failure(.timedOut): return .failure(EyeFailure(L("클라우드 답이 늦어요.", "The cloud model did not answer in time.")))
+        case .failure(.missingTool): return .failure(EyeFailure(L("\(accountTitle) 도구가 없어요.", "\(accountTitle)'s tool is missing.")))
+        case .failure(.failed(let why)): return .failure(EyeFailure(why))
+        }
+    }
+
+    // One stateless full-screen call per step through ModelHub.stream/ask, with EyePrompt's prompt and line reader.
     // Pick again before each paid request.
     var usingCloud: Bool { cloud != nil }
-    var cloudTitle: String? { cloud.map { CloudPick.title($0) } }
+    var cloudTitle: String? { cloud.map { Self.title($0) } }
     var cloudMarks: Int { EyePrompt.marks }
-    var cloudOnline: Bool { CloudPick.online }
+    var cloudOnline: Bool { ModelHub.online }
     /// Who decides the next step: Auto picks again before each paid call (usage, sign-in, permission may have changed) and
     /// says when it moved on ("Haiku 못 씀(사용량 0) → Luna"); a picked model is checked again, never replaced.
     func selectCloud() -> String? {
@@ -566,50 +632,55 @@ import AIIntegrations
         guard let pick = cloudPick() else { return nil }
         let before = cloud
         cloud = pick
-        guard isAuto, let before, before != pick else { return CloudPick.title(pick) }
+        guard isAuto, let before, before != pick else { return Self.title(pick) }
         // The pick's note: the one it moved on from; back to an earlier one of the order (its usage came back): none.
-        guard let why = unusable(source.accounts.first { $0.id == before.account.id }, before.model ?? "") else { return CloudPick.title(pick) }
+        guard let why = unusable(source.accounts.first { $0.id == before.account.id }, before.model ?? "") else { return Self.title(pick) }
         switched = Self.modelTitle(before) + L(" 못 씀(", " unavailable (") + why + ") → " + Self.modelTitle(pick)
-        return Self.modelTitle(before) + L(" 못 씀(", " unavailable (") + why + ") → " + CloudPick.title(pick)
+        return Self.modelTitle(before) + L(" 못 씀(", " unavailable (") + why + ") → " + Self.title(pick)
     }
     /// Auto moved on at the last selectCloud: "Haiku 5.5 못 씀(사용량이 남지 않았어요) → GPT-6-Luna".
     private var switched: String?
     /// The model of this step, for the turn's result line ("Sonnet 5.5", "Qwen3.5 4B"), or Auto's move.
-    var modelTitle: String { switched ?? cloud.map(Self.modelTitle) ?? LocalServer.title(for: EyeEngine.model) }
-    /// 7/9: Claude's lines go to the loop as each is written (EyeCloud.decideStreaming); ChatGPT's come whole at the end.
+    var modelTitle: String { switched ?? cloud.map(Self.modelTitle) ?? ModelRecord.shortTitle(Self.screenRepo()) }
+    /// 7/9: Claude's lines go to the loop as each is written (`ModelHub.stream`); ChatGPT's come whole at the end.
     func decideCloud(png: Data, screen: CGSize, goal: String, note: String) -> AsyncStream<EyeCloudEvent> {
         var out: AsyncStream<EyeCloudEvent>.Continuation!
         let events = AsyncStream<EyeCloudEvent> { out = $0 }
         guard let pick = cloud else { out.yield(.end(nil)); out.finish(); return events }
-        let token = DebateCancellation()
+        let token = RunCancellation()
         cloudCancel = token
         let run = Self.cloudRun(pick.account), instr = EyeInstructions.promptSuffix(for: instructions), sink = out!
+        let ref = pick.ref, accountTitle = pick.account.provider.title
         let ended: @MainActor @Sendable () -> Void = { [weak self] in if self?.cloudCancel === token { self?.cloudCancel = nil } }
         Task.detached {
             let feed = EyePrompt.LineFeed(screen: screen) { sink.yield(.lines($0)) }
-            let answer = EyeCloud.decideStreaming(pick, png: EyePrompt.shrunk(png), prompt: EyePrompt.prompt(goal: goal, note: note, screen: screen, instructions: instr),
-                                                  run: run, cancellation: token, wait: EyePrompt.timeout, lines: feed.whole, fits: EyePrompt.fits,
-                                                  onText: feed.read)
-            sink.yield(.end(token.isCancelled ? nil : answer.mapError { EyeFailure($0.message) }))
+            let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen, instructions: instr)
+            let answer = Self.sendCloud(ref, accountTitle: accountTitle, png: png, prompt: prompt, run: run,
+                                        cancel: token, wait: EyePrompt.timeout, onText: feed.read).map(feed.whole)
+            sink.yield(.end(token.isCancelled ? nil : answer))
             sink.finish()
             await ended()
         }
         return events
     }
-    /// 9/9: the same account, model and run conditions look at the settled screen once more after a `done` (EyeCloud.check).
+    /// 9/9: the same account, model and run conditions look at the settled screen once more after a `done` (`ModelHub.ask`).
     func verifyCloud(png: Data, screen: CGSize, goal: String, done: String) async -> Result<EyeReached, EyeFailure>? {
         // Offline: no check (the done is believed, as before). Lost permission stops before this (verifyBlocked).
-        guard let pick = cloud, verifyBlocked() == nil, CloudPick.online else { return nil }   // Auto offline: believed
-        let token = DebateCancellation()
+        guard let pick = cloud, verifyBlocked() == nil, ModelHub.online else { return nil }   // Auto offline: believed
+        let token = RunCancellation()
         cloudCancel = token
-        let run = Self.cloudRun(pick.account)
+        let run = Self.cloudRun(pick.account), ref = pick.ref, accountTitle = pick.account.provider.title
         let found = await Task.detached {
-            EyeCloud.check(pick, png: EyePrompt.shrunk(png), prompt: EyePrompt.checkPrompt(goal: goal, done: done, screen: screen), run: run,
-                           cancellation: token, wait: EyePrompt.checkTimeout, read: EyePrompt.reached, fits: EyePrompt.fits)
+            let prompt = EyePrompt.checkPrompt(goal: goal, done: done, screen: screen)
+            return Self.sendCloud(ref, accountTitle: accountTitle, png: png, prompt: prompt, run: run,
+                                  cancel: token, wait: EyePrompt.checkTimeout, onText: nil).flatMap { text in
+                EyePrompt.reached(text).map { .success($0) }
+                    ?? .failure(EyeFailure(L("확인 답을 읽지 못했어요.", "Could not read the check's answer.")))
+            }
         }.value
         if cloudCancel === token { cloudCancel = nil }
         guard !token.isCancelled else { return nil }
-        return found.mapError { EyeFailure($0.message) }
+        return found
     }
     func cancelCloud() {
         cloudCancel?.cancel(); cloudCancel = nil
@@ -621,20 +692,21 @@ import AIIntegrations
         // A picked model checks its own done or none does: offline, no usage or signed out ends here too.
         if isFixedCloud, let why = pickedProblem { return why }
         guard let now = source.accounts.first(where: { $0.id == pick.account.id }) else { return L("계정이 없어요 (삭제됨)", "The account is gone") }
-        return EyeCloud.allowed(now) ? nil : L("AI별 권한에서 '화면'이 꺼졌어요", "Screen was turned off in AI Settings")
+        let allowed = !EyeConsent.personal([now]).isEmpty && AICapabilities.rule(now, .screen) != .off
+        return allowed ? nil : L("AI별 권한에서 '화면'이 꺼졌어요", "Screen was turned off in AI Settings")
     }
     /// The menu's Check Again: models greyed out by a refused call get another try, and the lists are read again;
     /// nothing is sent (the next step checks connection, permission and usage).
     func recheck() {
         broken = [:]
-        for account in source.accounts where [.claude, .codex].contains(account.provider) && !account.isSchool { CloudModels.refreshCatalog(account) }
+        for account in EyeConsent.personal(source.accounts) { ModelHub.refreshModels(account) }
         objectWillChange.send(); panel.refresh()
         say(pickedProblem.map { L("아직 못 씀: ", "Still unavailable: ") + $0 } ?? L("다시 확인했어요", "Checked again"))
     }
     /// A cloud call failed: a model that needs usage credits is greyed out. True when Auto has another model to try now.
     func cloudFailed(_ why: String) -> Bool {
-        guard EyeCloud.needsCredits(why), let pick = cloud, let model = pick.model else { return false }
-        broken[EyeCloud.key(pick.account, model)] = L("usage credits가 필요해요", "Needs usage credits")
+        guard Self.needsCredits(why), let pick = cloud, let model = pick.model else { return false }
+        broken[pick.account.id + "|" + model] = L("usage credits가 필요해요", "Needs usage credits")
         panel.refresh()
         return isAuto && cloudPick() != nil
     }
@@ -807,19 +879,19 @@ import AIIntegrations
         installing = true
         say(L("엔진 설치 중", "Installing the engine"))
         Task.detached {
-            let why = EyeEngine.install { text in Task { @MainActor in EyeController.shared.say(text) } }
+            let why = ModelHub.installScreenEngine { text in Task { @MainActor in EyeController.shared.say(text) } }
             await MainActor.run { EyeController.shared.installing = false; EyeController.shared.onState?(false); EyeController.shared.say(why ?? L("엔진 설치 끝", "Engine installed")) }
         }
     }
 
-    @Published private var pulling: DebateCancellation?
+    @Published private var pulling: RunCancellation?
     func pullModel() {
         guard !busy, !isOn else { return }
-        let repo = EyeEngine.model, token = DebateCancellation()
+        let ref = ModelHub.screenModel, token = RunCancellation()
         pulling = token
         say(L("모델 받는 중", "Getting the model"))
         Task.detached {
-            let why = EyeEngine.pull(repo, cancellation: token) { fraction in
+            let why = ModelHub.pullScreenModel(ref, cancel: token) { fraction in
                 Task { @MainActor in EyeController.shared.say(L("모델 받는 중 ", "Getting the model ") + "\(Int((fraction ?? 0) * 100))%") }
             }
             await MainActor.run {
@@ -1108,7 +1180,7 @@ private final class EyeWindow: NSPanel {
             return
         }
         guard window != nil else { return }
-        let engine = EyeEngine.engineReady, repo = EyeEngine.model, have = EyeEngine.modelReady(repo)
+        let engine = ModelHub.screenEngineReady, have = ModelHub.screenModelReady(ModelHub.screenModel)
         let cloudReady = c.cloud != nil || (!c.isOn && c.cloudPick() != nil)
         if model.numberOfItems == 0 { model.addItem(withTitle: "") }
         model.setTitle(c.choiceTitle)
@@ -1193,7 +1265,7 @@ private final class EyeWindow: NSPanel {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") { NSWorkspace.shared.open(url) }
     }
     @objc private func powerPressed() { controller.isOn ? controller.turnOff() : controller.turnOn() }
-    @objc private func setupPressed() { EyeEngine.engineReady ? controller.pullModel() : controller.install() }
+    @objc private func setupPressed() { ModelHub.screenEngineReady ? controller.pullModel() : controller.install() }
     func menuNeedsUpdate(_ menu: NSMenu) {
         EyeModelMenu.fill(menu, rows: controller.menuRows(), title: controller.choiceTitle, target: self, action: #selector(modelPicked(_:)))
     }

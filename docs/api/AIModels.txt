@@ -1,5 +1,30 @@
+ModelAbility | enum ModelAbility
+ModelAbility.effort | case effort
+ModelAbility.ephemeral | case ephemeral
+ModelAbility.pictures | case pictures
+ModelAbility.searchOnly | case searchOnly
+ModelAbility.sessions | case sessions
+ModelAbility.streams | case streams
+ModelAbility.tools | case tools
+ModelAbility.vision | case vision
+ModelAbility.web | case web
+ModelAbility.youtube | case youtube
+ModelAsk | struct ModelAsk
+ModelAsk.allowed | var allowed: (Account) -> Bool
+ModelAsk.init(need:allowed:score:skip:) | init(need: Set<ModelAbility> = [], allowed: @escaping (Account) -> Bool = { _ in true }, score: ((ModelInfo) -> Double?)? = nil, skip: Set<String> = [])
+ModelAsk.need | var need: Set<ModelAbility>
+ModelAsk.score | var score: ((ModelInfo) -> Double?)?
+ModelAsk.skip | var skip: Set<String>
+ModelChoice | enum ModelChoice
+ModelChoice.auto(_:) | case auto(ModelTier)
+ModelChoice.fixed(_:) | case fixed(ModelRef)
+ModelChoice.init(from:) | init(from decoder: any Decoder) throws
+ModelChoice.init(saved:) | init?(saved: String)
+ModelChoice.localOnly | case localOnly
+ModelChoice.saved | var saved: String { get }
 ModelChoices | struct ModelChoices
 ModelChoices.added | var added: [ModelRecord]
+ModelChoices.choice(for:) | func choice(for role: ModelRole) -> ModelChoice
 ModelChoices.init() | init()
 ModelChoices.init(from:) | init(from decoder: any Decoder) throws
 ModelChoices.lastUsed | var lastUsed: [String : Date]
@@ -8,6 +33,26 @@ ModelChoices.pinned | var pinned: Set<String>
 ModelChoices.profiles | var profiles: [String : [String : Double]]
 ModelChoices.roles | var roles: [String : String]
 ModelChoices.verified | var verified: Set<String>
+ModelInfo | struct ModelInfo
+ModelInfo.abilities | let abilities: Set<ModelAbility>
+ModelInfo.company | let company: Account.Provider
+ModelInfo.init(ref:title:shortTitle:kind:company:tier:abilities:personal:pair:promptBudget:unusable:) | init(ref: ModelRef, title: String, shortTitle: String, kind: ModelKind, company: Account.Provider, tier: ModelTier, abilities: Set<ModelAbility>, personal: Bool, pair: Bool = false, promptBudget: Int? = nil, unusable: String? = nil)
+ModelInfo.kind | let kind: ModelKind
+ModelInfo.pair | let pair: Bool
+ModelInfo.personal | let personal: Bool
+ModelInfo.promptBudget | let promptBudget: Int?
+ModelInfo.ref | let ref: ModelRef
+ModelInfo.shortTitle | let shortTitle: String
+ModelInfo.tier | let tier: ModelTier
+ModelInfo.title | let title: String
+ModelInfo.unusable | let unusable: String?
+ModelKind | enum ModelKind
+ModelKind.cloud | case cloud
+ModelKind.local | case local
+ModelPick | enum ModelPick
+ModelPick.none(_:) | case none(String)
+ModelPick.picked(_:note:) | case picked(ModelInfo, note: String?)
+ModelPick.unavailable(_:) | case unavailable(String)
 ModelRecord | struct ModelRecord
 ModelRecord.Engine | enum Engine
 ModelRecord.Engine.audio | case audio
@@ -52,15 +97,23 @@ ModelRecord.shortTitle(_:) | static func shortTitle(_ name: String) -> String
 ModelRecord.status | var status: ModelRecord.Status
 ModelRecord.tasks | var tasks: Set<ModelRecord.Task>
 ModelRecord.title | var title: String
+ModelRef | enum ModelRef
+ModelRef.cloud(accountID:model:effort:) | case cloud(accountID: String, model: String?, effort: String?)
+ModelRef.init(from:) | init(from decoder: any Decoder) throws
+ModelRef.local(recordID:) | case local(recordID: String)
 ModelRole | struct ModelRole
 ModelRole.all | static let all: [ModelRole]
+ModelRole.chatJudge | static let chatJudge: ModelRole
+ModelRole.defaultChoice | let defaultChoice: ModelChoice
 ModelRole.engines | let engines: Set<ModelRecord.Engine>
 ModelRole.eyePointer | static let eyePointer: ModelRole
+ModelRole.eyeStep | static let eyeStep: ModelRole
 ModelRole.fits(_:) | func fits(_ record: ModelRecord) -> Bool
 ModelRole.id | let id: String
 ModelRole.imageDraw | static let imageDraw: ModelRole
 ModelRole.imageEdit | static let imageEdit: ModelRole
-ModelRole.init(id:task:engines:) | init(id: String, task: ModelRecord.Task, engines: Set<ModelRecord.Engine>)
+ModelRole.init(id:task:engines:kinds:defaultChoice:) | init(id: String, task: ModelRecord.Task, engines: Set<ModelRecord.Engine>, kinds: Set<ModelKind> = [.local], defaultChoice: ModelChoice = .localOnly)
+ModelRole.kinds | let kinds: Set<ModelKind>
 ModelRole.musicGen | static let musicGen: ModelRole
 ModelRole.task | let task: ModelRecord.Task
 ModelRole.title | var title: String { get }
@@ -69,6 +122,7 @@ ModelStore.accounts(using:in:) | static func accounts(using record: ModelRecord,
 ModelStore.add(_:) | static func add(_ record: ModelRecord)
 ModelStore.candidates(for:in:) | static func candidates(for role: ModelRole, in records: [ModelRecord]) -> [ModelRecord]
 ModelStore.change(_:) | @discardableResult static func change(_ edit: (inout ModelChoices) -> Void) -> Bool
+ModelStore.choice(for:) | static func choice(for role: ModelRole) -> ModelChoice
 ModelStore.choices | static var choices: ModelChoices { get }
 ModelStore.file | static var file: URL { get }
 ModelStore.forget(_:) | static func forget(_ modelID: String)
@@ -78,6 +132,7 @@ ModelStore.model(for:) | static func model(for role: ModelRole) -> String?
 ModelStore.pin(_:_:) | static func pin(_ modelID: String, _ on: Bool)
 ModelStore.register(_:_:) | static func register(_ name: String, _ read: @escaping () -> [ModelRecord])
 ModelStore.scan(now:) | static func scan(now: Date = Date()) -> [ModelRecord]
+ModelStore.set(_:choice:) | static func set(_ role: ModelRole, choice: ModelChoice?)
 ModelStore.set(_:to:) | static func set(_ role: ModelRole, to modelID: String?)
 ModelStore.setProfile(_:_:) | static func setProfile(_ modelID: String, _ profile: [String : Double]?)
 ModelStore.sourceNames | static var sourceNames: [String] { get }
@@ -85,3 +140,14 @@ ModelStore.touch(_:now:) | static func touch(_ modelID: String, now: Date = Date
 ModelStore.unused(_:accounts:keep:now:) | static func unused(_ records: [ModelRecord], accounts: [Account], keep: Set<String> = [], now: Date = Date()) -> [ModelRecord]
 ModelStore.unusedDays | static let unusedDays: Int
 ModelStore.usedBy(_:accounts:) | static func usedBy(_ record: ModelRecord, accounts: [Account]) -> [String]
+ModelTier | enum ModelTier
+ModelTier.<(_:_:) | static func < (a: ModelTier, b: ModelTier) -> Bool
+ModelTier.init(rawValue:) | init?(rawValue: Int)
+ModelTier.large | case large
+ModelTier.medium | case medium
+ModelTier.small | case small
+ModelTurn | struct ModelTurn
+ModelTurn.init(from:) | init(from decoder: any Decoder) throws
+ModelTurn.init(role:text:) | init(role: String, text: String)
+ModelTurn.role | let role: String
+ModelTurn.text | let text: String

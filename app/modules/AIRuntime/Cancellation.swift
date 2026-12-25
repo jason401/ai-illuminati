@@ -1,6 +1,9 @@
 import Foundation
 import Darwin
 
+// New execution-contract name (A7): the type itself moves to AIModels in D1.
+public typealias RunCancellation = DebateCancellation
+
 // One token per debate. Cancelling also interrupts every CLI currently answering
 // (several run at once during the opening round).
 public final class DebateCancellation {

@@ -559,6 +559,10 @@ extension Answerer {
     static let ignoreBrokenPipe: Void = { signal(SIGPIPE, SIG_IGN) }()
 }
 
+// New execution-contract names (A7): the types themselves move to AIModels in D1.
+public typealias RunProgress = AnswerProgress
+public typealias ModelFailure = Answerer.Failure
+
 public enum AnswerProgress {
     case text(String)      // the reply so far (the whole text, not only the new part)
     case activity(String)  // what the AI is doing now, e.g. reading files or searching the web

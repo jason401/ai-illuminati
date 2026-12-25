@@ -174,7 +174,8 @@ struct ModelsRolesTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 LocalBox(title: L("용도", "Roles"), detail: L("기능이 쓰는 모델을 여기서 정해요", "Pick the model each feature uses")) {
-                    ForEach(ModelRole.all) { role in roleRow(role) }
+                    // Cloud roles appear in the Models window once the cloud section lands (A11).
+                    ForEach(ModelRole.all.filter { $0.kinds == [.local] }) { role in roleRow(role) }
                 }
                 LocalBox(title: L("이 Mac의 모든 모델", "Every model on this Mac"), detail: totalDetail) {
                     if list.records.isEmpty { LocalNote(text: list.scanning ? L("디스크를 읽는 중…", "Reading the disk…") : L("아직 없어요.", "Nothing yet.")) }

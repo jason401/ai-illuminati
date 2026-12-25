@@ -72,4 +72,89 @@ expect(ModelStore.model(for: .eyePointer) == nil && !ModelStore.scan(now: later)
 try! #"{"roles": {"image.draw": "image:x"}, "future": 1}"#.write(to: ModelStore.file, atomically: true, encoding: .utf8)
 let fresh = try! JSONDecoder().decode(ModelChoices.self, from: Data(#"{"roles": {"image.draw": "image:x"}, "future": 1}"#.utf8))
 expect(fresh.roles["image.draw"] == "image:x" && fresh.pinned.isEmpty, "unknown keys are ignored, missing ones are empty")
+
+// A7: ModelHub value types, role kinds, and backward-compatible models.json role values.
+expect(ModelTier.small < .medium && .medium < .large, "ModelTier orders small < medium < large")
+expect(ModelRole.all.contains(.chatJudge) && ModelRole.all.contains(.eyeStep), "chat.judge and eye.step are in ModelRole.all")
+expect(ModelRole.chatJudge.id == "chat.judge" && ModelRole.chatJudge.kinds == [.cloud, .local] && ModelRole.chatJudge.defaultChoice == .auto(.small),
+       "chat.judge accepts cloud and local and defaults to auto:small")
+expect(ModelRole.eyeStep.id == "eye.step" && ModelRole.eyeStep.kinds == [.cloud, .local] && ModelRole.eyeStep.defaultChoice == .localOnly,
+       "eye.step accepts cloud and local and defaults to localOnly")
+expect([ModelRole.eyePointer, .imageDraw, .imageEdit, .musicGen].allSatisfy { $0.kinds == [.local] && $0.defaultChoice == .localOnly },
+       "existing local roles keep kinds == [.local] and default localOnly")
+
+// Value construction: ModelInfo, ModelAsk, ModelPick, ModelTurn, ModelAbility.
+let abilities: Set<ModelAbility> = [.vision, .tools, .pictures, .web, .searchOnly, .streams, .sessions, .effort, .ephemeral, .youtube]
+let sampleInfo = ModelInfo(ref: .cloud(accountID: "acc-1", model: "claude-sonnet-4-6", effort: "low"),
+                           title: "Claude Sonnet", shortTitle: "Sonnet", kind: .cloud, company: .claude,
+                           tier: .medium, abilities: abilities, personal: true, pair: false, promptBudget: nil, unusable: nil)
+let ask = ModelAsk(need: [.vision, .ephemeral], allowed: { !$0.isSchool }, score: { _ in 20.0 }, skip: ["acc-x|m"])
+let picks: [ModelPick] = [.picked(sampleInfo, note: "switched"), .unavailable("quota"), .none("offline")]
+let turn = ModelTurn(role: "user", text: "hello")
+expect(sampleInfo.abilities.count == 10 && ask.allowed(local) && picks.count == 3 && turn.role == "user",
+       "ModelInfo, ModelAsk, ModelPick and ModelTurn carry all A7 fields")
+
+// ① Old models.json (roles only contain eye:/image:) reads cleanly with ModelChoices.choice(for:).
+let legacyJSON = #"{"roles": {"eye.pointer": "eye:mlx-community/Qwen3.5-2B-4bit", "image.draw": "image:Tongyi-MAI/Z-Image-Turbo"}}"#
+let legacy = try! JSONDecoder().decode(ModelChoices.self, from: Data(legacyJSON.utf8))
+expect(legacy.choice(for: .eyePointer) == .fixed(.local(recordID: "eye:mlx-community/Qwen3.5-2B-4bit")), "legacy eye: role reads as fixed local")
+expect(legacy.choice(for: .imageDraw) == .fixed(.local(recordID: "image:Tongyi-MAI/Z-Image-Turbo")), "legacy image: role reads as fixed local")
+expect(legacy.choice(for: .chatJudge) == .auto(.small) && legacy.choice(for: .eyeStep) == .localOnly, "unset new roles get their defaults")
+
+// ② New role values round-trip through ModelStore and models.json without adding top-level fields.
+let roundTrips: [(ModelRole, ModelChoice, String)] = [
+    (.chatJudge, .auto(.small), "auto:small"),
+    (.chatJudge, .auto(.medium), "auto:medium"),
+    (.chatJudge, .auto(.large), "auto:large"),
+    (.eyeStep, .fixed(.cloud(accountID: "acc-1", model: "claude-sonnet-4-6", effort: "low")), "cloud:acc-1|claude-sonnet-4-6|low"),
+    (.eyeStep, .fixed(.cloud(accountID: "acc-1", model: "claude-sonnet-4-6", effort: nil)), "cloud:acc-1|claude-sonnet-4-6|"),
+    (.eyeStep, .fixed(.cloud(accountID: "acc-1", model: nil, effort: nil)), "cloud:acc-1||"),
+    (.eyeStep, .localOnly, "local"),
+    (.eyePointer, .fixed(.local(recordID: "eye:mlx-community/Qwen3.5-2B-4bit")), "eye:mlx-community/Qwen3.5-2B-4bit"),
+]
+let allowedKeys: Set<String> = ["roles", "pinned", "lastUsed", "added", "profiles", "verified", "migrated"]
+for (role, value, wire) in roundTrips {
+    ModelStore.set(role, choice: value)
+    expect(ModelStore.choice(for: role) == value, "ModelStore round-trips \(wire)")
+    expect((saved()["roles"] as? [String: String])?[role.id] == wire, "models.json stores \(wire) for \(role.id)")
+    expect(Set(saved().keys).isSubset(of: allowedKeys), "models.json adds no new top-level fields")
+}
+// Legacy eyeBrain two-part cloud format ("cloud:<id>|<model>") also decodes with nil effort.
+expect(ModelChoice(saved: "cloud:acc-2|claude-haiku-4-5") == .fixed(.cloud(accountID: "acc-2", model: "claude-haiku-4-5", effort: nil)),
+       "existing eyeBrain cloud:<id>|<model> format decodes cleanly")
+// ModelChoice Codable round-trip.
+let encodedChoice = try! JSONEncoder().encode(ModelChoice.fixed(.cloud(accountID: "acc-1", model: "m", effort: "low")))
+expect((try? JSONDecoder().decode(ModelChoice.self, from: encodedChoice)) == .fixed(.cloud(accountID: "acc-1", model: "m", effort: "low")),
+       "ModelChoice is Codable")
+
+// ③ Unknown, malformed, or disallowed values fall back to the role's defaultChoice.
+let badValues = ["", "auto", "auto:", "auto:ultra", "cloud:", "cloud:only-id", "cloud:|m|low", "cloud:a|b|c|d", "eye:", "future:foo", "garbage"]
+for bad in badValues {
+    expect(ModelChoice(saved: bad) == nil, "unknown value '\(bad)' fails to parse")
+    let decoded = try! JSONDecoder().decode(ModelChoices.self, from: Data(#"{"roles": {"chat.judge": "\#(bad)", "eye.step": "\#(bad)", "eye.pointer": "\#(bad)"}}"#.utf8))
+    expect(decoded.choice(for: .chatJudge) == .auto(.small) && decoded.choice(for: .eyeStep) == .localOnly && decoded.choice(for: .eyePointer) == .localOnly,
+           "unknown value '\(bad)' falls back to each role's default")
+}
+let wrongKind = try! JSONDecoder().decode(ModelChoices.self, from: Data(#"{"roles": {"eye.pointer": "cloud:acc-1|m|low", "image.draw": "auto:small"}}"#.utf8))
+expect(wrongKind.choice(for: .eyePointer) == .localOnly && wrongKind.choice(for: .imageDraw) == .localOnly,
+       "cloud/auto choices on local-only roles fall back to localOnly")
+let wrongEngine = try! JSONDecoder().decode(ModelChoices.self, from: Data(#"{"roles": {"eye.pointer": "image:x", "image.draw": "eye:y", "chat.judge": "image:z", "eye.step": "ollama:gemma4"}}"#.utf8))
+expect(wrongEngine.choice(for: .eyePointer) == .localOnly && wrongEngine.choice(for: .imageDraw) == .localOnly
+       && wrongEngine.choice(for: .chatJudge) == .auto(.small) && wrongEngine.choice(for: .eyeStep) == .localOnly,
+       "a local model from an engine outside role.engines falls back to the role's default")
+
+// ④ Current decoder (ModelChoices.init(from:)) reads a newly written models.json containing every new format without throwing.
+ModelStore.set(.chatJudge, choice: .auto(.medium))
+ModelStore.set(.eyeStep, choice: .fixed(.cloud(accountID: "acc-1", model: "claude-sonnet-4-6", effort: "low")))
+ModelStore.set(.eyePointer, choice: .fixed(.local(recordID: "eye:mlx-community/Qwen3.5-2B-4bit")))
+let writtenData = try! Data(contentsOf: ModelStore.file)
+let decodedNew = try! JSONDecoder().decode(ModelChoices.self, from: writtenData)
+expect(decodedNew.roles["chat.judge"] == "auto:medium"
+       && decodedNew.roles["eye.step"] == "cloud:acc-1|claude-sonnet-4-6|low"
+       && decodedNew.roles["eye.pointer"] == "eye:mlx-community/Qwen3.5-2B-4bit",
+       "ModelChoices.init(from:) decodes the new models.json without throwing")
+expect(decodedNew.choice(for: .chatJudge) == .auto(.medium)
+       && decodedNew.choice(for: .eyeStep) == .fixed(.cloud(accountID: "acc-1", model: "claude-sonnet-4-6", effort: "low"))
+       && decodedNew.choice(for: .eyePointer) == .fixed(.local(recordID: "eye:mlx-community/Qwen3.5-2B-4bit")),
+       "re-decoded choices match what was saved")
 print("PASS: AIModels contract")

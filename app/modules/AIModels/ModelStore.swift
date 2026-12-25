@@ -14,6 +14,14 @@ public struct ModelChoices: Codable, Equatable {
     public var migrated: Set<String> = []             // old setting keys already moved into roles
     public init() {}
 
+    /// The choice decoded from `roles[role.id]`, or the role's default when unset, unknown, or disallowed for the role.
+    public func choice(for role: ModelRole) -> ModelChoice {
+        guard let raw = roles[role.id], let parsed = ModelChoice(saved: raw), role.allows(parsed) else {
+            return role.defaultChoice
+        }
+        return parsed
+    }
+
     public init(from decoder: Decoder) throws {
         // Every field optional: a file from an older or newer app still loads what it knows.
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -87,6 +95,11 @@ public enum ModelStore {
     /// The model id picked for a role, nil when none is.
     public static func model(for role: ModelRole) -> String? { choices.roles[role.id] }
     public static func set(_ role: ModelRole, to modelID: String?) { change { $0.roles[role.id] = modelID } }
+
+    /// The choice picked for a role, or its default when unset or unknown.
+    public static func choice(for role: ModelRole) -> ModelChoice { choices.choice(for: role) }
+    /// Saves a role's choice in `models.json` (`nil` clears it back to the role's default).
+    public static func set(_ role: ModelRole, choice: ModelChoice?) { change { $0.roles[role.id] = choice?.saved } }
 
     /// Moves an old setting (UserDefaults `eyeModel`, `pictureModel`) into a role once. The old key is left as it is,
     /// so an older app on this Mac still reads it; after this the role wins.

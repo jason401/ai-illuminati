@@ -60,23 +60,47 @@ public struct ModelRole: Hashable, Identifiable {
     public let id: String
     public let task: ModelRecord.Task
     public let engines: Set<ModelRecord.Engine>   // engines whose models can fill it
+    public let kinds: Set<ModelKind>              // cloud and/or local models that can fill it
+    public let defaultChoice: ModelChoice         // fallback when unset, unknown, or disallowed for this role
     public var title: String {
         switch id {
         case ModelRole.eyePointer.id: return L("Eye: 화면 보고 누르기", "Eye: look and click")
         case ModelRole.imageDraw.id: return L("그림 그리기", "Drawing pictures")
         case ModelRole.imageEdit.id: return L("그림 고치기", "Editing pictures")
         case ModelRole.musicGen.id: return L("음원 만들기", "Making music")
+        case ModelRole.chatJudge.id: return L("채팅 판정", "Chat routing")
+        case ModelRole.eyeStep.id: return L("Eye: 판단 모델", "Eye: step model")
         default: return id
         }
     }
-    public init(id: String, task: ModelRecord.Task, engines: Set<ModelRecord.Engine>) { self.id = id; self.task = task; self.engines = engines }
+    public init(id: String, task: ModelRecord.Task, engines: Set<ModelRecord.Engine>,
+                kinds: Set<ModelKind> = [.local], defaultChoice: ModelChoice = .localOnly) {
+        self.id = id; self.task = task; self.engines = engines; self.kinds = kinds; self.defaultChoice = defaultChoice
+    }
 
-    public static let eyePointer = ModelRole(id: "eye.pointer", task: .eyeAction, engines: [.eye])
-    public static let imageDraw = ModelRole(id: "image.draw", task: .imageDraw, engines: [.image])
-    public static let imageEdit = ModelRole(id: "image.edit", task: .imageEdit, engines: [.image])
-    public static let musicGen = ModelRole(id: "music.gen", task: .music, engines: [.audio])
-    public static let all = [eyePointer, imageDraw, imageEdit, musicGen]
+    public static let eyePointer = ModelRole(id: "eye.pointer", task: .eyeAction, engines: [.eye], kinds: [.local])
+    public static let imageDraw = ModelRole(id: "image.draw", task: .imageDraw, engines: [.image], kinds: [.local])
+    public static let imageEdit = ModelRole(id: "image.edit", task: .imageEdit, engines: [.image], kinds: [.local])
+    public static let musicGen = ModelRole(id: "music.gen", task: .music, engines: [.audio], kinds: [.local])
+    public static let chatJudge = ModelRole(id: "chat.judge", task: .chat, engines: [.ollama, .mlx, .server],
+                                            kinds: [.cloud, .local], defaultChoice: .auto(.small))
+    public static let eyeStep = ModelRole(id: "eye.step", task: .eyeAction, engines: [.eye],
+                                          kinds: [.cloud, .local], defaultChoice: .localOnly)
+    public static let all = [eyePointer, imageDraw, imageEdit, musicGen, chatJudge, eyeStep]
 
     /// A model fits when its engine is one of the role's and it can do the role's task.
     public func fits(_ record: ModelRecord) -> Bool { engines.contains(record.engine) && record.tasks.contains(task) }
+
+    /// Whether a saved choice's kind and local engine are permitted for this role.
+    func allows(_ choice: ModelChoice) -> Bool {
+        switch choice {
+        case .auto: return kinds.contains(.cloud)
+        case .localOnly: return kinds.contains(.local)
+        case .fixed(.local(let id)):
+            guard kinds.contains(.local), let colon = id.firstIndex(of: ":"),
+                  let engine = ModelRecord.Engine(rawValue: String(id[..<colon])) else { return false }
+            return engines.contains(engine)
+        case .fixed(.cloud): return kinds.contains(.cloud)
+        }
+    }
 }

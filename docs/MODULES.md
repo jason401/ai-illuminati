@@ -449,26 +449,34 @@ Chat notices (`localizedNotice`) belong to the chat: `ChatWindow.swift`.
 
 Public: `AppLanguage` (`current`, `resolve`, `locale`, its cases) and `L`. That is the whole file.
 
-### AIModels (`app/modules/AIModels/`: AIModels, ModelStore), 2026-12-22
+### AIModels (`app/modules/AIModels/`: AIModels, ModelHubValues, ModelStore), 2026-12-22
 The one list of models on this Mac and the user's choices about them: which model each role uses (`eye.pointer`,
-`image.draw`, `image.edit`, `music.gen`), pins, last use, models added by name, profile changes, checks passed. Data and
-rules only, under AIRuntime: the engines register readers of their files (`ModelSources`), so no Runtime internals open
-up, and a later helper app (Eye) links only this small module. Installed, size and place are never saved: every scan reads
-the disk, so models added or removed outside the app (`ollama rm`, `hf`) keep the list right.
+`image.draw`, `image.edit`, `music.gen`, plus cloud+local `chat.judge` and `eye.step`), pins, last use, models added by
+name, profile changes, checks passed, and the ModelHub value types (A7, 2026-12-25). Data and rules only, under AIRuntime:
+the engines register readers of their files (`ModelSources`), so no Runtime internals open up, and a later helper app (Eye)
+links only this small module. Installed, size and place are never saved: every scan reads the disk, so models added or
+removed outside the app (`ollama rm`, `hf`) keep the list right.
 | Promise | Users (files) | Module test | User tests (mode2.swift unless named) |
 |---|---|---|---|
 | `models.json` in `AccountStore.supportDir` (test home in tests), pretty and sorted; unknown keys ignored, missing ones empty; an unreadable file is set aside | ModelsWindow, EyeEngine, ImageEngine | contract | testModelSources (models_app.swift) |
-| Roles: a pick survives; an old setting (`eyeModel`, `pictureModel`) moves in once, never over a pick, and stays for older apps | EyeEngine.model, ImageEngine.preferred/preferredEdit, ModelsWindow | contract | testEye, testImageEngine |
+| Roles: a pick survives; an old setting (`eyeModel`, `pictureModel`) moves in once, never over a pick, and stays for older apps; `roles` string values also store `"auto:<tier>"`, `"cloud:<accountID>|<model>|<effort>"` (and legacy `"cloud:<id>|<model>"`), and `"local"` without new JSON fields, falling back to `role.defaultChoice` on unknown or disallowed values | EyeEngine.model, ImageEngine.preferred/preferredEdit, ModelsWindow | contract | testEye, testImageEngine |
 | `scan`: each source's records once, added models not on disk as not installed, saved status/profile/last use joined | ModelsWindow, EyeEngine (choices) | contract | testModelSources |
 | `usedBy`/`unused`: roles and local accounts (an Eye repo an MLX account chats with too) are uses; clean-up = installed, deletable, unpinned, not in effect (`keep`: automatic defaults, the running venv), unused 30 days | ModelsWindow (delete check, clean-up list) | contract | testModelSources |
 
 Public: `ModelRecord` (its `Engine`, `Task`, `Status`, fields, init, `id`, `shortTitle`) and `ModelRole` (`id`, `task`,
-`engines`, `title`, `fits`, the four roles, `all`): what the window shows and the engines fill. `ModelChoices` (its fields
-and init: the saved file; the window reads pins and last use). `ModelStore`: `file`, `unusedDays`, `choices`, `change`
-(one locked edit and save), `model(for:)`/`set` (roles), `migrate`, `touch`, `pin`, `usedBy`, `accounts(using:in:)` (the entries a
-delete removes), `unused`, `register`/
+`engines`, `kinds`, `defaultChoice`, `title`, `fits`, the four local roles, `chatJudge`, `eyeStep`, `all`): what the window
+shows, the engines fill, and ModelHub routes by role. `ModelChoices` (its fields, `init`, and `choice(for:)`: the saved file;
+the window reads pins and last use). `ModelStore`: `file`, `unusedDays`, `choices`, `change`
+(one locked edit and save), `model(for:)`/`set(_:to:)` and `choice(for:)`/`set(_:choice:)` (roles), `migrate`, `touch`, `pin`,
+`usedBy`, `accounts(using:in:)` (the entries a delete removes), `unused`, `register`/
 `sourceNames`/`scan` (the list), `add`/`forget`/`markVerified`/`setProfile` (added models), `candidates` (a role's menu).
-Internal: `touchEvery` (a use is written once a minute), `uses` (which account runs a record), the cache and encoders.
+ModelHub values (`ModelHubValues.swift`, 2026-12-25, A7): `ModelKind` (`cloud`/`local`), `ModelTier` (`small`/`medium`/`large`,
+`Comparable`), `ModelAbility` (capability flags shared across providers and models), `ModelRef` (`local(recordID:)` /
+`cloud(accountID:model:effort:)`), `ModelInfo` (one row of the model list and capability summary), `ModelChoice` (`auto`/`fixed`/
+`localOnly` plus `saved`/`init?(saved:)` for `models.json` `roles`), `ModelAsk` (per-call pick criteria), `ModelPick`
+(`picked`/`unavailable`/`none`), and `ModelTurn` (role+text turn value for local prompt encoding without AIChat types).
+Internal: `touchEvery` (a use is written once a minute), `uses` (which account runs a record), `ModelRole.allows`,
+`ModelTier.savedName`, the cache and encoders.
 
 ### AISpaces (`app/modules/AISpaces/`: Space, SpaceLibrary, SpaceTemplates, SpaceWeb)
 Depends on `AIAccounts` (`AccountStore.supportDir`: where `spaces/` is) and `AILocalization`. UI and chat callers are in AIChat since C1:
@@ -618,6 +626,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
 - `DebateCancellation` (`init`, `isCancelled`, `child`, `attach`, `detach`, `cancel`, `end`): the app makes the tokens
   and stops its own processes the same way (project commands in ProjectWork, document reading in MaterialReader and
   Workspace, the updater).
+- `RunCancellation` (`= DebateCancellation`), `RunProgress` (`= AnswerProgress`), `ModelFailure` (`= Answerer.Failure`)
+  (2026-12-25, A7): execution-contract aliases so ModelHub (A8–A10) and feature migrations (B/C) use the target names now
+  while the underlying types move to `AIModels` in D1.
 - `NativeSessionCall` (the type only: `ask` hands one to the caller's closure, which passes it back), `NativeSessions`
   (`init`, `ask`, `directory`, `eligible`, `pinnedAccount`, `reset`, `purgeRoom`, `turnMarker`: AIChat's instruction puts
   it between the chat's fixed rules, which a session takes as its system prompt, and the turn's own part).

@@ -722,6 +722,7 @@ MLXCluster.unpair() | static func unpair()
 MLXCluster.update(progress:) | static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String)
 MLXCluster.validRepo(_:) | static func validRepo(_ repo: String) -> Bool
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
+ModelFailure | typealias ModelFailure = Answerer.Failure
 ModelSources | enum ModelSources
 ModelSources.registerAll() | static func registerAll()
 ModelSources.remove(_:) | static func remove(_ record: ModelRecord) -> String?
@@ -813,6 +814,7 @@ PictureSettings.strength | var strength: Double?
 PictureSettings.typed(_:) | static func typed(_ text: String) -> PictureSettings.Typed
 ReplyHeadline | enum ReplyHeadline
 ReplyHeadline.split(_:) | static func split(_ text: String) -> (headline: String?, text: String)
+RunCancellation | typealias RunCancellation = DebateCancellation
 RunConditions | struct RunConditions
 RunConditions.Folders | struct Folders
 RunConditions.Folders.init(directory:arguments:read:) | init(directory: URL, arguments: @escaping ([String], URL, Bool) throws -> [String], read: @escaping ([[String : Any]], URL, DebateCancellation?) throws -> (String, [URL]))
@@ -843,6 +845,7 @@ RunConditions.thinkingHard(_:) | func thinkingHard(_ on: Bool = true) -> RunCond
 RunConditions.thinkingHarder(_:) | func thinkingHarder(_ on: Bool = true) -> RunConditions
 RunConditions.usageKind | var usageKind: String?
 RunConditions.wrapper | var wrapper: [String]?
+RunProgress | typealias RunProgress = AnswerProgress
 SearXNG | enum SearXNG
 SearXNG.address | static var address: String { get }
 SearXNG.ensure(cancellation:) | static func ensure(cancellation: DebateCancellation? = nil) -> String?

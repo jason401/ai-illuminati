@@ -321,6 +321,56 @@ A1~A6은 `docs/MODEL_HUB_PLAN.md` M8·M9와 같다. 그 문서의 "바꾸는 곳
 **A11 = M11a** 모델 창 클라우드 섹션 시안 → **사용자 승인**. **A12 = M11b** 구현.
 - `docs/MODEL_HUB_PLAN.md` M11 그대로. 모델 창의 `eye.step`·`chat.judge` 행과 Settings › Eye의 모델 메뉴가 같은 `ModelHub.choice/set`을 쓴다.
 
+#### A11 시안 (확정 2026-12-26, 사용자 결정 2026-12-25에 따라 AI가 점검·확정)
+
+크기는 코드 그대로: 창 600×660(+제목줄 28), padding 14, 탭 Picker(segmented), 탭 안 VStack spacing 8, `LocalBox`(머리 11 semibold + detail 10, padding 가로 10·위 8·아래 2, 상자 아래 4, 모서리 8), `LocalRow`(이름 12 medium, detail·note 10, spacing 1, padding 가로 10·세로 5), `LocalNote`(10), 메뉴 폭 210(small). 모델 이름·계정은 예시다. 그림 생성 스크립트는 채팅 폴더 `a11/gen.py`(커밋 안 함).
+
+![A11 용도 탭](images/a11-roles.ko.png)
+![A11 Cloud tab](images/a11-cloud.en.png)
+
+영어판·한국어판: `images/a11-roles.{ko,en}.png`, `images/a11-cloud.{ko,en}.png`.
+
+**① 용도 탭 (ModelsRoles.swift)**
+- 178행의 `kinds == [.local]` 필터를 뺀다. 순서는 `ModelRole.all` 그대로(눈/그림/음원 다음에 `채팅 판정`, `Eye: 판단 모델`). 기존 네 줄 위치가 안 바뀌게 하려고 재정렬하지 않았다.
+- `Eye: 판단 모델` 행: detail = Eye의 `choiceTitle`(예 "☁︎ Claude (개인) · Sonnet", 자동이면 "자동 · 빠름 — Haiku"), note = "설정 › Eye › 모델과 같은 메뉴 · 고른 클라우드가 안 되면 멈춰요". 오른쪽은 `EyeModelCard`와 **같은 SwiftUI `Menu`**(행 = `EyeController.menuRows()`, 고르면 `picked(_:)` → 동의 묻기·엔진 전환 → 성공 때 `ModelHub.set(.eyeStep, …)`). `ModelHub.set`을 창이 직접 부르지 않는 이유: 동의(EyeConsent)와 로컬 엔진 재시작·되돌리기가 `setChoice`에 있어서, 직접 쓰면 두 화면의 결과가 달라진다. 읽기는 둘 다 `ModelHub.choice(.eyeStep)`라 한쪽에서 바꾸면 다른 쪽도 바뀐다. 이 창 메뉴에서는 "모델 관리…"를 뺀다(이미 그 창). Eye가 일하는 중이면 `canSwitch`로 잠근다.
+- `채팅 판정` 행: 메뉴 = 자동 · 빠름(Haiku → ChatGPT 소형 → Gemini → 로컬), 자동 · 정확(Sonnet → Terra → 로컬), 계정별 `ModelHub.candidates(.chatJudge, …)`의 클라우드 모델, "이 Mac" 아래 **"로컬만" 한 줄**(= `.localOnly`, 답하는 큰 로컬 모델이 판정), "쓸 수 없음" 아래 학교·회사 계정 회색 + "학교·회사 계정은 쓰지 않아요". 저장은 `ModelHub.set(.chatJudge, …)`. 로컬 모델을 하나씩 고르게 하지 않은 이유: `RouteJudge.from`은 답하는 로컬 AI와 ref가 같을 때만 판정자로 받아서, 고정 로컬 모델은 조용히 규칙으로 떨어진다(LocalResolver도 "판정하려고 다른 큰 모델을 띄우지 않는다"). 고정 클라우드는 effort "low"로 저장한다(받지 않는 모델은 nil): candidates가 effort nil을 주면 Route가 계정의 채팅 effort로 판정을 돌린다. note는 평소 "AI별 설정 › 메시지 판정의 '지금 판정'과 같은 선택"이고, 그 카드가 "규칙만"이면 행을 흐리게(dimmed) 하고 note를 "'규칙만'이라 지금은 안 써요"/"Not used now: Rules only"로 바꾼다. 그 카드의 "지금 판정:" 줄은 `RouteJudge.pick` → `ModelHub.pick(.chatJudge)`를 읽으니 같은 선택을 따른다(갱신·표시 보완은 아래 A12 메모).
+- 두 메뉴 모두 클라우드 계정 머리줄 순서는 `model.accounts` 순서, 고른 항목에 ✓, 못 쓰는 항목은 회색 + 이유(`ModelInfo.unusable`, Eye는 자기 이유가 먼저: 화면 권한, usage credits).
+
+**② 클라우드 탭 (새 app/macos/ModelsCloud.swift)**
+- 탭 순서: 용도 · **클라우드 N** · Ollama · MLX · 로컬 서버 · Eye · 엔진. 용도 바로 다음인 이유: 용도의 메뉴가 클라우드와 로컬을 같이 고르므로, "무엇을 쓰나 → 어디 있나" 순서. N = 클라우드 계정 수. `LocalModelStore.Tab`에 `.cloud` 추가.
+- 창 제목 "내 Mac 모델"/"Models on This Mac" → **"모델"/"Models"**(클라우드가 들어오므로). "내 Mac 모델"은 앱에서 로컬 종류 이름으로 계속 쓴다.
+- 7칸이면 칸당 81.7pt라 영어 "Local Servers 1"이 잘린다 → 영어 탭 이름만 "Servers"로. 한국어 "로컬 서버 1"은 들어간다.
+- 맨 위 한 줄(11pt secondary, Eye 탭 첫 줄과 같은 형식): "클라우드 계정 5개 · 목록은 각 계정 CLI에서 읽어요 · 지우기 없음".
+- 계정마다 `LocalBox` 하나. 제목 = `EyeController.who`와 같은 "Claude (개인)" 형식. detail = `ModelHub.modelListStatus(account).message`, 없으면 "모델 N개"(Claude 고정 목록은 "앱에 들어 있는 목록 · N개"). 성공 시각은 지금 API가 안 주므로 그리지 않았다. 머리 오른쪽: `canRefreshModels`인 계정(ChatGPT, Gemini)만 ↻ 버튼(`refreshModels(force: true)`), 읽는 중(`refreshing`)이면 스피너. `ModelHub.modelsChanged` 알림으로 다시 그린다.
+- 탭을 열 때 `canRefreshModels`인 계정마다 `ModelHub.refreshModels(account)`(force 아님)를 부른다. 카탈로그는 피커 열기·로그인·새로고침 때만 CLI를 부르므로, 안 부르면 한 번도 안 읽은 계정이 빈 상자로 남는다(하루 안에 읽었거나 15분 안에 시도했으면 카탈로그가 알아서 건너뜀).
+- 행 = `ModelHub.models(for:)`의 각 `ModelInfo`: 이름(`shortTitle`) + 그림 아이콘(`abilities.contains(.vision)`, Gemini도 vision이라 표시), detail = 모델 id · 크기(tier: 작은/중간/큰) · 생각 수준 범위(`ModelHub.efforts`), note = **쓰는 곳**. 쓰는 곳 = (a) `ModelRole.all` 중 `ModelHub.choice(role)`이 `.fixed(.cloud(이 계정, 이 모델, effort))`인 role 이름(+effort), (b) `ModelHub.chatModel(account)`이 이 모델이면 "이 계정의 채팅"(+생각 수준). chatModel의 model이 nil(CLI 기본)이면 맨 위에 "자동 (CLI 기본 모델)" 줄을 하나 더 두고 거기 적는다. model이 목록에 없는 이름(직접 입력한 `opus[1m]` 같은 것, 목록에서 빠진 모델)이면 그 이름으로 줄을 하나 더 두고 detail "목록에 없는 모델"/"Not in the list", note "쓰는 곳: 이 계정의 채팅"을 적는다. role의 고정 모델이 목록에 없을 때도 같은 줄에 붙인다. 자동 role이 지금 고른 모델은 적지 않는다: 사용량에 따라 분마다 바뀌고, 용도 탭 detail("지금 …")이 이미 보여준다.
+- **지우기·고정(📌) 버튼 없음**(클라우드 모델은 `removable` false 취급). 오른쪽 칸은 비운다.
+- 계정 단위 상태는 상자에 한 번만: 목록 상태는 머리 detail(주황: 다시 로그인 필요·접근 제한), 사용량 없음·오프라인·로그인은 첫 줄 `LocalNote`(warn)로 쓰고 행은 그대로 둔다(같은 이유를 행마다 반복하지 않음). `.signedOut`이면 카탈로그가 목록을 지우므로 행 없이 "다시 로그인하면 목록을 읽어요"만. `.restricted`(API 키·조직 정책 제한)도 목록이 지워지지만 로그인으로 풀리지 않으니 detail "계정에서 모델 목록에 접근할 수 없어요"(지금 `catalogStatus` 문구)와 note "이 계정의 채팅은 CLI 기본 모델로 해요"만. `.unavailable`(오프라인·시간 초과)이면 이전 목록 행 + detail "이전 목록 · 마지막 확인 …".
+- 학교·회사(`isSchool`, Enterprise) 계정: 모델은 그 계정 채팅에 그대로 쓰니 행은 보통으로, 첫 줄 주황 `LocalNote` "Eye·채팅 판정 후보에서 회색: 학교·회사(Enterprise) 계정은 쓰지 않아요". Gemini: 회색 `LocalNote` "Eye 후보 아님: 지원 안 함(그림을 파일로만 읽어요)". 실제 회색 + 이유는 ①의 두 메뉴에서(`candidates`의 계정 회색 1행) 보인다.
+- 이 탭에서는 아래 저장 위치 줄(`storageLine`, 이 Mac 디스크 이야기)을 숨긴다.
+
+**상태별 (34/40 확인용)**
+
+| 상태 | 용도 탭 | 클라우드 탭 |
+|---|---|---|
+| 판정 "규칙만" | 채팅 판정 행 dimmed + note | 변화 없음 |
+| Eye 작업 중 | Eye: 판단 모델 메뉴 잠김(`canSwitch`) | 변화 없음 |
+| 고른 클라우드 모델이 목록에서 사라짐 | 메뉴에 그 항목 ✓ + 회색 "사용 불가"(choice에서 그림, 다른 모델로 안 바꿈) | 해당 행 없음 |
+| 오프라인 | 메뉴 클라우드 항목 회색 "오프라인이에요" | 각 상자 첫 줄 "오프라인이에요", ↻ 꺼짐 |
+| 클라우드 계정 0개 | 메뉴엔 자동 두 줄 + 로컬 | `LocalNote` "클라우드 계정이 없어요. 설정 › 계정에서 추가해요" |
+
+**34/40(A12)에 넘기는 구현 메모**
+- AIEye의 `menuRows`/`picked`/`choiceTitle`/`canSwitch`는 internal이다. 하나씩 public으로 열지 말고 `EyeModelCard` 옆에 public 뷰 하나(다음 줄의 `EyeModelRoleRow`, 메뉴에서 "모델 관리…" 뺌)를 두고 `docs/api/AIEye.txt`·`docs/MODULES.md`에 이유를 적는다. App은 AIEye를 import할 수 있다.
+- `Eye: 판단 모델` 행은 detail(`choiceTitle`)과 메뉴가 모두 AIEye 안 값이라, 메뉴 버튼만 열면 App이 detail을 못 읽는다. 행 전체를 그리는 public 뷰(예 `EyeModelRoleRow(eye:, row:)`: `EyeModelCard`처럼 App의 `LocalRow`를 closure로 받아 title·detail·note·메뉴를 채움)로 하고 이유를 문서에 적는다. `eye.pointer`(Eye: 화면 보고 누르기)와 `eye.step`의 로컬 선택은 둘 다 `EyeEngine.model`(`ModelHub.screenModel`)을 쓰므로, 한쪽에서 바꾸면 `EyeController.shared.objectWillChange`와 `ModelListStore.objectWillChange`를 둘 다 보내 두 줄이 같이 바뀌게 한다.
+- 클라우드 탭 상태 구분: `ModelHub.modelListStatus`는 (message, refreshing, hasList)만 주고 `CloudModelCatalog.Failure`는 internal이라 문자열 비교 없이는 signedOut·restricted·unavailable을 못 가른다. `modelListStatus`에 public 상태 값(예 `ModelListState`: `.ok/.reading/.signingIn/.signedOut/.restricted/.stale(checked:)/.empty`)을 더하고 MODULES.md에 이유를 적는다. 주황 detail은 signedOut·restricted에만.
+- 판정 "지금 판정:" 줄: (1) `RouteJudging.status`는 `answerer: nil`로 부르므로 "로컬만"을 고르면 지금도 "판정할 AI가 없어요 · 규칙으로 정해요(로컬 모델이 답할 땐 16B 이상이면 그 모델이 판정)"가 나온다. 이 문구가 `.localOnly`의 뜻과 같으니 그대로 둔다. (2) 고정 클라우드가 못 쓰는 상태면 `.unavailable(why)`가 nil로 바뀌어 같은 문구가 나오니, status가 `ModelHub.pick` 결과를 직접 보고 "고른 판정 모델을 못 써요: why · 규칙으로 정해요"를 쓰게 고친다(동작은 그대로, 문구만). (3) `ModelHub.set`은 알림을 안 보내므로 모델 창에서 바꾼 뒤 `AppModel.objectWillChange.send()`(또는 `ModelHub` 쪽 변경 알림)로 열린 AI별 설정 창이 다시 그려지게 한다.
+- `LocalBox`에 머리 오른쪽 칸(↻/스피너)과 detail 주황(warn) 인자를 더한다. 기존 호출은 그대로.
+- 판정 고정 클라우드 저장 때 effort "low"(받는 모델만). 판정 메뉴의 로컬은 `.localOnly` 한 줄.
+- 새 파일 `ModelsCloud.swift`는 `tools/app_files.txt`(G3)와 `tools/tests/run_mode2.sh` stage 8의 swiftc 목록(ModelsRoles/ModelsEngines 옆)에 **반드시** 넣는다: 그 단계가 `LocalModels.swift`를 컴파일하고 `LocalModelsView`가 새 탭을 부르므로 빠지면 빌드가 깨진다.
+- 문구는 모두 `L("한국어", "English")`. 시안의 영어 문구가 그대로 기준이다.
+- 실기 확인(M11 완료 기준): 모델 창에서 Eye: 판단 모델을 바꾸면 Eye 패널 둘째 줄과 설정 › Eye › 모델 메뉴가 같은 값, 채팅 판정을 바꾸면 AI별 설정 › 메시지 판정의 "지금 판정:" 줄이 같은 값.
+- 리뷰(Gemini 두 번, 2026-12-26)에서 반영한 것: AIEye internal 문제와 행 전체 public 뷰, eye.pointer/eye.step 갱신, 판정 로컬 고정·effort·평소/규칙만 note 분리·"지금 판정" 갱신, 메시지 판정 위치 문구, 카탈로그 상태 구분·restricted·탭 열 때 읽기, 성공 시각·로그아웃 이전 목록·사용량 없음이 계정 단위인 점, 목록에 없는 채팅 모델, Gemini vision 아이콘, Claude 생각 수준(low–max = `CloudEffort.all.prefix(5)`), 새 파일 목록.
+
 ---
 
 ### B. ② 채팅이 창구만 쓰게 (AIChat 안, 동작 그대로)

@@ -732,33 +732,44 @@ ModelFailure | typealias ModelFailure = Answerer.Failure
 ModelHub | enum ModelHub
 ModelHub.ask(_:_:cancel:) | static func ask(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?) -> Result<String, ModelFailure>
 ModelHub.ask(_:_:cancel:progress:) | static func ask(_ account: Account, _ request: ModelRequest, cancel: RunCancellation?, progress: ((RunProgress) -> Void)?) -> Result<String, ModelFailure>
+ModelHub.canRefreshModels(_:) | static func canRefreshModels(_ account: Account) -> Bool
 ModelHub.candidates(_:_:) | static func candidates(_ role: ModelRole, _ ask: ModelAsk) -> [ModelInfo]
 ModelHub.catalog | static var catalog: [ModelCatalogEntry] { get }
+ModelHub.chatModel(_:) | static func chatModel(_ account: Account) -> ModelRef
 ModelHub.choice(_:) | static func choice(_ role: ModelRole) -> ModelChoice
 ModelHub.chromeTools | static let chromeTools: String
 ModelHub.displayName(oldID:) | static func displayName(oldID id: String) -> String?
 ModelHub.draw(_:edit:cancel:progress:steps:) | static func draw(_ request: String, edit: URL?, cancel: RunCancellation, progress: ((RunProgress) -> Void)?, steps: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
 ModelHub.draw(_:prompt:edit:cancel:progress:) | static func draw(_ ref: ModelRef, prompt: String, edit: URL?, cancel: RunCancellation, progress: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
+ModelHub.effortTitle(_:) | static func effortTitle(_ level: String?) -> String
+ModelHub.efforts(_:model:) | static func efforts(_ account: Account?, model: String?) -> [String]
 ModelHub.encodeChat(_:small:) | static func encodeChat(_ chat: String, small: String) -> String
 ModelHub.encodeChat(system:turns:user:for:) | static func encodeChat(system: String, turns: [ModelTurn], user: String, for account: Account) -> String
 ModelHub.info(_:) | static func info(_ account: Account) -> ModelInfo
 ModelHub.info(_:) | static func info(_ ref: ModelRef) -> ModelInfo?
 ModelHub.install(_:cancel:progress:) | static func install(_ ref: ModelRef, cancel: RunCancellation, progress: @escaping (String, Double?) -> Void) -> String?
 ModelHub.isLocalAI(_:) | static func isLocalAI(_ account: Account) -> Bool
+ModelHub.isModelName(_:) | static func isModelName(_ name: String) -> Bool
 ModelHub.isOldLocalID(_:) | static func isOldLocalID(_ id: String) -> Bool
 ModelHub.localBudget(_:) | static func localBudget(_ tier: ModelTier) -> (turns: Int, facts: Int)
 ModelHub.localFallback(_:) | static func localFallback(_ entries: [Account]) -> Account?
 ModelHub.localFit() | static func localFit() -> (checks: [String : LocalFitCheck], mlx: LocalFreeMemory, ollama: LocalFreeMemory, pressure: LocalPressure)
+ModelHub.localGPU | static var localGPU: [(at: Date, percent: Double)] { get }
 ModelHub.localID(oldID:) | static func localID(oldID id: String) -> String
 ModelHub.localIDs(oldIDs:) | static func localIDs(oldIDs ids: [String]) -> [String]
 ModelHub.localLoad | static var localLoad: LocalLoad { get }
+ModelHub.localLoad(for:) | static func localLoad(for account: Account) -> LocalLoad?
 ModelHub.localModel(_:room:picked:hands:probe:unknown:) | static func localModel(_ account: Account, room: UUID? = nil, picked: String? = nil, hands: Bool = false, probe: Bool = true, unknown: ModelTier = .small) -> LocalTurnModel
 ModelHub.localModelTitles | static var localModelTitles: [(id: String, title: String)] { get }
 ModelHub.localOn | static var localOn: Bool { get }
 ModelHub.localReady(_:) | static func localReady(_ account: Account) -> Bool
 ModelHub.localSize(_:) | static func localSize(_ account: Account) -> ModelTier
+ModelHub.localTitle(_:) | static func localTitle(_ account: Account) -> String
 ModelHub.localTools(_:) | static func localTools(_ account: Account) -> Bool
+ModelHub.modelListStatus(_:) | static func modelListStatus(_ account: Account) -> (message: String?, refreshing: Bool, hasList: Bool)
+ModelHub.modelTitle(_:_:) | static func modelTitle(_ account: Account, _ id: String) -> String
 ModelHub.models(for:) | static func models(for account: Account) -> [ModelInfo]
+ModelHub.modelsChanged | static var modelsChanged: Notification.Name { get }
 ModelHub.newPictures(_:since:sessions:) | static func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 ModelHub.online | static var online: Bool { get }
 ModelHub.pairEntry(_:) | static func pairEntry(_ account: Account) -> Bool
@@ -772,16 +783,21 @@ ModelHub.pictureModel(for:) | static func pictureModel(for options: PictureOptio
 ModelHub.pictureModel(named:) | static func pictureModel(named name: String) -> PictureModel?
 ModelHub.pictureModels | static var pictureModels: [PictureModel] { get }
 ModelHub.pictureOrder | static var pictureOrder: PictureOrder { get }
+ModelHub.pinnedLocalTitle(room:) | static func pinnedLocalTitle(room: UUID) -> String?
+ModelHub.refreshModels(_:force:) | static func refreshModels(_ account: Account, force: Bool = false)
 ModelHub.refreshPeer(done:) | static func refreshPeer(done: @escaping () -> Void)
 ModelHub.remove(_:) | static func remove(_ ref: ModelRef) -> String?
 ModelHub.screenSession(_:) | static func screenSession(_ ref: ModelRef) -> (any ScreenModelSession)?
 ModelHub.sessions(_:) | static func sessions(_ account: Account) -> SessionStore?
 ModelHub.set(_:_:) | static func set(_ role: ModelRole, _ choice: ModelChoice)
+ModelHub.setChatModel(_:_:) | static func setChatModel(_ account: Account, _ ref: ModelRef)
 ModelHub.startingPicture(_:) | static func startingPicture(_ request: String) -> String?
 ModelHub.stream(_:_:cancel:onText:) | static func stream(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?, onText: @escaping (String) -> Void) -> Result<String, ModelFailure>
 ModelHub.unloadLocalWhenIdle(busy:reopened:) | static func unloadLocalWhenIdle(busy: @escaping () -> Bool, reopened: @escaping () -> Bool)
 ModelHub.update(accounts:usage:) | static func update(accounts: [Account], usage: [String : AIUsage])
 ModelHub.usage(_:) | static func usage(_ account: Account) -> AIUsage?
+ModelHub.wantLocalGPU(_:by:) | static func wantLocalGPU(_ on: Bool, by key: String)
+ModelHub.watchLocalLoad(_:) | static func watchLocalLoad(_ changed: @escaping () -> Void) -> AnyObject
 ModelHub.wholeAnswer(_:stream:from:to:) | static func wholeAnswer(_ answer: String, stream: String, from: Int, to: Int) -> String
 ModelPicture | typealias ModelPicture = ModelPicture
 ModelRequest | struct ModelRequest

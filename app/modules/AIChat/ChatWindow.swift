@@ -2426,17 +2426,17 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     // How hard this chat's answers think. Auto: the account's setting, else medium for chats and higher for work. A level
-    // the model does not take runs at the highest one it does (CloudEffort.level).
+    // the model does not take runs at the highest one it does (ModelHub.efforts).
     private var effortChip: some View {
         let account = pickedAccount, picked = discussion.configuration.effort
-        let levels = account.map { CloudEffort.levels(for: $0, model: discussion.configuration.model) } ?? Array(CloudEffort.all.prefix(5))
+        let levels = ModelHub.efforts(account, model: discussion.configuration.model)
         return Menu {
             Button((picked == nil ? "✓ " : "") + L("자동 (일에 맞게)", "Automatic (by the work)")) { discussion.pickEffort(nil, room: discussion.currentID) }
             Divider()
             ForEach(levels, id: \.self) { level in
-                Button((picked == level ? "✓ " : "") + CloudEffort.title(level)) { discussion.pickEffort(level, room: discussion.currentID) }
+                Button((picked == level ? "✓ " : "") + ModelHub.effortTitle(level)) { discussion.pickEffort(level, room: discussion.currentID) }
             }
-        } label: { chipLabel("brain", CloudEffort.title(levels.isEmpty ? nil : picked), picked: picked != nil && !levels.isEmpty) }
+        } label: { chipLabel("brain", ModelHub.effortTitle(levels.isEmpty ? nil : picked), picked: picked != nil && !levels.isEmpty) }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
@@ -4823,7 +4823,7 @@ final class ChatModelChoices: ObservableObject {
     private var catalogObserver: NSObjectProtocol?
 
     private init() {
-        catalogObserver = NotificationCenter.default.addObserver(forName: CloudModels.catalogChanged, object: nil, queue: .main) { [weak self] _ in
+        catalogObserver = NotificationCenter.default.addObserver(forName: ModelHub.modelsChanged, object: nil, queue: .main) { [weak self] _ in
             self?.objectWillChange.send()
         }
     }
@@ -4838,12 +4838,22 @@ final class ChatModelChoices: ObservableObject {
 
     // Illuminati's: its text models, then the picture models on this Mac ("picture:<repo>", Discussion.picturePick), which
     // draw the chat's messages as written. The automatic pick never takes a picture model (it reads the local AI's models).
-    func choices(_ account: Account) -> [CloudModels.Choice] {
-        if ModelHub.isLocalAI(account) { return ModelHub.localModelTitles.map { CloudModels.Choice(id: $0.id, title: $0.title) } + Self.pictures() }
-        return CloudModels.choices(account)
+    struct Choice: Equatable { let id: String, title: String }
+
+    func choices(_ account: Account) -> [Choice] {
+        if ModelHub.isLocalAI(account) { return ModelHub.localModelTitles.map { Choice(id: $0.id, title: $0.title) } + Self.pictures() }
+        return Self.listed(account)
     }
-    static func pictures() -> [CloudModels.Choice] {
-        ModelHub.pictureModels.map { CloudModels.Choice(id: Discussion.picturePrefix + $0.repo, title: "🖼 " + $0.title) }
+    // A cloud account's list (ModelHub.models(for:)); none for an old local entry, which has no list.
+    static func listed(_ account: Account) -> [Choice] {
+        guard !account.isLocal else { return [] }
+        return ModelHub.models(for: account).compactMap { info in
+            guard case .cloud(_, let model?, _) = info.ref else { return nil }
+            return Choice(id: model, title: info.shortTitle)
+        }
+    }
+    static func pictures() -> [Choice] {
+        ModelHub.pictureModels.map { Choice(id: Discussion.picturePrefix + $0.repo, title: "🖼 " + $0.title) }
     }
 }
 
@@ -4899,7 +4909,7 @@ enum ModelMemoryText {
         case .unknown: return L("상대 Mac 메모리 모름", "other Mac's memory unknown")
         }
     }
-    static func line(_ choice: CloudModels.Choice, _ r: Reading) -> String {
+    static func line(_ choice: ChatModelChoices.Choice, _ r: Reading) -> String {
         guard let check = r.checks[choice.id] else { return choice.title }
         let pair = check.pair
         let need = pair ? L("대당 \(gb(check.need))GB", "\(gb(check.need)) GB per Mac") : L("\(gb(check.need))GB 필요", "needs \(gb(check.need)) GB")

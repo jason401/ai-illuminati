@@ -474,24 +474,24 @@ public enum RemoteChats {
         let choices = account.map { ChatModelChoices.shared.choices($0) } ?? []
         let picked = account == nil ? nil : model
         let selected = choices.first { $0.id == picked }
-        let levels = account.map { CloudEffort.levels(for: $0, model: picked) } ?? Array(CloudEffort.all.prefix(5))
+        let levels = ModelHub.efforts(account, model: picked)
         let level = levels.isEmpty ? nil : effort
         var out: [String: Any] = [
             "members": members, "names": members.compactMap { id in accounts.first { $0.id == id }.map { d.label($0) } },
-            "model": picked ?? NSNull(), "modelTitle": picked.map { p in selected?.title ?? account.map { CloudModels.choiceTitle($0, id: p, fallback: p) } ?? p } ?? L("자동", "Auto"),
+            "model": picked ?? NSNull(), "modelTitle": picked.map { p in selected?.title ?? account.map { ModelHub.modelTitle($0, p) } ?? p } ?? L("자동", "Auto"),
             "models": choices.map { ["id": $0.id, "title": $0.title] }, "modelOff": account == nil || choices.isEmpty && account?.isLocal == true,
-            "effort": level ?? NSNull(), "effortTitle": CloudEffort.title(level),
-            "efforts": levels.map { ["id": $0, "title": CloudEffort.title($0)] }, "effortOff": levels.isEmpty]
+            "effort": level ?? NSNull(), "effortTitle": ModelHub.effortTitle(level),
+            "efforts": levels.map { ["id": $0, "title": ModelHub.effortTitle($0)] }, "effortOff": levels.isEmpty]
         if let account {
             out["account"] = account.id
             if let c = colors(account.provider) { out["color"] = c }
-            let status = CloudModels.catalogStatus(account)
+            let status = ModelHub.modelListStatus(account)
             out["modelStatus"] = status.message
             if status.refreshing { out["modelLoading"] = true }
             if picked != nil, selected == nil, status.hasList {
                 out["modelMissing"] = L("현재 목록에 없음", "Not in the current list")
             }
-            out["canRefreshModels"] = canRefreshCloudModels(account)
+            out["canRefreshModels"] = ModelHub.canRefreshModels(account)
         }
         return out
     }
@@ -520,7 +520,7 @@ public enum RemoteChats {
             guard let account, body["modelAccount"] as? String == account.id else {
                 return L("계정이 바뀌었어요. 모델 메뉴를 다시 열어 주세요.", "The account changed. Reopen the models menu.")
             }
-            CloudModels.refreshCatalog(account, force: force)
+            ModelHub.refreshModels(account, force: force)
             return nil
         }
         if let pick = body["model"] as? String {
@@ -536,7 +536,7 @@ public enum RemoteChats {
         if let level = body["effort"] as? String {
             if level.isEmpty { d.pickEffort(nil, room: room); return nil }
             let model = account == nil ? nil : d.configuration(of: room).model
-            let levels = account.map { CloudEffort.levels(for: $0, model: model) } ?? Array(CloudEffort.all.prefix(5))
+            let levels = ModelHub.efforts(account, model: model)
             guard levels.contains(level) else { return L("이 모델이 받지 않는 thinking 단계예요.", "This model does not take that thinking level.") }
             d.pickEffort(level, room: room)
             return nil
@@ -691,9 +691,9 @@ public enum RemoteChats {
         var out = picks(d, plain: Discussion.modernModes, project: group != nil, lock: lock)
         guard Discussion.modernModes else { return out }
         let chosen = Discussion.mentionable(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).first { $0.id == account }
-        if let chosen, let refreshModels { CloudModels.refreshCatalog(chosen, force: refreshModels) }
-        let picked = chosen == nil ? nil : model.flatMap { CloudModels.valid($0) ? $0 : nil }
-        let levels = chosen.map { CloudEffort.levels(for: $0, model: picked) } ?? Array(CloudEffort.all.prefix(5))
+        if let chosen, let refreshModels { ModelHub.refreshModels(chosen, force: refreshModels) }
+        let picked = chosen == nil ? nil : model.flatMap { ModelHub.isModelName($0) ? $0 : nil }
+        let levels = ModelHub.efforts(chosen, model: picked)
         out["config"] = config(d, members: chosen.map { [$0.id] } ?? [], model: picked, effort: levels.contains(effort ?? "") ? effort : nil)
         return out
     }

@@ -3684,6 +3684,10 @@ func testImageEngine() {
     expect(ChatModelChoices.shared.choices(Illuminati.account).contains { $0.id == "picture:Tongyi-MAI/Z-Image-Turbo" && $0.title.contains("Z-Image") }
            && !ChatModelChoices.shared.choices(Illuminati.account).contains { $0.id.contains("new/model") },
            "Illuminati's model list (Mac and phone) offers the runnable picture models")
+    expect(ChatModelChoices.shared.choices(claude).map(\.id) == CloudModels.choices(claude).map(\.id)
+           && ChatModelChoices.shared.choices(claude).map(\.title) == CloudModels.choices(claude).map(\.title)
+           && ChatModelChoices.listed(Account(id: "img-old", provider: .ollama, name: "Old", model: "qwen3:8b")).isEmpty,
+           "a cloud account's chat list is its catalog through ModelHub.models(for:); an old local entry has none")
     expect(Pictures.rule(for: .claude, delegate: true, maker: "ChatGPT").contains("(ChatGPT, not this Mac)")
            && Pictures.rule(for: .claude).contains("after all your tool calls") && !Pictures.rule(for: .codex).contains("after all your tool calls"),
            "the rule names the picture maker and asks for the blocks after the tool calls")
@@ -4933,6 +4937,7 @@ runTest("testModelHub", testModelHub)
 runTest("testModelHubList", testModelHubList)
 runTest("testModelHubRun", testModelHubRun)
 runTest("testModelHubLocal", testModelHubLocal)
+runTest("testModelHubChat", testModelHubChat)
 runTest("testModelSources", testModelSources)
 runTest("testEyeIntent", testEyeIntent)
 runTest("testEyeToolText", testEyeToolText)

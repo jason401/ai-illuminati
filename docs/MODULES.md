@@ -827,6 +827,19 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `PeerMemory` (= MLXCluster.Memory, the other Mac's reading), `unloadLocalWhenIdle(busy:reopened:)`
   (LocalModel.unloadWhenIdle when the chat window closes), and the old-chat id reading `isOldLocalID`, `localID(oldID:)`,
   `localIDs(oldIDs:)` and `displayName(oldID:)` (Illuminati.isOld/alias/spec title). Tested in testModelHubLocal.
+  B6 (2026-12-25, `ModelHubChat.swift`) answers the chat window's model and thinking chips, the phone page's and the
+  local chip, so CloudModelPicker, ChatWindow, RemoteChats and LocalChip name neither CloudModels, CloudEffort, LocalGauge,
+  LocalWatch, LocalModel nor Illuminati's members (`Illuminati.name`, a constant G8 allows, stays): `chatModel(_:)` and
+  `setChatModel(_:_:)` (an account's own model, Settings by AI: a cloud account's CloudModels model and CloudEffort level
+  in one `ModelRef.cloud`, the local AI's Illuminati.defaultModel with its own id for Auto; not a role, since one entry is
+  one chat member; a ref of another account changes nothing, and an unchanged level is left as saved), `isModelName`
+  (CloudModels.valid), `modelTitle` (choiceTitle), `modelListStatus` (catalogStatus), `canRefreshModels` (the list comes
+  from the CLI: Codex, Gemini), `refreshModels(_:force:)`, `modelsChanged` (catalogChanged), `efforts(_:model:)`
+  (CloudEffort.levels; no one account: the first five), `effortTitle`, and for the chip `localLoad(for:)` (localLoad when
+  the model in memory is this entry's, LocalModel.Loaded.isFor), `localGPU`, `wantLocalGPU(_:by:)`, `watchLocalLoad(_:)`
+  (a token that calls back before LocalWatch changes, so the chip redraws without naming it), `localTitle` (shortName ·
+  engine) and `pinnedLocalTitle(room:)` (Illuminati.pin). The chat's own per-chat pick stays
+  `ChatConfiguration.model/effort`. Tested in testModelHubChat.
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's
@@ -1447,7 +1460,8 @@ everything else, Discussion's state above all, stays internal):
   `ApprovalListView`, `Blocked.count(requests:todos:)` (ApprovalAlerts uses it for the Dock badge, which counts pending approvals and TODO decisions like the chat's banner); everyone's views: `PlainHitButtonStyle`/`.plainHit`, `SidebarHeader`.
 - `LocalMemoryBar` (2026-12-01, `LocalChip.swift`: `init(memory:height:)`, `modelColor`/`othersColor`/`freeColor`,
   `color(_:)`, `pressureTitle(_:)`): the usage panel's local model block (App, LocalHUD.swift) draws the same bar, colors
-  and pressure words as the chat chip's popover, so the two never disagree.
+  and pressure words as the chat chip's popover, so the two never disagree. Since B6 (2026-12-25) it takes ModelHub's
+  `LocalLoad.Memory` and `LocalLoad.Pressure` (AIModels), not LocalGauge's, so the chip names no LocalGauge; LocalHUD converts.
 - `MarkdownText` (`init(text:size:)`, `body`) and `CopyButton` (`init(text:key:)`, `body`), 2026-12-08: the assistant's lane
   (App, AssistantApp.swift) draws its replies with the chat's Markdown blocks (tables, lists, headings, code cards) and the
   same copy button, so the two screens read alike; the parser and `CopyFeedback` stay internal.

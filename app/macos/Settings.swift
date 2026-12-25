@@ -1319,12 +1319,17 @@ struct CloudModelMenu: View {
         }
         .fixedSize().controlSize(.small)
         .help(L("이 계정이 답할 모델. 자동은 CLI의 기본 모델을 사용해요.", "The model this account answers with. Auto uses the CLI default."))
-        .onAppear { state.picked = CloudModels.model(account) }
+        .onAppear { state.picked = Self.model(account) }
     }
 
     private func choose(_ name: String?) {
-        CloudModels.set(name, for: account)
-        state.picked = CloudModels.model(account)
+        guard case .cloud(let id, _, let effort) = ModelHub.chatModel(account) else { return }
+        ModelHub.setChatModel(account, .cloud(accountID: id, model: name, effort: effort))
+        state.picked = Self.model(account)
+    }
+    private static func model(_ account: Account) -> String? {
+        if case .cloud(_, let model, _) = ModelHub.chatModel(account) { return model }
+        return nil
     }
 
     private func ask(_ account: Account) -> String? {
@@ -1340,7 +1345,7 @@ struct CloudModelMenu: View {
         alert.addButton(withTitle: L("취소", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         let typed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !typed.isEmpty && !CloudModels.valid(typed) {
+        if !typed.isEmpty && !ModelHub.isModelName(typed) {
             let bad = NSAlert()
             bad.messageText = L("쓸 수 없는 이름이에요", "Not a model name")
             bad.informativeText = L("영문·숫자로 시작하고 영문·숫자·. _ - : / [ ]만 써 주세요.", "Start with a letter or digit; use only letters, digits and . _ - : / [ ].")

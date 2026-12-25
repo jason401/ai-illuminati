@@ -2,6 +2,7 @@ import Cocoa
 import SwiftUI
 import AIAccounts
 import AILocalization
+import AIModels
 import AIRuntime
 import AIChat
 
@@ -76,19 +77,25 @@ private struct MemoryRow: View {
                 Text(L("사용 \(LocalGauge.gb(memory.used)) / \(LocalGauge.wholeGB(memory.total)) GB", "Used \(LocalGauge.gb(memory.used)) / \(LocalGauge.wholeGB(memory.total)) GB")).monospacedDigit()
             }
             .font(.system(size: 11)).foregroundColor(.secondary)
-            LocalMemoryBar(memory: memory, height: 7)
+            LocalMemoryBar(memory: bar, height: 7)
             HStack(spacing: 8) {
                 key(LocalMemoryBar.modelColor, L("모델 ", "Model ") + LocalGauge.gb(memory.model))
                 key(LocalMemoryBar.othersColor, L("다른 앱 ", "Other apps ") + LocalGauge.gb(memory.others))
                 key(LocalMemoryBar.freeColor, L("남음 ", "Free ") + LocalGauge.gb(memory.free) + " GB")
                 Spacer(minLength: 4)
                 if memory.swap >= 107_374_182 { Text("swap \(LocalGauge.gb(memory.swap)) GB").foregroundColor(.orange) }
-                Text(LocalMemoryBar.pressureTitle(memory.pressure)).foregroundColor(LocalMemoryBar.color(memory.pressure))
+                Text(LocalMemoryBar.pressureTitle(bar.pressure)).foregroundColor(LocalMemoryBar.color(bar.pressure))
             }
             .font(.system(size: 10).monospacedDigit()).lineLimit(1)
         }
         .help(L("사용 = Activity Monitor의 사용된 메모리(앱 + wired + 압축, 파일 캐시 제외). 다른 앱 = 사용 − 모델.",
                 "Used = Activity Monitor's Memory Used (app + wired + compressed, no file cache). Other apps = used − model."))
+    }
+
+    // The chat's bar takes ModelHub's reading (LocalLoad, as ModelHub.localLoad makes it).
+    private var bar: LocalLoad.Memory {
+        LocalLoad.Memory(total: memory.total, used: memory.used, model: memory.model, free: memory.free, swap: memory.swap,
+                         pressure: LocalLoad.Pressure(rawValue: memory.pressure.rawValue) ?? .normal)
     }
 
     private func key(_ color: Color, _ text: String) -> some View {

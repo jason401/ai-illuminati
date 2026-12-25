@@ -538,12 +538,12 @@ KnowledgeReviewRecord.undoneAt | var undoneAt: Date?
 KnowledgeReviewRecord.waiting | var waiting: Int { get }
 LocalMemoryBar | @MainActor struct LocalMemoryBar
 LocalMemoryBar.body | @MainActor var body: some View { get }
-LocalMemoryBar.color(_:) | @MainActor static func color(_ pressure: LocalGauge.Pressure) -> Color
+LocalMemoryBar.color(_:) | @MainActor static func color(_ pressure: LocalLoad.Pressure) -> Color
 LocalMemoryBar.freeColor | @MainActor static let freeColor: Color
-LocalMemoryBar.init(memory:height:) | @MainActor init(memory: LocalGauge.Memory, height: CGFloat = 6)
+LocalMemoryBar.init(memory:height:) | @MainActor init(memory: LocalLoad.Memory, height: CGFloat = 6)
 LocalMemoryBar.modelColor | @MainActor static let modelColor: Color
 LocalMemoryBar.othersColor | @MainActor static let othersColor: Color
-LocalMemoryBar.pressureTitle(_:) | @MainActor static func pressureTitle(_ pressure: LocalGauge.Pressure) -> String
+LocalMemoryBar.pressureTitle(_:) | @MainActor static func pressureTitle(_ pressure: LocalLoad.Pressure) -> String
 MarkdownText | @MainActor struct MarkdownText
 MarkdownText.body | @MainActor var body: some View { get }
 MarkdownText.init(text:size:) | @MainActor init(text: String, size: CGFloat)

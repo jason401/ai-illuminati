@@ -402,3 +402,84 @@ func testModelHubLocal() {
            && ModelHub.displayName(oldID: "ollama-local") == nil,
            "old local ids read as Illuminati.alias/isOld")
 }
+
+/// B6: the chat window's and the phone page's model and thinking chips, the account's own model, and the local chip, each
+/// against the call it wraps.
+func testModelHubChat() {
+    let claude = Account(id: "hub-chat-c", provider: .claude, name: "C", dir: AccountStore.home + "/hub-chat-claude")
+    let codex = Account(id: "hub-chat-x", provider: .codex, name: "X", dir: AccountStore.home + "/hub-chat-codex")
+    let gemini = Account(id: "hub-chat-g", provider: .gemini, name: "G", dir: AccountStore.home + "/hub-chat-gemini")
+    let local = Illuminati.account
+    let old = Account(id: "ollama:hub-chat-8b", provider: .ollama, name: "Old", model: "qwen3:8b")
+    defer { for a in [claude, codex, gemini] { CloudModels.set(nil, for: a); CloudEffort.set(nil, for: a) } }
+
+    // The account's own model and level: one entry is one chat member, so it is per account and not a role.
+    expect(ModelHub.chatModel(claude) == .cloud(accountID: claude.id, model: nil, effort: nil), "chatModel: nothing saved is Auto")
+    ModelHub.setChatModel(claude, .cloud(accountID: claude.id, model: "opus", effort: "high"))
+    expect(CloudModels.model(claude) == "opus" && CloudEffort.picked(claude) == "high"
+           && ModelHub.chatModel(claude) == .cloud(accountID: claude.id, model: "opus", effort: "high"), "setChatModel saves the model and level")
+    ModelHub.setChatModel(claude, .cloud(accountID: codex.id, model: "sonnet", effort: "low"))
+    ModelHub.setChatModel(claude, .local(recordID: "hub-chat-none"))
+    expect(ModelHub.chatModel(claude) == .cloud(accountID: claude.id, model: "opus", effort: "high"), "another account's ref, or a local one, changes nothing")
+    ModelHub.setChatModel(claude, .cloud(accountID: claude.id, model: "--bad", effort: "high"))
+    expect(CloudModels.model(claude) == nil && CloudEffort.picked(claude) == "high", "a name that is not a model is Auto, as CloudModels.set")
+    ModelHub.setChatModel(claude, .cloud(accountID: claude.id, model: nil, effort: nil))
+    expect(ModelHub.chatModel(claude) == .cloud(accountID: claude.id, model: nil, effort: nil), "nil sets both back to Auto")
+    expect(ModelHub.chatModel(old) == .local(recordID: old.id), "an old local entry's own model")
+    let keptModels = Illuminati.models, keptDefault = Illuminati.defaultModel
+    Illuminati.save([Illuminati.Spec(id: "hub-b6-a", model: "qwen3:8b", title: "Qwen3 8B", sizeGB: 5)])
+    defer { Illuminati.save(keptModels); Illuminati.defaultModel = keptDefault }
+    Illuminati.defaultModel = nil
+    expect(ModelHub.chatModel(local) == .local(recordID: local.id), "the local AI on Auto names itself")
+    ModelHub.setChatModel(local, .local(recordID: "hub-b6-a"))
+    expect(Illuminati.defaultModel == "hub-b6-a" && ModelHub.chatModel(local) == .local(recordID: "hub-b6-a"), "the local AI's Settings pick")
+    ModelHub.setChatModel(local, .local(recordID: "hub-b6-gone"))
+    ModelHub.setChatModel(old, .local(recordID: "hub-b6-a"))
+    expect(Illuminati.defaultModel == "hub-b6-a", "a model it lacks, or an old entry, changes nothing")
+    ModelHub.setChatModel(local, .local(recordID: local.id))
+    expect(Illuminati.defaultModel == nil, "its own id sets it back to Auto")
+
+    // The list, its status and refresh, and the thinking levels: the same answers as CloudModels and CloudEffort.
+    for account in [claude, codex, gemini] {
+        let status = ModelHub.modelListStatus(account), was = CloudModels.catalogStatus(account)
+        expect(status.message == was.message && status.refreshing == was.refreshing && status.hasList == was.hasList,
+               "modelListStatus(\(account.provider)) = catalogStatus")
+        for id in ["opus", "sonnet", "gpt-terra", "no-such"] {
+            expect(ModelHub.modelTitle(account, id) == CloudModels.choiceTitle(account, id: id, fallback: id), "modelTitle(\(account.provider), \(id))")
+        }
+        for model in [nil, "opus", "gpt-terra", "gemini-pro"] {
+            expect(ModelHub.efforts(account, model: model) == CloudEffort.levels(for: account, model: model), "efforts(\(account.provider), \(model ?? "nil"))")
+        }
+    }
+    expect(!ModelHub.canRefreshModels(claude) && ModelHub.canRefreshModels(codex) && ModelHub.canRefreshModels(gemini),
+           "a list read from the CLI can be read again (Codex, Gemini), Claude's fixed one not")
+    expect(ModelHub.models(for: claude).map(\.shortTitle) == CloudModels.choices(claude).map(\.title)
+           && ModelHub.models(for: claude).map(\.ref) == CloudModels.choices(claude).map { .cloud(accountID: claude.id, model: $0.id, effort: nil) },
+           "models(for:) is the account's list, ids and titles in its order")
+    expect(ModelHub.efforts(nil, model: "opus") == ["low", "medium", "high", "xhigh", "max"], "no one account: the first five levels")
+    expect(([nil] + CloudEffort.all + ["none", "minimal", "odd"]).allSatisfy { ModelHub.effortTitle($0) == CloudEffort.title($0) }, "effortTitle = CloudEffort.title")
+    expect(["opus", "gpt-6.1-sol", "opus[1m]", "-x", "", "a b"].allSatisfy { ModelHub.isModelName($0) == CloudModels.valid($0) }, "isModelName = CloudModels.valid")
+    expect(ModelHub.modelsChanged == CloudModels.catalogChanged, "modelsChanged is the catalog's notification")
+
+    // The local chip: LocalWatch's reading, for the entry the model in memory is.
+    let watch = LocalWatch.shared
+    expect(ModelHub.localGPU.map(\.percent) == watch.gpu.map(\.percent) && ModelHub.localGPU.map(\.at) == watch.gpu.map(\.at), "localGPU = LocalWatch.gpu")
+    for account in [local, old, claude] {
+        let hub = ModelHub.localLoad(for: account)
+        let was = watch.loaded.flatMap { $0.isFor(account) ? ModelHub.localLoad($0, watch.memory, answering: watch.answering) : nil }
+        expect(hub == was && (hub == nil || hub == ModelHub.localLoad), "localLoad(for: \(account.id)) = LocalWatch.loaded when it is for it")
+    }
+    var calls = 0
+    var token: AnyObject? = ModelHub.watchLocalLoad { calls += 1 }
+    watch.objectWillChange.send()
+    expect(calls == 1 && token != nil, "watchLocalLoad calls back when LocalWatch changes")
+    token = nil
+    watch.objectWillChange.send()
+    expect(calls == 1, "and stops once its token is gone")
+    let key = "hub-chat-gpu"
+    ModelHub.wantLocalGPU(true, by: key)
+    ModelHub.wantLocalGPU(false, by: key)
+    expect(ModelHub.localTitle(old) == LocalModel.shortName(old) + " · " + LocalModel.engine(old), "localTitle = shortName · engine")
+    let room = UUID()
+    expect(ModelHub.pinnedLocalTitle(room: room) == Illuminati.pin(room.uuidString).flatMap(Illuminati.spec(id:))?.title, "pinnedLocalTitle = Illuminati.pin")
+}

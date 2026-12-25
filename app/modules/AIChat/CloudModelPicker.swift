@@ -3,10 +3,6 @@ import AIAccounts
 import AILocalization
 import AIRuntime
 
-func canRefreshCloudModels(_ account: Account) -> Bool {
-    [.appServer, .list].contains(account.provider.traits.catalog)
-}
-
 // One Mac picker for chat overrides and account defaults. A popover keeps the cached rows visible
 // while the CLI runs, and can redraw in place when the new catalog arrives.
 public struct CloudModelPicker<Label: View>: View {
@@ -32,13 +28,13 @@ public struct CloudModelPicker<Label: View>: View {
     }
 
     public var body: some View {
-        let choices = CloudModels.choices(account)
-        let status = CloudModels.catalogStatus(account)
-        let canRefresh = canRefreshCloudModels(account)
+        let choices = ChatModelChoices.listed(account)
+        let status = ModelHub.modelListStatus(account)
+        let canRefresh = ModelHub.canRefreshModels(account)
         let selected = choices.first { $0.id == picked }
-        let title = picked.map { selected?.title ?? CloudModels.choiceTitle(account, id: $0, fallback: $0) } ?? L("자동", "Auto")
+        let title = picked.map { selected?.title ?? ModelHub.modelTitle(account, $0) } ?? L("자동", "Auto")
         return Button {
-            CloudModels.refreshCatalog(account)
+            ModelHub.refreshModels(account)
             state.open = true
         } label: { label(title) }
         .buttonStyle(.plainHit)
@@ -67,7 +63,7 @@ public struct CloudModelPicker<Label: View>: View {
                         row(L("직접 입력…", "Other…"), checked: false) { state.open = false; DispatchQueue.main.async(execute: other) }
                     }
                     if canRefresh {
-                        row(L("지금 새로고침", "Refresh now"), checked: false) { CloudModels.refreshCatalog(account, force: true) }
+                        row(L("지금 새로고침", "Refresh now"), checked: false) { ModelHub.refreshModels(account, force: true) }
                             .disabled(status.refreshing)
                     }
                 }
@@ -76,7 +72,7 @@ public struct CloudModelPicker<Label: View>: View {
             .frame(width: 250, alignment: .leading)
         }
         .onChange(of: account.id) { _ in state.open = false }
-        .onReceive(NotificationCenter.default.publisher(for: CloudModels.catalogChanged)) { _ in state.objectWillChange.send() }
+        .onReceive(NotificationCenter.default.publisher(for: ModelHub.modelsChanged)) { _ in state.objectWillChange.send() }
     }
 
     private func select(_ id: String?) {

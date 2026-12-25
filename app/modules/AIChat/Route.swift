@@ -418,9 +418,13 @@ public enum RouteJudging {
     static var rulesOnly: Bool { UserDefaults.app.bool(forKey: rulesOnlyKey) }
 
     // Without a chat's company lock and without asking Google (the main thread): Gemini is named as "when it answers".
+    // A picked judge that cannot answer says why (the rules decide then, as for no judge).
     public static func status(_ accounts: [Account], usage: [String: AIUsage]) -> String {
-        let judge = RouteJudge.pick(accounts, usage: usage, allowed: { $0.isCloud }, probe: false)
-        guard let judge else {
+        let pick = ModelHub.pick(.chatJudge, ModelAsk(allowed: { $0.isCloud }), accounts: accounts, usage: usage, probe: false)
+        if case .unavailable(let why) = pick {
+            return L("고른 판정 모델을 못 써요: \(why) · 규칙으로 정해요", "The picked judge cannot answer: \(why) · the rules decide")
+        }
+        guard let judge = RouteJudge.from(pick, accounts: accounts, answerer: nil) else {
             return L("판정할 AI가 없어요 · 규칙으로 정해요(로컬 모델이 답할 땐 16B 이상이면 그 모델이 판정)",
                      "No AI to judge · the rules decide (a local model of 16B or more judges the messages it answers)")
         }

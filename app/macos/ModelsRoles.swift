@@ -1,12 +1,13 @@
 import SwiftUI
 import AppKit
 import AIAccounts
+import AIEye
 import AILocalization
 import AIModels
 import AIRuntime
 
-// The models window's Roles tab: which model each feature uses (AIModels roles), every model on this Mac in one list
-// with what uses it, and the clean-up list. The list is AIModels' scan of the engines' files (ModelSources), so a
+// The models window's Roles tab: which model each feature uses (AIModels roles; chat routing and Eye's step model also
+// take cloud models), every model on this Mac in one list with what uses it, and the clean-up list. The list is AIModels' scan of the engines' files (ModelSources), so a
 // model added or removed outside the app shows as it is the next time the window looks.
 final class ModelListStore: ObservableObject {
     static let shared = ModelListStore()
@@ -138,7 +139,34 @@ final class ModelListStore: ObservableObject {
         }
     }
 
+    // MARK: Chat routing
+
+    // As Settings' "Judging now" line asks: cloud accounts only, the large local model answering is `.localOnly`.
+    static let judgeAsk = ModelAsk(allowed: { $0.isCloud })
+
+    // Saved for the router and Settings by AI › Message sorting, which redraws with the app model.
+    func setJudge(_ choice: ModelChoice, model: AppModel) {
+        ModelHub.set(.chatJudge, choice)
+        model.objectWillChange.send()
+        objectWillChange.send()
+    }
+    // A fixed cloud judge runs at "low" thinking when the model takes levels (nil would mean the chat's own level).
+    static func judgeChoice(_ account: Account, _ id: String) -> ModelChoice {
+        .fixed(.cloud(accountID: account.id, model: id, effort: ModelHub.efforts(account, model: id).contains("low") ? "low" : nil))
+    }
+
     // MARK: Words
+
+    /// "Claude (개인)": an account as Eye's menu names it.
+    static func who(_ account: Account) -> String {
+        account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
+    }
+    /// "Haiku": a model id as the account's list names it (one not listed: its menu title).
+    static func modelTitle(_ account: Account, _ id: String) -> String {
+        ModelHub.models(for: account).first { if case .cloud(_, let m, _) = $0.ref { return m == id }; return false }?.shortTitle
+            ?? ModelHub.modelTitle(account, id)
+    }
+    static func autoTitle(_ tier: ModelTier) -> String { tier == .medium ? L("자동 · 정확", "Auto · accurate") : L("자동 · 빠름", "Auto · fast") }
 
     static func size(_ record: ModelRecord) -> String { record.bytes.map { String(format: "%.1fGB", Double($0) / 1e9) } ?? "" }
     static func used(_ record: ModelRecord) -> String {
@@ -165,6 +193,7 @@ final class ModelListStore: ObservableObject {
 
 struct ModelsRolesTab: View {
     @ObservedObject var list: ModelListStore
+    @ObservedObject var eye: EyeController     // eye.step and eye.pointer share the local Eye model: both rows redraw
     @ObservedObject var model: AppModel
 
     private var installed: [ModelRecord] { list.records.filter(\.installed) }
@@ -174,8 +203,7 @@ struct ModelsRolesTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 LocalBox(title: L("용도", "Roles"), detail: L("기능이 쓰는 모델을 여기서 정해요", "Pick the model each feature uses")) {
-                    // Cloud roles appear in the Models window once the cloud section lands (A11).
-                    ForEach(ModelRole.all.filter { $0.kinds == [.local] }) { role in roleRow(role) }
+                    ForEach(ModelRole.all) { role in roleRow(role) }
                 }
                 LocalBox(title: L("이 Mac의 모든 모델", "Every model on this Mac"), detail: totalDetail) {
                     if list.records.isEmpty { LocalNote(text: list.scanning ? L("디스크를 읽는 중…", "Reading the disk…") : L("아직 없어요.", "Nothing yet.")) }
@@ -184,6 +212,7 @@ struct ModelsRolesTab: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: ModelHub.modelsChanged)) { _ in list.objectWillChange.send() }
     }
 
     private var unusedIDs: Set<String> { Set(unused.map(\.id)) }
@@ -193,6 +222,18 @@ struct ModelsRolesTab: View {
     }
 
     @ViewBuilder private func roleRow(_ role: ModelRole) -> some View {
+        if role == .eyeStep {
+            EyeModelRoleRow(eye: eye) { title, detail, note, menu in
+                LocalRow(title: title, detail: detail, note: note) { menu.frame(width: 210, alignment: .leading) }
+            }
+        } else if role == .chatJudge {
+            ModelsJudgeRow(list: list, model: model)
+        } else {
+            localRoleRow(role)
+        }
+    }
+
+    @ViewBuilder private func localRoleRow(_ role: ModelRole) -> some View {
         let choices = ModelStore.candidates(for: role, in: list.records)
         let current = list.picked(role)
         let record = list.records.first { $0.id == current }
@@ -202,7 +243,10 @@ struct ModelsRolesTab: View {
                 Text(role == .musicGen ? L("아직 엔진 없음", "No engine yet") : L("이 Mac에 맞는 모델 없음", "No model here fits"))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             } else {
-                Picker("", selection: Binding(get: { current ?? "" }, set: { id in list.pick(role, choices.first { $0.id == id }) })) {
+                Picker("", selection: Binding(get: { current ?? "" }, set: { id in
+                    list.pick(role, choices.first { $0.id == id })
+                    if role == .eyePointer { eye.objectWillChange.send() }   // Eye's menus name this model when local
+                })) {
                     if role != .eyePointer { Text(role == .imageEdit ? L("자동 (고칠 수 있는 모델)", "Automatic (one that edits)") : L("자동", "Automatic")).tag("") }
                     ForEach(choices) { r in Text(r.title + (r.installed ? "" : L(" (받지 않음)", " (not here)"))).tag(r.id) }
                 }
@@ -251,5 +295,119 @@ struct ModelsRolesTab: View {
                 ForEach(unused) { record in row(record) }
             }
         }
+    }
+}
+
+// Chat routing's row: who judges each project-chat message. Auto (fast or accurate), a personal account's cloud model,
+// or "Local only" (the large local model answering judges; RouteJudge takes no other local model). School and work
+// accounts are grey. The same choice Settings by AI › Message sorting reads ("Judging now").
+struct ModelsJudgeRow: View {
+    @ObservedObject var list: ModelListStore
+    @ObservedObject var model: AppModel
+
+    private struct Group: Identifiable { let account: Account; let rows: [ModelInfo]; var id: String { account.id } }
+
+    var body: some View {
+        let choice = ModelHub.choice(.chatJudge), rulesOnly = model.routeRulesOnly
+        LocalRow(title: ModelRole.chatJudge.title, detail: detail(choice),
+                 note: rulesOnly ? L("'규칙만'이라 지금은 안 써요", "Not used now: Rules only")
+                     : L("AI별 설정 › 메시지 판정의 '지금 판정'과 같은 선택", "The same judge as 'Judging now' in Settings by AI › Message sorting"),
+                 dimmed: rulesOnly) {
+            Menu { menu(choice) } label: { Text(title(choice)).lineLimit(1).truncationMode(.middle) }.frame(width: 210, alignment: .leading)
+        }
+    }
+
+    private func account(_ id: String) -> Account? { model.accounts.first { $0.id == id } }
+    private func modelID(_ row: ModelInfo) -> String? { if case .cloud(_, let m, _) = row.ref { return m }; return nil }
+    private func accountID(_ row: ModelInfo) -> String? { if case .cloud(let id, _, _) = row.ref { return id }; return nil }
+    private func fixedCloud(_ choice: ModelChoice) -> (id: String, model: String)? {
+        if case .fixed(.cloud(let id, let m, _)) = choice { return (id, m ?? "") }
+        return nil
+    }
+
+    private func title(_ choice: ModelChoice) -> String {
+        switch choice {
+        case .auto(let tier): return ModelListStore.autoTitle(tier)
+        case .localOnly, .fixed(.local): return L("로컬만", "Local only")
+        case .fixed(.cloud(let id, let m, _)):
+            let m = m ?? ""
+            return "☁︎ " + (account(id).map { ModelListStore.who($0) + " · " + ModelListStore.modelTitle($0, m) } ?? m)
+        }
+    }
+
+    // Auto names who judges now; a fixed cloud model says why it cannot (the rules decide then).
+    private func detail(_ choice: ModelChoice) -> String {
+        if case .localOnly = choice { return L("로컬만 — 답하는 큰 로컬 모델이 판정", "Local only — the large local model answering judges") }
+        let pick = ModelHub.pick(.chatJudge, ModelListStore.judgeAsk, accounts: model.accounts, usage: model.latestUsage, probe: false)
+        guard case .auto(let tier) = choice else {
+            if case .unavailable(let why) = pick { return title(choice) + " — " + why }
+            return title(choice)
+        }
+        let now: String
+        if case .picked(let info, _) = pick {
+            let named = accountID(info).flatMap(account).map { a in
+                "☁︎ " + ModelListStore.who(a) + (modelID(info).map { " · " + ModelListStore.modelTitle(a, $0) } ?? "")
+            }
+            now = L("지금 ", "now ") + (named ?? info.shortTitle)
+        } else {
+            now = L("지금은 규칙으로 정해요", "the rules decide now")
+        }
+        return ModelListStore.autoTitle(tier) + " — " + now
+    }
+
+    @ViewBuilder private func menu(_ choice: ModelChoice) -> some View {
+        // Read as Eye's menu reads its own: the app's accounts and usage now (the ask skips this Mac's disk).
+        let rows = ModelHub.candidates(.chatJudge, ModelListStore.judgeAsk, accounts: model.accounts, usage: model.latestUsage)
+            .filter { $0.kind == .cloud }
+        let fixed = fixedCloud(choice)
+        let groups = groups(rows.filter { modelID($0) != nil }), excluded = rows.filter { modelID($0) == nil }
+        ForEach([ModelTier.small, .medium], id: \.self) { tier in
+            Button { list.setJudge(.auto(tier), model: model) } label: {
+                if choice == .auto(tier) { Image(systemName: "checkmark") }
+                Text(ModelListStore.autoTitle(tier) + "   " + (tier == .medium ? L("Sonnet → Terra → 로컬", "Sonnet → Terra → local")
+                                                              : L("Haiku → ChatGPT 소형 → Gemini → 로컬", "Haiku → small ChatGPT → Gemini → local")))
+            }
+        }
+        ForEach(groups) { group in
+            Divider()
+            Text(ModelListStore.who(group.account))
+            ForEach(group.rows, id: \.ref) { row in
+                let id = modelID(row) ?? ""
+                Button { list.setJudge(ModelListStore.judgeChoice(group.account, id), model: model) } label: {
+                    if fixed?.id == group.account.id && fixed?.model == id { Image(systemName: "checkmark") }
+                    Text(row.shortTitle + (row.unusable.map { "   " + $0 } ?? ""))
+                }.disabled(row.unusable != nil)
+            }
+        }
+        // A picked model no longer listed (account removed, model gone): shown checked, never swapped for another.
+        if let fixed, !rows.contains(where: { accountID($0) == fixed.id && modelID($0) == fixed.model }) {
+            Divider()
+            Button {} label: { Image(systemName: "checkmark"); Text(title(choice) + "   " + L("사용 불가", "Unavailable")) }.disabled(true)
+        }
+        Divider()
+        Text(L("이 Mac", "This Mac"))
+        Button { list.setJudge(.localOnly, model: model) } label: {
+            if choice == .localOnly { Image(systemName: "checkmark") }
+            Text(L("로컬만", "Local only") + "   " + L("답하는 큰 로컬 모델이 판정", "the large local model answering judges"))
+        }
+        if !excluded.isEmpty {
+            Divider()
+            Text(L("쓸 수 없음", "Not available"))
+            ForEach(excluded, id: \.ref) { row in
+                let name = accountID(row).flatMap(account).map(ModelListStore.who) ?? row.shortTitle
+                Button {} label: { Text(name + (row.unusable.map { "   " + $0 } ?? "")) }.disabled(true)
+            }
+        }
+    }
+
+    // The candidates' cloud models by account, in the accounts' order.
+    private func groups(_ rows: [ModelInfo]) -> [Group] {
+        var out: [Group] = []
+        for row in rows {
+            guard let id = accountID(row), let account = account(id) else { continue }
+            if let last = out.last, last.account.id == id { out[out.count - 1] = Group(account: account, rows: last.rows + [row]) }
+            else { out.append(Group(account: account, rows: [row])) }
+        }
+        return out
     }
 }

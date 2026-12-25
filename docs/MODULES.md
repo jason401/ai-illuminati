@@ -490,6 +490,10 @@ A10 run values (2026-12-25), so ModelHub's run calls name no engine type (ImageE
 `editLabel` became public because PictureSettings' panel words call them (one wording for the panel and the line under a
 picture). `ScreenPriority`, `ScreenFeed`, `ScreenAnswer`, `ScreenProfile`, `ScreenFailure` (with inits): EyeEngine's
 `Priority`/`Fed`/`Answer`/`Profile`/`Failure` as plain values for `ScreenModelSession`; Eye maps them to its own in C1.
+`ModelListState` (A12, 2026-12-26; `ok`/`reading`/`signingIn`/`signedOut`/`restricted`/`stale(checked:)`/`empty`): a cloud
+account's model list as a value, so the models window's Cloud tab tells a cleared list (signed out: sign in again;
+restricted: signing in does not help) from a previous one kept offline without comparing the status words;
+`CloudModelCatalog.Failure` stays internal.
 Internal: `touchEvery` (a use is written once a minute), `uses` (which account runs a record), `ModelRole.allows`,
 `ModelTier.savedName`, the cache and encoders.
 
@@ -867,6 +871,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   (a token that calls back before LocalWatch changes, so the chip redraws without naming it), `localTitle` (shortName ·
   engine) and `pinnedLocalTitle(room:)` (Illuminati.pin). The chat's own per-chat pick stays
   `ChatConfiguration.model/effort`. Tested in testModelHubChat.
+  A12 (2026-12-26, `ModelHubChat.swift`): `modelListState(_:)` (CloudModels.catalogState, the same cases as
+  `modelListStatus` as AIModels' `ModelListState`) for the models window's Cloud tab: orange only for signed out and
+  restricted, no rows when the list was cleared. Tested in testModelHubChat.
   B7 (2026-12-25, `ModelHubChat.swift`, `ModelHubRun.swift`) clears the remaining G8 references in AIChat (0 left):
   `SessionStore.pinnedAccount(_:room:)`, `SessionStore.reset(_:)` and `SessionStore.ask(_:room:…)` (NativeSessions'
   pinnedAccount, reset and any-account ask—including its single `!persist`/`!eligible` fallback—through the hub's shared
@@ -2008,6 +2015,11 @@ AppKit menu and settings card into AIEye; App keeps no `Eye*.swift`. Public name
   colours and Clear All.
 - `EyeModelCard(eye:card:row:)`: Settings › Eye › Model. Eye fills it; App passes its `SettingsCard` and `SettingsRow` so the
   page keeps one look.
+- `EyeModelRoleRow(eye:row:)` (A12, 34/40): the models window's Roles tab row for eye.step. Eye fills the title, its
+  `choiceTitle`, the note and the same menu as the card (without Manage Models…, the window it opens); App passes its
+  `LocalRow`. One view instead of opening `menuRows`/`picked`/`choiceTitle`/`canSwitch`: picking goes through
+  `setChoice` (consent, engine switch and undo), so the window and Settings save the one `ModelHub.choice(.eyeStep)` the
+  same way.
 Closed again: `EyeAppLink.eyePanel`/`.eyeOverlay`, `EyePanelLink` and `EyeRunOverlay` (the controller and the loop use the
 module's own panel and overlay, still none without a link), `EyeMenuRow` and the controller members only the panel and the
 card read (choice, cloud step, voice, docking, status, turns, submit, stop, install, pull). Same tests as C5a.

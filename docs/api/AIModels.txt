@@ -73,6 +73,14 @@ ModelInfo.unusable | let unusable: String?
 ModelKind | enum ModelKind
 ModelKind.cloud | case cloud
 ModelKind.local | case local
+ModelListState | enum ModelListState
+ModelListState.empty | case empty
+ModelListState.ok | case ok
+ModelListState.reading | case reading
+ModelListState.restricted | case restricted
+ModelListState.signedOut | case signedOut
+ModelListState.signingIn | case signingIn
+ModelListState.stale(checked:) | case stale(checked: Date?)
 ModelPick | enum ModelPick
 ModelPick.none(_:) | case none(String)
 ModelPick.picked(_:note:) | case picked(ModelInfo, note: String?)

@@ -1093,6 +1093,12 @@ func testRoute() {
     } else {
         expect(statusClaude.contains(L("규칙으로", "rules decide")), "offline status falls back to rules")
     }
+    // A fixed judge that cannot answer says so instead of the no-judge line (the rules decide all the same).
+    ModelHub.set(.chatJudge, .fixed(.cloud(accountID: "route-gone", model: "haiku", effort: "low")))
+    let statusGone = RouteJudging.status([c1], usage: [:])
+    expect(statusGone.contains(L("고른 판정 모델을 못 써요", "The picked judge cannot answer")) && statusGone.contains(L("규칙으로", "rules decide")),
+           "RouteJudging.status names an unavailable fixed judge")
+    ModelHub.set(.chatJudge, .auto(.small))
 
     // A judged message sent again another way is kept, on this Mac only, the newest 1,000.
     let corrections = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("route-corrections-\(UUID().uuidString).jsonl")

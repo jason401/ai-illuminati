@@ -85,7 +85,7 @@ final class LocalModelStore: ObservableObject {
     static let shared = LocalModelStore()
 
     struct Pull { var status: String; var fraction: Double?; let cancellation: DebateCancellation }
-    enum Tab: String { case roles, ollama, mlx, servers, eye, engines }   // roles, eye, engines: ModelsRoles/ModelsEngines.swift
+    enum Tab: String { case roles, cloud, ollama, mlx, servers, eye, engines }   // roles, cloud, eye, engines: ModelsRoles/ModelsCloud/ModelsEngines.swift
 
     @Published var tab = Tab.ollama
 
@@ -437,7 +437,7 @@ final class LocalModelsWindow {
             let host = NSHostingController(rootView: LocalModelsView(store: .shared, mlx: .shared, model: model).frame(width: 600, height: 660))
             let w = NSWindow(contentViewController: host)
             w.styleMask = [.titled, .closable, .miniaturizable]
-            w.title = L("내 Mac 모델", "Models on This Mac")
+            w.title = L("모델", "Models")
             w.isReleasedWhenClosed = false
             w.center()
             window = w
@@ -457,18 +457,21 @@ final class LocalModelsWindow {
     }
 }
 
-// A block of a tab: its title and a short note, then its rows.
+// A block of a tab: its title and a short note (orange when `warn`), a button on the right, then its rows.
 struct LocalBox<Content: View>: View {
     let title: String
     var detail = ""
+    var warn = false
+    var accessory: AnyView? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                if !detail.isEmpty { Text(detail).font(.system(size: 10)).foregroundStyle(.tertiary).lineLimit(1) }
+                if !detail.isEmpty { Text(detail).font(.system(size: 10)).foregroundStyle(warn ? AnyShapeStyle(Color.orange) : AnyShapeStyle(.tertiary)).lineLimit(1) }
                 Spacer(minLength: 0)
+                if let accessory { accessory }
             }
             .padding(.horizontal, 10).padding(.top, 8).padding(.bottom, 2)
             content
@@ -560,9 +563,10 @@ struct LocalModelsView: View {
         VStack(alignment: .leading, spacing: 8) {
             Picker("", selection: $store.tab) {
                 Text(L("용도", "Roles")).tag(LocalModelStore.Tab.roles)
+                Text(L("클라우드", "Cloud") + " \(model.accounts.filter(\.isCloud).count)").tag(LocalModelStore.Tab.cloud)
                 Text("Ollama" + (store.installed.map { " \($0.count)" } ?? "")).tag(LocalModelStore.Tab.ollama)
                 Text("MLX \(mlx.installed.filter(\.complete).count)").tag(LocalModelStore.Tab.mlx)
-                Text(L("로컬 서버", "Local Servers") + " \(servers.count)").tag(LocalModelStore.Tab.servers)
+                Text(L("로컬 서버", "Servers") + " \(servers.count)").tag(LocalModelStore.Tab.servers)
                 Text("Eye").tag(LocalModelStore.Tab.eye)
                 Text(L("엔진", "Engines")).tag(LocalModelStore.Tab.engines)
             }
@@ -578,14 +582,16 @@ struct LocalModelsView: View {
             case .ollama: ollamaTab
             case .mlx: MLXTab(store: mlx, local: store, model: model)
             case .servers: serversTab
-            case .roles: ModelsRolesTab(list: .shared, model: model)
+            case .roles: ModelsRolesTab(list: .shared, eye: .shared, model: model)
+            case .cloud: ModelsCloudTab(model: model, eye: .shared)
             case .eye: ModelsEyeTab(list: .shared, eye: .shared, model: model)
             case .engines: ModelsEnginesTab(list: .shared, model: model)
             }
             if let message = list.message, [.roles, .eye, .engines].contains(store.tab) {
                 Text(message).font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-            storageLine
+            // The disk line is about this Mac's models; the cloud tab has none.
+            if store.tab != .cloud { storageLine }
         }
         .padding(14)
         .sheet(item: $store.serverDraft) { draft in LocalServerEditor(store: store, model: model, draft: draft) }

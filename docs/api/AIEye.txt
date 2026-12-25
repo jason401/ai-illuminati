@@ -257,6 +257,9 @@ EyeMinimizedFilter.allow(_:isApp:) | static func allow(_ text: String, isApp: (S
 EyeModelCard | @MainActor struct EyeModelCard<Card, Row> where Card : View, Row : View
 EyeModelCard.body | @MainActor var body: some View { get }
 EyeModelCard.init(eye:card:row:) | @MainActor init(eye: EyeController, card: @escaping (String, String, AnyView) -> Card, row: @escaping (String, AnyView) -> Row)
+EyeModelRoleRow | @MainActor struct EyeModelRoleRow<Row> where Row : View
+EyeModelRoleRow.body | @MainActor var body: some View { get }
+EyeModelRoleRow.init(eye:row:) | @MainActor init(eye: EyeController, row: @escaping (String, String, String, AnyView) -> Row)
 EyeOutcome | enum EyeOutcome
 EyeOutcome.answered(_:) | case answered(String)
 EyeOutcome.asked(_:) | case asked(String)

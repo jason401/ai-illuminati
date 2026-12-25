@@ -521,6 +521,8 @@ func testModelHubChat() {
         let status = ModelHub.modelListStatus(account), was = CloudModels.catalogStatus(account)
         expect(status.message == was.message && status.refreshing == was.refreshing && status.hasList == was.hasList,
                "modelListStatus(\(account.provider)) = catalogStatus")
+        let state = ModelHub.modelListState(account)
+        expect(state == .ok ? status.message == nil : status.message != nil, "modelListState(\(account.provider)) says what modelListStatus says")
         for id in ["opus", "sonnet", "gpt-terra", "no-such"] {
             expect(ModelHub.modelTitle(account, id) == CloudModels.choiceTitle(account, id: id, fallback: id), "modelTitle(\(account.provider), \(id))")
         }
@@ -528,6 +530,11 @@ func testModelHubChat() {
             expect(ModelHub.efforts(account, model: model) == CloudEffort.levels(for: account, model: model), "efforts(\(account.provider), \(model ?? "nil"))")
         }
     }
+    let signing = Account(id: "hub-b6-login", provider: .codex, name: "L")
+    CloudModels.loginChanged(signing, signingIn: true)
+    expect(ModelHub.modelListState(signing) == .signingIn && ModelHub.modelListState(claude) == .ok, "signing in is a state; a fixed list is always ok")
+    CloudModels.loginChanged(signing, signingIn: false)
+    expect(ModelHub.modelListState(signing) != .signingIn, "signed in again")
     expect(!ModelHub.canRefreshModels(claude) && ModelHub.canRefreshModels(codex) && ModelHub.canRefreshModels(gemini),
            "a list read from the CLI can be read again (Codex, Gemini), Claude's fixed one not")
     expect(ModelHub.models(for: claude).map(\.shortTitle) == CloudModels.choices(claude).map(\.title)

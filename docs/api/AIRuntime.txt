@@ -719,6 +719,7 @@ ModelHub.localReady(_:) | static func localReady(_ account: Account) -> Bool
 ModelHub.localSize(_:) | static func localSize(_ account: Account) -> ModelTier
 ModelHub.localTitle(_:) | static func localTitle(_ account: Account) -> String
 ModelHub.localTools(_:) | static func localTools(_ account: Account) -> Bool
+ModelHub.modelListState(_:) | static func modelListState(_ account: Account) -> ModelListState
 ModelHub.modelListStatus(_:) | static func modelListStatus(_ account: Account) -> (message: String?, refreshing: Bool, hasList: Bool)
 ModelHub.modelTitle(_:_:) | static func modelTitle(_ account: Account, _ id: String) -> String
 ModelHub.models(for:) | static func models(for account: Account) -> [ModelInfo]

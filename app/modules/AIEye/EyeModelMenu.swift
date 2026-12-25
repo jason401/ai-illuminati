@@ -202,23 +202,7 @@ extension EyeController {
     }
 
     @ViewBuilder private var content: some View {
-        let rows = eye.menuRows()
-        row(L("모델", "Model"), AnyView(
-            Menu {
-                ForEach(rows) { row in
-                    switch row.kind {
-                    case .header: Divider(); Text(row.title)
-                    case .manage, .recheck: Divider(); Button(row.title) { eye.picked(row) }.help(row.tip ?? "")
-                    case .pick, .info:
-                        Button { eye.picked(row) } label: {
-                            if row.checked { Image(systemName: "checkmark") }
-                            Text(row.title + (row.detail.map { "   " + $0 } ?? ""))
-                        }.disabled(!row.enabled).help(row.tip ?? "")
-                    }
-                }
-            } label: { Text(eye.choiceTitle).lineLimit(1).truncationMode(.middle) }
-                .disabled(!eye.canSwitch)
-                .help(eye.canSwitch ? "" : L("작업 중에는 바꿀 수 없어요", "Locked while Eye is working"))))
+        row(L("모델", "Model"), AnyView(EyeModelButton(eye: eye, manage: true)))
         row(L("오프라인용 로컬", "Local when offline"), AnyView(Group {
             let ref = ModelHub.screenModel
             Text(ModelRecord.shortTitle(EyeController.screenRepo(ref))).foregroundStyle(eye.isAuto ? .primary : .secondary)
@@ -252,5 +236,47 @@ extension EyeController {
         if let (_, model) = eye.fixedCloud { return EyeBench.benchNote(model, title: model) }
         let repo = EyeController.screenRepo()
         return EyeBench.benchNote(repo, title: ModelRecord.shortTitle(repo))
+    }
+}
+
+/// The menu as a SwiftUI button: the settings card's, and the models window's without Manage Models… (`manage` false).
+@MainActor struct EyeModelButton: View {
+    @ObservedObject var eye: EyeController
+    let manage: Bool
+
+    var body: some View {
+        Menu {
+            ForEach(eye.menuRows().filter { row in if case .manage = row.kind { return manage }; return true }) { row in
+                switch row.kind {
+                case .header: Divider(); Text(row.title)
+                case .manage, .recheck: Divider(); Button(row.title) { eye.picked(row) }.help(row.tip ?? "")
+                case .pick, .info:
+                    Button { eye.picked(row) } label: {
+                        if row.checked { Image(systemName: "checkmark") }
+                        Text(row.title + (row.detail.map { "   " + $0 } ?? ""))
+                    }.disabled(!row.enabled).help(row.tip ?? "")
+                }
+            }
+        } label: { Text(eye.choiceTitle).lineLimit(1).truncationMode(.middle) }
+            .disabled(!eye.canSwitch)
+            .help(eye.canSwitch ? "" : L("작업 중에는 바꿀 수 없어요", "Locked while Eye is working"))
+    }
+}
+
+/// The models window's Roles tab row for eye.step: the role's name, Eye's choice and the same menu as Settings › Eye ›
+/// Model, so both read and save one choice (consent, engine switch and undo stay in Eye). App lays the row out in its own
+/// `LocalRow` (`row`: title, detail, note, menu).
+@MainActor public struct EyeModelRoleRow<Row: View>: View {
+    @ObservedObject var eye: EyeController
+    let row: (_ title: String, _ detail: String, _ note: String, _ menu: AnyView) -> Row
+
+    public init(eye: EyeController, row: @escaping (_ title: String, _ detail: String, _ note: String, _ menu: AnyView) -> Row) {
+        self.eye = eye; self.row = row
+    }
+
+    public var body: some View {
+        row(ModelRole.eyeStep.title, eye.choiceTitle,
+            L("설정 › Eye › 모델과 같은 메뉴 · 고른 클라우드가 안 되면 멈춰요", "Same menu as Settings › Eye › Model · a picked cloud model stops"),
+            AnyView(EyeModelButton(eye: eye, manage: false)))
     }
 }

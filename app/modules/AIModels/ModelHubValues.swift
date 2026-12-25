@@ -121,6 +121,13 @@ public enum ModelPick: Equatable {
     case none(String)                                              // no model could be picked (reason)
 }
 
+/// A cloud account's model list as the models window tells it apart (ModelHub.modelListState): read (or fixed in the
+/// app), being read, signing in, signed out and restricted (both clear the list), a previous list kept because the last
+/// read failed (offline, timed out; `checked`: when it last worked), or read and empty.
+public enum ModelListState: Equatable {
+    case ok, reading, signingIn, signedOut, restricted, stale(checked: Date?), empty
+}
+
 /// One chat turn for local prompt encoding without depending on AIChat types.
 public struct ModelTurn: Codable, Hashable {
     public let role: String

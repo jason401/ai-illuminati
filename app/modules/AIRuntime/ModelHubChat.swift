@@ -45,6 +45,9 @@ extension ModelHub {
     public static func modelListStatus(_ account: Account) -> (message: String?, refreshing: Bool, hasList: Bool) {
         CloudModels.catalogStatus(account)
     }
+    /// The same list's state as a value (CloudModels.catalogState), so a screen tells signed out, restricted and a
+    /// previous list apart without comparing words.
+    public static func modelListState(_ account: Account) -> ModelListState { CloudModels.catalogState(account) }
     /// The list is read from the CLI (Codex, Gemini), so it can be read again now.
     public static func canRefreshModels(_ account: Account) -> Bool { [.appServer, .list].contains(account.provider.traits.catalog) }
     /// Reads the account's list again (CloudModels.refreshCatalog); `force` even when it was read lately.

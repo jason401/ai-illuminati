@@ -154,8 +154,11 @@ public enum ModelHub {
         return candidates(role, ask, accounts: snapshot.accounts, usage: snapshot.usage)
     }
     /// The same from explicit accounts and usage readings, as `pick` takes them (Eye's menu and its steps read one source).
+    /// An ask that refuses the local AI (chat routing's menu: cloud accounts only) lists none of this Mac's models, so a
+    /// menu drawn on the main thread never scans the disk for rows it would only grey out.
     public static func candidates(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage]) -> [ModelInfo] {
-        candidates(role, ask, accounts: accounts, usage: usage, online: CloudPick.online, choices: CloudModels.choices, local: localModels(role))
+        let local = role.engines == [.eye] || ask.allowed(Illuminati.account) ? localModels(role) : []
+        return candidates(role, ask, accounts: accounts, usage: usage, online: CloudPick.online, choices: CloudModels.choices, local: local)
     }
     static func candidates(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage], online: Bool,
                            choices: (Account) -> [CloudModels.Choice],

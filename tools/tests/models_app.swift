@@ -177,6 +177,8 @@ func testModelHubList() {
            "no usage left greys; a model that cannot read the screen is left out")
     expect(hub.first { key($0) == g.id + "|" }?.unusable != nil && hub.first { key($0) == work.id + "|" }?.personal == false,
            "Gemini and school accounts are one grey row each")
+    expect(ModelHub.candidates(.chatJudge, ModelAsk(allowed: { $0.isCloud }), accounts: [], usage: [:]).isEmpty,
+           "an ask that refuses the local AI lists none of this Mac's models (no disk scan for the routing menu)")
     expect(ModelHub.candidates(.chatJudge, ModelAsk(), accounts: [g], usage: [:], online: true, choices: choices, local: []).map(key)
            == [g.id + "|gemini-flash", g.id + "|gemini-pro"], "the judge lists Gemini's models")
 

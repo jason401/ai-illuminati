@@ -1,6 +1,7 @@
 import Foundation
 import AIAccounts
 import AILocalization
+import AIModels
 
 // Which model a cloud account answers with (Settings by AI, the Model column). Nothing saved is "Auto": no model
 // option, so the CLI picks its own default as before. Per account, since plans differ in what they offer
@@ -93,6 +94,21 @@ public enum CloudModels {
             return (L("모델 목록을 확인하지 못했어요", "Could not check models"), false, hasList)
         case nil:
             return (state.entries?.isEmpty == true ? L("선택할 수 있는 모델이 없어요", "No models available") : nil, false, hasList)
+        }
+    }
+
+    /// catalogStatus's cases as a value: a fixed list is always `.ok`.
+    static func catalogState(_ account: Account) -> ModelListState {
+        let catalog = account.provider.traits.catalog
+        guard catalog == .appServer || catalog == .list else { return .ok }
+        let state = CloudModelCatalog.shared.read(account)
+        if state.signingIn { return .signingIn }
+        if state.ticket != nil { return .reading }
+        switch state.failure {
+        case .signedOut: return .signedOut
+        case .restricted: return .restricted
+        case .unavailable: return .stale(checked: state.checked)
+        case nil: return state.entries?.isEmpty == true ? .empty : .ok
         }
     }
 

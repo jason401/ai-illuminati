@@ -115,6 +115,7 @@ struct ClaudeCLI: CLIAdapter {
     func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL] { [] }
     func appServer(_ arguments: [String], call: CLICall) -> CodexAppServer.Plan? { nil }
     // Claude's opinion mode has Bash in a sandbox that writes only its own folder (Workspace), so `ls` needs no card.
+    func unlogged(watched: Bool, run: RunConditions, session: Bool) -> Bool { !session }   // only a session drops the flag (arguments)
     func promptNotes(terminal: Bool) -> String {
         terminal ? "Run commands only to look (ls, grep, rg) when you have a shell; do not change files with them." : ""
     }

@@ -186,12 +186,8 @@ public enum ImageEngine {
     // The starting picture an AI's block names ("from: image 2" → "image 2"), for the chat to find before it draws.
     public static func startingPicture(_ request: String) -> String? { parse(request).settings.from }
 
-    // A drawn picture and what it really used.
-    public struct Picture {
-        public let png: Data
-        public var made: PictureMade
-        public init(png: Data, made: PictureMade) { self.png = png; self.made = made }
-    }
+    // A drawn picture and what it really used (the value ModelHub.draw gives, A10).
+    public typealias Picture = ModelPicture
 
     // One picture: PNG data and its settings, or why not. `progress(step, of)` after each step; a cancel ends the
     // request, and the server stops at the next step.
@@ -199,6 +195,11 @@ public enum ImageEngine {
     // picture's shape and scaled here. A request with "from:" but no source draws from its words, the line named in `ignored`.
     public static func draw(_ request: String, source: URL? = nil, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?,
                             steps: ((Int, Int) -> Void)? = nil) -> Result<Picture, Answerer.Failure> {
+        draw(request, repo: nil, source: source, cancellation: cancellation, progress: progress, steps: steps)
+    }
+    // `repo`: the model ModelHub.draw was given, in place of the one the request names or the default.
+    static func draw(_ request: String, repo: String?, source: URL?, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?,
+                     steps: ((Int, Int) -> Void)?) -> Result<Picture, Answerer.Failure> {
         guard LocalModel.enabled else {
             return .failure(.failed(L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings.")))
         }
@@ -209,6 +210,7 @@ public enum ImageEngine {
         var parsed = parse(request)
         let prompt = parsed.prompt
         guard !prompt.isEmpty else { return .failure(.failed(L("그림 설명이 비어 있어요.", "The picture request is empty."))) }
+        if let repo { parsed.settings.model = repo }
         let (picked, unknown) = model(for: parsed.settings)
         if let unknown { parsed.ignored.append("model " + unknown) }
         let edit = parsed.settings.edit == true

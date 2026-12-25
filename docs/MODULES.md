@@ -478,6 +478,13 @@ ModelHub values (`ModelHubValues.swift`, 2026-12-25, A7): `ModelKind` (`cloud`/`
 `ModelAsk.answerer` (A8) lets chat identify the resolved local account answering this turn so the judge reuses only that model.
 `LocalLoad` (A9, with `Memory`, `Pressure` and an init): the local model in memory and the Mac's memory as plain values, so
 the chat's local chip can read ModelHub's summary without AIRuntime's LocalWatch/LocalGauge types in its signatures.
+A10 run values (2026-12-25), so ModelHub's run calls name no engine type (ImageEngine, EyeEngine move to AILocal in D2):
+`ModelPicture` (`png`, `made`, init; ModelHub.draw's result, and `ImageEngine.Picture` is now its typealias) and
+`PictureMade` (moved here unchanged from AIRuntime's PictureSettings.swift, same Codable keys, so AIChatRecords' saved
+`ChatImage.made` reads as before; AIRuntime keeps `PictureMade` as a typealias). Its `number`/`percent`/`fromLabel`/
+`editLabel` became public because PictureSettings' panel words call them (one wording for the panel and the line under a
+picture). `ScreenPriority`, `ScreenFeed`, `ScreenAnswer`, `ScreenProfile`, `ScreenFailure` (with inits): EyeEngine's
+`Priority`/`Fed`/`Answer`/`Profile`/`Failure` as plain values for `ScreenModelSession`; Eye maps them to its own in C1.
 Internal: `touchEvery` (a use is written once a minute), `uses` (which account runs a record), `ModelRole.allows`,
 `ModelTier.savedName`, the cache and encoders.
 
@@ -716,7 +723,7 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `Defaults`, `typed`/`Typed`, `optionName`, `option(named:)` (aliases such as --step), `completions`, `pixels`, `preview`, `request`, `help`): one option table and one
   parser for AIChat's `/draw`, its option panel and the phone page (through RemoteChats), so the three never read a line
   differently. `PictureMade` (fields, init, `line`, `command`, `again`, `note`) is Codable because AIChatRecords' `ChatImage`
-  saves it. Checking one value (`set`), conflicts, the server body and the AI block's lenient parse stay internal.
+  saves it (since A10 it lives in AIModels; the name here is a typealias). Checking one value (`set`), conflicts, the server body and the AI block's lenient parse stay internal.
   2026-12-15, img2img: `draw(source:)` (the starting picture: an attached photo or one of the chat, cropped and sent as RGB),
   `startingPicture` (the "from:" of an AI's block, so AIChat finds that picture in the chat before drawing), `Model.img2img`
   (the model has the VAE encoder: the models window's "Get Photo Part", /draw's check), `Picture.made` became `var` (AIChat adds
@@ -771,6 +778,20 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   every model's reasons (sign-in, no usage, a failed model, not listed, offline; CloudResolver.unusable, which
   EyeCloud.unusable now calls after its own); consent and screen permission stay with the feature (`ModelAsk.allowed`).
   Tested in testModelHubList (Eye's menu rows = `candidates(.eyeStep)`; `models(for:)` = the catalogs).
+  A10 (2026-12-25) adds running a model through the hub, thin calls over the old paths (callers move in B and C):
+  `ModelRequest` (Answerer.ask's arguments as one value plus `ephemeral`; here, not in AIModels, until RunConditions moves in
+  D1), `ask(_:_:cancel:progress:)` for an account and `ask(_:_:cancel:)`/`stream(_:_:cancel:onText:)` for a `ModelRef` (a
+  cloud account of the menu's list with the pick's model and effort, or the local AI with that model). An ephemeral request
+  fails unlaunched when the model or the call would keep a transcript (provider trait, a session, Codex watched outside the
+  screen; CLIAdapter.unlogged, internal). `encodeChat` (LocalChat.encode with `ModelTurn`s), `draw` (ImageEngine.draw with
+  the ref's picture model; returns `ModelPicture`), `newPictures` (the CLI adapter's; CLIPictures.new stays until B),
+  `sessions(_:)` → `SessionStore` (NativeSessions' `ask`, `turnMarker`, `directory` for one eligible account; nil when not
+  eligible) and `ModelSession` (the opaque session a store's invoke hands to `ModelRequest.session`, so NativeSessionCall
+  stays out of the hub's signatures), `wholeAnswer` and `chromeTools` (the same names). `screenSession(_:)` →
+  `ScreenModelSession` (`isOn`, `profile`, `start`, `stop`, `keyframe`, `delta`, `decide`, `checkpoint`, `restore`, `reset`)
+  for an `eye:` model; its implementation `LocalScreenSession` (EyeEngine's values handed on as AIModels Screen* values)
+  stays internal. Tested in testModelHubRun (model_hub_run.swift: each call against its old path, fake_claude.py, pretend
+  picture and Eye servers).
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

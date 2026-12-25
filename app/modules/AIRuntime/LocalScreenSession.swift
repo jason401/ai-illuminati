@@ -1,0 +1,77 @@
+import Foundation
+import AIModels
+
+/// A model that keeps a warm memory of the screen: whole keyframes, changed parts, then decisions (Eye's local step).
+/// Values as the engine gives them (AIModels' Screen*); Eye turns them into its own in C1.
+public protocol ScreenModelSession: Sendable {
+    var isOn: Bool { get }
+    var profile: ScreenProfile { get }
+    /// Starts the model and keeps it until `stop`; nil when it answers, else why not.
+    func start(cancel: RunCancellation?, progress: ((String) -> Void)?) -> String?
+    func stop()
+    /// The whole screen (a PNG at points, `screen` its size): the conversation starts again from it.
+    func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String,
+                  saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure>
+    /// Parts that changed (PNGs at points and their rectangles on the screen, top-left origin).
+    func delta(_ crops: [(png: Data, rect: CGRect)], priority: ScreenPriority, budget: Int, allowMulti: Bool,
+               saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure>
+    func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<ScreenAnswer, ScreenFailure>
+    func checkpoint(_ name: String) -> Result<Int, ScreenFailure>
+    func restore(_ name: String) -> Result<Int, ScreenFailure>
+    func reset()
+}
+
+extension ModelHub {
+    /// The screen session of an Eye model on this Mac (`eye:<repo>`); nil for any other model (a cloud model sees the
+    /// screen through `ask`/`stream`).
+    public static func screenSession(_ ref: ModelRef) -> ScreenModelSession? {
+        let prefix = ModelRecord.Engine.eye.rawValue + ":"
+        guard case .local(let id) = ref, id.hasPrefix(prefix) else { return nil }
+        return LocalScreenSession(repo: String(id.dropFirst(prefix.count)))
+    }
+}
+
+/// EyeEngine as a ScreenModelSession, the part of App's LocalEyeBrain that hands EyeEngine's values on as they are.
+struct LocalScreenSession: ScreenModelSession {
+    let repo: String
+
+    var isOn: Bool { EyeEngine.isOn }
+    var profile: ScreenProfile {
+        let p = EyeEngine.profile(repo)
+        return ScreenProfile(budget: p.budget, contextCrop: p.contextCrop, rekeyShare: p.rekeyShare, measured: p.measured)
+    }
+    func start(cancel: RunCancellation?, progress: ((String) -> Void)?) -> String? {
+        EyeEngine.start(repo: repo, cancellation: cancel, progress: progress)
+    }
+    func stop() { if EyeEngine.isOn { EyeEngine.stop() } }
+
+    func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String,
+                  saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> {
+        EyeEngine.keyframe(png: png, screen: screen, budget: budget, priority: Self.priority(priority), instructions: instructions,
+                           saveCheckpoint: saveCheckpoint).map(Self.feed).mapError(Self.failure)
+    }
+    func delta(_ crops: [(png: Data, rect: CGRect)], priority: ScreenPriority, budget: Int, allowMulti: Bool,
+               saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> {
+        EyeEngine.delta(crops, priority: Self.priority(priority), budget: budget, allowMulti: allowMulti,
+                        saveCheckpoint: saveCheckpoint).map(Self.feed).mapError(Self.failure)
+    }
+    func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<ScreenAnswer, ScreenFailure> {
+        EyeEngine.decide(goal: goal, note: note, maxTokens: maxTokens, fromCheckpoint: fromCheckpoint,
+                         restoreAfter: restoreAfter).map(Self.answer).mapError(Self.failure)
+    }
+    func checkpoint(_ name: String) -> Result<Int, ScreenFailure> { EyeEngine.checkpoint(name).mapError(Self.failure) }
+    func restore(_ name: String) -> Result<Int, ScreenFailure> { EyeEngine.restore(name).mapError(Self.failure) }
+    func reset() { EyeEngine.reset() }
+
+    static func priority(_ value: ScreenPriority) -> EyeEngine.Priority { EyeEngine.Priority(rawValue: value.rawValue) ?? .normal }
+    static func feed(_ f: EyeEngine.Fed) -> ScreenFeed {
+        ScreenFeed(tokens: f.tokens, visionMS: f.visionMS, prefillMS: f.prefillMS, unitPoints: f.unitPoints,
+                   needKeyframe: f.needKeyframe, skipped: f.skipped)
+    }
+    static func answer(_ a: EyeEngine.Answer) -> ScreenAnswer {
+        ScreenAnswer(action: a.action, mark: a.mark, x: a.x, y: a.y, point: a.point, destination: a.destination, direction: a.direction,
+                     keys: a.keys, text: a.text, url: a.url, valid: a.valid, raw: a.raw, prefillMS: a.prefillMS, decodeMS: a.decodeMS,
+                     totalMS: a.totalMS, needKeyframe: a.needKeyframe)
+    }
+    static func failure(_ f: EyeEngine.Failure) -> ScreenFailure { ScreenFailure(f.message) }
+}

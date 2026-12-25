@@ -28,6 +28,9 @@ protocol CLIAdapter {
     /// What a turn that may only look (no project work, no full access) tells this AI about commands, when its terminal is
     /// on (`terminal`); "": it is told not to run any (the chat's own line).
     func promptNotes(terminal: Bool) -> String
+    /// Whether this call keeps no transcript (its `--no-session-persistence` / `--ephemeral` stays on the command line):
+    /// ModelHub fails an ephemeral request otherwise. `watched`: the caller shows progress; `session`: a CLI session goes on.
+    func unlogged(watched: Bool, run: RunConditions, session: Bool) -> Bool
 
     /// The model and the thinking level on the finished command line (after the workspace and stdin rewriting, which rely
     /// on positions). CloudModels.apply and CloudEffort.apply check the name and the level first.

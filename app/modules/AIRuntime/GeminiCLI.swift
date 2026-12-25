@@ -125,6 +125,7 @@ struct GeminiCLI: CLIAdapter {
 
     func appServer(_ arguments: [String], call: CLICall) -> CodexAppServer.Plan? { nil }
     func promptNotes(terminal: Bool) -> String { "" }
+    func unlogged(watched: Bool, run: RunConditions, session: Bool) -> Bool { false }   // agy keeps every conversation
     var streamsText: Bool { false }
 
     // agy refuses --effort next to a picked model, whose name already holds its level ("gemini-3.8-flash-low") or which

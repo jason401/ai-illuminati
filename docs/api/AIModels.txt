@@ -77,6 +77,10 @@ ModelPick | enum ModelPick
 ModelPick.none(_:) | case none(String)
 ModelPick.picked(_:note:) | case picked(ModelInfo, note: String?)
 ModelPick.unavailable(_:) | case unavailable(String)
+ModelPicture | struct ModelPicture
+ModelPicture.init(png:made:) | init(png: Data, made: PictureMade)
+ModelPicture.made | var made: PictureMade
+ModelPicture.png | let png: Data
 ModelRecord | struct ModelRecord
 ModelRecord.Engine | enum Engine
 ModelRecord.Engine.audio | case audio
@@ -175,3 +179,71 @@ ModelTurn.init(from:) | init(from decoder: any Decoder) throws
 ModelTurn.init(role:text:) | init(role: String, text: String)
 ModelTurn.role | let role: String
 ModelTurn.text | let text: String
+PictureMade | struct PictureMade
+PictureMade.again | var again: String { get }
+PictureMade.command | var command: String { get }
+PictureMade.edit | var edit: Bool?
+PictureMade.editLabel(_:) | static func editLabel(_ ref: String?) -> String
+PictureMade.from | var from: Int?
+PictureMade.fromLabel(_:) | static func fromLabel(_ ref: String?) -> String
+PictureMade.height | var height: Int
+PictureMade.ignored | var ignored: [String]?
+PictureMade.init(from:) | init(from decoder: any Decoder) throws
+PictureMade.init(prompt:width:height:steps:seed:shift:seconds:model:ignored:strength:ran:keep:from:) | init(prompt: String, width: Int, height: Int, steps: Int, seed: Int, shift: Double? = nil, seconds: Double? = nil, model: String? = nil, ignored: [String]? = nil, strength: Double? = nil, ran: Int? = nil, keep: Double? = nil, from: Int? = nil)
+PictureMade.keep | var keep: Double?
+PictureMade.line | var line: String { get }
+PictureMade.model | var model: String?
+PictureMade.note | var note: String { get }
+PictureMade.number(_:) | static func number(_ value: Double) -> String
+PictureMade.percent(_:) | static func percent(_ keep: Double) -> String
+PictureMade.prompt | var prompt: String
+PictureMade.ran | var ran: Int?
+PictureMade.repo | var repo: String?
+PictureMade.seconds | var seconds: Double?
+PictureMade.seed | var seed: Int
+PictureMade.shift | var shift: Double?
+PictureMade.steps | var steps: Int
+PictureMade.strength | var strength: Double?
+PictureMade.width | var width: Int
+ScreenAnswer | struct ScreenAnswer
+ScreenAnswer.action | let action: String
+ScreenAnswer.decodeMS | let decodeMS: Int
+ScreenAnswer.destination | let destination: CGPoint?
+ScreenAnswer.direction | let direction: String?
+ScreenAnswer.init(action:mark:x:y:point:destination:direction:keys:text:url:valid:raw:prefillMS:decodeMS:totalMS:needKeyframe:) | init(action: String, mark: Int?, x: Double?, y: Double?, point: CGPoint?, destination: CGPoint?, direction: String?, keys: String?, text: String?, url: String?, valid: Bool, raw: String, prefillMS: Int, decodeMS: Int, totalMS: Int, needKeyframe: Bool)
+ScreenAnswer.keys | let keys: String?
+ScreenAnswer.mark | let mark: Int?
+ScreenAnswer.needKeyframe | let needKeyframe: Bool
+ScreenAnswer.point | let point: CGPoint?
+ScreenAnswer.prefillMS | let prefillMS: Int
+ScreenAnswer.raw | let raw: String
+ScreenAnswer.text | let text: String?
+ScreenAnswer.totalMS | let totalMS: Int
+ScreenAnswer.url | let url: String?
+ScreenAnswer.valid | let valid: Bool
+ScreenAnswer.x | let x: Double?
+ScreenAnswer.y | let y: Double?
+ScreenFailure | struct ScreenFailure
+ScreenFailure.init(_:) | init(_ message: String)
+ScreenFailure.message | let message: String
+ScreenFeed | struct ScreenFeed
+ScreenFeed.init(tokens:visionMS:prefillMS:unitPoints:needKeyframe:skipped:) | init(tokens: Int, visionMS: Int, prefillMS: Int, unitPoints: Double?, needKeyframe: Bool, skipped: Bool)
+ScreenFeed.needKeyframe | let needKeyframe: Bool
+ScreenFeed.prefillMS | let prefillMS: Int
+ScreenFeed.skipped | let skipped: Bool
+ScreenFeed.tokens | let tokens: Int
+ScreenFeed.unitPoints | let unitPoints: Double?
+ScreenFeed.visionMS | let visionMS: Int
+ScreenPriority | enum ScreenPriority
+ScreenPriority.appChange | case appChange
+ScreenPriority.background | case background
+ScreenPriority.init(rawValue:) | init?(rawValue: String)
+ScreenPriority.normal | case normal
+ScreenPriority.preAction | case preAction
+ScreenPriority.speechStart | case speechStart
+ScreenProfile | struct ScreenProfile
+ScreenProfile.budget | let budget: Int
+ScreenProfile.contextCrop | let contextCrop: Bool
+ScreenProfile.init(budget:contextCrop:rekeyShare:measured:) | init(budget: Int, contextCrop: Bool, rekeyShare: Double, measured: Bool)
+ScreenProfile.measured | let measured: Bool
+ScreenProfile.rekeyShare | let rekeyShare: Double

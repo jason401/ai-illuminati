@@ -309,10 +309,7 @@ ImageEngine.Order.first | case first
 ImageEngine.Order.init(rawValue:) | init?(rawValue: String)
 ImageEngine.Order.last | case last
 ImageEngine.Order.off | case off
-ImageEngine.Picture | struct Picture
-ImageEngine.Picture.init(png:made:) | init(png: Data, made: PictureMade)
-ImageEngine.Picture.made | var made: PictureMade
-ImageEngine.Picture.png | let png: Data
+ImageEngine.Picture | typealias Picture = ModelPicture
 ImageEngine.catalog | static var catalog: [ImageEngine.Entry] { get }
 ImageEngine.chosen | static var chosen: ImageEngine.Model? { get }
 ImageEngine.draw(_:source:cancellation:progress:steps:) | static func draw(_ request: String, source: URL? = nil, cancellation: DebateCancellation?, progress: ((AnswerProgress) -> Void)?, steps: ((Int, Int) -> Void)? = nil) -> Result<ImageEngine.Picture, Answerer.Failure>
@@ -724,17 +721,37 @@ MLXCluster.validRepo(_:) | static func validRepo(_ repo: String) -> Bool
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
 ModelFailure | typealias ModelFailure = Answerer.Failure
 ModelHub | enum ModelHub
+ModelHub.ask(_:_:cancel:) | static func ask(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?) -> Result<String, ModelFailure>
+ModelHub.ask(_:_:cancel:progress:) | static func ask(_ account: Account, _ request: ModelRequest, cancel: RunCancellation?, progress: ((RunProgress) -> Void)?) -> Result<String, ModelFailure>
 ModelHub.candidates(_:_:) | static func candidates(_ role: ModelRole, _ ask: ModelAsk) -> [ModelInfo]
 ModelHub.choice(_:) | static func choice(_ role: ModelRole) -> ModelChoice
+ModelHub.chromeTools | static let chromeTools: String
+ModelHub.draw(_:prompt:edit:cancel:progress:) | static func draw(_ ref: ModelRef, prompt: String, edit: URL?, cancel: RunCancellation, progress: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
+ModelHub.encodeChat(system:turns:user:for:) | static func encodeChat(system: String, turns: [ModelTurn], user: String, for account: Account) -> String
 ModelHub.info(_:) | static func info(_ account: Account) -> ModelInfo
 ModelHub.info(_:) | static func info(_ ref: ModelRef) -> ModelInfo?
 ModelHub.localLoad | static var localLoad: LocalLoad { get }
 ModelHub.models(for:) | static func models(for account: Account) -> [ModelInfo]
+ModelHub.newPictures(_:since:sessions:) | static func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 ModelHub.online | static var online: Bool { get }
 ModelHub.pick(_:_:) | static func pick(_ role: ModelRole, _ ask: ModelAsk) -> ModelPick
+ModelHub.screenSession(_:) | static func screenSession(_ ref: ModelRef) -> (any ScreenModelSession)?
+ModelHub.sessions(_:) | static func sessions(_ account: Account) -> SessionStore?
 ModelHub.set(_:_:) | static func set(_ role: ModelRole, _ choice: ModelChoice)
+ModelHub.stream(_:_:cancel:onText:) | static func stream(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?, onText: @escaping (String) -> Void) -> Result<String, ModelFailure>
 ModelHub.update(accounts:usage:) | static func update(accounts: [Account], usage: [String : AIUsage])
 ModelHub.usage(_:) | static func usage(_ account: Account) -> AIUsage?
+ModelHub.wholeAnswer(_:stream:from:to:) | static func wholeAnswer(_ answer: String, stream: String, from: Int, to: Int) -> String
+ModelRequest | struct ModelRequest
+ModelRequest.ephemeral | var ephemeral: Bool
+ModelRequest.images | var images: [URL]
+ModelRequest.init(prompt:images:web:session:timeout:run:ephemeral:) | init(prompt: String, images: [URL] = [], web: Bool = false, session: ModelSession? = nil, timeout: TimeInterval = 240, run: RunConditions = RunConditions(), ephemeral: Bool = false)
+ModelRequest.prompt | var prompt: String
+ModelRequest.run | var run: RunConditions
+ModelRequest.session | var session: ModelSession?
+ModelRequest.timeout | var timeout: TimeInterval
+ModelRequest.web | var web: Bool
+ModelSession | struct ModelSession
 ModelSources | enum ModelSources
 ModelSources.registerAll() | static func registerAll()
 ModelSources.remove(_:) | static func remove(_ record: ModelRecord) -> String?
@@ -760,28 +777,7 @@ NativeSessions.turnMarker | static let turnMarker: String
 NativeVerdict | enum NativeVerdict
 NativeVerdict.allow | case allow
 NativeVerdict.deny(_:) | case deny(String)
-PictureMade | struct PictureMade
-PictureMade.again | var again: String { get }
-PictureMade.command | var command: String { get }
-PictureMade.edit | var edit: Bool?
-PictureMade.from | var from: Int?
-PictureMade.height | var height: Int
-PictureMade.ignored | var ignored: [String]?
-PictureMade.init(from:) | init(from decoder: any Decoder) throws
-PictureMade.init(prompt:width:height:steps:seed:shift:seconds:model:ignored:strength:ran:keep:from:) | init(prompt: String, width: Int, height: Int, steps: Int, seed: Int, shift: Double? = nil, seconds: Double? = nil, model: String? = nil, ignored: [String]? = nil, strength: Double? = nil, ran: Int? = nil, keep: Double? = nil, from: Int? = nil)
-PictureMade.keep | var keep: Double?
-PictureMade.line | var line: String { get }
-PictureMade.model | var model: String?
-PictureMade.note | var note: String { get }
-PictureMade.prompt | var prompt: String
-PictureMade.ran | var ran: Int?
-PictureMade.repo | var repo: String?
-PictureMade.seconds | var seconds: Double?
-PictureMade.seed | var seed: Int
-PictureMade.shift | var shift: Double?
-PictureMade.steps | var steps: Int
-PictureMade.strength | var strength: Double?
-PictureMade.width | var width: Int
+PictureMade | typealias PictureMade = PictureMade
 PictureSettings | struct PictureSettings
 PictureSettings.Defaults | struct Defaults
 PictureSettings.Defaults.edge | var edge: Int
@@ -858,10 +854,25 @@ RunConditions.thinkingHarder(_:) | func thinkingHarder(_ on: Bool = true) -> Run
 RunConditions.usageKind | var usageKind: String?
 RunConditions.wrapper | var wrapper: [String]?
 RunProgress | typealias RunProgress = AnswerProgress
+ScreenModelSession | protocol ScreenModelSession : Sendable
+ScreenModelSession.checkpoint(_:) | func checkpoint(_ name: String) -> Result<Int, ScreenFailure>
+ScreenModelSession.decide(goal:note:maxTokens:fromCheckpoint:restoreAfter:) | func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<ScreenAnswer, ScreenFailure>
+ScreenModelSession.delta(_:priority:budget:allowMulti:saveCheckpoint:) | func delta(_ crops: [(png: Data, rect: CGRect)], priority: ScreenPriority, budget: Int, allowMulti: Bool, saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure>
+ScreenModelSession.isOn | var isOn: Bool { get }
+ScreenModelSession.keyframe(png:screen:budget:priority:instructions:saveCheckpoint:) | func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String, saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure>
+ScreenModelSession.profile | var profile: ScreenProfile { get }
+ScreenModelSession.reset() | func reset()
+ScreenModelSession.restore(_:) | func restore(_ name: String) -> Result<Int, ScreenFailure>
+ScreenModelSession.start(cancel:progress:) | func start(cancel: RunCancellation?, progress: ((String) -> Void)?) -> String?
+ScreenModelSession.stop() | func stop()
 SearXNG | enum SearXNG
 SearXNG.address | static var address: String { get }
 SearXNG.ensure(cancellation:) | static func ensure(cancellation: DebateCancellation? = nil) -> String?
 SearXNG.stop() | static func stop()
+SessionStore | struct SessionStore
+SessionStore.ask(room:prompt:images:timeout:token:web:speaker:appendContext:fresh:persist:invoke:note:) | func ask(room: UUID, prompt: String, images: [URL], timeout: TimeInterval, token: RunCancellation, web: Bool, speaker: String, appendContext: Bool = false, fresh: String? = nil, persist: Bool = true, invoke: (String, [URL], ModelSession?) -> Result<String, ModelFailure>, note: (String) -> Void) -> Result<String, ModelFailure>
+SessionStore.directory(_:) | static func directory(_ room: UUID) -> URL
+SessionStore.turnMarker | static var turnMarker: String { get }
 SteerChannel | final class SteerChannel
 SteerChannel.close() | func close() -> [String]
 SteerChannel.init() | init()

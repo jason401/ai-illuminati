@@ -1102,7 +1102,7 @@ private func testEyeCloud() {
 /// account's own folder in the test home), the reply read (EyeCloud.parse → LocalEyeBrain.answer) and made an action
 /// (EyeAnswerMap, EyeGoalState). Scenarios: click_type, open_app, a reply that is no JSON (a wait), no reply in time.
 /// The real ~/.claude is never named: every call gets an account folder inside AccountStore.home.
-private struct FakeClaude {
+struct FakeClaude {
     let dir: URL, script: URL
     struct Call { let args: [String]; let prompt: String; let pictures: Int; let configDir: String?; let files: [[String: String]]; let pid: Int32 }
     init() {

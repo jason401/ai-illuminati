@@ -117,8 +117,12 @@ public enum LocalChat {
     static let open = "<<ai-illuminati-local-chat>>", close = "<</ai-illuminati-local-chat>>"
 
     public static func encode(system: String, turns: [(user: String, assistant: String)], user: String) -> String {
+        encode(system: system, messages: turns.flatMap { [("user", $0.user), ("assistant", $0.assistant)] }, user: user)
+    }
+    // The turns as role and text (ModelHub.encodeChat).
+    static func encode(system: String, messages turns: [(role: String, text: String)], user: String) -> String {
         var messages = [["role": "system", "content": system]]
-        for turn in turns { messages += [["role": "user", "content": turn.user], ["role": "assistant", "content": turn.assistant]] }
+        for turn in turns { messages.append(["role": turn.role, "content": turn.text]) }
         messages.append(["role": "user", "content": user])
         return wrap(messages)
     }

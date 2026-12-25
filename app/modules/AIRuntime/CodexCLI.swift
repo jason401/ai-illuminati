@@ -153,6 +153,8 @@ struct CodexCLI: CLIAdapter {
     }
 
     func promptNotes(terminal: Bool) -> String { "" }
+    // A session runs `exec resume` without --ephemeral; a watched call outside the screen drops it (arguments).
+    func unlogged(watched: Bool, run: RunConditions, session: Bool) -> Bool { !session && !(watched && run.screenTools == nil) }
     var streamsText: Bool { false }   // finished steps only
 
     // Model and level as top-level -c options in front, which `exec` and `exec resume` both honor.

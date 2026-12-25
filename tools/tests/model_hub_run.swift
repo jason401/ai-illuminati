@@ -324,3 +324,54 @@ private func modelHubScreen() {
     } else { expect(false, "checkpoint or restore: \(restoreOld) / \(restoreNew)") }
     session.reset()
 }
+
+/// What the chat asks about this Mac's models (B5) against the calls it asked before: Illuminati, LocalModel, LocalHands,
+/// MLXCluster and LocalChat.
+func testModelHubLocal() {
+    // No Ollama answers (the Mac's own may run): sizes and tool support come from the names and the defaults.
+    let ollama = LocalModel.server
+    LocalModel.server = URL(string: "http://127.0.0.1:9")!
+    defer { LocalModel.server = ollama }
+    let local = Illuminati.account
+    let old = Account(id: "ollama:hub-local-8b", provider: .ollama, name: "Old", model: "qwen3:8b")
+    let big = Account(id: "hub-local-big", provider: .ollama, name: "Big", model: "qwen3:30b")
+    let tiny = Account(id: "hub-local-tiny", provider: .ollama, name: "Tiny", model: "tiny-test:1b")
+    let pair = Account(id: "hub-local-pair", provider: .ollama, name: "Pair", model: "big-mlx", server: "http://127.0.0.1:8130",
+                       serverCommand: "\"$AI_ILLUMINATI_MLX\" serve --pair")
+    let cloud = Account(id: "hub-local-c", provider: .claude, name: "C", dir: AccountStore.home + "/hub-local-claude")
+    expect(ModelHub.isLocalAI(local) && !ModelHub.isLocalAI(old) && !ModelHub.isLocalAI(cloud), "isLocalAI = Illuminati.isIt")
+    expect(ModelHub.localOn == LocalModel.enabled, "localOn = LocalModel.enabled")
+    expect(ModelHub.localReady(local) == Illuminati.ready() && !ModelHub.localReady(old) && !ModelHub.localReady(cloud),
+           "localReady = Illuminati.ready() for the local AI only")
+    expect([local, old, cloud].allSatisfy { ModelHub.localTools($0) == LocalHands.enabled($0) }, "localTools = LocalHands.enabled")
+    expect(MLXCluster.isPair(pair), "the two-Mac fixture is a pair")
+    expect(ModelHub.localFallback([pair, old, local]) == local && ModelHub.localFallback([pair]) == nil
+           && ModelHub.localFallback([pair, old]) == old && ModelHub.localFallback([]) == nil,
+           "localFallback: the local AI first, a two-Mac model never, else the old entry")
+    for account in [local, old, big, tiny, pair, cloud] {
+        for hands in [false, true] {
+            let resolved = Illuminati.resolve(account, need: Illuminati.Need(tools: LocalHands.enabled(account) && hands)).account
+            let hub = ModelHub.localModel(account, hands: hands, probe: false, unknown: .medium)
+            expect(hub.tier == ModelHub.modelTier(LocalModel.tier(resolved, probe: false, unknown: .medium))
+                   && hub.tools == (LocalHands.usable(resolved) && hands), "localModel(\(account.id), hands: \(hands)) = resolve + tier")
+        }
+    }
+    expect(ModelHub.localModel(big, probe: false).tier == .large && ModelHub.localModel(old, probe: false).tier == .medium
+           && ModelHub.localModel(tiny, probe: false).tier == .small, "localModel sizes by the model's name")
+    expect(ModelHub.localSize(local) == ModelHub.modelTier(LocalModel.tier(local)), "localSize = LocalModel.tier of the entry itself")
+    for tier in [ModelTier.small, .medium, .large] {
+        let budget = LocalModel.budget(ModelHub.localTier(tier)), hub = ModelHub.localBudget(tier)
+        expect(hub.turns == budget.turns && hub.facts == budget.facts && ModelHub.modelTier(ModelHub.localTier(tier)) == tier,
+               "localBudget(\(tier)) = LocalModel.budget")
+    }
+    let chat = ModelHub.encodeChat(system: "S", turns: [ModelTurn(role: "user", text: "q"), ModelTurn(role: "assistant", text: "a")],
+                                   user: "u", for: local)
+    let small = ModelHub.encodeChat(system: "s", turns: [], user: "u", for: local)
+    // Compared as messages: JSONSerialization does not keep a dictionary's key order from one encoding to the next.
+    func read(_ prompt: String, _ tier: LocalModel.Tier) -> [[String: String]] { LocalChat.messages(LocalChat.fitted(prompt, tier: tier)).messages }
+    let both = ModelHub.encodeChat(chat, small: small), was = LocalChat.encode(chat, small: small)
+    expect(read(chat, .medium) == read(LocalChat.encode(system: "S", turns: [(user: "q", assistant: "a")], user: "u"), .medium)
+           && read(chat, .medium).map { $0["role"] ?? "" } == ["system", "user", "assistant", "user"]
+           && read(both, .medium) == read(was, .medium) && read(both, .small) == read(was, .small) && read(both, .small) != read(both, .medium),
+           "encodeChat = LocalChat.encode, with and without the small prompt")
+}

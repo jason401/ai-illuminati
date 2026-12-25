@@ -807,6 +807,18 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `ModelCatalogEntry` (= ImageEngine.Entry) and `ModelPicture` (= AIModels.ModelPicture, which AIChat does not import)
   are the names features use now; the types become AIModels values under these names when the engine moves to AILocal
   (D2). Tested in testModelHubRun (each against ImageEngine's answer).
+  B5a (2026-12-25, `ModelHubLocal.swift`) answers what Solo and Debate asked of this Mac's models, thin calls with the same
+  answers, so those files name neither Illuminati, LocalModel, LocalHands, MLXCluster, LocalChat nor LocalStats:
+  `isLocalAI` (Illuminati.isIt: the one entry for all local models; an old per-model entry left by an unsaved migration is
+  local but not it, so `account.isLocal` would change who is picked), `localOn` (LocalModel.enabled), `localReady`
+  (Illuminati.ready, for the local AI only), `localTools` (LocalHands.enabled, the AI's switch), `localFallback` (the last
+  resort when every cloud account is out: the local AI, never a two-Mac MLX model, else the old entry in memory),
+  `localModel(_:room:picked:hands:probe:unknown:)` → `LocalTurnModel` (`tier`, `tools`: Illuminati.resolve then
+  LocalModel.tier and LocalHands.usable; `info(account).tier` reads no chat pick or room pin and never probes, so it is not
+  the same size), `localSize` (LocalModel.tier of the entry as it is, the meeting's short speech), `localBudget` (turns and
+  facts of LocalModel.budget) and `encodeChat(_:small:)` (LocalChat.encode with the small model's prompt).
+  `AnswerStats` (= LocalStats) is the name features use for a reply's speed; the type becomes an AIModels value in D2.
+  Tested in testModelHubLocal (model_hub_run.swift: each call against its old one).
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

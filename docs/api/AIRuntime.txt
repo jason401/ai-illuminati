@@ -31,6 +31,7 @@ AnswerProgress.session(_:) | case session(String)
 AnswerProgress.stats(_:) | case stats(LocalStats)
 AnswerProgress.text(_:) | case text(String)
 AnswerProgress.todos(_:) | case todos(Any?)
+AnswerStats | typealias AnswerStats = LocalStats
 Answerer | enum Answerer
 Answerer.Failure | enum Failure
 Answerer.Failure.failed(_:) | case failed(String)
@@ -586,6 +587,9 @@ LocalThinking.set(_:for:defaults:) | static func set(_ level: String?, for accou
 LocalThinking.steps | static let steps: [String]
 LocalThinking.switches | static let switches: [String]
 LocalThinking.title(_:) | static func title(_ level: String?) -> String
+LocalTurnModel | struct LocalTurnModel
+LocalTurnModel.tier | let tier: ModelTier
+LocalTurnModel.tools | var tools: Bool { get }
 LocalUsage | enum LocalUsage
 LocalUsage.read(_:) | static func read(_ account: Account) -> AIUsage
 LocalWatch | final class LocalWatch
@@ -730,11 +734,20 @@ ModelHub.choice(_:) | static func choice(_ role: ModelRole) -> ModelChoice
 ModelHub.chromeTools | static let chromeTools: String
 ModelHub.draw(_:edit:cancel:progress:steps:) | static func draw(_ request: String, edit: URL?, cancel: RunCancellation, progress: ((RunProgress) -> Void)?, steps: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
 ModelHub.draw(_:prompt:edit:cancel:progress:) | static func draw(_ ref: ModelRef, prompt: String, edit: URL?, cancel: RunCancellation, progress: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
+ModelHub.encodeChat(_:small:) | static func encodeChat(_ chat: String, small: String) -> String
 ModelHub.encodeChat(system:turns:user:for:) | static func encodeChat(system: String, turns: [ModelTurn], user: String, for account: Account) -> String
 ModelHub.info(_:) | static func info(_ account: Account) -> ModelInfo
 ModelHub.info(_:) | static func info(_ ref: ModelRef) -> ModelInfo?
 ModelHub.install(_:cancel:progress:) | static func install(_ ref: ModelRef, cancel: RunCancellation, progress: @escaping (String, Double?) -> Void) -> String?
+ModelHub.isLocalAI(_:) | static func isLocalAI(_ account: Account) -> Bool
+ModelHub.localBudget(_:) | static func localBudget(_ tier: ModelTier) -> (turns: Int, facts: Int)
+ModelHub.localFallback(_:) | static func localFallback(_ entries: [Account]) -> Account?
 ModelHub.localLoad | static var localLoad: LocalLoad { get }
+ModelHub.localModel(_:room:picked:hands:probe:unknown:) | static func localModel(_ account: Account, room: UUID? = nil, picked: String? = nil, hands: Bool = false, probe: Bool = true, unknown: ModelTier = .small) -> LocalTurnModel
+ModelHub.localOn | static var localOn: Bool { get }
+ModelHub.localReady(_:) | static func localReady(_ account: Account) -> Bool
+ModelHub.localSize(_:) | static func localSize(_ account: Account) -> ModelTier
+ModelHub.localTools(_:) | static func localTools(_ account: Account) -> Bool
 ModelHub.models(for:) | static func models(for account: Account) -> [ModelInfo]
 ModelHub.newPictures(_:since:sessions:) | static func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 ModelHub.online | static var online: Bool { get }

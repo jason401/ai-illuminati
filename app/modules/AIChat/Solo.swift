@@ -2,6 +2,7 @@ import Cocoa
 import AIAccounts
 import AIChatRecords
 import AILocalization
+import AIModels
 import AISpaces
 import AIRuntime
 import AIWorkspace
@@ -90,7 +91,7 @@ public enum AutoPick {
     // `excluded` (Discussion.autoOff).
     static func candidates(_ accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?, excluded: Set<String> = []) -> [Account] {
         accounts.filter { account in
-            (account.isCloud || Illuminati.isIt(account) && LocalModel.enabled) && !excluded.contains(account.id)
+            (account.isCloud || ModelHub.isLocalAI(account) && ModelHub.localOn) && !excluded.contains(account.id)
             && usage[account.id]?.needsLogin != true && Enterprise.permits(account, lock: lock)
         }
     }
@@ -108,14 +109,14 @@ public enum AutoPick {
     static func choose(_ accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?, current: String?,
                        excluded: Set<String> = []) -> Account? {
         let all = candidates(accounts, usage: usage, lock: lock, excluded: excluded)
-        let local = all.first(where: Illuminati.isIt), list = all.filter { !Illuminati.isIt($0) }
+        let local = all.first(where: ModelHub.isLocalAI), list = all.filter { !ModelHub.isLocalAI($0) }
         if let current, let keep = list.first(where: { $0.id == current }), enough(usage[keep.id], purpose: .chat) { return keep }
         func bonus(_ account: Account) -> Double { account.isSchool ? enterpriseBonus : 0 }
         let ready = list.filter { enough(usage[$0.id], purpose: .chat) }
         if let best = ready.max(by: { (weekly(usage[$0.id]) + bonus($0), fiveHour(usage[$0.id])) < (weekly(usage[$1.id]) + bonus($1), fiveHour(usage[$1.id])) }) {
             return best
         }
-        if let local, Illuminati.ready() { return local }
+        if let local, ModelHub.localReady(local) { return local }
         func least(_ account: Account) -> Double { min(fiveHour(usage[account.id]), weekly(usage[account.id])) }
         return list.filter { least($0) > 0 }.max { least($0) + bonus($0) < least($1) + bonus($1) }
     }
@@ -138,7 +139,7 @@ extension ChatTurn {
         var writing = false
         var done = false
         var model: String?   // the model the reply ran on, when its output named it
-        var stats: LocalStats?
+        var stats: AnswerStats?
     }
 
     // In the order they were called. Replies saved without an account match by name.
@@ -251,7 +252,7 @@ extension Discussion {
         // In a project Illuminati works with hands like the others (it leads by the same ranking, AutoPick.choose) and reviews;
         // a cloud member commits after it (it has no Git tools), so it leads only beside one.
         let able = ready.compactMap { id in model.accounts.first { $0.id == id } }
-            .filter { !project || $0.isCloud || (Illuminati.isIt($0) || $0.id == config.leadID) && LocalHands.enabled($0) }
+            .filter { !project || $0.isCloud || (ModelHub.isLocalAI($0) || $0.id == config.leadID) && ModelHub.localTools($0) }
         guard let lead = able.first(where: { $0.id == config.leadID })
                 ?? AutoPick.choose(able, usage: model.latestUsage, lock: nil, current: config.lastSoloAccountID)
                 ?? able.first else { return nil }
@@ -305,7 +306,7 @@ extension Discussion {
     func picturePick(_ room: UUID) -> String? {
         let config = configuration(of: room)
         guard Self.modernModes, config.mode == 0, let id = config.soloAccountID,
-              model.accounts.contains(where: { $0.id == id && Illuminati.isIt($0) }) else { return nil }
+              model.accounts.contains(where: { $0.id == id && ModelHub.isLocalAI($0) }) else { return nil }
         return Self.pictureModel(config.model)
     }
 
@@ -660,15 +661,12 @@ extension Discussion {
         return result
     }
 
-    // Illuminati when every cloud account is out, even when no model fits now (it answers with its smallest, Illuminati.resolve).
+    // Illuminati when every cloud account is out, even when no model fits now (it answers with its smallest).
     // An entry of the old kind (one model) still answers: the one in memory, else the first. A two-Mac MLX model starts only
-    // when it is asked by name, never on its own.
+    // when it is asked by name, never on its own (ModelHub.localFallback).
     func lastResort(usage: [String: AIUsage], excluded: Set<String>) -> Account? {
-        let ready = model.accounts.filter { $0.isLocal && model.localEnabled && !excluded.contains($0.id) && usage[$0.id]?.needsLogin != true
-            && !MLXCluster.isPair($0) }
-        if let illuminati = ready.first(where: Illuminati.isIt) { return illuminati }
-        guard ready.count > 1, let inMemory = LocalModel.loaded() else { return ready.first }
-        return ready.first { LocalModel.matches(inMemory.name, LocalModel.variant($0).model) } ?? ready.first
+        ModelHub.localFallback(model.accounts.filter { $0.isLocal && model.localEnabled && !excluded.contains($0.id)
+            && usage[$0.id]?.needsLogin != true })
     }
 
     // The @ list: every account (Gemini too: it only never answers automatically), matching what was typed
@@ -705,18 +703,18 @@ extension Discussion {
         (previous.isEmpty ? "" : previous + "\n\n") + "[User]\n" + question
     }
 
-    // A model on this Mac on a short prompt (Settings by AI, LocalModel.prompt; Auto for small and medium models) gets
-    // only this, as real chat messages (LocalChat): a system message with who it is and the fixed facts, the last few
+    // A model on this Mac on a short prompt (Auto for small and medium models) gets
+    // only this, as real chat messages (ModelHub.encodeChat): a system message with who it is and the fixed facts, the last few
     // answered turns (each cut short) as user and assistant messages, and the message with the facts that match it. A
     // small model answers the full instruction (folders, protocols, tags, ~1,000 tokens) with its JSON and tags instead
     // of the question: measured on Raon-1 nano, the short prompt answers "야 이름 뭐야" with its name; the full one
     // returned {"workspace_reads":[]} and <needs-you> lines. With the facts, Gemma 4 E4B answered in English until the
     // language line came last. The reply shown in the chat is the assistant's, whichever AI wrote it.
     static let briefReplyLimit = 1500
-    // hands: it answers with the tool loop on linked folders (LocalHands), so it is not told it has no tools; web: the loop
+    // hands: it answers with the tool loop on linked folders (ModelHub.localTools), so it is not told it has no tools; web: the loop
     // has web_search (the AI's web switch), so it is not told it has no web either (Gemma 4 E4B refused to search when told).
     static func briefPrompt(_ account: Account, history: [ChatTurn], question: String,
-                            facts: (fixed: [String], related: [String])? = nil, tier: LocalModel.Tier = .small,
+                            facts: (fixed: [String], related: [String])? = nil, tier: ModelTier = .small,
                             hands: Bool = false, web: Bool = false) -> String {
         let name = account.name.replacingOccurrences(of: " (내 Mac)", with: "").replacingOccurrences(of: " (this Mac)", with: "")
         func cut(_ text: String) -> String {
@@ -724,10 +722,10 @@ extension Discussion {
             return text.count > briefReplyLimit ? String(text.prefix(briefReplyLimit)) + " …" : text
         }
         // A turn without a reply is left out: templates expect user and assistant to alternate.
-        let turns = history.suffix(LocalModel.budget(tier).turns).compactMap { turn -> (user: String, assistant: String)? in
+        let turns = history.suffix(ModelHub.localBudget(tier).turns).compactMap { turn -> (user: String, assistant: String)? in
             guard let reply = turn.final ?? turn.entries.last(where: { !$0.failed })?.text, !reply.isEmpty else { return nil }
             return (cut(turn.question), cut(reply))
-        }
+        }.flatMap { [ModelTurn(role: "user", text: $0.user), ModelTurn(role: "assistant", text: $0.assistant)] }
         let fixed = facts?.fixed ?? [], related = facts?.related ?? []
         let system = "You are \(name), a local AI model running on the user's Mac inside a chat app. "
             + (!hands ? "You have no tools, files or web access. "
@@ -739,34 +737,28 @@ extension Discussion {
             + (fixed.isEmpty ? "" : "\n\nAbout the user (not about you):\n" + fixed.map { "- " + $0 }.joined(separator: "\n"))
         let user = (related.isEmpty ? "" : "Facts about the user that may help (not about you):\n" + related.map { "- " + $0 }.joined(separator: "\n") + "\n\n")
             + question + (facts == nil ? "" : "\n\n(Reply in the language of this message.)")
-        return LocalChat.encode(system: system, turns: turns, user: user)
+        return ModelHub.encodeChat(system: system, turns: turns, user: user, for: account)
     }
 
-    // The short prompt for this account's Settings choice and size; nil = the full instruction.
+    // The short prompt for this account's size; nil = the full instruction (a large model).
     // Illuminati's model is picked here first (and kept for the chat), so the prompt fits the model that answers it; a
-    // medium model's also holds a small one's, for when a small model answers instead (ModelHub.ask, LocalChat.fitted).
+    // medium model's also holds a small one's, for when a small model answers instead (ModelHub.ask, ModelHub.encodeChat).
     // By size: a small model the first sentence of the profile and of how to answer, no other facts; a medium one those
     // whole and the two facts that match the message best.
     func briefPrompt(_ account: Account, chat id: UUID?, history: [ChatTurn], question: String) -> String? {
         guard account.isLocal else { return nil }
-        let account = Illuminati.resolve(account, room: id?.uuidString, picked: id.flatMap { chatPicks(account, room: $0).model },
-                                         need: Illuminati.Need(tools: LocalHands.enabled(account) && id != nil)).account
-        let tier = LocalModel.tier(account)
+        let local = ModelHub.localModel(account, room: id, picked: id.flatMap { chatPicks(account, room: $0).model }, hands: id != nil)
+        let tier = local.tier
         // Hands in every chat, a plain one in its own folder (RunConditionsApp.swift, stage 8); the web where its switch is on.
-        // A model that takes no tools (LocalHands.usable) answers with one reply: told so, it does not pretend to search.
-        let hands = LocalHands.usable(account) && id != nil, web = hands && AICapabilities.rule(account, .web) != .off
-        let choice = LocalModel.prompt(account)
-        func prompt(_ size: LocalModel.Tier) -> String {
-            let facts = choice == .brief ? nil
-                : MemoryStore.localFacts(MemoryStore.shared.snapshot.visible(chat: id.flatMap(lock(of:)), account: account), question: question,
-                                         limit: LocalModel.budget(size).facts, short: size == .small)
+        // A model that takes no tools answers with one reply: told so, it does not pretend to search.
+        let hands = local.tools, web = hands && AICapabilities.rule(account, .web) != .off
+        func prompt(_ size: ModelTier) -> String {
+            let facts = MemoryStore.localFacts(MemoryStore.shared.snapshot.visible(chat: id.flatMap(lock(of:)), account: account), question: question,
+                                               limit: ModelHub.localBudget(size).facts, short: size == .small)
             return Self.briefPrompt(account, history: history, question: question, facts: facts, tier: size, hands: hands, web: web)
         }
-        switch choice {
-        case .full: return nil
-        case .auto where tier == .large: return nil
-        case .auto, .facts, .brief: return tier == .small ? prompt(.small) : LocalChat.encode(prompt(tier), small: prompt(.small))
-        }
+        if tier == .large { return nil }
+        return tier == .small ? prompt(.small) : ModelHub.encodeChat(prompt(tier), small: prompt(.small))
     }
 
     // A model on this Mac working on a project (a local-ok TODO, docs/LOCAL_AGENT_PLAN.md stage 6): it has file tools,
@@ -1199,15 +1191,14 @@ extension Discussion {
                                 linked: project == nil ? linked : nil, needs: needs, copyBlocks: !small)
     }
 
-    // Memory plan 5-5: a small model on this Mac (LocalModel.Tier.small, under ~5B) gets no [Skills] list even on the full
+    // Memory plan 5-5: a small model on this Mac (ModelTier.small, under ~5B) gets no [Skills] list even on the full
     // instruction: the more skills it sees, the likelier it reads a wrong one, and its short prompt (briefPrompt) has none.
     // Illuminati is resolved as briefPrompt does, so the size is the model's that answers. Medium and large keep the list,
     // and so does a model whose size nothing tells (counted medium; memory review, low).
     func smallLocal(_ account: Account, chat id: UUID?) -> Bool {
         guard account.isLocal else { return false }
-        let account = Illuminati.resolve(account, room: id?.uuidString, picked: id.flatMap { chatPicks(account, room: $0).model },
-                                         need: Illuminati.Need(tools: LocalHands.enabled(account) && id != nil)).account
-        return LocalModel.tier(account, probe: !Thread.isMainThread, unknown: .medium) == .small
+        return ModelHub.localModel(account, room: id, picked: id.flatMap { chatPicks(account, room: $0).model }, hands: id != nil,
+                                   probe: !Thread.isMainThread, unknown: .medium).tier == .small
     }
 
     // The project this chat is linked to, also while an opinion runs without it.

@@ -40,6 +40,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - Sync skills & memory between Macs through iCloud Drive (off by default).
 
 ### Models on this Mac
+- **(Beta)** The Models on This Mac window is now **Models**: a Cloud tab lists each cloud account's models (↻ reads the CLI's list again) and what uses each one, and Roles also picks the chat routing model and Eye's step model (the same menu as Settings → Eye → Model); school and work accounts are shown but never used.
 - Any Ollama model: recommended list grouped by memory fit, the ollama.com list, in-app download and delete.
 - Local OpenAI-compatible servers (MLX, llama.cpp, LM Studio) with an optional start command.
 - A model takes memory only while loaded; the menu shows it with **Unload Local Model Now**.

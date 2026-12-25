@@ -28,7 +28,7 @@ Each `app/modules/<Name>/` is a Swift module; others see only its `public` names
 - `AILocalization` L(), AppLanguage · `AIAccounts` accounts, folders, Enterprise lock (no imports)
 - `AISpaces` Spaces saving, checks, web view → Accounts, Localization
 - `AIModels` local model list, roles, who uses a model; data only → as Spaces
-- `AIRuntime` runs CLIs and local models, sessions, usage; decides no permission → + Models
+- `AIRuntime` ModelHub; CLIs, local models, sessions, usage; decides no permission → + Models
 - `AIWorkspace` folder rules, backups/Undo, AutoGuard (whole), tool gateway types → + Runtime
 - `AIProjects` Git work, approvals, TODO board/scheduler, project info → + Workspace
 - `AIChatRecords` chat values, pictures, dropped files, collab log, disk report → as Projects
@@ -36,7 +36,7 @@ Each `app/modules/<Name>/` is a Swift module; others see only its `public` names
 - `AIIntegrations` outside MCP → Accounts, Localization, Workspace (Runtime interface only)
 - `AIEye` Eye loop, screen, hands, Mac control → Runtime and its imports
 - `AIRemote` iPhone page, its 127.0.0.1 server → Localization
-- `AIAssistant` lane, persona and wakes → as Integrations
+- `AIAssistant` lane, persona, wakes → as Integrations
 - App: UI, settings, startup, wiring; only it imports Integrations, Eye.
 
 Where new code goes: (1) the module owning the work; (2) App, only if it is a screen, setting, app start or

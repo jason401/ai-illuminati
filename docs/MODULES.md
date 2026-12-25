@@ -242,8 +242,8 @@ The map below is the final ownership; step reports are in `docs/modules-history.
 | AIAccounts | accounts, paths, save format, test-home isolation | none |
 | AILocalization | L(), AppLanguage | none |
 | AISpaces | Space storage, versions, checks, isolated WebView | AIAccounts, AILocalization |
-| AIModels | the local model list, roles (which model a feature uses), uses, models.json; data only | AIAccounts, AILocalization |
-| AIRuntime | CLI execution, Stop, sessions, streams, usage, local models | AIAccounts, AILocalization, AIModels |
+| AIModels | the local model list, roles (which model a feature uses), uses, models.json, ModelHub's value types; data only | AIAccounts, AILocalization |
+| AIRuntime | ModelHub (the one way chat, Eye and pictures reach a model), CLI execution (`CLI*`·`Cloud*`), local models (`Local*`), Stop, sessions, streams, usage | AIAccounts, AILocalization, AIModels |
 | AIWorkspace | folder permissions, documents bridge, backup/Undo, whole AutoGuard, tool types, disk sizes | AIAccounts, AILocalization, AIRuntime |
 | AIProjects | Git work, repository locks, approvals, TODO storage/scheduling, project info/creation; Git/Plan/Task/TodoAdd/ProjectMaker providers | AIAccounts, AILocalization, AIRuntime, AIWorkspace |
 | AIChatRecords | chat record values (pictures, documents, sync origins…), the chats/ path, dropped files, collab log, disk report; no providers; knows no Discussion | AIAccounts, AILocalization, AIRuntime, AIWorkspace |
@@ -274,7 +274,8 @@ AILocalization -> {}
 ```
 
 No feature module imports AIIntegrations or AIEye. Projects imports no Chat; Runtime imports no Workspace.
-Every module that imports AIRuntime declares `AIModels*` (interface only): Swift loads a dependency's imports too.
+Every module that imports AIRuntime declares `AIModels*` (interface only), or plain `AIModels` when it imports it too
+(AIEye): Swift loads a dependency's imports too.
 `tools/check_module_dependencies.py` compares each module's dependencies and real imports with this fixed direction
 map before compilation. It rejects undeclared imports, forbidden declarations even if they would compile, unknown
 modules, duplicate or unused declarations and cycles. Missing dependencies means an empty list. AIIntegrations'
@@ -405,7 +406,7 @@ while no test runs; the next run rebuilds it and is slower once): `rm -rf ~/Libr
 The guard changes behind `--affected`, the cache, `-j` and contracts at once (T2, O1, O2, O5-A, O5-B) are in `docs/modules-history.md`.
 Guard changes (run_mode2's module block, guard files) are recorded with date and approval in `docs/modules-history.md`, not here.
 
-### AIAccounts (`app/modules/AIAccounts/Accounts.swift`, `ProviderTraits.swift`)
+### AIAccounts (`app/modules/AIAccounts/Accounts.swift`, `ProviderTraits.swift`, `AICapabilities.swift`)
 | Promise | Users (files) | Module test | User tests (mode2.swift unless named) |
 |---|---|---|---|
 | Test home: only `main.swift` picks the real home; others get `AI_ILLUMINATI_TEST_HOME` or a throwaway one; `UserDefaults.app` follows | every file that stores data (`supportDir`, `accountsDir`, `home`, `.app`): Settings, Discussion, ProjectWork, Updater, ExternalMCP, Local, RemoteMCP (Keychain or file), … | contract: test home | run_mode2 stage 1 (rule), stage 3 `real_home.swift`, "test home and settings kept apart", final real `accounts.json` check |
@@ -454,7 +455,7 @@ Chat notices (`localizedNotice`) belong to the chat: `ChatWindow.swift`.
 
 Public: `AppLanguage` (`current`, `resolve`, `locale`, its cases) and `L`. That is the whole file.
 
-### AIModels (`app/modules/AIModels/`: AIModels, ModelHubValues, ModelStore), 2026-12-22
+### AIModels (`app/modules/AIModels/`: AIModels, ModelHubValues, ModelPicture, ScreenValues, ModelStore), 2026-12-22
 The one list of models on this Mac and the user's choices about them: which model each role uses (`eye.pointer`,
 `image.draw`, `image.edit`, `music.gen`, plus cloud+local `chat.judge` and `eye.step`), pins, last use, models added by
 name, profile changes, checks passed, and the ModelHub value types (A7, 2026-12-25). Data and rules only, under AIRuntime:

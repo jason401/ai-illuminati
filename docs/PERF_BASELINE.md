@@ -246,3 +246,6 @@ CLI 압축만으로는 세션을 버리지 않는다. 고정 부분이 바뀌면
 - **실제 CLI 여러 턴 확인: 못 함.** 격리된 로그인 홈이 없고(§5), 앱 계정 폴더로 돌리면 실제 계정 데이터에 쓰게 된다.
   stable에 올린 뒤 §5 방법으로 세션 길이(사용자 턴 중간값)와 "줄바꿈만 다른 교체" 수를 다시 센다.
 
+## 9. 앱 시작 시간: 세 묶음 구조 전환 전후 (2026-12-26, 40/40 D5)
+
+- 악화 없음: 전환 전(e9e767b) 중앙값 80.9 ms(p90 82.8), 뒤(82befd0) 80.8 ms(p90 82.1), 차이는 잡음 범위(premain 10.4 → 10.6 ms, 시작 객체 70.3 = 70.3 ms; 바깥 wall 82.2 → 82.3 ms; EyeController·ModelHub 구독을 넣기 전 1차는 77.7 → 78.2 ms). 방법: 두 commit의 `app/macos/*.swift`를 `build_app.sh`와 같은 `-O`로 빌드하되 `main.swift`만 probe로 바꿈(진짜 홈을 안 쓰고 `AI_ILLUMINATI_TEST_HOME`=매번 새 `mktemp -d`; AppModel·UsagePanel·SettingsWindow·ChatWindow·Discussion·ModelSources.registerAll·SpaceStore.reload·EyeController.shared, 뒤에는 `ModelHub.update` 구독까지의 시간, 프로세스 시작 시각은 sysctl), 번갈아 20번씩(warm-up 1번, load 3.0), MacBook Pro M3 Pro. `applicationDidFinishLaunching`의 메뉴·패널·서버·스케줄러·MLX 정리는 실제 데이터·메뉴 막대·다른 Mac을 건드려서 재지 않았다(전환이 이 경로에서 바꾼 것은 위 두 줄과 Eye 콜백 → `EyeAppLink`뿐). 실제 설치본 시작은 미측정.

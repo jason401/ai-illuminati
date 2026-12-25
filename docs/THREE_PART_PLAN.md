@@ -1,6 +1,6 @@
 # 세 묶음 구조 전환 계획: ① 모델 · ② 채팅 · ③ Eye (2026-12-24, HEAD 43c7612)
 
-상태: 진행 중(2026-12-25 TODO 보드에 4절 표대로 등록). D0 재측정(35/40)이 AICloud·AILocal NO-GO라서 D1~D3(36·36b·37·38/40)은 모듈을 만들지 않고, 36/40이 그 대신 AIRuntime 파일 이름 접두사 정리와 local→cloud 끊기를 했다(docs/three-part-measure.md "D0 재측정" 대체안·결과). UI 개선은 17e9ed3에서 끝났다. 그 commit이 ChatWindow·Discussion·ProjectChat·Attachments·SettingsWindow를 고쳐서 이 문서의 줄 번호(43c7612 기준)는 어긋날 수 있다. 각 TODO는 시작할 때 함수 이름으로 다시 찾는다.
+상태: 완료(남은 것: E단계, D6 선택). 40/40(D5)까지 2026-12-26에 끝났다. D0 재측정(35/40)이 AICloud·AILocal NO-GO라서 D1~D3(36·36b·37·38/40)은 모듈을 만들지 않고, 36/40이 그 대신 AIRuntime 파일 이름 접두사 정리와 local→cloud 끊기를 했다(docs/three-part-measure.md "D0 재측정" 대체안·결과). UI 개선은 17e9ed3에서 끝났다. 그 commit이 ChatWindow·Discussion·ProjectChat·Attachments·SettingsWindow를 고쳐서 이 문서의 줄 번호(43c7612 기준)는 어긋날 수 있다. 각 TODO는 시작할 때 함수 이름으로 다시 찾는다.
 근거: 코드를 직접 읽고 `rg`와 짧은 스크립트로 셌다. 숫자는 이 HEAD 기준이라 시작할 때 P0-1에서 다시 잰다.
 검토: 초안을 ChatGPT (학교)가 리뷰했다. 받아들인 것: 실행 계약 이름을 먼저 typealias로, 취소 토큰의 Process 문제, `ModelPick`을 enum으로, effort 저장, C1·C2 순서, boundary 줄 교체, G8 범위, 하위 폴더 대안 폐기.
 관계: `docs/MODEL_HUB_PLAN.md`(M7~M13)를 포함한다. 그 문서의 M8·M9 절(바꿀 줄 번호, 인자 비교 테스트)은 그대로 쓴다. **M10의 ModelHub 위치와 M12의 모듈 모양은 이 문서로 바뀐다**(2.4절).
@@ -504,6 +504,9 @@ D2·D3는 각자 자기 모듈의 `module_graph.txt` 줄, AIRuntime 줄의 새 �
 - 39/40(D4) 결과(2026-12-26, HEAD 1d3ae28): D0 재측정 "결정: NO-GO"라 graph·dependencies·guard hash는 바꾸지 않았다. T1~T8 기계 확인(T1은 대체안)은 [three-part-measure.md](three-part-measure.md) "최종" 절에 있다.
 
 **D5 문서**: MODULES.md 모듈 지도·그래프, AGENTS.md Module rules, `docs/api/*.txt`, PERF_BASELINE 방식으로 앱 시작 시간 비교.
+
+- 40/40(D5) 결과(2026-12-26, HEAD 82befd0): MODULES.md 지도(AIRuntime·AIModels 줄, AIAccounts·AIModels 파일 목록)와 AGENTS.md Module rules(AIRuntime = ModelHub, 1,998자)를 코드에 맞췄다. `docs/api/*.txt`는 S1 통과로 그대로. 시작 객체까지의 시간은 전환 전과 같다(PERF_BASELINE.md §9, probe 80.9 → 80.8 ms; 설치본 전체 시작은 미측정).
+- E단계 뒤 별도 TODO 후보 "옛 이름 정리"(기능 동작 무관): AIRuntime의 `RunCancellation = DebateCancellation`(옛 이름 266곳, 새 이름 36곳), `RunProgress = AnswerProgress`(41곳·25곳), `Answerer.Failure = ModelFailure`(internal), ModelHubPictures·ModelHubLocal의 창구 이름 typealias(`PictureModel`, `PictureOptions`, `PictureOrder`, `ModelCatalogEntry`, `AnswerStats`, `LocalFit*`, `LocalPressure`, `PeerMemory`)와 `ImageEngine.Picture`·`PictureMade`. 옛 이름 쪽을 새 이름으로 바꾸고 typealias를 지운다. public 이름이 바뀌므로 `docs/api` 갱신.
 
 **D6 (선택)** `AIRuntime` → `AIModelHub` 이름 바꾸기. import만 바뀌는 큰 diff다. 사용자가 원할 때만.
 

@@ -27,26 +27,27 @@ Feature and design notes live in `docs/`; read them only when the task needs the
 Each `app/modules/<Name>/` is a Swift module; others see only its `public` names. Owners, arrows = may import:
 - `AILocalization` L(), AppLanguage · `AIAccounts` accounts, folders, Enterprise lock (no imports)
 - `AISpaces` Spaces saving, checks, web view → Accounts, Localization
-- `AIModels` local model list, roles, who uses a model; data only → Accounts, Localization
-- `AIRuntime` runs the CLIs, sessions, usage, local models; decides no permission → + Models
+- `AIModels` local model list, roles, who uses a model; data only → as Spaces
+- `AIRuntime` runs CLIs and local models, sessions, usage; decides no permission → + Models
 - `AIWorkspace` folder rules, backups/Undo, AutoGuard (whole), tool gateway types → + Runtime
-- `AIProjects` Git work, approvals, TODO board and scheduler, project info → + Workspace
+- `AIProjects` Git work, approvals, TODO board/scheduler, project info → + Workspace
 - `AIChatRecords` chat values, pictures, dropped files, collab log, disk report → as Projects
 - `AIChat` chats, Discussion, routing, meetings, ask_ai, chat window → + Projects, Spaces, ChatRecords
-- `AIIntegrations` outside MCP, Mac control → Accounts, Localization, Workspace (Runtime via its interface)
-- `AIRemote` iPhone page and its 127.0.0.1 server → Localization
-- `AIAssistant` lane, persona and wakes → Accounts, Localization, Workspace
-- App: UI, settings, startup and wiring; only it imports Integrations.
+- `AIIntegrations` outside MCP → Accounts, Localization, Workspace (Runtime interface only)
+- `AIEye` Eye loop, screen, hands, Mac control → Runtime and its imports
+- `AIRemote` iPhone page, its 127.0.0.1 server → Localization
+- `AIAssistant` lane, persona and wakes → as Integrations
+- App: UI, settings, startup, wiring; only it imports Integrations, Eye.
 
-Where new code goes: (1) the module that owns the work; (2) App, only if it is a screen, a setting, app start or
+Where new code goes: (1) the module owning the work; (2) App, only if it is a screen, setting, app start or
 connecting modules; (3) neither: stop and ask the user.
 Never: a dependency outside `tools/module_graph.txt`; logic in an `extension` of another module's type; a
-"Core"/"Common" module; making internals `public` in bulk (each new public name gets its reason in
+"Core"/"Common" module; making internals `public` in bulk (each new public name: its reason in
 `docs/MODULES.md`); splitting AutoGuard; `@testable import` in app files or contracts; `git commit --no-verify`.
-Only with the user's approval: changing the graph, a new module (`tools/new_module.sh`), removing or merging modules,
+Only with the user's approval: changing the graph, a new module (`tools/new_module.sh`), removing/merging modules,
 changing a guard (`tools/check_modules.*`, `module_graph.txt`, `build_modules.sh`, run_mode2's module checks,
 `.githooks`; hashed in `tools/module_guard.sha256`).
-Fix the code if a check fails. See `docs/MODULES.md` "Rules".
+A check fails: fix the code (`docs/MODULES.md` "Rules").
 
 ## Never break: tests and previews are isolated from the real app
 - Real data: `~/Library/Application Support/AI Illuminati/` (accounts.json, chats, settings) and

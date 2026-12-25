@@ -1,5 +1,5 @@
 import Foundation
-@testable import AIIntegrations
+@testable import AIEye
 
 // Eye of Providence's intent reader (AIIntegrations' EyeIntents) against a fixed table of 120 clean spoken or typed
 // requests: Korean, English and mixed, with spacing, polite endings, negation, quotes and several clauses. Written before

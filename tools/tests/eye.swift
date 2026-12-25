@@ -6,7 +6,7 @@ import AILocalization
 import AIModels
 @testable import AIChat
 @testable import AIRuntime
-@testable import AIIntegrations
+@testable import AIEye
 
 // Eye of Providence: which screen tiles count as changed and how they become pictures for the model (merged, snapped to
 // its token grid), the versions that tell whether the place an action points at is still what the model saw, the

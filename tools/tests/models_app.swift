@@ -3,6 +3,7 @@ import AppKit
 import AIAccounts
 import AIModels
 @testable import AIRuntime
+@testable import AIEye
 
 // Keep the pre-A8 results as literals too: both compatibility wrappers now call the same resolver.
 func testModelHub() {
@@ -334,9 +335,9 @@ func testModelSources() {
     let image = png.flatMap { NSBitmapImageRep(data: $0) }
     expect(image?.pixelsWide == 1280 && image?.pixelsHigh == 800, "the check's screen is drawn at points")
     let save = fixture.boxes.first { $0.label == "Save" }!
-    func answer(_ action: String, point: CGPoint? = nil, x: Double? = nil, y: Double? = nil) -> EyeEngine.Answer {
-        EyeEngine.Answer(action: action, mark: nil, x: x, y: y, point: point, destination: nil, direction: nil, keys: nil, text: nil, valid: true,
-                         raw: "", prefillMS: 0, decodeMS: 0, totalMS: 0, needKeyframe: false)
+    func answer(_ action: String, point: CGPoint? = nil, x: Double? = nil, y: Double? = nil) -> ScreenAnswer {
+        ScreenAnswer(action: action, mark: nil, x: x, y: y, point: point, destination: nil, direction: nil, keys: nil, text: nil, url: nil,
+                     valid: true, raw: "", prefillMS: 0, decodeMS: 0, totalMS: 0, needKeyframe: false)
     }
     expect(EyeCheck.hit(answer("click", point: CGPoint(x: save.frame.midX, y: save.frame.midY)), save, screen: fixture.size), "a click on the box hits")
     expect(EyeCheck.hit(answer("click", point: CGPoint(x: save.frame.maxX + 10, y: save.frame.midY)), save, screen: fixture.size), "within the margin hits")

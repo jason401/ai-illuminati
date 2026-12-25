@@ -4,6 +4,7 @@ import AIRuntime
 import AIWorkspace
 import AIProjects
 import AIIntegrations
+import AIEye
 import AIChat
 import AISpaces
 

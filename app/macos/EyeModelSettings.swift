@@ -4,7 +4,7 @@ import AIAccounts
 import AILocalization
 import AIModels
 @preconcurrency import AIRuntime
-import AIIntegrations
+import AIEye
 
 // Eye's model menu, one list for the panel's second line and Settings › Eye › Model: Auto · fast and Auto · accurate,
 // each personal Claude or ChatGPT account's models that Eye supports (the model hub's eye.step candidates, greyed with

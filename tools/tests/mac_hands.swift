@@ -3,7 +3,7 @@ import ApplicationServices
 import AIAccounts
 import AIProjects
 @testable import AIChat
-@testable import AIIntegrations
+@testable import AIEye
 
 // Mac hands (MacControl stage 4): the rules for one action, image pixels to screen points, the one-answer lock, which
 // tools each setting offers, and the "ask" card going through the chat's approvals (so the chat, the 🔴 strip and the

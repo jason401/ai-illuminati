@@ -248,19 +248,21 @@ The map below is the final ownership; step reports are in `docs/modules-history.
 | AIProjects | Git work, repository locks, approvals, TODO storage/scheduling, project info/creation; Git/Plan/Task/TodoAdd/ProjectMaker providers | AIAccounts, AILocalization, AIRuntime, AIWorkspace |
 | AIChatRecords | chat record values (pictures, documents, sync origins…), the chats/ path, dropped files, collab log, disk report; no providers; knows no Discussion | AIAccounts, AILocalization, AIRuntime, AIWorkspace |
 | AIChat | chat records/state/storage, routing, meetings/reviews, ask_ai, attachments, DeviceSync, chat/Space views; Peer/Convene/Delegate/Chat/Memory/Storage/Skill providers | AIAccounts, AILocalization, AIRuntime, AIWorkspace, AIProjects, AISpaces, AIChatRecords |
-| AIIntegrations | external MCP connections and their sign-in (AI Face is one the user adds), Codex's MCP switch, Mac control; no providers | AIAccounts, AILocalization, AIRuntime (interface only), AIWorkspace |
+| AIIntegrations | external MCP connections and their sign-in (AI Face is one the user adds), Codex's MCP switch; no providers | AIAccounts, AILocalization, AIRuntime (interface only), AIWorkspace |
+| AIEye | Eye's goal loop, hands, ears, screen, marks, prompt and bench, the models window's Eye check, Mac control (MacControl, MacElements); no providers | AIAccounts, AILocalization, AIModels, AIRuntime |
 | AIRemote | the iPhone page and its 127.0.0.1 server (key check, HTTP parsing); knows no chat | AILocalization |
 | AIAssistant | assistant identity, lane, wake schedule, and scoped tool policy | AIAccounts, AILocalization, AIWorkspace, AIRuntime (interface only) |
-| App (app/macos) | startup, menu/settings, screens, update/login, wiring and explicit provider list; ExternalMCP conformance | all twelve modules, each imported directly by the files that use it |
+| App (app/macos) | startup, menu/settings, screens, update/login, wiring and explicit provider list; ExternalMCP conformance | all thirteen modules, each imported directly by the files that use it |
 
 Arrows mean imports, from caller to dependency (all direct edges are in the table):
 
 ```text
-App            -> all twelve modules directly
+App            -> all thirteen modules directly
 AIChat         -> AIChatRecords, AIProjects, AISpaces, AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIChatRecords  -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIProjects     -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIIntegrations -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
+AIEye          -> AIRuntime, AIModels, AIAccounts, AILocalization
 AIAssistant    -> AIWorkspace, AIAccounts, AILocalization, AIRuntime (interface only)
 AIWorkspace    -> AIRuntime, AIAccounts, AILocalization
 AIRuntime      -> AIModels, AIAccounts, AILocalization
@@ -271,7 +273,7 @@ AIAccounts     -> {}
 AILocalization -> {}
 ```
 
-No feature module imports AIIntegrations. Projects imports no Chat; Runtime imports no Workspace.
+No feature module imports AIIntegrations or AIEye. Projects imports no Chat; Runtime imports no Workspace.
 Every module that imports AIRuntime declares `AIModels*` (interface only): Swift loads a dependency's imports too.
 `tools/check_module_dependencies.py` compares each module's dependencies and real imports with this fixed direction
 map before compilation. It rejects undeclared imports, forbidden declarations even if they would compile, unknown
@@ -772,7 +774,7 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `EyeEngine.start(repo:)` (another model than the role's, for the check). `EyeCheck` (`Box`, `Goal`, `Fixture`, `Result`,
   `fixture`, `run`): the Eye tab's Check of an added model on the drawn screen of `mlx_eye/check.json` (the App draws it at
   points); 4 of 5 clicks in their boxes (12 pt margin) mark it verified in AIModels. Scoring is internal (`point`, `hit`).
-  Tested in testModelSources.
+  Tested in testModelSources. Moved to AIEye in C4 (2026-12-26).
 - `ModelHub` (A8, 2026-12-25) exposes `pick` for features to request a role (B2 adds `pick(_:_:accounts:usage:probe:)`
   so chat routing and Settings status pass their own accounts/usage and skip Google's network probe on the main thread),
   and `choice` and `set` for settings and menus to share its saved selection. `update(accounts:usage:)` lets App startup feed the same account and usage
@@ -1585,7 +1587,9 @@ Internal (boundary): `CollabLog.maxBytes`, `CollabLog.file`, the `Summary` count
 prompt and settings it used (AIRuntime's `PictureMade`), so the line under it, its Copy and the AIs' next turn know its seed.
 Optional, so older records read as before (nil) and write nothing new for other pictures.
 
-### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, MCPFiles, OAuthLoopback, CodexMCP, MacControl, EyeScreen, EyeHands, EyePrompt, EyeBench, Failure), step I (2026-11-12)
+### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, MCPFiles, OAuthLoopback, CodexMCP, Failure), step I (2026-11-12)
+The Eye and Mac control notes below (dated before 2026-12-26) describe files that moved to AIEye in C4 (see "### AIEye");
+their names, promises and tests are the same there.
 Google Drive (GoogleAuth, DriveLink, DriveMCP, GoogleMCP and the app's DriveUI/DriveTools) was removed on 2026-11-25, to be
 made again; what the remote MCP sign-in shared with it (the `/usr/bin/security` runner, form encoding, the loopback callback)
 stayed as `OAuthLoopback.swift`, internal. Made again on 2026-11-25 as `GoogleDrive.swift` (docs/GOOGLE_MCP_PLAN.md): Google's
@@ -1979,6 +1983,28 @@ changed beyond what a line expected drops the rest and `cancelCloud` stops the C
 `ttfaMS` (the goal's first action after its request, also on the panel: "첫 행동 … ms") and `callTTFAMS` (a cloud call's
 first action after the call began). testEyeStreaming checks the first action runs while the fake CLI still writes and that
 a call stopped while it writes leaves no process.
+
+### AIEye (`app/modules/AIEye/`: EyeRun, EyeBrain, EyeTurn, EyeHands, EyeHearing, EyeVoice, EyeScreen, EyeMarks, EyeIntent, EyeApps, EyeWorkflow, EyeGoalState, EyeRecovery, EyeTiming, EyeToolText, EyeAnswerMap, EyeCloudCall, EyePrompt, EyeBench, EyeAppLink, EyeCheck, MacControl, MacElements), C4 (2026-12-26)
+Eye's core and Mac control in one module (docs/THREE_PART_PLAN.md C4). Moved with `git mv` and no content change from
+AIIntegrations (the Eye files, MacControl and MacElements, which use each other) and from AIRuntime (`EyeCheck`). Eye gets
+its models only through AIRuntime's `ModelHub` (`screenSession`, `stream`, `ask`, `pick`); it imports no AIWorkspace,
+AIChat or AIProjects: the App hands it what it needs through `EyeAppLink` and `EyeRunHost`. No module imports it; the App
+does (EyeApp, EyeModelSettings, EyeOverlay, ToolHub, Settings, RunConditionsApp, main, ModelsEngines). The App's Eye
+files (EyeController, EyePanel, the model menu, the overlay) move in C5. The notes on each name stay in the AIIntegrations
+section above (Eye, Mac hands, Mac control as text) and in AIRuntime's (EyeCheck).
+
+Public names: the same ones AIIntegrations and AIRuntime opened before (`docs/api/AIEye.txt` = the lines removed from
+`docs/api/AIIntegrations.txt` and `EyeCheck` from `docs/api/AIRuntime.txt`); no new public name. One changed signature:
+`EyeCheck.run` takes a `RunCancellation?` (the same type, AIRuntime's typealias) and fails with AIModels' `ScreenFailure`
+instead of `EyeEngine.Failure`, because the check now runs on `ModelHub.screenSession(eye:<repo>)` instead of calling
+`EyeEngine` (isOn, start, profile, keyframe, checkpoint, decide, stop); its scoring reads `ScreenAnswer`. The App's models
+window reads only `message` of the failure, as before.
+
+| Promise | Users | Module test (`eye_contract.swift`) | User tests |
+|---|---|---|---|
+| Mac control: tools only for an account whose screen, input or apps rule allows them (a model on this Mac only Illuminati or Eye's hands); every hand action goes through the per-app card, the always-ask list and Esc; the bridge waits longer only for hands, `mac_wait` and `mac_run`. | App (ToolHub, RunConditionsApp, Settings) | no tools without an account or for an Ollama entry; slow names and waits | testMacHands, testMacHandsReview, testMacElements (mac_hands.swift, mac_elements.swift), testToolHub, testRunConditions |
+| Eye: a spoken or typed request is split into clauses, rule clauses run by rule and the rest goes to the step model; the loop, marks, recovery and cloud calls behave as before the move. Esc twice within a second stops. | App (EyeApp) | clause split and rule/model choice; Esc guard | testEye, testEyeCloudCLI, testEyeRecovery, testEyeIntent, testEyeToolText (eye.swift, eye_intent.swift) |
+| The models window's Eye check runs an Eye model through `ModelHub.screenSession` on the fixed screen of `mlx_eye/check.json` (Eye must be off) and marks it verified at 4 of 5 hits. | App (ModelsEngines) | the fixture is in the app's resources | testModelSources |
 
 ### AIRemote (`app/modules/AIRemote/`: AIRemote, RemotePage, RemotePush), 2026-11-17
 The iPhone page (Settings → Chat → Connect iPhone, `app/macos/PhoneAccess.swift`): a small HTTP/1.1 server on 127.0.0.1 only

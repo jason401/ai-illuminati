@@ -4,6 +4,7 @@ import AIAccounts
 import AILocalization
 import AIModels
 import AIRuntime
+import AIEye
 
 // The models window's Eye and Engines tabs. Eye: its engine, the models of the eye list and the ones the user added
 // (AIModels, experimental until EyeCheck passes), each with its run values; adding one needs no new app. Engines: the

@@ -10,6 +10,7 @@ import AIWorkspace
 import AIProjects
 import AIChat
 import AIIntegrations
+import AIEye
 import AIAssistant
 
 // What the menu and the Settings window share: the account list (saved on every change) and

@@ -85,30 +85,6 @@ DebateCancellation.detach(_:) | func detach(_ process: Process)
 DebateCancellation.end(_:) | static func end(_ process: Process)
 DebateCancellation.init() | init()
 DebateCancellation.isCancelled | var isCancelled: Bool { get }
-EyeCheck | enum EyeCheck
-EyeCheck.Box | struct Box
-EyeCheck.Box.frame | var frame: CGRect { get }
-EyeCheck.Box.init(from:) | init(from decoder: any Decoder) throws
-EyeCheck.Box.kind | let kind: String
-EyeCheck.Box.label | let label: String
-EyeCheck.Box.rect | let rect: [Double]
-EyeCheck.Fixture | struct Fixture
-EyeCheck.Fixture.boxes | let boxes: [EyeCheck.Box]
-EyeCheck.Fixture.goals | let goals: [EyeCheck.Goal]
-EyeCheck.Fixture.init(from:) | init(from decoder: any Decoder) throws
-EyeCheck.Fixture.screen | let screen: [Double]
-EyeCheck.Fixture.size | var size: CGSize { get }
-EyeCheck.Goal | struct Goal
-EyeCheck.Goal.goal | let goal: String
-EyeCheck.Goal.init(from:) | init(from decoder: any Decoder) throws
-EyeCheck.Goal.target | let target: String
-EyeCheck.Result | struct Result
-EyeCheck.Result.hits | let hits: Int
-EyeCheck.Result.misses | let misses: [String]
-EyeCheck.Result.passed | var passed: Bool { get }
-EyeCheck.Result.total | let total: Int
-EyeCheck.fixture | static var fixture: EyeCheck.Fixture? { get }
-EyeCheck.run(repo:png:fixture:cancellation:progress:) | static func run(repo: String, png: Data, fixture: EyeCheck.Fixture, cancellation: DebateCancellation?, progress: @escaping (String) -> Void) -> Result<EyeCheck.Result, EyeEngine.Failure>
 EyeCloud | enum EyeCloud
 EyeCloud.Entry | struct Entry
 EyeCloud.Entry.==(_:_:) | static func == (a: EyeCloud.Entry, b: EyeCloud.Entry) -> Bool

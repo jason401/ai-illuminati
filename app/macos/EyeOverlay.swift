@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import AIAccounts
 import AILocalization
-import AIIntegrations
+import AIEye
 
 // Eye of Providence's persistent screen guidance overlays (W5) and answer speech bubbles (W6):
 // - One click-through transparent NSPanel per display (ignoresMouseEvents = true), each drawing the marks on its own

@@ -3,7 +3,7 @@ import AppKit
 import AIAccounts
 import AIModels
 @testable import AIRuntime
-@testable import AIIntegrations
+@testable import AIEye
 
 /// ModelHub's run calls (A10) against the paths they wrap, one each: the same reply and the same launch. Claude is
 /// tools/tests/fake_claude.py (FakeClaude, Answerer.toolForTests), pictures and Eye pretend servers on 127.0.0.1, and every

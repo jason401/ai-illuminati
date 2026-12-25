@@ -5,7 +5,7 @@ import AIAccounts
 import AILocalization
 import AIModels
 @preconcurrency import AIRuntime
-import AIIntegrations
+import AIEye
 
 // Eye of Providence: ⌃Space anywhere (⌥⌘E too) opens a small panel at the top of the screen, as Skydive does; a goal
 // said or typed there is done by a vision model looking at the screen (AIIntegrations' EyeScreen) and acting through

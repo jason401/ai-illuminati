@@ -1,7 +1,7 @@
 import Foundation
 import ApplicationServices
 import AIAccounts
-@testable import AIIntegrations
+@testable import AIEye
 
 // Mac control as text (docs/MAC_CONTROL_PLAN.md): mac_ui numbers that last the answer, changes only after the first list,
 // what an element line shows (never a password), card ④ for actions hard to undo (one card when the app's card is due too),

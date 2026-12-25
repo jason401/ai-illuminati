@@ -3,6 +3,7 @@ import SwiftUI
 import AIAccounts
 import AILocalization
 @preconcurrency import AIRuntime
+import AIIntegrations
 
 // Eye's model menu, one list for the panel's second line and Settings › Eye › Model: Auto · fast and Auto · accurate,
 // each personal Claude or ChatGPT account's models that Eye supports (AIRuntime's EyeCloud.entries, the same check every
@@ -68,8 +69,8 @@ extension EyeController {
                                        title: Self.who(entry.account) + " · ☁︎ " + L("화면을 이 계정으로 보냄", "the screen goes to this account")))
             }
             let pick = EyeModelChoice.cloud(account: entry.account.id, model: entry.model)
-            rows.append(EyeMenuRow(id: pick.saved, kind: .pick(pick, repo: nil), title: entry.title, detail: entry.unusable ?? entry.tag?.title,
-                                   tip: entry.unusable ?? EyeCloud.benchNote(entry.model, title: entry.title), enabled: entry.unusable == nil,
+            rows.append(EyeMenuRow(id: pick.saved, kind: .pick(pick, repo: nil), title: entry.title, detail: entry.unusable ?? EyeBench.tag(entry.model)?.title,
+                                   tip: entry.unusable ?? EyeBench.benchNote(entry.model, title: entry.title), enabled: entry.unusable == nil,
                                    checked: choice == pick))
         }
         // A picked model no longer in any list (account removed, model gone): shown, never swapped for another.
@@ -81,8 +82,8 @@ extension EyeController {
         let installed = EyeEngine.engineReady ? EyeEngine.choices.filter(EyeEngine.modelReady) : []
         for repo in installed {
             let title = LocalServer.title(for: repo)
-            rows.append(EyeMenuRow(id: "local:" + repo, kind: .pick(.local, repo: repo), title: title, detail: EyeCloud.tag(repo)?.title,
-                                   tip: EyeCloud.benchNote(repo, title: title), checked: choice == .local && EyeEngine.model == repo))
+            rows.append(EyeMenuRow(id: "local:" + repo, kind: .pick(.local, repo: repo), title: title, detail: EyeBench.tag(repo)?.title,
+                                   tip: EyeBench.benchNote(repo, title: title), checked: choice == .local && EyeEngine.model == repo))
         }
         if installed.isEmpty {
             rows.append(EyeMenuRow(id: "local-none", kind: .info, title: !EyeEngine.engineReady ? L("엔진 없음", "No engine") : L("받은 모델 없음", "No model installed"),
@@ -220,8 +221,8 @@ extension EyeController {
 
     /// The bench line of the model that decides (or would): the same words as its tooltip.
     private var benchLine: String? {
-        if let pick = eye.cloud ?? eye.cloudPick() { return EyeCloud.benchNote(pick.model ?? "", title: EyeController.modelTitle(pick)) }
-        if case .cloud(_, let model) = eye.choice { return EyeCloud.benchNote(model, title: model) }
-        return EyeCloud.benchNote(EyeEngine.model, title: LocalServer.title(for: EyeEngine.model))
+        if let pick = eye.cloud ?? eye.cloudPick() { return EyeBench.benchNote(pick.model ?? "", title: EyeController.modelTitle(pick)) }
+        if case .cloud(_, let model) = eye.choice { return EyeBench.benchNote(model, title: model) }
+        return EyeBench.benchNote(EyeEngine.model, title: LocalServer.title(for: EyeEngine.model))
     }
 }

@@ -910,6 +910,15 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `supports` keeps picture and voice models out; `entries` (`Entry`) and `excluded` are the menu's rows; `Tag`, `tag` and
   `benchNote` carry the 2026-12 bench (tags in the menu, numbers only in tooltips). Public because the App builds the
   menu and the choice from them. Tested in testEye (testEyeModelChoice).
+  Split (2026-12-25, 25/40 = THREE_PART_PLAN C1): what Eye asks and how it reads the reply moved to AIIntegrations'
+  `EyePrompt` and the bench to `EyeBench` (both below); `timeout`, `marks`, `most`, `prompt`, `parse`, `parseAll`, `Reached`,
+  `checkTimeout`, `Tag`, `tag`, `benchNote` and `Entry.tag` are gone from here. AIIntegrations does not import AIRuntime, so
+  until 27/40 removes them `decide`, `decideStreaming` and `check` take the prompt string and the reply's reader as
+  arguments, generic in the answer they give (`lines`: the answers, never empty; `check`'s `read`: the verdict or nil;
+  `fits`: whether a reply has an answer, so a "needs usage credits" reply without one is still a failure), and the png
+  already shrunk; `decideStreaming` hands the raw text to `onText`. The App's EyeController passes EyePrompt's functions.
+  What stays is every model's question (`allowed`, `supports`, `unusable`, `entries`, `excluded`, `key`, `needsCredits`,
+  `pick`, `midModel`), which A9/12/40 absorbs into ModelHub.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from
@@ -1555,7 +1564,7 @@ Internal (boundary): `CollabLog.maxBytes`, `CollabLog.file`, the `Summary` count
 prompt and settings it used (AIRuntime's `PictureMade`), so the line under it, its Copy and the AIs' next turn know its seed.
 Optional, so older records read as before (nil) and write nothing new for other pictures.
 
-### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, MCPFiles, OAuthLoopback, CodexMCP, MacControl, EyeScreen, EyeHands, Failure), step I (2026-11-12)
+### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, MCPFiles, OAuthLoopback, CodexMCP, MacControl, EyeScreen, EyeHands, EyePrompt, EyeBench, Failure), step I (2026-11-12)
 Google Drive (GoogleAuth, DriveLink, DriveMCP, GoogleMCP and the app's DriveUI/DriveTools) was removed on 2026-11-25, to be
 made again; what the remote MCP sign-in shared with it (the `/usr/bin/security` runner, form encoding, the loopback callback)
 stayed as `OAuthLoopback.swift`, internal. Made again on 2026-11-25 as `GoogleDrive.swift` (docs/GOOGLE_MCP_PLAN.md): Google's
@@ -1680,7 +1689,7 @@ visible labels (`EyeVoice.setContextWords`), English transliteration and Jamo ed
 `EyeTurn.corrected` / `EyeTurns.corrected(_:_:at:)` display "→ 고침: …" on line 1; tested on a 40-sentence table in
 mode2 `testEye`.
 Eye cloud brain, marks and ears (2026-12-22): `EyeMarks.collect(display:goal:png:limit:unnamed:)` takes the mark count
-(25 local, `EyeCloud.marks` 60 cloud) and `unnamed` (also read the screen's text when no AX label has the goal's words or
+(25 local, `EyePrompt.marks` 60 cloud) and `unnamed` (also read the screen's text when no AX label has the goal's words or
 their Korean/English synonyms; the cloud's steps take seconds anyway); synonym ranking and the OCR rule stay internal
 (`synonyms`, `needsOCR`, tested in testEye). `EyeHands.Action.quitApp` ("사파리 꺼"): the app comes to the front through
 the apps rule, then ⌘Q, which MacControl always cards. `EyeSpeech.languages` and `EyeVoice.init(language:echo:)`,
@@ -1910,6 +1919,17 @@ failure, a timeout or a cancel: done. Two checks a goal (`EyeGoalState.check`/`c
 cap of calls; a later done is believed. The local model is never checked. Public because the App answers the call;
 testEyeDoneCheck drives it with the fake CLI and a fake brain. `EyeTiming` and `EyeLagRow` (internal) moved from
 `EyeRun.swift` to `EyeTiming.swift` to keep the loop file under its size cap.
+`EyePrompt` (2026-12-25, 25/40, moved from AIRuntime's EyeCloud: `prompt`, `fits`, `checkPrompt`, `reached`,
+`LineFeed` (`init(screen:started:give:)`, `read`, `whole`), `shrunk`, `marks`, `timeout`, `checkTimeout`): Eye's cloud
+prompt and its reply reader, which now make `EyeAnswer` and `EyeReached` (now Equatable) directly, so Eye never reads the
+engine's answer type for a cloud step; `parse`, `parseAll`, `lines`, `object`, `answer`, `web`, `most`, `alone`, `last` and `longest`
+stay internal. `LineFeed` reads one reply: finished lines as Claude writes them (`read`, each line's answers given once)
+and the whole at the end (`whole`, the given ones first), timed from its `started` (before the picture is shrunk, as
+the step's time always was). Public because the App hands them to EyeCloud's call until 27/40 calls ModelHub instead.
+`EyeBench` (2026-12-25, 25/40: `Tag`, `tag`, `benchNote`, `score`): the 2026-12 bench keyed by words of the model's name (no
+provider named); `score(_:accurate:)` (nil unmeasured; fast: the quickest step, accurate: the most right, then the quickest,
+so Auto's orders Haiku before Luna and Sonnet, Terra, Sol stay) is what 26/40 passes as `ModelAsk.score`. Public because the App's
+Eye menu shows the tags and tooltips. Both tested in testEye and testEyeCloudCLI (same inputs and expectations as before).
 Eye's model menu (2026-12-24): the user picks Auto · fast, Auto · accurate, one cloud account's model or a local model
 (the App's `EyeModelChoice`). `EyeRunHost.fallBackToLocal` became `cloudUnavailable` (the App decides: Auto moves to the
 local model, a picked model stops and nothing else is called), with `cloudFailed` (a model that needs usage credits is

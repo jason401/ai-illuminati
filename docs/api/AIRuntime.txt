@@ -114,43 +114,20 @@ EyeCloud.Entry | struct Entry
 EyeCloud.Entry.==(_:_:) | static func == (a: EyeCloud.Entry, b: EyeCloud.Entry) -> Bool
 EyeCloud.Entry.account | let account: Account
 EyeCloud.Entry.model | let model: String
-EyeCloud.Entry.tag | let tag: EyeCloud.Tag?
 EyeCloud.Entry.title | let title: String
 EyeCloud.Entry.unusable | let unusable: String?
-EyeCloud.Reached | struct Reached
-EyeCloud.Reached.init(reached:why:) | init(reached: Bool, why: String)
-EyeCloud.Reached.reached | let reached: Bool
-EyeCloud.Reached.why | let why: String
-EyeCloud.Tag | enum Tag
-EyeCloud.Tag.accurate | case accurate
-EyeCloud.Tag.bestLocal | case bestLocal
-EyeCloud.Tag.fast | case fast
-EyeCloud.Tag.heavy | case heavy
-EyeCloud.Tag.init(rawValue:) | init?(rawValue: String)
-EyeCloud.Tag.light | case light
-EyeCloud.Tag.recommended | case recommended
-EyeCloud.Tag.title | var title: String { get }
 EyeCloud.allowed(_:) | static func allowed(_ account: Account) -> Bool
-EyeCloud.benchNote(_:title:) | static func benchNote(_ model: String, title: String) -> String?
-EyeCloud.check(_:png:screen:goal:done:run:cancellation:wait:) | static func check(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, done: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = checkTimeout) -> Result<EyeCloud.Reached, EyeEngine.Failure>
-EyeCloud.checkTimeout | static let checkTimeout: TimeInterval
-EyeCloud.decide(_:png:screen:goal:note:instructions:run:cancellation:wait:) | static func decide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = timeout) -> Result<[EyeEngine.Answer], EyeEngine.Failure>
-EyeCloud.decideStreaming(_:png:screen:goal:note:instructions:run:cancellation:wait:lines:) | static func decideStreaming(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String, instructions: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval = timeout, lines: @escaping ([EyeEngine.Answer]) -> Void) -> Result<[EyeEngine.Answer], EyeEngine.Failure>
+EyeCloud.check(_:png:prompt:run:cancellation:wait:read:fits:) | static func check<Verdict>(_ pick: CloudPick.Pick, png: Data, prompt: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval, read: (String) -> Verdict?, fits: (String) -> Bool) -> Result<Verdict, EyeEngine.Failure>
+EyeCloud.decide(_:png:prompt:run:cancellation:wait:lines:fits:) | static func decide<Answer>(_ pick: CloudPick.Pick, png: Data, prompt: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval, lines: (String) -> [Answer], fits: (String) -> Bool) -> Result<[Answer], EyeEngine.Failure>
+EyeCloud.decideStreaming(_:png:prompt:run:cancellation:wait:lines:fits:onText:) | static func decideStreaming<Answer>(_ pick: CloudPick.Pick, png: Data, prompt: String, run: RunConditions, cancellation: DebateCancellation, wait: TimeInterval, lines: (String) -> [Answer], fits: (String) -> Bool, onText: @escaping (String) -> Void) -> Result<[Answer], EyeEngine.Failure>
 EyeCloud.entries(_:usage:online:broken:choices:) | static func entries(_ accounts: [Account], usage: [String : AIUsage], online: Bool = CloudPick.online, broken: [String : String] = [:], choices: (Account) -> [CloudModels.Choice] = CloudModels.choices) -> [EyeCloud.Entry]
 EyeCloud.excluded(_:) | static func excluded(_ accounts: [Account]) -> [(account: Account, why: String)]
 EyeCloud.key(_:_:) | static func key(_ account: Account, _ model: String) -> String
-EyeCloud.marks | static let marks: Int
 EyeCloud.midModel(_:) | static func midModel(_ ids: [String]) -> String?
 EyeCloud.midWords | static let midWords: [String]
-EyeCloud.most | static let most: Int
 EyeCloud.needsCredits(_:) | static func needsCredits(_ text: String) -> Bool
-EyeCloud.parse(_:screen:ms:) | static func parse(_ reply: String, screen: CGSize, ms: Int = 0) -> EyeEngine.Answer
-EyeCloud.parseAll(_:screen:ms:) | static func parseAll(_ reply: String, screen: CGSize, ms: Int = 0) -> [EyeEngine.Answer]
 EyeCloud.pick(_:usage:online:accurate:models:consented:) | static func pick(_ accounts: [Account], usage: [String : AIUsage], online: Bool = CloudPick.online, accurate: Bool = false, models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }, consented: (Account) -> Bool = { _ in true }) -> CloudPick.Pick?
-EyeCloud.prompt(goal:note:screen:instructions:) | static func prompt(goal: String, note: String, screen: CGSize, instructions: String = "") -> String
 EyeCloud.supports(_:model:) | static func supports(_ provider: Account.Provider, model: String) -> Bool
-EyeCloud.tag(_:) | static func tag(_ model: String) -> EyeCloud.Tag?
-EyeCloud.timeout | static let timeout: TimeInterval
 EyeCloud.unusable(_:model:usage:online:broken:models:) | static func unusable(_ account: Account?, model: String, usage: [String : AIUsage], online: Bool = CloudPick.online, broken: [String : String] = [:], models: (Account) -> [String] = { CloudModels.choices($0).map(\.id) }) -> String?
 EyeEngine | enum EyeEngine
 EyeEngine.Answer | struct Answer

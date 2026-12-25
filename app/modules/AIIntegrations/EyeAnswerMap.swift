@@ -1,7 +1,7 @@
 import CoreGraphics
 
 /// A model's answer (local or cloud, already in screen points) as the one EyeHands action the goal loop proposes, or nil
-/// when it cannot be done. No screen capture, so testEye runs every verb EyeCloud.prompt shows through it; the
+/// when it cannot be done. No screen capture, so testEye runs every verb EyePrompt.prompt shows through it; the
 /// loop's own checks (fresh picture, label match, guardAction, cards) still run on what it returns.
 enum EyeAnswerMap {
     /// `screen` is the display in global points; answer points are relative to its top left. `apps` finds an app the
@@ -38,7 +38,7 @@ enum EyeAnswerMap {
         case "open_app":
             guard let said = a.text, case .one(let info) = apps(said) else { return nil }
             return .openApp(info.bundleID)
-        // EyeCloud.web let only an http(s) address through; guardAction and its card still run on it.
+        // EyePrompt.web let only an http(s) address through; guardAction and its card still run on it.
         case "open_url": return a.url.map { .openURL($0) }
         case "type": return a.text.map { .type($0) }
         case "key": return a.text.map { .key($0) }

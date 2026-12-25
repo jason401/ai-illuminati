@@ -48,7 +48,7 @@ public struct EyeAnswer: Sendable {
     let action: String, mark: Int?
     let point, destination: CGPoint?
     let direction, keys, text: String?
-    let url: String?                             // open_url's address, checked by EyeCloud.web
+    let url: String?                             // open_url's address, checked by EyePrompt.web
     let valid: Bool, raw: String
     let prefillMS, decodeMS: Int
     let needKeyframe: Bool
@@ -119,7 +119,7 @@ public enum EyeCloudEvent: Sendable {
 }
 
 /// 9/9: a check of a cloud `done` on the screen after it settled: reached, or what is still missing (`why`).
-public struct EyeReached: Sendable {
+public struct EyeReached: Sendable, Equatable {
     let reached: Bool, why: String
     public init(reached: Bool, why: String) { self.reached = reached; self.why = why }
 }

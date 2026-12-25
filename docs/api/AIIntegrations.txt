@@ -107,6 +107,19 @@ EyeApps.match(_:in:) | static func match(_ said: String, in apps: [EyeAppInfo]) 
 EyeApps.name(for:) | func name(for bundleID: String) -> String
 EyeApps.refresh() | func refresh()
 EyeApps.shared | static let shared: EyeApps
+EyeBench | enum EyeBench
+EyeBench.Tag | enum Tag
+EyeBench.Tag.accurate | case accurate
+EyeBench.Tag.bestLocal | case bestLocal
+EyeBench.Tag.fast | case fast
+EyeBench.Tag.heavy | case heavy
+EyeBench.Tag.init(rawValue:) | init?(rawValue: String)
+EyeBench.Tag.light | case light
+EyeBench.Tag.recommended | case recommended
+EyeBench.Tag.title | var title: String { get }
+EyeBench.benchNote(_:title:) | static func benchNote(_ model: String, title: String) -> String?
+EyeBench.score(_:accurate:) | static func score(_ model: String, accurate: Bool) -> Double?
+EyeBench.tag(_:) | static func tag(_ model: String) -> EyeBench.Tag?
 EyeBrain | protocol EyeBrain : Sendable
 EyeBrain.checkpoint(_:) | func checkpoint(_ name: String) -> Result<Int, EyeFailure>
 EyeBrain.decide(goal:note:maxTokens:fromCheckpoint:restoreAfter:) | func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<EyeAnswer, EyeFailure>
@@ -282,6 +295,19 @@ EyePriority.preAction | case preAction
 EyePriority.speechStart | case speechStart
 EyeProfile | struct EyeProfile
 EyeProfile.init(budget:contextCrop:rekeyShare:) | init(budget: Int, contextCrop: Bool, rekeyShare: Double)
+EyePrompt | enum EyePrompt
+EyePrompt.LineFeed | final class LineFeed
+EyePrompt.LineFeed.init(screen:started:give:) | init(screen: CGSize, started: Date = Date(), give: (([EyeAnswer]) -> Void)? = nil)
+EyePrompt.LineFeed.read(_:) | func read(_ text: String)
+EyePrompt.LineFeed.whole(_:) | func whole(_ reply: String) -> [EyeAnswer]
+EyePrompt.checkPrompt(goal:done:screen:) | static func checkPrompt(goal: String, done: String, screen: CGSize) -> String
+EyePrompt.checkTimeout | static let checkTimeout: TimeInterval
+EyePrompt.fits(_:) | static func fits(_ reply: String) -> Bool
+EyePrompt.marks | static let marks: Int
+EyePrompt.prompt(goal:note:screen:instructions:) | static func prompt(goal: String, note: String, screen: CGSize, instructions: String = "") -> String
+EyePrompt.reached(_:) | static func reached(_ reply: String) -> EyeReached?
+EyePrompt.shrunk(_:) | static func shrunk(_ png: Data) -> Data
+EyePrompt.timeout | static let timeout: TimeInterval
 EyeReached | struct EyeReached
 EyeReached.init(reached:why:) | init(reached: Bool, why: String)
 EyeRun | @MainActor final class EyeRun

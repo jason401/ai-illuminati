@@ -93,7 +93,7 @@ func testEye() {
     expect(answer.action == "click" && answer.x == 854 && answer.point == CGPoint(x: 1291.2, y: 285.8) && answer.valid, "a click answer")
     let click = LocalEyeBrain.answer(answer)
     expect(click.point == answer.point && click.action == "click" && click.valid && click.raw == answer.raw, "the brain keeps screen points and the original action")
-    // Every answer line the cloud prompt shows, read like a reply (EyeCloud.parse → LocalEyeBrain.answer), becomes an action
+    // Every answer line the cloud prompt shows, read like a reply (EyePrompt.parse), becomes an action
     // (EyeAnswerMap) unless the loop handles its verb itself. Lines come from the prompt, so a new verb is tested at once.
     // c03514d: click_type with a mark fell to nil, so a correct Haiku answer ended "The model's action cannot be done".
     let eyeScreen = CGRect(x: 1512, y: 0, width: 1512, height: 982)
@@ -101,12 +101,12 @@ func testEye() {
                                    marks: [EyeMark(number: 7, role: "AXTextField", label: "To", box: CGRect(x: 1600, y: 100, width: 200, height: 24))])
     let looped: Set<String> = ["point", "say", "wait", "done", "ask"]
     let calculator = [EyeAppInfo(bundleID: "com.apple.calculator", name: "Calculator", names: ["Calculator", "계산기"])]
-    let examples = EyeCloud.prompt(goal: "g", note: "", screen: eyeScreen.size).split(separator: "\n")
+    let examples = EyePrompt.prompt(goal: "g", note: "", screen: eyeScreen.size).split(separator: "\n")
         .map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.hasPrefix("{") && $0.contains("\"action\"") }
     var mapped: [String: EyeHands.Action] = [:], covered: Set<String> = []
     for line in examples {
         let reply = line.replacingOccurrences(of: "[x2, y2]", with: "[600, 700]").replacingOccurrences(of: "[x, y]", with: "[500, 400]")
-        let parsed = LocalEyeBrain.answer(EyeCloud.parse(reply, screen: eyeScreen.size))
+        let parsed = EyePrompt.parse(reply, screen: eyeScreen.size)
         expect(parsed.valid, "the prompt's example parses: \(line)")
         guard !looped.contains(parsed.action) else { continue }
         covered.insert(parsed.action + (parsed.action.hasSuffix("click") && parsed.point != nil ? "(point)" : ""))
@@ -861,10 +861,15 @@ private func testEyeModelChoice() {
     expect(!entries.contains { $0.account.id == school.id || $0.account.id == gemini.id || $0.model == "gpt-image-2" }, "never school, Gemini or a picture model")
     expect(entries.first { $0.model == "sonnet" }?.unusable != nil && entries.first { $0.model == "gpt-6.1-terra" }?.unusable == nil,
            "a Claude with no usage is grey, ChatGPT is not")
-    expect(EyeCloud.tag("sonnet") == .recommended && EyeCloud.tag("haiku") == .fast && EyeCloud.tag("gpt-6.1-terra") == .accurate
-           && EyeCloud.tag("mlx-community/Qwen3.5-9B-4bit") == .bestLocal && EyeCloud.tag("mlx-community/Qwen3.5-2B-4bit") == .light
-           && EyeCloud.tag("mlx-community/Qwen3.5-4B-4bit") == nil && EyeCloud.tag("gpt-7-nova") == nil, "tags only for what the bench measured")
-    expect(EyeCloud.benchNote("sonnet", title: "Sonnet 5.5")?.contains("20/20") == true && EyeCloud.benchNote("gpt-7-nova", title: "x") == nil, "numbers in the tooltip")
+    expect(EyeBench.tag("sonnet") == .recommended && EyeBench.tag("haiku") == .fast && EyeBench.tag("gpt-6.1-terra") == .accurate
+           && EyeBench.tag("mlx-community/Qwen3.5-9B-4bit") == .bestLocal && EyeBench.tag("mlx-community/Qwen3.5-2B-4bit") == .light
+           && EyeBench.tag("mlx-community/Qwen3.5-4B-4bit") == nil && EyeBench.tag("gpt-7-nova") == nil, "tags only for what the bench measured")
+    expect(EyeBench.benchNote("sonnet", title: "Sonnet 5.5")?.contains("20/20") == true && EyeBench.benchNote("gpt-7-nova", title: "x") == nil, "numbers in the tooltip")
+    func fast(_ m: String) -> Double { EyeBench.score(m, accurate: false) ?? -.infinity }
+    func accurate(_ m: String) -> Double { EyeBench.score(m, accurate: true) ?? -.infinity }
+    expect(fast("haiku") > fast("gpt-6-luna") && accurate("claude-sonnet-5-5") > accurate("gpt-6.1-terra")
+           && accurate("gpt-6.1-terra") > accurate("gpt-6.2-sol") && accurate("gpt-6.2-sol") > accurate("haiku")
+           && EyeBench.score("gpt-7-nova", accurate: true) == nil, "the hub's score for Eye keeps Auto's orders, none unmeasured")
     expect(Set(EyeCloud.excluded(all).map(\.account.id)) == [school.id, gemini.id], "school and Gemini are named as not available")
 
     // Consent: the old one agreement becomes the small models' for the personal accounts; accurate or a picked model asks again.
@@ -963,30 +968,30 @@ private func testEyeCloud() {
 
     // The reply: the first JSON object, also in a fence; numbers as strings; positions 0…1000 of the screen to points.
     let screen = CGSize(width: 1512, height: 982)
-    let fenced = EyeCloud.parse("Sure.\n```json\n{\"action\": \"click\", \"mark\": \"#12\"}\n```", screen: screen, ms: 3100)
-    expect(fenced.action == "click" && fenced.mark == 12 && fenced.valid && fenced.totalMS == 3100, "a fenced answer with a string mark")
-    let pointed = EyeCloud.parse("{\"action\": \"double_click\", \"point_2d\": [500, 250]}", screen: screen)
-    expect(pointed.point == CGPoint(x: 756, y: 245.5) && pointed.x == 500 && pointed.valid, "point_2d becomes screen points")
-    let clamped = EyeCloud.parse("{\"action\": \"scroll\", \"point_2d\": [1200, -5], \"direction\": \"up\"}", screen: screen)
+    let fenced = EyePrompt.parse("Sure.\n```json\n{\"action\": \"click\", \"mark\": \"#12\"}\n```", screen: screen, ms: 3100)
+    expect(fenced.action == "click" && fenced.mark == 12 && fenced.valid && fenced.decodeMS == 3100, "a fenced answer with a string mark")
+    let pointed = EyePrompt.parse("{\"action\": \"double_click\", \"point_2d\": [500, 250]}", screen: screen)
+    expect(pointed.point == CGPoint(x: 756, y: 245.5) && pointed.valid, "point_2d becomes screen points")
+    let clamped = EyePrompt.parse("{\"action\": \"scroll\", \"point_2d\": [1200, -5], \"direction\": \"up\"}", screen: screen)
     expect(clamped.point == CGPoint(x: 1512, y: 0) && clamped.direction == "up", "positions stay on the screen")
-    let dragged = EyeCloud.parse("{\"action\": \"drag\", \"point_2d\": [100, 100], \"to\": [200, 300]}", screen: CGSize(width: 1000, height: 1000))
+    let dragged = EyePrompt.parse("{\"action\": \"drag\", \"point_2d\": [100, 100], \"to\": [200, 300]}", screen: CGSize(width: 1000, height: 1000))
     expect(dragged.destination == CGPoint(x: 200, y: 300), "a drag has its destination")
-    expect(EyeCloud.parse("{\"action\": \"key\", \"keys\": \"cmd+l\"}", screen: screen).text == "cmd+l"
-           && EyeCloud.parse("{\"action\": \"open_app\", \"app\": \"Safari\"}", screen: screen).text == "Safari",
+    expect(EyePrompt.parse("{\"action\": \"key\", \"keys\": \"cmd+l\"}", screen: screen).text == "cmd+l"
+           && EyePrompt.parse("{\"action\": \"open_app\", \"app\": \"Safari\"}", screen: screen).text == "Safari",
            "key and open_app carry their words where the local model's answer does")
-    let both = EyeCloud.parse("{\"action\": \"key_type\", \"keys\": \"cmd+l\", \"text\": \"apple.com\"}", screen: screen)
+    let both = EyePrompt.parse("{\"action\": \"key_type\", \"keys\": \"cmd+l\", \"text\": \"apple.com\"}", screen: screen)
     expect(both.keys == "cmd+l" && both.text == "apple.com" && both.valid, "key_type keeps keys and text apart")
-    let bundleText = EyeCloud.parse("{\"action\": \"click_type\", \"mark\": 3, \"text\": \"hello\"}", screen: screen)
+    let bundleText = EyePrompt.parse("{\"action\": \"click_type\", \"mark\": 3, \"text\": \"hello\"}", screen: screen)
     expect(bundleText.mark == 3 && bundleText.text == "hello" && bundleText.valid, "click_type: one answer, two steps")
     for bad in ["{\"action\": \"click\", \"mark\": 1e100}", "{\"action\": \"click\", \"mark\": \"NaN\"}", "{\"action\": \"click\", \"mark\": 2.5}",
                 "I would click the button.", "{\"action\": \"click\"}", "{\"action\": \"type\"}", "{\"action\": \"launch\"}", "{broken"] {
-        let a = EyeCloud.parse(bad, screen: screen)
+        let a = EyePrompt.parse(bad, screen: screen)
         expect(a.action == "wait" && !a.valid, "an answer that does not fit is an invalid wait: \(bad)")
     }
-    expect(EyeCloud.parse("{\"action\": \"say\", \"text\": \"3개야\"}", screen: screen).text == "3개야", "say keeps its words")
+    expect(EyePrompt.parse("{\"action\": \"say\", \"text\": \"3개야\"}", screen: screen).text == "3개야", "say keeps its words")
     // 8/9: open_url opens http(s) only; no scheme gets https; another scheme or a space is an invalid wait.
     func opened(_ url: String) -> String? {
-        let a = EyeCloud.parse("{\"action\": \"open_url\", \"url\": \"\(url)\"}", screen: screen)
+        let a = EyePrompt.parse("{\"action\": \"open_url\", \"url\": \"\(url)\"}", screen: screen)
         return a.action == "open_url" && a.valid ? a.url : nil
     }
     expect(opened("https://www.skyscanner.com") == "https://www.skyscanner.com" && opened("www.skyscanner.com") == "https://www.skyscanner.com"
@@ -996,56 +1001,56 @@ private func testEyeCloud() {
            "open_url: http(s) kept, no scheme gets https, a port is no scheme")
     for bad in ["javascript:alert(1)", "JavaScript:alert(1)", "javascript:1", "file:123", "file:123/x", "mailto:1", "file:///etc/passwd", "file:/etc/hosts", "ftp://example.com", "mailto:a@b.com",
                 "data:text/html,hi", "https://www.sky scanner.com", "www.skyscanner.com hello", "", "   ", "https://", "//example.com"] {
-        let a = EyeCloud.parse("{\"action\": \"open_url\", \"url\": \"\(bad)\"}", screen: screen)
+        let a = EyePrompt.parse("{\"action\": \"open_url\", \"url\": \"\(bad)\"}", screen: screen)
         expect(a.action == "wait" && !a.valid && a.url == nil, "open_url refused, an invalid wait: \(bad)")
     }
-    expect(EyeCloud.parse("{\"action\": \"open_url\"}", screen: screen).valid == false
-           && EyeAnswerMap.action(LocalEyeBrain.answer(EyeCloud.parse("{\"action\": \"open_url\", \"url\": \"apple.com\"}", screen: screen)),
+    expect(EyePrompt.parse("{\"action\": \"open_url\"}", screen: screen).valid == false
+           && EyeAnswerMap.action(EyePrompt.parse("{\"action\": \"open_url\", \"url\": \"apple.com\"}", screen: screen),
                                   screen: CGRect(origin: .zero, size: screen), marks: nil) == .openURL("https://apple.com"),
            "open_url: no address is a wait; an address becomes openURL through the brain's answer")
     // A page loads after open_url: a line after it was written for the old screen and is dropped (open_app keeps 5/9's rule).
     let skyscanner = "{\"action\": \"open_url\", \"url\": \"skyscanner.com\"}"
-    let afterURL = EyeCloud.parseAll([skyscanner, "{\"action\": \"click\", \"mark\": 3}"].joined(separator: "\n"), screen: screen)
+    let afterURL = EyePrompt.parseAll([skyscanner, "{\"action\": \"click\", \"mark\": 3}"].joined(separator: "\n"), screen: screen)
     expect(afterURL.map(\.action) == ["open_url"], "nothing after open_url: \(afterURL.map(\.action))")
-    let beforeURL = EyeCloud.parseAll(["{\"action\": \"key\", \"keys\": \"cmd+t\"}", skyscanner].joined(separator: "\n"), screen: screen)
+    let beforeURL = EyePrompt.parseAll(["{\"action\": \"key\", \"keys\": \"cmd+t\"}", skyscanner].joined(separator: "\n"), screen: screen)
     expect(beforeURL.map(\.action) == ["key", "open_url"], "open_url may end a reply: \(beforeURL.map(\.action))")
     // 5/9: up to four actions, one per line (Skyscanner's Safari, ⌘L, address, Return were four cloud calls of about 7 s).
     let safari = "{\"action\": \"open_app\", \"app\": \"Safari\"}", cmdL = "{\"action\": \"key\", \"keys\": \"cmd+l\"}"
     let address = "{\"action\": \"type\", \"text\": \"skyscanner.com\"}", enter = "{\"action\": \"key\", \"keys\": \"return\"}"
     let done = "{\"action\": \"done\", \"text\": \"열었어\"}"
-    let single = EyeCloud.parseAll(safari, screen: screen, ms: 2000)
-    expect(single.count == 1 && single[0].text == "Safari" && single[0].totalMS == 2000, "one line: one action")
-    let four = EyeCloud.parseAll([cmdL, address, enter, done].joined(separator: "\n"), screen: screen)
+    let single = EyePrompt.parseAll(safari, screen: screen, ms: 2000)
+    expect(single.count == 1 && single[0].text == "Safari" && single[0].decodeMS == 2000, "one line: one action")
+    let four = EyePrompt.parseAll([cmdL, address, enter, done].joined(separator: "\n"), screen: screen)
     expect(four.map(\.action) == ["key", "type", "key"] && four[1].text == "skyscanner.com" && four[2].raw == enter,
            "done after actions cuts there; each answer keeps its own line")
-    let fourLines = EyeCloud.parseAll([cmdL, address, enter, cmdL].joined(separator: "\n"), screen: screen)
+    let fourLines = EyePrompt.parseAll([cmdL, address, enter, cmdL].joined(separator: "\n"), screen: screen)
     expect(fourLines.map(\.text) == ["cmd+l", "skyscanner.com", "return", "cmd+l"], "four lines: four actions in order")
-    let five = EyeCloud.parseAll(([cmdL, address, enter, cmdL, address]).joined(separator: "\n"), screen: screen)
-    expect(five.count == EyeCloud.most && five.count == 4 && five.last?.text == "cmd+l", "five lines: the first four")
-    let middle = EyeCloud.parseAll([cmdL, done, address].joined(separator: "\n"), screen: screen)
+    let five = EyePrompt.parseAll(([cmdL, address, enter, cmdL, address]).joined(separator: "\n"), screen: screen)
+    expect(five.count == EyePrompt.most && five.count == 4 && five.last?.text == "cmd+l", "five lines: the first four")
+    let middle = EyePrompt.parseAll([cmdL, done, address].joined(separator: "\n"), screen: screen)
     expect(middle.map(\.action) == ["key"], "a done in the middle ends the list before it")
-    let alone = EyeCloud.parseAll([done, cmdL].joined(separator: "\n"), screen: screen)
-    let asked = EyeCloud.parseAll("{\"action\": \"point\", \"mark\": 4}\n" + cmdL, screen: screen)
+    let alone = EyePrompt.parseAll([done, cmdL].joined(separator: "\n"), screen: screen)
+    let asked = EyePrompt.parseAll("{\"action\": \"point\", \"mark\": 4}\n" + cmdL, screen: screen)
     expect(alone.map(\.action) == ["done"] && asked.map(\.action) == ["point"], "done or point first: the only answer")
-    let broken = EyeCloud.parseAll([cmdL, "{\"action\": \"type\", \"text\": ", "I will type next.", address].joined(separator: "\n"), screen: screen)
+    let broken = EyePrompt.parseAll([cmdL, "{\"action\": \"type\", \"text\": ", "I will type next.", address].joined(separator: "\n"), screen: screen)
     expect(broken.map(\.text) == ["cmd+l", "skyscanner.com"], "a broken line or prose is skipped")
-    let quoted = EyeCloud.parseAll("Never press {\"action\": \"key\", \"keys\": \"return\"} here.\n" + cmdL, screen: screen)
+    let quoted = EyePrompt.parseAll("Never press {\"action\": \"key\", \"keys\": \"return\"} here.\n" + cmdL, screen: screen)
     expect(quoted.map(\.text) == ["cmd+l"], "JSON inside a sentence is not an action when another line is one")
-    let inline = EyeCloud.parse("Sure: {\"action\": \"key\", \"keys\": \"cmd+l\"}", screen: screen)
+    let inline = EyePrompt.parse("Sure: {\"action\": \"key\", \"keys\": \"cmd+l\"}", screen: screen)
     expect(inline.text == "cmd+l" && inline.valid, "a reply with one object anywhere still reads as before")
-    let unfit = EyeCloud.parseAll([cmdL, "{\"action\": \"click\"}", address].joined(separator: "\n"), screen: screen)
+    let unfit = EyePrompt.parseAll([cmdL, "{\"action\": \"click\"}", address].joined(separator: "\n"), screen: screen)
     expect(unfit.map(\.text) == ["cmd+l"], "an action that does not fit ends the list: the next lines assumed it ran")
-    let fencedAll = EyeCloud.parseAll("Here:\n```json\n\(cmdL)\n\(address)\n```", screen: screen)
+    let fencedAll = EyePrompt.parseAll("Here:\n```json\n\(cmdL)\n\(address)\n```", screen: screen)
     expect(fencedAll.map(\.action) == ["key", "type"], "lines inside a fence")
-    let pretty = EyeCloud.parseAll("```json\n{\n  \"action\": \"click\",\n  \"mark\": 5\n}\n```", screen: screen)
+    let pretty = EyePrompt.parseAll("```json\n{\n  \"action\": \"click\",\n  \"mark\": 5\n}\n```", screen: screen)
     expect(pretty.count == 1 && pretty[0].mark == 5, "one object over several lines still reads")
-    expect(EyeCloud.parseAll("I would click the button.", screen: screen).isEmpty, "nothing fits: no answers")
-    let firstLine = EyeCloud.parse([cmdL, address].joined(separator: "\n"), screen: screen)
+    expect(EyePrompt.parseAll("I would click the button.", screen: screen).isEmpty, "nothing fits: no answers")
+    let firstLine = EyePrompt.parse([cmdL, address].joined(separator: "\n"), screen: screen)
     expect(firstLine.text == "cmd+l" && firstLine.valid, "parse keeps the first line (the loop still runs one per step)")
-    let many = EyeCloud.prompt(goal: "g", note: "", screen: screen)
+    let many = EyePrompt.prompt(goal: "g", note: "", screen: screen)
     expect(many.contains("at most 4 lines") && many.contains("Write no line after one that changes the screen")
            && many.contains("always the only line") && !many.contains("one action per answer"), "the prompt asks for up to four lines")
-    let prompt = EyeCloud.prompt(goal: "보내기 눌러", note: "#1 button \"Send\" [1,2,3,4]", screen: screen, instructions: "Use Chrome")
+    let prompt = EyePrompt.prompt(goal: "보내기 눌러", note: "#1 button \"Send\" [1,2,3,4]", screen: screen, instructions: "Use Chrome")
     expect(prompt.contains("1512×982") && prompt.contains("click_type") && prompt.contains("Goal: 보내기 눌러")
            && prompt.contains("#1 button") && prompt.contains("Use Chrome") && prompt.contains("never an"), "the prompt has the rules, controls and goal")
 
@@ -1063,9 +1068,9 @@ private func testEyeCloud() {
         let p = CGImageSourceCreateWithData(data as CFData, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any]
         return CGSize(width: p?[kCGImagePropertyPixelWidth] as? Int ?? 0, height: p?[kCGImagePropertyPixelHeight] as? Int ?? 0)
     }
-    expect(size(EyeCloud.shrunk(png(2000, 1000))) == CGSize(width: 1280, height: 640), "a 2000-point screen goes at 1280")
+    expect(size(EyePrompt.shrunk(png(2000, 1000))) == CGSize(width: 1280, height: 640), "a 2000-point screen goes at 1280")
     let little = png(800, 500)
-    expect(EyeCloud.shrunk(little) == little, "a small screen goes unchanged")
+    expect(EyePrompt.shrunk(little) == little, "a small screen goes unchanged")
 
     // Limits (6/9): a cloud goal at most 8 calls, 20 actions and 2 waits (a setting below 15 is its actions' cap); the
     // local one keeps 15 actions and 6 waits, its calls uncounted.
@@ -1077,7 +1082,7 @@ private func testEyeCloud() {
     var crowd: [EyeMark] = []
     for i in 1...80 { crowd.append(EyeMark(number: 0, role: "button", label: "Item \(i)", box: CGRect(x: CGFloat(i % 10) * 90, y: CGFloat(i / 10) * 60, width: 80, height: 30))) }
     let disp = CGRect(x: 0, y: 0, width: 1000, height: 800)
-    expect(EyeMarks.select(crowd, goal: "", display: disp, limit: EyeCloud.marks).count == 60, "the cloud gets 60 marks")
+    expect(EyeMarks.select(crowd, goal: "", display: disp, limit: EyePrompt.marks).count == 60, "the cloud gets 60 marks")
     let send = EyeMark(number: 0, role: "link", label: "Send", box: CGRect(x: 900, y: 700, width: 60, height: 30))
     let ranked = EyeMarks.select(crowd + [send], goal: "보내기 눌러", display: disp, limit: 25)
     expect(ranked.contains { $0.label == "Send" }, "\"보내기\" keeps an English Send among 81 controls")
@@ -1097,9 +1102,30 @@ private func testEyeCloud() {
            "each display draws only its own marks")
 }
 
+/// EyeCloud's step and done check as EyeController makes them until 27/40: Eye's picture size, prompt and reader
+/// (EyePrompt) handed to the call. `lines` given: Claude's lines as it writes them (decideStreaming).
+func eyeCloudDecide(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, note: String,
+                    cancellation: DebateCancellation = DebateCancellation(), wait: TimeInterval = EyePrompt.timeout,
+                    lines give: (([EyeAnswer]) -> Void)? = nil) -> Result<[EyeAnswer], EyeEngine.Failure> {
+    let feed = EyePrompt.LineFeed(screen: screen, give: give)
+    let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen), run = RunConditions.app(pick.account)
+    guard give != nil else {
+        return EyeCloud.decide(pick, png: EyePrompt.shrunk(png), prompt: prompt, run: run, cancellation: cancellation, wait: wait,
+                               lines: feed.whole, fits: EyePrompt.fits)
+    }
+    return EyeCloud.decideStreaming(pick, png: EyePrompt.shrunk(png), prompt: prompt, run: run, cancellation: cancellation, wait: wait,
+                                    lines: feed.whole, fits: EyePrompt.fits, onText: feed.read)
+}
+func eyeCloudCheck(_ pick: CloudPick.Pick, png: Data, screen: CGSize, goal: String, done: String,
+                   wait: TimeInterval = EyePrompt.checkTimeout) -> Result<EyeReached, EyeEngine.Failure> {
+    EyeCloud.check(pick, png: EyePrompt.shrunk(png), prompt: EyePrompt.checkPrompt(goal: goal, done: done, screen: screen),
+                   run: RunConditions.app(pick.account), cancellation: DebateCancellation(), wait: wait, read: EyePrompt.reached,
+                   fits: EyePrompt.fits)
+}
+
 /// Eye's cloud step through the CLI, with tools/tests/fake_claude.py in place of claude (Answerer.toolForTests): the
 /// call EyeCloud.decide makes (the picture a 0600 file in a 0700 folder of the call, gone after it, no session kept, the
-/// account's own folder in the test home), the reply read (EyeCloud.parse → LocalEyeBrain.answer) and made an action
+/// account's own folder in the test home), the reply read (EyePrompt.lines) and made an action
 /// (EyeAnswerMap, EyeGoalState). Scenarios: click_type, open_app, a reply that is no JSON (a wait), no reply in time.
 /// The real ~/.claude is never named: every call gets an account folder inside AccountStore.home.
 struct FakeClaude {
@@ -1339,13 +1365,10 @@ func testEyeCloudCLI() {
     CGImageDestinationAddImage(out, ctx.makeImage()!, nil); CGImageDestinationFinalize(out)
     let png = data as Data
     // One cloud step as EyeController.decideCloud makes it (its run conditions, its conversion), `wait` seconds at most.
-    func steps(_ goal: String, note: String, wait: TimeInterval = EyeCloud.timeout) -> Result<[EyeAnswer], EyeFailure> {
-        fake.use {
-            EyeCloud.decide(pick, png: png, screen: display.size, goal: goal, note: note, instructions: "", run: RunConditions.app(account),
-                            cancellation: DebateCancellation(), wait: wait)
-        }.map { $0.map(LocalEyeBrain.answer) }.mapError { EyeFailure($0.message) }
+    func steps(_ goal: String, note: String, wait: TimeInterval = EyePrompt.timeout) -> Result<[EyeAnswer], EyeFailure> {
+        fake.use { eyeCloudDecide(pick, png: png, screen: display.size, goal: goal, note: note, wait: wait) }.mapError { EyeFailure($0.message) }
     }
-    func step(_ goal: String, note: String, wait: TimeInterval = EyeCloud.timeout) -> Result<EyeAnswer, EyeFailure> {
+    func step(_ goal: String, note: String, wait: TimeInterval = EyePrompt.timeout) -> Result<EyeAnswer, EyeFailure> {
         steps(goal, note: note, wait: wait).map { $0[0] }
     }
     // Every call: its account folder in the test home (never ~/.claude), one PNG as a 0600 file in a 0700 folder of the
@@ -1399,6 +1422,15 @@ func testEyeCloudCLI() {
                && tally.next(a, screen: display, marks: marks, asking: false, pointing: false, cloud: true, limit: 15) == .wait(invalid: true),
                "no JSON: an invalid wait")
     } else { expect(false, "no JSON: still an answer (a wait)") }
+
+    // 3b. "Needs usage credits" (Fable on a subscription) with no answer in it is a failure, so the App greys the model
+    // out; an answer that only mentions usage credits is still an answer (EyePrompt.fits handed to the call).
+    fake.scenario(["Fable 5.1 requires usage credits. Switch to another model", "{\"action\": \"say\", \"text\": \"No usage credits shown\"}"])
+    let credits = step("Fable", note: ""), mentioned = step("Fable", note: "")
+    if case .failure(let why) = credits { expect(why.message.contains("usage credits"), "credits: the call failed with why") }
+    else { expect(false, "credits: a reply without an answer that needs credits fails") }
+    expect((try? mentioned.get())?.action == "say", "credits: an answer that mentions usage credits still runs")
+    expect(!EyePrompt.fits("Fable 5.1 requires usage credits.") && EyePrompt.fits("{\"action\": \"wait\"}"), "fits: only a reply with an answer")
 
     // 4. No reply in time: the CLI is stopped and the step says the cloud was late; the picture is gone too.
     fake.scenario([nil])
@@ -1475,17 +1507,11 @@ private func testEyeDoneCheck(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
                               check checkCall: (FakeClaude.Call?, String) -> Void) {
     let display = marks.display, goal = "To에 San Francisco 입력해"
     func steps(_ note: String) -> Result<[EyeAnswer], EyeFailure> {
-        fake.use {
-            EyeCloud.decide(pick, png: png, screen: display.size, goal: goal, note: note, instructions: "", run: RunConditions.app(pick.account),
-                            cancellation: DebateCancellation())
-        }.map { $0.map(LocalEyeBrain.answer) }.mapError { EyeFailure($0.message) }
+        fake.use { eyeCloudDecide(pick, png: png, screen: display.size, goal: goal, note: note) }.mapError { EyeFailure($0.message) }
     }
     // As EyeController.verifyCloud: the same account and run conditions, its own short prompt.
-    func verify(_ done: String, wait: TimeInterval = EyeCloud.checkTimeout) -> Result<EyeReached, EyeFailure>? {
-        fake.use {
-            EyeCloud.check(pick, png: png, screen: display.size, goal: goal, done: done, run: RunConditions.app(pick.account),
-                           cancellation: DebateCancellation(), wait: wait)
-        }.map { EyeReached(reached: $0.reached, why: $0.why) }.mapError { EyeFailure($0.message) }
+    func verify(_ done: String, wait: TimeInterval = EyePrompt.checkTimeout) -> Result<EyeReached, EyeFailure>? {
+        fake.use { eyeCloudCheck(pick, png: png, screen: display.size, goal: goal, done: done, wait: wait) }.mapError { EyeFailure($0.message) }
     }
     let clickType = "{\"action\": \"click_type\", \"mark\": 7, \"text\": \"San Francisco\"}"
     let typedTo: [EyeHands.Action] = [.mark(7, label: "To", right: false, double: false), .type("San Francisco")]
@@ -1564,10 +1590,10 @@ private func testEyeDoneCheck(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
     expect(localEnd == .done("ok") && localChecks == 0, "the local model's done is not checked")
 
     // The verdict reader: a line or a fence, a real true or false only.
-    expect(EyeCloud.reached("Sure.\n{\"reached\": false, \"why\": \"x\"}") == EyeCloud.Reached(reached: false, why: "x")
-           && EyeCloud.reached("```json\n{\"reached\": true}\n```") == EyeCloud.Reached(reached: true, why: "")
-           && EyeCloud.reached("{\"reached\": \"true\"}") == nil && EyeCloud.reached("{\"reached\": 1}") == nil
-           && EyeCloud.reached("{\"action\": \"done\"}") == nil && EyeCloud.reached("yes") == nil,
+    expect(EyePrompt.reached("Sure.\n{\"reached\": false, \"why\": \"x\"}") == EyeReached(reached: false, why: "x")
+           && EyePrompt.reached("```json\n{\"reached\": true}\n```") == EyeReached(reached: true, why: "")
+           && EyePrompt.reached("{\"reached\": \"true\"}") == nil && EyePrompt.reached("{\"reached\": 1}") == nil
+           && EyePrompt.reached("{\"action\": \"done\"}") == nil && EyePrompt.reached("yes") == nil,
            "the check's reply: reached as a JSON true or false")
 }
 
@@ -1590,9 +1616,8 @@ private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
         let stream = AsyncStream<EyeCloudEvent> { out = $0 }
         let sink = out!
         Thread.detachNewThread {
-            let answer = EyeCloud.decideStreaming(pick, png: png, screen: display.size, goal: "SFO", note: "", instructions: "",
-                                                  run: RunConditions.app(pick.account), cancellation: token) { sink.yield(.lines($0.map(LocalEyeBrain.answer))) }
-            sink.yield(.end(token.isCancelled ? nil : answer.map { $0.map(LocalEyeBrain.answer) }.mapError { EyeFailure($0.message) }))
+            let answer = eyeCloudDecide(pick, png: png, screen: display.size, goal: "SFO", note: "", cancellation: token) { sink.yield(.lines($0)) }
+            sink.yield(.end(token.isCancelled ? nil : answer.mapError { EyeFailure($0.message) }))
             sink.finish()
         }
         return stream
@@ -1603,8 +1628,7 @@ private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
     var given: [(at: Date, actions: [String])] = []
     let lock = NSLock(), began = Date()
     let whole = fake.use {
-        EyeCloud.decideStreaming(pick, png: png, screen: display.size, goal: "SFO", note: "", instructions: "",
-                                 run: RunConditions.app(pick.account), cancellation: DebateCancellation()) { lines in
+        eyeCloudDecide(pick, png: png, screen: display.size, goal: "SFO", note: "") { lines in
             lock.lock(); given.append((Date(), lines.map(\.action))); lock.unlock()
         }
     }
@@ -1623,8 +1647,7 @@ private func testEyeStreaming(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
     // decide (no lines wanted) reads the same reply whole, without partial messages.
     fake.steps([["stream": pieces, "end": "finish"]])
     let plain = fake.use {
-        EyeCloud.decide(pick, png: png, screen: display.size, goal: "SFO", note: "", instructions: "", run: RunConditions.app(pick.account),
-                        cancellation: DebateCancellation())
+        eyeCloudDecide(pick, png: png, screen: display.size, goal: "SFO", note: "")
     }
     expect(fake.calls().first?.args.contains("--include-partial-messages") == false && (try? plain.get().count) == 3,
            "decide: the whole reply, no partial messages")

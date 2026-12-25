@@ -518,10 +518,11 @@ enum EyeModelChoice: Hashable {
         return run
     }
 
-    // EyeCloud is one stateless full-screen CLI call per step. Pick again before each paid request.
+    // EyeCloud is one stateless full-screen CLI call per step, with Eye's prompt and reader (EyePrompt) until 27/40.
+    // Pick again before each paid request.
     var usingCloud: Bool { cloud != nil }
     var cloudTitle: String? { cloud.map { CloudPick.title($0) } }
-    var cloudMarks: Int { EyeCloud.marks }
+    var cloudMarks: Int { EyePrompt.marks }
     var cloudOnline: Bool { CloudPick.online }
     /// Who decides the next step: Auto picks again before each paid call (usage, sign-in, permission may have changed) and
     /// says when it moved on ("Haiku 못 씀(사용량 0) → Luna"); a picked model is checked again, never replaced.
@@ -552,9 +553,11 @@ enum EyeModelChoice: Hashable {
         let run = Self.cloudRun(pick.account), instr = EyeInstructions.promptSuffix(for: instructions), sink = out!
         let ended: @MainActor @Sendable () -> Void = { [weak self] in if self?.cloudCancel === token { self?.cloudCancel = nil } }
         Task.detached {
-            let answer = EyeCloud.decideStreaming(pick, png: png, screen: screen, goal: goal, note: note, instructions: instr, run: run,
-                                                  cancellation: token) { sink.yield(.lines($0.map(LocalEyeBrain.answer))) }
-            sink.yield(.end(token.isCancelled ? nil : answer.map { $0.map(LocalEyeBrain.answer) }.mapError { EyeFailure($0.message) }))
+            let feed = EyePrompt.LineFeed(screen: screen) { sink.yield(.lines($0)) }
+            let answer = EyeCloud.decideStreaming(pick, png: EyePrompt.shrunk(png), prompt: EyePrompt.prompt(goal: goal, note: note, screen: screen, instructions: instr),
+                                                  run: run, cancellation: token, wait: EyePrompt.timeout, lines: feed.whole, fits: EyePrompt.fits,
+                                                  onText: feed.read)
+            sink.yield(.end(token.isCancelled ? nil : answer.mapError { EyeFailure($0.message) }))
             sink.finish()
             await ended()
         }
@@ -567,10 +570,13 @@ enum EyeModelChoice: Hashable {
         let token = DebateCancellation()
         cloudCancel = token
         let run = Self.cloudRun(pick.account)
-        let found = await Task.detached { EyeCloud.check(pick, png: png, screen: screen, goal: goal, done: done, run: run, cancellation: token) }.value
+        let found = await Task.detached {
+            EyeCloud.check(pick, png: EyePrompt.shrunk(png), prompt: EyePrompt.checkPrompt(goal: goal, done: done, screen: screen), run: run,
+                           cancellation: token, wait: EyePrompt.checkTimeout, read: EyePrompt.reached, fits: EyePrompt.fits)
+        }.value
         if cloudCancel === token { cloudCancel = nil }
         guard !token.isCancelled else { return nil }
-        return found.map { EyeReached(reached: $0.reached, why: $0.why) }.mapError { EyeFailure($0.message) }
+        return found.mapError { EyeFailure($0.message) }
     }
     func cancelCloud() {
         cloudCancel?.cancel(); cloudCancel = nil

@@ -27,7 +27,7 @@ import AILocalization
 
     public nonisolated static func actionLimit(_ n: Int) -> Int { (1...15).contains(n) ? n : 15 }
     /// A cloud call costs seconds and quota: at most this many calls and 2 waits per goal. One call may carry up to
-    /// EyeCloud.most actions (6/9), so a cloud goal acts up to 20 times at the setting's 15 (a lower setting is its own
+    /// EyePrompt.most actions (6/9), so a cloud goal acts up to 20 times at the setting's 15 (a lower setting is its own
     /// cap). The local model: the setting's actions and 6 waits, its calls uncounted. Settings shows the cloud's.
     public nonisolated static let cloudLimit = 8
     private nonisolated static let cloudActions = 20, cloudWaits = 2, localWaits = 6

@@ -744,7 +744,7 @@ extension Discussion {
 
     // The short prompt for this account's Settings choice and size; nil = the full instruction.
     // Illuminati's model is picked here first (and kept for the chat), so the prompt fits the model that answers it; a
-    // medium model's also holds a small one's, for when a small model answers instead (Answerer.ask, LocalChat.fitted).
+    // medium model's also holds a small one's, for when a small model answers instead (ModelHub.ask, LocalChat.fitted).
     // By size: a small model the first sentence of the profile and of how to answer, no other facts; a medium one those
     // whole and the two facts that match the message best.
     func briefPrompt(_ account: Account, chat id: UUID?, history: [ChatTurn], question: String) -> String? {

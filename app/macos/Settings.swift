@@ -299,7 +299,7 @@ final class AppModel: ObservableObject {
         for spec in moved.added { guard Illuminati.add(spec) else { return list } }
         Illuminati.migrateSettings(old, defaults: defaults)
         // The chat each old model last answered keeps it (its pin), so an old chat answers with the same model.
-        for (room, id) in ChatStore.lastLocalAnswerers(old.map(\.id)) where Illuminati.pin(room) == nil { Illuminati.setPin(room, id) }
+        for (room, id) in ChatStore.lastLocalModels(old.map(\.id)) where Illuminati.pin(room) == nil { Illuminati.setPin(room, id) }
         guard AccountStore.save(moved.accounts) else { return list }
         defaults.set(true, forKey: "illuminatiMigrated")
         return moved.accounts

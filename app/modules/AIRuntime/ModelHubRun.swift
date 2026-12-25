@@ -24,6 +24,8 @@ public struct ModelRequest {
 /// The CLI session one turn goes on in (NativeSessions), handed from `SessionStore.ask` to the request it invokes.
 public struct ModelSession {
     let call: NativeSessionCall
+    /// A chat's own NativeSessions' session (ChatModels), until the chat keeps its sessions through the hub (B7).
+    public init(_ call: NativeSessionCall) { self.call = call }
 }
 
 /// A chat's CLI sessions for accounts that can keep one (NativeSessions): an app-owned account folder, not Gemini.

@@ -753,6 +753,7 @@ ModelRequest.session | var session: ModelSession?
 ModelRequest.timeout | var timeout: TimeInterval
 ModelRequest.web | var web: Bool
 ModelSession | struct ModelSession
+ModelSession.init(_:) | init(_ call: NativeSessionCall)
 ModelSources | enum ModelSources
 ModelSources.registerAll() | static func registerAll()
 ModelSources.remove(_:) | static func remove(_ record: ModelRecord) -> String?

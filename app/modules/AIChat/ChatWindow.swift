@@ -4910,7 +4910,7 @@ enum ModelMemoryText {
         }
         switch check.fit {
         case .short, .overLimit:
-            // Its two-Mac entry answers instead (Answerer) when that one may start.
+            // Its two-Mac entry answers instead (ModelHub.ask) when that one may start.
             if let twin = spec.flatMap(Illuminati.twin), let other = r.checks[twin.id], Self.starts(other.fit) {
                 why += L(" → 두 대로 켜요", " → runs on two Macs")
             }

@@ -58,13 +58,9 @@ struct ChatModels: ChatModelAccess {
         let run = call.run()
         let progress = call.effort.map { Discussion.notingEffort(progress, account, hard: $0.hard, harder: $0.harder, picks: $0.picks) } ?? progress
         func invoke(_ prompt: String, _ images: [URL], _ session: NativeSessionCall?) -> Result<String, ModelFailure> {
-            // A session handed by the chat's own NativeSessions has no ModelSession yet (sessions move to the hub later).
-            guard let session else {
-                return ModelHub.ask(account, ModelRequest(prompt: prompt, images: images, web: call.web, timeout: call.timeLeft, run: run),
-                                    cancel: cancel, progress: progress)
-            }
-            return Answerer.ask(account, prompt: prompt, timeout: call.timeLeft, cancellation: cancel, images: images, web: call.web,
-                                session: session, run: run, progress: progress)
+            // A session handed by the chat's own NativeSessions is wrapped as the hub's ModelSession (sessions move to the hub in B7).
+            ModelHub.ask(account, ModelRequest(prompt: prompt, images: images, web: call.web, session: session.map(ModelSession.init),
+                                               timeout: call.timeLeft, run: run), cancel: cancel, progress: progress)
         }
         guard let sessions = call.sessions else { return invoke(call.prompt, call.images, call.session) }
         return sessions.native.ask(account, room: sessions.room, prompt: call.prompt, images: call.images, timeout: call.timeLeft,

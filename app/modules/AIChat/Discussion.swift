@@ -264,7 +264,7 @@ public final class Discussion: ObservableObject {
 
     // One ```picture request drawn by this Mac's picture model, its steps in the turn's status line. A request written for
     // a cloud maker ("…the sign says \"OPEN\"…") goes to a model that writes words when one is here (Pictures.forMac).
-    private func drawHere(_ request: String, label: String, id: UUID, index: Int?, token: DebateCancellation) -> Result<ImageEngine.Picture, Answerer.Failure> {
+    private func drawHere(_ request: String, label: String, id: UUID, index: Int?, token: DebateCancellation) -> Result<ImageEngine.Picture, ModelFailure> {
         if let index { changeTurn(id, index) { $0.status = L("이 Mac이 그림\(label) 그리는 중…", "This Mac is drawing picture\(label)…") } }
         let steps: (Int, Int) -> Void = { step, of in
             if let index { self.changeTurn(id, index) { $0.status = L("이 Mac이 그림\(label) 그리는 중 \(step)/\(of)", "This Mac is drawing picture\(label) \(step)/\(of)") } }
@@ -380,7 +380,7 @@ public final class Discussion: ObservableObject {
     // What the AIs read about a picture drawn on this Mac, so "the last picture with 4 steps" keeps its seed and size.
     static func madeNote(_ image: ChatImage) -> String { image.made.map { " (" + $0.note + ")" } ?? "" }
 
-    static func localFailure(_ failure: Answerer.Failure) -> String {
+    static func localFailure(_ failure: ModelFailure) -> String {
         switch failure {
         case .failed(let why): return why
         case .timedOut: return L("이 Mac의 그림 모델이 제때 끝내지 못했어요.", "The picture model on this Mac did not finish in time.")
@@ -543,8 +543,8 @@ public final class Discussion: ObservableObject {
     @Published var useGemini = true
 
     // Injected in tests so full-history sequencing can be checked without spending usage.
-    var answer: (Account, String, TimeInterval) -> Result<String, Answerer.Failure> = {
-        Answerer.ask($0, prompt: $1, timeout: $2, run: .app($0))
+    var answer: (Account, String, TimeInterval) -> Result<String, ModelFailure> = {
+        ModelHub.ask($0, ModelRequest(prompt: $1, timeout: $2, run: .app($0)), cancel: nil, progress: nil)
     }
 
     // Only plain chat is offered; chats saved in a team mode open as plain chat (their old turns still show
@@ -2189,7 +2189,7 @@ public final class Discussion: ObservableObject {
         }
     }
 
-    static func describe(_ failure: Answerer.Failure) -> String {
+    static func describe(_ failure: ModelFailure) -> String {
         switch failure {
         case .missingTool: return L("프로그램을 찾지 못했어요.", "CLI not found.")
         case .timedOut: return L("시간 안에 답하지 못했어요.", "The response timed out.")

@@ -483,7 +483,7 @@ public enum ChatStore {
     }
 
     // The old local model each chat's last local answer came from (the move to Illuminati keeps it as the chat's model).
-    public static func lastLocalAnswerers(_ ids: [String]) -> [(room: String, model: String)] {
+    public static func lastLocalModels(_ ids: [String]) -> [(room: String, model: String)] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let files = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []

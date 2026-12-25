@@ -83,7 +83,7 @@ public enum Enterprise {
         }
     }
 
-    static func blocked(_ account: Account) -> Answerer.Failure {
+    static func blocked(_ account: Account) -> ModelFailure {
         .failed(L("잠긴 방(Enterprise·개인)이라 \(account.provider.title) (\(account.name))에게는 보내지 않았어요.",
                   "This chat is locked (Enterprise or personal), so nothing was sent to \(account.provider.title) (\(account.name))."))
     }

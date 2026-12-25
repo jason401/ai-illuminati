@@ -715,7 +715,7 @@ extension Discussion {
             changeTurn(id, index) { $0.status = working; $0.activity = nil; $0.lastActivityAt = Date() }
             let lead = account
             // `worker`: who answers (another than the lead: the cloud AI that checks and commits a local model's work).
-            func attempt(_ extra: String, transcript: String, fresh: String?, ran: AnswerModel = AnswerModel(), as worker: Account? = nil) -> Result<String, Answerer.Failure> {
+            func attempt(_ extra: String, transcript: String, fresh: String?, ran: AnswerModel = AnswerModel(), as worker: Account? = nil) -> Result<String, ModelFailure> {
                 let account = worker ?? lead
                 let speaker = label(account)
                 var instruction = soloInstruction(account, binding: workspace, helper: "",

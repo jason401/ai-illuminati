@@ -788,7 +788,8 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   the ref's picture model; returns `ModelPicture`), `newPictures` (the CLI adapter's; CLIPictures.new stays until B),
   `sessions(_:)` → `SessionStore` (NativeSessions' `ask`, `turnMarker`, `directory` for one eligible account; nil when not
   eligible) and `ModelSession` (the opaque session a store's invoke hands to `ModelRequest.session`, so NativeSessionCall
-  stays out of the hub's signatures), `wholeAnswer` and `chromeTools` (the same names). `screenSession(_:)` →
+  stays out of the hub's signatures; B3b (2026-12-25) adds `ModelSession.init(_:)` so ChatModels hands the chat's own
+  NativeSessions' session to `ask` until B7 moves the chat's sessions to the hub), `wholeAnswer` and `chromeTools` (the same names). `screenSession(_:)` →
   `ScreenModelSession` (`isOn`, `profile`, `start`, `stop`, `keyframe`, `delta`, `decide`, `checkpoint`, `restore`, `reset`)
   for an `eye:` model; its implementation `LocalScreenSession` (EyeEngine's values handed on as AIModels Screen* values)
   stays internal. Tested in testModelHubRun (model_hub_run.swift: each call against its old path, fake_claude.py, pretend
@@ -1314,7 +1315,7 @@ Since 2026-11-16: `ChatTurn.cutOff` (optional): `final` is a reply cut off befor
 timed out, the usage ran out with nobody left, the app quit). The chat says so with Try again, and the next answer's context
 marks it unfinished so it continues from there (Solo.swift `keepCutOff`, Discussion `recoverInterrupted`).
 
-`ChatStore.lastLocalAnswerers` (2026-12-03): the app start's move to Illuminati keeps each chat's last local model as its model.
+`ChatStore.lastLocalModels` (2026-12-03): the app start's move to Illuminati keeps each chat's last local model as its model.
 
 Public names and why: the record types' stored fields and their inits are the save format (every reader and writer of a
 chat uses them; Swift's memberwise inits are internal, so each type got one public init with the same order and defaults);

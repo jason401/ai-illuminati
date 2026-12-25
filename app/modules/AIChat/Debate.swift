@@ -78,7 +78,7 @@ extension Discussion {
 
     // A reply that failed because the account's usage limit is used up: asking again would only fail again.
     // Claude says "You've hit your session limit · resets 1:40am" (also weekly, 5-hour), Codex "usage limit".
-    static func isOutOfUsage(_ failure: Answerer.Failure) -> Bool {
+    static func isOutOfUsage(_ failure: ModelFailure) -> Bool {
         let text = describe(failure).lowercased()
         return ["429", "resource_exhausted", "quota", "usage limit", "usage_limit", "rate limit", "rate_limit", "limit reached",
                 "session limit", "weekly limit", "hour limit", "hit your limit"].contains { text.contains($0) }
@@ -224,7 +224,7 @@ extension Discussion {
         changeTurn(id, index) { $0.status = L("각자 첫 의견을 내는 중… (\(names))", "Everyone is giving an opening view… (\(names))") }
         let opening = transcript
         let lock = NSLock()
-        var openings: [String: Result<String, Answerer.Failure>] = [:]
+        var openings: [String: Result<String, ModelFailure>] = [:]
         var openingPictures: [String: [ChatImage]] = [:]
         let group = DispatchGroup()
         for account in team {

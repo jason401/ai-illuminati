@@ -512,3 +512,34 @@ cloud↔local 직접 참조는 이제 양쪽 0이다. local→common에서 `Answ
 `AIUsage.init`·`UsageWindow.init`·`UsageWindow.usedPercent`·`Answerer.chatDir` 4개가 더해지고(`ClaudeUsage.binary`는 cloud 안이 되어 빠짐),
 CloudEye의 `ModelHub.unusable` 1개가 더해졌다. 이 분리를 지키는 가드는 없다(새 가드는 승인 필요). 다시 잴 때는 이 스크립트로
 cloud↔local 0을 확인한다.
+
+## 최종 (39/40, 2026-12-26, HEAD 1d3ae28)
+
+D0 재측정 "결정: NO-GO"라서 graph는 바꾸지 않았다. `tools/module_graph.txt`·각 모듈 `dependencies`·`tools/module_guard.sha256`은
+그대로다. AICloud·AILocal 모듈은 없고, 어느 `module_graph.txt` 줄·`dependencies`·`import`에도 그 이름이 없다. 2.2절의 최종 graph(AICloud·AILocal 줄)는
+GO일 때의 모양이라 적용하지 않는다. `docs/api/AIRuntime.txt`(S1)에 `AICloud`·`AILocal` 0개라 ModelHub public 선언도 그대로 둔다.
+G8(`tools/model_access.txt`, 21줄 모두 `fail`)은 남긴다.
+
+NO-GO 기준: T1은 모듈 분리 항목이라 취소됐고(대체안으로 확인), 나머지는 모듈 분리와 관계없어 그대로 확인했다.
+
+| # | 확인 명령 | 결과 | 판정 |
+|---|---|---|---|
+| T1 (취소, 대체안) | `python3 tools/probes/three_part_measure.py` M7 | cloud 13·local 17·common 11파일, 어느 묶음에도 없는 파일 0. cloud→local 0, local→cloud 0 | 참 (대체안) |
+| T2 | NO-GO일 때 규정대로 G8이 지킨다: `python3 tools/check_modules.py fast`(G8, `tools/model_access.txt` 21줄 모두 `fail`). 보조로 G1(`python3 tools/check_module_dependencies.py`)과 `grep -E '\b(AICloud\|AILocal)\b'` graph·dependencies·`import` | G8 7개 범위 합계 0(실패 모드라 하나라도 생기면 check_modules 실패). G1 PASS, ②(AIChat·AIChatRecords·AIProjects·AIWorkspace·AISpaces·AIAssistant·AIRemote·AIIntegrations)·③(AIEye) 줄의 ① 이름은 AIRuntime(`*` 포함)·AIModels뿐, AICloud·AILocal 0. 분리 모듈이 없어서 G1만으로는 창구 우회를 못 잡는다 | 참 |
+| T3 | G1 + graph 줄 읽기 + 각 모듈 `import` 모으기 | ② 줄 어디에도 AIEye 없음. AIEye 줄·import = AIAccounts AILocalization AIModels AIRuntime(② 없음) | 참 |
+| T4 | `python3 tools/check_modules.py fast`(G8 provider 상수 줄) | 7개 범위 합계 0 | 참 |
+| T5 | 같은 G8(`CloudPick`·`EyeCloud`·`ImageEngine`·`PictureSettings`·`EyeEngine`) | 0 | 참 |
+| T6 | 같은 G8(`CloudModels`·`Illuminati.`·`LocalModel`·`MLXCluster`·`LocalChat`·`LocalGauge`·`LocalWatch`·`LocalStats`·`LocalHands`) | 0 (G8 total 0) | 참 |
+| T7 | `app/modules/AIRuntime/boundary`, `Answerer.swift:64`, `docs/api/AIRuntime.txt` | boundary 첫 줄 `_ = Answerer.self` · `Answerer` · `hidden`, 선언 `enum Answerer`(internal), S1에 `Answerer` 0. S1·S2·S3는 run_mode2 stage 2(`check_modules.sh slow`)에서 PASS | 참 |
+| T8 | `zsh tools/tests/run_mode2.sh` 전체, `zsh tools/build_app.sh --stage` | 아래 "공통 완료 기준 결과". 이 TODO는 문서만 바꿔서 동작 변화 0 | 자동 확인 참. 5절 D열 실기 확인은 하지 않음(실기 미확인) |
+
+G8 범위: AIChat, AIProjects, AIWorkspace, AIChatRecords, AIEye, `app/macos/AssistantApp.swift`, `app/macos/ToolHub.swift`. AIAssistant·AIIntegrations
+모듈은 graph에서 AIRuntime을 `*`(public 인터페이스가 이름을 쓸 때만)로만 가지고 import가 없어서 G1이 막는다.
+
+### 공통 완료 기준 결과 (2026-12-26, 문서 변경만 있는 작업 트리, HEAD 1d3ae28)
+
+- `zsh tools/build_app.sh --stage`: 통과(Candidate ready: AI Illuminati.update.app).
+- `zsh tools/check_modules.sh`(fast): G1 PASS, G2-G8·S3 PASS, G8 total 0.
+- `zsh tools/tests/run_mode2.sh` 전체: rc 0, 12단계 통과, 앱 테스트 158개 실패 0(runs.jsonl `failed_tests` 빈 목록, 392 s).
+  stage 2의 `check_modules.sh slow`: "PASS: public API snapshots, boundary files, sizes (App 20338 lines)"(S1·S2·S3, size guard).
+- 실기 확인(5절 D열): 하지 않았다. 코드가 바뀌지 않아서 36/40 뒤의 상태와 같다.

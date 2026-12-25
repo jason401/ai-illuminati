@@ -501,6 +501,7 @@ D2·D3는 각자 자기 모듈의 `module_graph.txt` 줄, AIRuntime 줄의 새 �
 - 38/40(D3) 결과(2026-12-26, HEAD fae4af1): D0 재측정 "결정: NO-GO"라 할 일 없음. AICloud 모듈·graph·dependencies·guard hash·contract·문서는 바꾸지 않았다(클라우드 파일은 36/40의 AIRuntime `CLI*`·`Cloud*` 접두사로 정리됨).
 
 **D4 AIRuntime = 창구만**: ModelHub, Answerer(internal), TokenUsage·TokenSync, 등록. 남은 graph·dependencies(②·③ 줄)·guard hash를 2.2절과 같게 맞춘다. 확인: `docs/api/AIRuntime.txt`(S1)에 AICloud·AILocal 타입 이름이 없고, ②·③의 `dependencies`에 `AICloud*`·`AILocal*`이 필요 없다(2.3 규칙). G8은 남긴다(P0-2).
+- 39/40(D4) 결과(2026-12-26, HEAD 1d3ae28): D0 재측정 "결정: NO-GO"라 graph·dependencies·guard hash는 바꾸지 않았다. T1~T8 기계 확인(T1은 대체안)은 [three-part-measure.md](three-part-measure.md) "최종" 절에 있다.
 
 **D5 문서**: MODULES.md 모듈 지도·그래프, AGENTS.md Module rules, `docs/api/*.txt`, PERF_BASELINE 방식으로 앱 시작 시간 비교.
 

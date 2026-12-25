@@ -601,8 +601,8 @@ public final class TodoStore: ObservableObject {
         if let raw {
             if var decoded = try? Self.decoder.decode(TodoData.self, from: raw), decoded.version <= TodoData.currentVersion {
                 // The old models on this Mac are one AI now (Illuminati.alias); saved with the new id at the next change.
-                for i in decoded.lists.indices { decoded.lists[i].accounts = Illuminati.alias(decoded.lists[i].accounts) }
-                for i in decoded.items.indices { decoded.items[i].workers = decoded.items[i].workers.map(Illuminati.alias) }
+                for i in decoded.lists.indices { decoded.lists[i].accounts = ModelHub.localIDs(oldIDs: decoded.lists[i].accounts) }
+                for i in decoded.items.indices { decoded.items[i].workers = decoded.items[i].workers.map { ModelHub.localIDs(oldIDs: $0) } }
                 loaded = decoded
             } else {
                 why = L("todos.json을 읽지 못해서 TODO를 바꾸지 않았어요. 파일을 확인해 주세요.", "todos.json could not be read, so the TODOs are left as they are. Please check the file.")
@@ -1685,7 +1685,7 @@ public final class TodoScheduler: ObservableObject {
         guard let room else { return nil }
         if chats.answering.contains(room) { return L("TODO 채팅이 아직 답하는 중이라 기다려요.", "Waiting for the TODO's chat to finish answering.") }
         // A model on this Mac does not commit: its reviewer checks and commits its work, also in a split's step.
-        let reviewer = item.piece == .step && crew.lead.provider != .ollama ? nil : crew.reviewer
+        let reviewer = item.piece == .step && crew.lead.isCloud ? nil : crew.reviewer
         chats.setCrew(room: room, members: [crew.lead.id] + (reviewer.map { [$0.id] } ?? []), lead: crew.lead.id)
         // The attachments go into the chat's own folder (the AI reads them there); photos it has not seen yet also go with the message.
         let delivered: (paths: [String], photos: [TodoPhoto])

@@ -10,6 +10,10 @@ public struct ProviderTraits: Equatable {
     public enum Pictures: Equatable { case inline, files, none }
     // Where the model list comes from: fixed names (Claude), Codex's app-server, agy's list (Gemini), this Mac's disk.
     public enum Catalog: Equatable { case fixed, appServer, list, disk }
+    // How its CLI takes the app's tool bridge and folder rules (AIWorkspace writes them): Claude's flags (--allowedTools,
+    // --settings and its sandbox), Codex's -c config (under its managed policy), agy's plugin and policy files in the
+    // launch folder, or none (this Mac's models read files through the app).
+    public enum ToolRules: Equatable { case flags, config, plugin, app }
 
     public let kind: Kind
     public let streams: Bool            // sends the reply as it is written (Gemini: only at the end)
@@ -23,6 +27,7 @@ public struct ProviderTraits: Equatable {
     public let maxPromptBytes: Int?     // the longest prompt its CLI takes (Gemini 180000)
     public let paints: Bool             // draws pictures with its own image tool (Codex, Gemini)
     public let youtube: Bool            // reads YouTube pages and search results (Gemini)
+    public let toolRules: ToolRules
 }
 
 extension Account.Provider {
@@ -31,16 +36,20 @@ extension Account.Provider {
         switch self {
         case .claude:
             return ProviderTraits(kind: .cloud, streams: true, searchOnly: true, pictures: .inline, effort: true, sessions: true,
-                                  ephemeral: true, userSettings: true, catalog: .fixed, maxPromptBytes: nil, paints: false, youtube: false)
+                                  ephemeral: true, userSettings: true, catalog: .fixed, maxPromptBytes: nil, paints: false, youtube: false,
+                                  toolRules: .flags)
         case .codex:
             return ProviderTraits(kind: .cloud, streams: true, searchOnly: true, pictures: .inline, effort: true, sessions: true,
-                                  ephemeral: true, userSettings: false, catalog: .appServer, maxPromptBytes: nil, paints: true, youtube: false)
+                                  ephemeral: true, userSettings: false, catalog: .appServer, maxPromptBytes: nil, paints: true, youtube: false,
+                                  toolRules: .config)
         case .gemini:
             return ProviderTraits(kind: .cloud, streams: false, searchOnly: false, pictures: .files, effort: true, sessions: false,
-                                  ephemeral: false, userSettings: false, catalog: .list, maxPromptBytes: 180_000, paints: true, youtube: true)
+                                  ephemeral: false, userSettings: false, catalog: .list, maxPromptBytes: 180_000, paints: true, youtube: true,
+                                  toolRules: .plugin)
         case .ollama:
             return ProviderTraits(kind: .local, streams: true, searchOnly: false, pictures: .inline, effort: false, sessions: false,
-                                  ephemeral: false, userSettings: false, catalog: .disk, maxPromptBytes: nil, paints: false, youtube: false)
+                                  ephemeral: false, userSettings: false, catalog: .disk, maxPromptBytes: nil, paints: false, youtube: false,
+                                  toolRules: .app)
         }
     }
 }

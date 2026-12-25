@@ -732,6 +732,10 @@ ModelFailure | typealias ModelFailure = Answerer.Failure
 ModelHub | enum ModelHub
 ModelHub.ask(_:_:cancel:) | static func ask(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?) -> Result<String, ModelFailure>
 ModelHub.ask(_:_:cancel:progress:) | static func ask(_ account: Account, _ request: ModelRequest, cancel: RunCancellation?, progress: ((RunProgress) -> Void)?) -> Result<String, ModelFailure>
+ModelHub.asksOutsideSandbox(_:) | static func asksOutsideSandbox(_ account: Account) -> Bool
+ModelHub.assistantArguments(_:_:) | static func assistantArguments(_ account: Account, _ arguments: [String]) -> [String]
+ModelHub.assistantEngine(_:listed:) | static func assistantEngine(_ account: Account, listed: Bool = false) -> Bool
+ModelHub.assistantPrefix(_:mcpOff:) | static func assistantPrefix(_ account: Account, mcpOff: () -> [String]) -> [String]?
 ModelHub.canRefreshModels(_:) | static func canRefreshModels(_ account: Account) -> Bool
 ModelHub.candidates(_:_:) | static func candidates(_ role: ModelRole, _ ask: ModelAsk) -> [ModelInfo]
 ModelHub.catalog | static var catalog: [ModelCatalogEntry] { get }
@@ -776,6 +780,7 @@ ModelHub.modelsChanged | static var modelsChanged: Notification.Name { get }
 ModelHub.newPictures(_:since:sessions:) | static func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 ModelHub.online | static var online: Bool { get }
 ModelHub.paintsByDefault(_:) | static func paintsByDefault(_ provider: Account.Provider) -> Bool
+ModelHub.pairBusy(_:) | static func pairBusy(_ error: String) -> Bool
 ModelHub.pairEntry(_:) | static func pairEntry(_ account: Account) -> Bool
 ModelHub.pairTwin(of:) | static func pairTwin(of id: String) -> String?
 ModelHub.peerMemory | static var peerMemory: (memory: PeerMemory, at: Date)? { get }
@@ -802,6 +807,7 @@ ModelHub.update(accounts:usage:) | static func update(accounts: [Account], usage
 ModelHub.usage(_:) | static func usage(_ account: Account) -> AIUsage?
 ModelHub.wantLocalGPU(_:by:) | static func wantLocalGPU(_ on: Bool, by key: String)
 ModelHub.watchLocalLoad(_:) | static func watchLocalLoad(_ changed: @escaping () -> Void) -> AnyObject
+ModelHub.webSearch(_:query:run:found:) | static func webSearch(_ account: Account, query: String, run: RunConditions, found: (([(title: String, url: String)]) -> Int)? = nil) -> LocalAgent.Output
 ModelHub.wholeAnswer(_:stream:from:to:) | static func wholeAnswer(_ answer: String, stream: String, from: Int, to: Int) -> String
 ModelPicture | typealias ModelPicture = ModelPicture
 ModelRequest | struct ModelRequest

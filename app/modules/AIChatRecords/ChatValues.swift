@@ -2,7 +2,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import AIAccounts
-import AIRuntime
+import AIModels
 
 // The values a chat's record holds, each saved inside chats/<id>.json (or a synced copy) as it was.
 

@@ -141,6 +141,32 @@ func testModelHubRun() {
            && ModelHub.wholeAnswer("After it.", stream: stream, from: 0, to: 0) == ClaudeCLI.wholeAnswer("After it.", stream: stream, from: 0, to: 0)
            && ModelHub.wholeAnswer("After it.", stream: stream, from: 0, to: 0).contains("Before the tool."),
            "chromeTools and wholeAnswer are the old ones")
+    // B8: the assistant's engine rules and the provider questions AssistantApp, ToolHub, AskUser and ProjectRun asked themselves.
+    let local = Account(id: "hub-run-l", provider: .ollama, name: "L")
+    let confined = Account(id: "hub-run-g-off", provider: .gemini, name: "G off", dir: AccountStore.home + "/hub-run-gemini-off")
+    AICapabilities.set(.off, for: confined, .terminal); AICapabilities.set(.off, for: confined, .web)
+    for account in [claude, codex, gemini, confined, local] {
+        let old = account.provider == .claude || account.provider == .codex
+            || (account.provider == .gemini && AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(account, .web) == .off)
+        let listed = account.provider == .codex ? CodexUsage.binary != nil : old
+        expect(ModelHub.assistantEngine(account) == old && ModelHub.assistantEngine(account, listed: true) == listed,
+               "assistantEngine = the old App rule for \(account.provider)")
+        expect(ModelHub.asksOutsideSandbox(account) == (account.provider == .codex)
+               && account.provider.traits.searchOnly == [.claude, .codex].contains(account.provider)
+               && (ModelHub.assistantPrefix(account, mcpOff: { ["MCP"] }) != nil) == (account.provider == .codex),
+               "provider questions = the old ones for \(account.provider)")
+    }
+    expect(ModelHub.assistantArguments(codex, ["a", "exec", "b"]) == ["a", "exec", "--ignore-user-config", "--ignore-rules", "b"]
+           && ModelHub.assistantArguments(claude, ["a", "exec"]) == ["a", "exec"]
+           && ModelHub.assistantPrefix(codex, mcpOff: { ["MCP"] }) == ["MCP", "-a", "never", "-c", "web_search=\"disabled\"",
+                "-c", "features.multi_agent=false", "-c", "features.apps=false", "-c", "features.unified_exec=false",
+                "-c", "features.shell_snapshot=false", "-c", "allow_login_shell=false"],
+           "assistant arguments: Codex leaves the user's config, rules and MCP servers out")
+    expect([Account.Provider.claude, .codex, .gemini, .ollama].map(\.traits.toolRules) == [.flags, .config, .plugin, .app],
+           "toolRules: one form per CLI")
+    for error in ["two-Mac model is busy", "nothing", LocalServer.defaultAddress] {
+        expect(ModelHub.pairBusy(error) == LocalServer.isPairBlock(error), "pairBusy = LocalServer.isPairBlock")
+    }
     let turns = [ModelTurn(role: "user", text: "Where is Seoul?"), ModelTurn(role: "assistant", text: "In Korea.")]
     // The same messages (a dictionary's key order in the JSON differs between two encodings).
     let encoded = ModelHub.encodeChat(system: "Be brief.", turns: turns, user: "And Busan?", for: Illuminati.account)

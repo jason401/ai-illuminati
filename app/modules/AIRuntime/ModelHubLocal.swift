@@ -73,6 +73,8 @@ extension ModelHub {
     /// A two-Mac MLX entry of the old kind (MLXCluster.isPair): it starts only when asked by name, so votes, reviews
     /// and the last resort skip it. Not `info(account).pair`, which reads the local AI's default model instead.
     public static func pairEntry(_ account: Account) -> Bool { MLXCluster.isPair(account) }
+    /// A run's error says a two-Mac model holds both Macs now (LocalServer.isPairBlock): callers wait, as for a busy folder.
+    public static func pairBusy(_ error: String) -> Bool { LocalServer.isPairBlock(error) }
 
     /// The local AI's models, id and title, in its list's order (Illuminati.models); no size is measured.
     public static var localModelTitles: [(id: String, title: String)] { Illuminati.models.map { ($0.id, $0.title) } }

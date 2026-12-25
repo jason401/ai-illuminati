@@ -70,8 +70,8 @@ public struct WorkspaceToolLink { var socket: String; var session: String
             "roots": [], "cache": "", "appToolsOnly": true, "tools": socket, "toolSession": session
         ])
         var result = original
-        switch provider {
-        case .claude:
+        switch provider.traits.toolRules {
+        case .flags:
             result.removeAll { $0 == "--safe-mode" }
             if let i = result.firstIndex(of: "--mcp-config") {
                 let config = ["mcpServers": ["illuminati": ["command": command, "args": args]]]
@@ -83,18 +83,18 @@ public struct WorkspaceToolLink { var socket: String; var session: String
             if let i = result.firstIndex(of: "--allowedTools") { result[i + 1] += "," + allowed }
             else { result += ["--allowedTools", allowed] }
             return result + ["--restricted", "--setting-sources", "", "--disable-slash-commands"]
-        case .codex:
+        case .config:
             return ["-c", "mcp_servers.illuminati.command=" + WorkspaceInvocation.jsonArgument(command),
                     "-c", "mcp_servers.illuminati.args=" + WorkspaceInvocation.jsonArgument(args),
                     "-c", "mcp_servers.illuminati.required=true",
                     "-c", "mcp_servers.illuminati.default_tools_approval_mode=\"approve\""] + result
-        case .gemini:
+        case .plugin:
             // The assistant writes only through its own tools: agy's file edits are denied (a write_file rule covers its
             // edit tools too); terminal and web are already off for an assistant engine (Answerer's hook).
             try WorkspaceInvocation.geminiAllow([try WorkspaceInvocation.geminiPlugin(in: directory, command: command, args: args)],
                                                 deny: assistant ? ["write_file(*)"] : [], in: &result)
             return result
-        case .ollama:
+        case .app:
             return result
         }
     }
@@ -215,7 +215,7 @@ public struct WorkspaceInvocation {
             return entry
         }
         var object: [String: Any] = ["roots": roots, "level": level.rawValue, "backup": backupPath ?? "",
-                                      "cache": NativeSessions.directory(room).appendingPathComponent("document-cache").path,
+                                      "cache": SessionStore.directory(room).appendingPathComponent("document-cache").path,
                                       "extractor": Self.resources.appendingPathComponent("WorkspaceDocument").path]
         object["project"] = binding.projectRunID != nil
         if protectsKnowledgeWrites { object["protectedWritePaths"] = knowledgeWritePaths.map(\.path) }
@@ -282,14 +282,14 @@ public struct WorkspaceInvocation {
     // An Enterprise workspace may forbid Codex's full access (managed requirements: the cloud bundle Codex caches in
     // its home, or /etc/codex). Codex then silently falls back to a read-only root, so full auto asks for workspace-write.
     public var codexFullAccessBlocked: Bool {
-        account?.provider == .codex && !codexPolicy.allows("sandbox_modes", "danger-full-access")
+        account?.provider.traits.toolRules == .config && !codexPolicy.allows("sandbox_modes", "danger-full-access")
     }
     public var codexApprovalPolicyForRequests: String? {
-        account?.provider == .codex ? codexPolicy.approvalForRequests() : nil
+        account?.provider.traits.toolRules == .config ? codexPolicy.approvalForRequests() : nil
     }
     private var codexPolicy: CodexPolicy {
         if let codexPolicyAtSetup { return codexPolicyAtSetup }
-        guard let account, account.provider == .codex else { return CodexPolicy(texts: []) }
+        guard let account, account.provider.traits.toolRules == .config else { return CodexPolicy(texts: []) }
         return CodexPolicy.load(home: account.codexHome)
     }
 
@@ -333,7 +333,7 @@ public struct WorkspaceInvocation {
     // A shell command may therefore write the knowledge stores; skills and memory still change through the app's tools.
     public mutating func protectKnowledge(syncFolder: URL) -> [String] {
         knowledgeSyncDirectory = syncFolder.appendingPathComponent("knowledge", isDirectory: true)
-        if let account, account.provider == .codex {
+        if let account, account.provider.traits.toolRules == .config {
             // Use one policy for the app's card decision and the CLI's launch arguments.
             codexPolicyAtSetup = CodexPolicy.load(home: account.codexHome)
         }
@@ -358,8 +358,8 @@ public struct WorkspaceInvocation {
         let knowledge = protectsKnowledgeWrites ? knowledgePathVariants(knowledgeWritePaths) : []
         let closed = closedReadPaths
         var result = original
-        switch provider {
-        case .claude:
+        switch provider.traits.toolRules {
+        case .flags:
             // safe-mode disables even explicitly configured MCP servers. restricted mode
             // confines file tools and ignores project/user settings while allowing this bridge.
             result.removeAll { $0 == "--safe-mode" }
@@ -420,7 +420,7 @@ public struct WorkspaceInvocation {
             // The user's own MCP servers are not allowed here as a whole: what their permissions.allow allows runs, the rest
             // asks on the card (an answer with progress) or is refused, like any tool outside the rules.
             result += ["--restricted", "--setting-sources", "", "--disable-slash-commands", "--permission-mode", "dontAsk", "--allowedTools", "Read,Grep,Glob,mcp__illuminati__*" + allowedEdit + (bash ? ",Bash" : "") + (web ? ",WebSearch,WebFetch" : "")
-                       + (original.contains("--chrome") ? "," + Answerer.chromeTools : "")]
+                       + (original.contains("--chrome") ? "," + ModelHub.chromeTools : "")]
             // Remembered rules only for the tools this call has: a command needs Bash, a domain this AI's web (its sandbox's
             // network); deny still wins, so knowledge and Git data stay closed.
             let allow = allowRules.filter { $0.hasPrefix("Bash(") ? bash : $0.hasPrefix("WebFetch(") && webAllowed }
@@ -452,7 +452,7 @@ public struct WorkspaceInvocation {
                 result += ["--settings", json(settings)]
             }
             for root in binding.roots where root.directory { result += ["--add-dir", root.path] }
-        case .codex:
+        case .config:
             // Remove old per-call settings before adding the effective workspace settings.
             var base = original
             var i = 0
@@ -502,9 +502,9 @@ public struct WorkspaceInvocation {
                 result += ["-c", "shell_environment_policy.set.TMPDIR=" + json(tmp)]
             }
             result += base
-        case .ollama:
+        case .app:
             break   // no CLI: it reads files through the app's workspace_reads requests
-        case .gemini:
+        case .plugin:
             // agy implements --mode through slash expansion; disabling it silently disables plan/accept-edits.
             result.removeAll { $0 == "--disable-slash-commands" }
             let folder = directory.appendingPathComponent(".agents")

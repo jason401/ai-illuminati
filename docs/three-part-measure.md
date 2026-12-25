@@ -294,3 +294,21 @@ Answerer.swift 줄 수: A3 전 1,053 → A5 뒤 630 → A6 뒤 629. A6에서 Ans
 
 남은 `provider ==` 비교(case 아님)와 맡을 단계: EyeCloud 5곳(C1·A8: sonnet 고르기, Gemini·로컬 제외 문구, 메뉴 후보),
 NativeSessions 4곳(A10 `sessions`: 세션 폴더 구조), Illuminati 2곳(`.ollama` 옛 계정 이전). 실기 확인(5절 A3~A6 열)은 사용자 Mac에서.
+
+## B8 (23/40) 뒤 App 기능 연결·Workspace·Projects·ChatRecords
+
+G8: AIProjects 4 → 0, AIWorkspace 14 → 0, AIChatRecords 2 → 0, AssistantApp 15 → 0, ToolHub 2 → 0 (합계 133 → 96, 남은 건
+`app/macos/Eye*.swift` 95와 EyeHands 1). 보간 `\(...)` 안의 직접 참조도 다섯 범위에서 따로 찾았고 없다.
+
+- Workspace.swift의 provider switch 12건은 회사가 아니라 CLI가 규칙을 받는 형식 `ProviderTraits.toolRules`
+  (`flags` Claude, `config` Codex, `plugin` agy, `app` 이 Mac)로 고른다. 규칙을 쓰는 코드는 AIWorkspace에 그대로 둔다
+  (폴더 규칙과 AutoGuard의 주인. AIRuntime 어댑터로 옮기면 AIRuntime이 AIWorkspace를 알아야 해서 graph가 거꾸로 된다).
+- 그대로 두는 값 타입 (36/40 D1에서 AIModels로 내린다):
+  - `NativePermission`(AIProjects AskUser.swift 5곳): 필드만 읽는 값 struct. closure `over`가 하나 있지만 질문을 나를 뿐
+    동작이 없다(5절). AIProjects는 필드만 읽는다.
+  - `NativeVerdict`(AskUser.swift 3곳): `enum { allow, deny(String) }` 순수 값.
+  - `LocalAgent.Output`(AIWorkspace 15, ToolHub): 도구 결과 값.
+  - `RunConditions`(AssistantApp, ToolHub): 실행 계약 값(D1 목록).
+- 그대로 두는 모델 아닌 것: ToolHub의 `LocalWeb.search`·`LocalWeb.fetch`(SearXNG와 HTTP 읽기, 모델 호출 없음).
+  AI 검색(`LocalWeb.aiSearch`)만 `ModelHub.webSearch`로 바꿨다.
+- `PictureMade`는 AIModels 값이라 AIChatRecords ChatValues.swift가 AIModels에서 바로 쓴다(AIRuntime import 없앰).

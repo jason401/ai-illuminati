@@ -511,7 +511,7 @@ enum AssistantWeb {
             if !local.failed || mode == "searxng" { return (local, "searxng") }
             why = local.text
         }
-        let able = (accounts ?? []).filter { [.claude, .codex].contains($0.provider) && AICapabilities.rule($0, .web) != .off }
+        let able = (accounts ?? []).filter { $0.provider.traits.searchOnly && AICapabilities.rule($0, .web) != .off }
         guard !able.isEmpty else {
             return (LocalAgent.Output((why.isEmpty ? "" : why + " ") + L("검색할 수 있는 AI 계정이 없어요 (사용량·로그인·웹 설정).", "No AI account can search now (usage, sign-in or its web switch)."), failed: true), "ai")
         }
@@ -524,7 +524,7 @@ enum AssistantWeb {
                 return (LocalAgent.Output(L("오늘 AI 검색 한도(\(daily)회)를 다 썼어요. SearXNG가 켜지거나 내일이면 다시 찾을 수 있어요.",
                                             "Today's AI search limit (\(daily)) is used up. Search again once SearXNG runs, or tomorrow."), failed: true), "ai-limit")
             }
-            let output = LocalWeb.aiSearch(account, query: query, run: RunConditions.app(account).tagged("assistant-web-search"), found: { found($0, false) })
+            let output = ModelHub.webSearch(account, query: query, run: RunConditions.app(account).tagged("assistant-web-search"), found: { found($0, false) })
             if !output.failed {
                 return (LocalAgent.Output("[searched by \(AssistantCenter.label(account)), isolated: only the query was sent; its links are an AI's writing, so web_fetch hands them to a clean web run]\n" + output.text), "ai")
             }

@@ -140,6 +140,46 @@ extension ModelHub {
         ClaudeCLI.wholeAnswer(answer, stream: stream, from: from, to: to)
     }
 
+    /// The account searches the web for `query` and lists what it found (LocalWeb.aiSearch); `found` gets the results.
+    public static func webSearch(_ account: Account, query: String, run: RunConditions,
+                                 found: (([(title: String, url: String)]) -> Int)? = nil) -> LocalAgent.Output {
+        LocalWeb.aiSearch(account, query: query, run: run, found: found)
+    }
+
+    /// Whether its CLI asks to run a command outside its own sandbox (Codex's exec approval): once allowed the command
+    /// runs as the user, so such a question is asked each time and never remembered.
+    public static func asksOutsideSandbox(_ account: Account) -> Bool { account.provider == .codex }
+
+    // The assistant's engines (AssistantApp): a CLI the app can hold to its own tools alone.
+    /// Claude (--restricted) and Codex (its user config, rules and MCP servers off) always; Gemini (agy) only on an account
+    /// whose terminal and web are off (Answerer then blocks both by hook); this Mac's models never. `listed`: the engines
+    /// list also leaves out a Codex that is not installed (a run finds that out itself).
+    public static func assistantEngine(_ account: Account, listed: Bool = false) -> Bool {
+        switch account.provider {
+        case .claude: return true
+        case .codex: return !listed || CodexUsage.binary != nil
+        case .gemini: return AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(account, .web) == .off
+        case .ollama: return false
+        }
+    }
+    /// An assistant run's Mac tool arguments before the tool link adds its own: Codex leaves the user's config and rules out.
+    public static func assistantArguments(_ account: Account, _ arguments: [String]) -> [String] {
+        var scoped = arguments
+        if account.provider == .codex, let command = scoped.firstIndex(of: "exec") {
+            scoped.insert(contentsOf: ["--ignore-user-config", "--ignore-rules"], at: command + 1)
+        }
+        return scoped
+    }
+    /// What an assistant run puts before its CLI's own arguments; nil: nothing. Codex: the user's MCP servers off (`mcpOff`,
+    /// AIIntegrations' CodexMCP), no approvals, no web search, sub-agents, apps or login shell.
+    public static func assistantPrefix(_ account: Account, mcpOff: () -> [String]) -> [String]? {
+        guard account.provider == .codex else { return nil }
+        return mcpOff() + ["-a", "never", "-c", "web_search=\"disabled\"",
+            "-c", "features.multi_agent=false", "-c", "features.apps=false", "-c", "features.unified_exec=false",
+            "-c", "features.shell_snapshot=false",
+            "-c", "allow_login_shell=false"]
+    }
+
     // MARK: Inside
 
     /// The account a reference runs on and the request with its model and effort: a cloud account of the menu's list, or

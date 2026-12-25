@@ -436,6 +436,9 @@ in tests).
 (2026-12-25, A1 of docs/THREE_PART_PLAN.md): "does this provider do X" was asked as `provider == .x` in many modules;
 public so AIRuntime, AIChat and App ask the one table instead. Data only: how a CLI does it (arguments, parsing) stays in
 AIRuntime. Names follow `ModelAbility` (plan 2.3): `ephemeral` is the plan's no-transcript flag, `sessions` its resumable session.
+`ProviderTraits.ToolRules` and `toolRules` (2026-12-25, B8): which form its CLI takes the app's tool bridge and folder rules
+in (`flags` Claude, `config` Codex and its managed policy, `plugin` agy, `app` this Mac). AIWorkspace keeps writing those
+rules (it owns them and AutoGuard) and switches on this form instead of the company, like `Catalog` for model lists.
 
 ### AILocalization (`app/modules/AILocalization/Language.swift`)
 Only `L()` and `AppLanguage`: every part uses them, so they depend on nothing (no shared "Core" module).
@@ -851,6 +854,15 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `model.latestUsage`, so SwiftUI observation and isolated test fixtures stay reactive and uncoupled from global state)
   and `Account.isCloud` (avoiding `ModelHub.info` catalog lookups on every candidate check). Tested in testModelHubRun
   and testModelHubChat.
+  B8 (2026-12-25, `ModelHubRun.swift`, `ModelHubLocal.swift`) answers App's feature wiring (AssistantApp, ToolHub),
+  AIProjects and AIWorkspace, so G8 counts 0 there and in AIChatRecords: `webSearch(_:query:run:found:)` (LocalWeb.aiSearch,
+  the assistant's AI search; SearXNG search and fetch are no model and stay LocalWeb), `asksOutsideSandbox(_:)` (Codex's
+  exec approval: an allowed command runs as the user, so AskUser asks each time and remembers nothing), `pairBusy(_:)`
+  (LocalServer.isPairBlock: ProjectRun waits as for a busy folder), and the assistant's engine rules that were App's
+  provider switch: `assistantEngine(_:listed:)` (Claude and Codex always, Gemini only with terminal and web off, local
+  never; `listed`: the engines list also drops a Codex not installed), `assistantArguments(_:_:)` (Codex's
+  `--ignore-user-config --ignore-rules` after `exec`) and `assistantPrefix(_:mcpOff:)` (Codex's prefix; `mcpOff` is
+  CodexMCP's from AIIntegrations, which AIRuntime may not import). Tested in testModelHubRun and the tool hub tests.
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

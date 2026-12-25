@@ -43,7 +43,7 @@ public enum ChatStorage {
 
     public static func items(_ room: UUID) -> [(Kind, URL)] {
         let chats = URL(fileURLWithPath: ChatPaths.dir), id = room.uuidString
-        let sessions = NativeSessions.directory(room)
+        let sessions = SessionStore.directory(room)
         let archive = sessions.deletingLastPathComponent().appendingPathComponent("archived")
         let archived = ((try? FileManager.default.contentsOfDirectory(atPath: archive.path)) ?? [])
             .filter { $0.hasPrefix(id + "-") }.map { (Kind.sessions, archive.appendingPathComponent($0)) }
@@ -84,7 +84,7 @@ public enum ChatStorage {
         guard only == nil else { return report }
         // Data whose chat is gone: the same kinds of paths, named by an id no chat has.
         let ids = Set(known.map(\.uuidString))
-        let chatDir = URL(fileURLWithPath: ChatPaths.dir), sessions = NativeSessions.directory(UUID()).deletingLastPathComponent()
+        let chatDir = URL(fileURLWithPath: ChatPaths.dir), sessions = SessionStore.directory(UUID()).deletingLastPathComponent()
         var places: [URL] = []
         for name in (try? FileManager.default.contentsOfDirectory(atPath: chatDir.path)) ?? [] {
             let id = String(name.prefix(36))

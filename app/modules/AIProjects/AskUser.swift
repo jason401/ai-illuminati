@@ -204,7 +204,7 @@ public final class AskLink: ToolProvider {
         // Codex asks for a command to run it outside its sandbox (as the user, no Git credentials, and a real rm): asked each
         // time, never remembered, so a rule Claude saved for its sandbox never lets Codex skip the card. This AI's web off:
         // a host remembered for another AI is not taken, nor is one remembered here.
-        let codex = context.asker?.provider == .codex
+        let codex = context.asker.map(ModelHub.asksOutsideSandbox) ?? false
         let webOff = context.asker.map { AICapabilities.rule($0, .web) == .off } ?? false
         let network = ["SandboxNetworkAccess", "WebFetch"].contains(question.tool)
         let rules = (codex && question.tool == "Bash") || (webOff && network) ? [] : Self.rememberable(question)

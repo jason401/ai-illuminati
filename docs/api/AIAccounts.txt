@@ -75,6 +75,11 @@ ProviderTraits.Pictures | enum Pictures
 ProviderTraits.Pictures.files | case files
 ProviderTraits.Pictures.inline | case inline
 ProviderTraits.Pictures.none | case none
+ProviderTraits.ToolRules | enum ToolRules
+ProviderTraits.ToolRules.app | case app
+ProviderTraits.ToolRules.config | case config
+ProviderTraits.ToolRules.flags | case flags
+ProviderTraits.ToolRules.plugin | case plugin
 ProviderTraits.catalog | let catalog: ProviderTraits.Catalog
 ProviderTraits.effort | let effort: Bool
 ProviderTraits.ephemeral | let ephemeral: Bool
@@ -85,6 +90,7 @@ ProviderTraits.pictures | let pictures: ProviderTraits.Pictures
 ProviderTraits.searchOnly | let searchOnly: Bool
 ProviderTraits.sessions | let sessions: Bool
 ProviderTraits.streams | let streams: Bool
+ProviderTraits.toolRules | let toolRules: ProviderTraits.ToolRules
 ProviderTraits.userSettings | let userSettings: Bool
 ProviderTraits.youtube | let youtube: Bool
 extension Foundation: UserDefaults.app | static var app: UserDefaults { get }

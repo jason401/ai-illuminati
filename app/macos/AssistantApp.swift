@@ -18,7 +18,7 @@ import AIWorkspace
 enum SignedOut {
     private(set) static var since: [String: Date] = [:]
     static func mark(_ account: Account, model: AppModel) {
-        guard account.provider != .ollama else { return }
+        guard account.isCloud else { return }
         since[account.id] = Date()
         if var usage = model.latestUsage[account.id] { apply(&usage); model.latestUsage[account.id] = usage }
         else { model.latestUsage = model.latestUsage }   // no reading yet: the inbox still hears of it
@@ -47,7 +47,7 @@ enum AccountInbox {
             InboxOutside.shared.accounts.removeAll { $0.account == id }
         }
         watch = model.$latestUsage.combineLatest(model.$accounts).receive(on: DispatchQueue.main).sink { usage, accounts in
-            let needs = accounts.filter { $0.provider != .ollama && (usage[$0.id]?.needsLogin == true || SignedOut.since[$0.id] != nil) }
+            let needs = accounts.filter { $0.isCloud && (usage[$0.id]?.needsLogin == true || SignedOut.since[$0.id] != nil) }
             // A dismissed one is forgotten once it connects, so a later sign-out asks again.
             let dismissed = (UserDefaults.app.stringArray(forKey: dismissedKey) ?? []).filter { id in
                 accounts.contains { $0.id == id } && (usage[id]?.needsLogin ?? true || SignedOut.since[id] != nil)
@@ -72,24 +72,18 @@ enum AssistantApp {
         center.device = { (devices.deviceID, devices.deviceName) }
         center.syncFolder = { devices.settings.enabled && devices.folderAvailable ? devices.folder : nil }
         center.engines = { [weak model] in
-            (model?.accounts ?? []).filter {
-                switch $0.provider {
-                case .claude: return true
-                case .codex: return CodexUsage.binary != nil
-                case .gemini: return geminiConfined($0)
-                case .ollama: return false
-                }
-            }
+            (model?.accounts ?? []).filter { ModelHub.assistantEngine($0, listed: true) }
         }
         center.macs = { devices.devices.map { ($0.id, $0.assistantName) } }
-        center.hasLocalModel = { [weak model] in model.map { $0.localEnabled && $0.accounts.contains(where: Illuminati.isIt) } ?? false }
+        center.hasLocalModel = { [weak model] in model.map { $0.localEnabled && $0.accounts.contains(where: ModelHub.isLocalAI) } ?? false }
         center.runDigest = { [weak model] prompt, account in
             if let account {
                 if case .success(let answer) = run(account, room: UUID(), prompt: prompt, profile: .digest, roots: []) { return answer }
                 return nil
             }
-            guard let local = DispatchQueue.main.sync(execute: { model?.accounts.first(where: Illuminati.isIt) }) else { return nil }
-            if case .success(let answer) = Answerer.ask(local, prompt: prompt, timeout: 240, run: RunConditions().tagged("assistant-digest")) { return answer }
+            guard let local = DispatchQueue.main.sync(execute: { model?.accounts.first(where: ModelHub.isLocalAI) }) else { return nil }
+            if case .success(let answer) = ModelHub.ask(local, ModelRequest(prompt: prompt, timeout: 240, run: RunConditions().tagged("assistant-digest")),
+                                                     cancel: nil, progress: nil) { return answer }
             return nil
         }
         center.readSource = { source, settings, at in read(source, settings: settings, at: at) }
@@ -211,12 +205,6 @@ enum AssistantApp {
         center.start()
     }
 
-    // Gemini (agy) cannot be held to the gateway's tools alone the way Claude (--restricted) and Codex are; it runs the
-    // assistant only on an account whose terminal and web the user turned off (Answerer then blocks both by hook).
-    static func geminiConfined(_ account: Account) -> Bool {
-        account.provider == .gemini && AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(account, .web) == .off
-    }
-
     // What one engine run gets, for tests: they answer instead of the CLI, seeing the run's tools as its session lists them.
     struct Launch {
         let account: Account, prompt: String, profile: AssistantProfile, roots: [String], tools: [String]
@@ -226,7 +214,7 @@ enum AssistantApp {
 
     private static func run(_ account: Account, room: UUID, prompt: String, profile: AssistantProfile, roots: [String], images: [URL] = [],
                             timeout: TimeInterval = AssistantLimits.turnSeconds, cancellation: DebateCancellation? = nil) -> Result<String, AssistantFailure> {
-        guard account.provider == .claude || account.provider == .codex || geminiConfined(account) else { return .failure(.noEngine) }
+        guard ModelHub.assistantEngine(account) else { return .failure(.noEngine) }
         let allowed = roots.map { WorkspaceRoot(path: $0, directory: true, writable: false) }
         let key = ToolHub.shared.register(room: room, roots: allowed, asker: account, origin: .consulted, assistant: profile)
         defer { ToolHub.shared.revoke(session: key) }
@@ -238,19 +226,12 @@ enum AssistantApp {
         let link = WorkspaceToolLink(socket: ToolHub.socketPath, session: key)
         var conditions = RunConditions().tagged("assistant")
         conditions.screenTools = RunConditions.ScreenTools(arguments: { args, directory in
-            var scoped = args
-            if account.provider == .codex, let command = scoped.firstIndex(of: "exec") {
-                scoped.insert(contentsOf: ["--ignore-user-config", "--ignore-rules"], at: command + 1)
-            }
-            return try link.screenArguments(provider: account.provider, original: scoped, directory: directory, assistant: true)
+            try link.screenArguments(provider: account.provider, original: ModelHub.assistantArguments(account, args), directory: directory,
+                                     assistant: true)
         }, finish: {})
-        if account.provider == .codex {
-            conditions.prefix = CodexMCP.off(account) + ["-a", "never", "-c", "web_search=\"disabled\"",
-                "-c", "features.multi_agent=false", "-c", "features.apps=false", "-c", "features.unified_exec=false",
-                "-c", "features.shell_snapshot=false",
-                "-c", "allow_login_shell=false"]
-        }
-        switch Answerer.ask(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, run: conditions) {
+        if let prefix = ModelHub.assistantPrefix(account, mcpOff: { CodexMCP.off(account) }) { conditions.prefix = prefix }
+        switch ModelHub.ask(account, ModelRequest(prompt: prompt, images: images, timeout: timeout, run: conditions), cancel: cancellation,
+                            progress: nil) {
         case .success(let answer): return .success(answer)
         case .failure(.missingTool): return .failure(.noEngine)
         case .failure(.timedOut): return .failure(.failed(L("응답 시간이 지났어.", "The response timed out.")))

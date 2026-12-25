@@ -344,7 +344,7 @@ extension Discussion {
             binding.project = project
             binding.projectRunID = nil; binding.projectGeneration = nil
             conversations[i].workspace = binding
-            try? nativeSessions.reset(conversations[i].id)   // the AI's earlier sessions knew the old folder
+            try? SessionStore.reset(conversations[i].id)   // the AI's earlier sessions knew the old folder
             ChatStore.save(conversations[i])
         }
         try? ProjectInfoStore.shared.removeFolder(project.root, from: key)   // a read folder made the work folder is listed once, as ★

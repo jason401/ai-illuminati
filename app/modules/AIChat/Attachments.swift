@@ -52,7 +52,8 @@ extension Discussion {
     // File-based image input needs an inline leader. Keep the existing Claude-first fallback.
     func selectImageLeader(room: UUID) {
         guard configuration(of: room).leader.traits.pictures == .files else { return }
-        configure(room: room) { config in config.leader = config.participants.contains(.claude) ? .claude : .codex }
+        let inline = Account.Provider.allCases.filter { $0.traits.kind == .cloud && $0.traits.pictures == .inline }
+        configure(room: room) { config in config.leader = inline.first { config.participants.contains($0) } ?? inline.last! }
     }
 
     func removePendingImage(_ item: ChatImage) {
@@ -96,8 +97,8 @@ extension Discussion {
             return Discussion.steered(.app(account, invocation, screen: screen), steering).thinkingHard(hard).picking(model: picks.model, effort: picks.effort, room: room.uuidString)
         }
         // Only dedicated Claude / ChatGPT accounts keep sessions; others (Gemini) take the normal path.
-        if let room = activeSessionRoom, NativeSessions.eligible(account) {
-            let sessions = ChatCall.Sessions(native: nativeSessions, room: room, speaker: label(account), fresh: fresh.map(wrap),
+        if let room = activeSessionRoom, ModelHub.sessions(account) != nil {
+            let sessions = ChatCall.Sessions(room: room, speaker: label(account), fresh: fresh.map(wrap),
                                              note: { text in DispatchQueue.main.async { self.sessionNote = text } })
             return models.ask(account, ChatCall(kind: .chat, prompt: full, images: pictures, timeout: timeout, web: web, run: conditions, sessions: sessions),
                               cancel: token, progress: progress)
@@ -202,7 +203,7 @@ extension Discussion {
     func setWorkspaceLevel(_ level: WorkspaceLevel) {
         guard !running, WorkspaceLevel.offered.contains(level) else { return }
         do {
-            try nativeSessions.reset(currentID)
+            try SessionStore.reset(currentID)
             change(currentID, save: true) { $0.workspace?.level = level }
         } catch { attachmentError = error.localizedDescription }
     }

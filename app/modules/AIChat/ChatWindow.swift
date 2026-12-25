@@ -4039,7 +4039,9 @@ extension Account.Provider {
     // Speaker labels start with the AI's name (for example, "Claude (Work)"), so older replies get a color too.
     // Models on this Mac are "Illuminati" (older replies: "로컬 (…)" / "Local (…)", and before those "Ollama (…)").
     static func of(speaker: String) -> Self? {
-        if speaker.hasPrefix("로컬 (") || speaker.hasPrefix("Local (") || speaker.hasPrefix("Ollama") { return .ollama }
+        if speaker.hasPrefix("로컬 (") || speaker.hasPrefix("Local (") || speaker.hasPrefix("Ollama") {
+            return allCases.first { $0.traits.kind == .local }
+        }
         return allCases.first { speaker.hasPrefix($0.title) }
     }
 }
@@ -4713,13 +4715,7 @@ public enum AIColors {
     ]
     // The brand colors, as the presets they match.
     public static func brand(_ provider: Account.Provider) -> Preset {
-        let id: String
-        switch provider {
-        case .claude: id = "coral"
-        case .codex: id = "green"
-        case .gemini: id = "blue"
-        case .ollama: id = "purple"
-        }
+        let id = ModelHub.companyColorID(provider)
         return presets.first { $0.id == id }!
     }
 

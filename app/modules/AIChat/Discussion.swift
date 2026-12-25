@@ -111,7 +111,6 @@ public final class Discussion: ObservableObject {
         // A worker's notes show only while its chat is the open one.
         didSet { if let host, host.currentID == currentID { host.sessionNote = sessionNote } }
     }
-    let nativeSessions: NativeSessions
     var activeSessionRoom: UUID?
     var activeDocumentText = ""
     var activeMaterials: [RoomDocument] = []
@@ -181,7 +180,7 @@ public final class Discussion: ObservableObject {
     }
     // `account` draws with its image tool: ChatGPT always, Gemini while it is a picture maker.
     func paints(_ account: Account) -> Bool {
-        ModelHub.info(account).abilities.contains(.pictures) && (account.provider == .codex || model.pictureMakers.contains { $0.id == account.id })
+        ModelHub.info(account).abilities.contains(.pictures) && (ModelHub.paintsByDefault(account.provider) || model.pictureMakers.contains { $0.id == account.id })
     }
 
     // Collects the pictures in one AI reply (numbered in order, stored with the chat). Each ```picture request goes to
@@ -604,7 +603,6 @@ public final class Discussion: ObservableObject {
 
     public init(model: any ChatSettings) {
         self.model = model
-        nativeSessions = NativeSessions()
         // The newest blank chat (settings only) becomes the new chat, so its settings are kept;
         // older blank ones hold nothing and are removed.
         // A blank chat with an unsent message box stays, also one never saved (a new chat typed into before quitting).
@@ -643,7 +641,6 @@ public final class Discussion: ObservableObject {
     // A worker for one message in one chat: same accounts, sessions and test hooks, only that chat.
     init(workerFor host: Discussion, room: UUID) {
         model = host.model
-        nativeSessions = host.nativeSessions
         conversations = host.conversations.filter { $0.id == room }
         currentID = room
         self.host = host
@@ -760,8 +757,8 @@ public final class Discussion: ObservableObject {
     // the chat shows it beside the model (TurnView.named). Unknown models ("") stay unknown.
     static func notingEffort(_ progress: ((AnswerProgress) -> Void)?, _ account: Account, hard: Bool, harder: Bool = false,
                              picks: (model: String?, effort: String?) = (nil, nil)) -> ((AnswerProgress) -> Void)? {
-        guard let progress, let level = CloudEffort.level(account, hard: hard, harder: harder, picked: picks.effort,
-                                                          model: CloudModels.model(account, picked: picks.model)) else { return progress }
+        guard let progress, let level = ModelHub.effortLevel(account, hard: hard, harder: harder, picked: picks.effort,
+                                                             model: picks.model) else { return progress }
         return { update in
             if case .model(let name) = update, !name.isEmpty { progress(.model(name + effortMark + level)) } else { progress(update) }
         }
@@ -1775,10 +1772,8 @@ public final class Discussion: ObservableObject {
     func pickTeam() -> [Account] { pickTeam(room: currentID) }
     func pickTeam(room: UUID) -> [Account] {
         let configuration = configuration(of: room)
-        var providers: [Account.Provider] = []
-        if useClaude { providers.append(.claude) }
-        if useCodex { providers.append(.codex) }
-        if useGemini { providers.append(.gemini) }
+        var providers = zip(Account.Provider.allCases.filter { $0.traits.kind == .cloud }, [useClaude, useCodex, useGemini])
+            .compactMap { $1 ? $0 : nil }
         if Self.modernModes || configuration.mode >= 2 {
             providers = configuration.order.filter { configuration.participants.contains($0) }
         }
@@ -1814,8 +1809,8 @@ public final class Discussion: ObservableObject {
                 .max {
                     func score(_ item: (Account, Double)) -> Double {
                         guard configuration.sessionsOn else { return item.1 }
-                        if nativeSessions.pinnedAccount(provider, room: room) == item.0.id { return 300 + item.1 }
-                        return (NativeSessions.eligible(item.0) ? 200 : 0) + item.1
+                        if SessionStore.pinnedAccount(provider, room: room) == item.0.id { return 300 + item.1 }
+                        return (ModelHub.sessions(item.0) != nil ? 200 : 0) + item.1
                     }
                     return score($0) < score($1)
                 }?.0

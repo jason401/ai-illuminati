@@ -24,9 +24,8 @@ struct ChatCall {
         case pictures                   // pictures attached, no folders
         case collaboration              // one speech of a collaboration (mode 3)
     }
-    // The chat's CLI session: the turn goes on in it, or the whole prompt is asked (NativeSessions.ask).
+    // The chat's CLI session: the turn goes on in it, or the whole prompt is asked (ModelHub.sessions).
     struct Sessions {
-        let native: NativeSessions
         let room: UUID
         let speaker: String
         var fresh: String?
@@ -39,7 +38,7 @@ struct ChatCall {
     var deadline: Date?   // a running work's end: the timeout is what is left of it when each call starts
     var web = false
     var run: () -> RunConditions   // built only when the model is really asked (ChatApp.run writes the tools' setup)
-    var session: NativeSessionCall?
+    var session: ModelSession?
     var sessions: Sessions?
     // The saved model names the thinking level it was given (Discussion.notingEffort); a fake gets the bare progress.
     var effort: (hard: Bool, harder: Bool, picks: (model: String?, effort: String?))?
@@ -57,15 +56,14 @@ struct ChatModels: ChatModelAccess {
     func ask(_ account: Account, _ call: ChatCall, cancel: RunCancellation, progress: ((RunProgress) -> Void)?) -> Result<String, ModelFailure> {
         let run = call.run()
         let progress = call.effort.map { Discussion.notingEffort(progress, account, hard: $0.hard, harder: $0.harder, picks: $0.picks) } ?? progress
-        func invoke(_ prompt: String, _ images: [URL], _ session: NativeSessionCall?) -> Result<String, ModelFailure> {
-            // A session handed by the chat's own NativeSessions is wrapped as the hub's ModelSession (sessions move to the hub in B7).
-            ModelHub.ask(account, ModelRequest(prompt: prompt, images: images, web: call.web, session: session.map(ModelSession.init),
+        func invoke(_ prompt: String, _ images: [URL], _ session: ModelSession?) -> Result<String, ModelFailure> {
+            ModelHub.ask(account, ModelRequest(prompt: prompt, images: images, web: call.web, session: session,
                                                timeout: call.timeLeft, run: run), cancel: cancel, progress: progress)
         }
         guard let sessions = call.sessions else { return invoke(call.prompt, call.images, call.session) }
-        return sessions.native.ask(account, room: sessions.room, prompt: call.prompt, images: call.images, timeout: call.timeLeft,
-                                   token: cancel, web: call.web, speaker: sessions.speaker, fresh: sessions.fresh,
-                                   persist: run.screenTools == nil, invoke: invoke, note: sessions.note)
+        return SessionStore.ask(account, room: sessions.room, prompt: call.prompt, images: call.images, timeout: call.timeLeft,
+                                token: cancel, web: call.web, speaker: sessions.speaker, fresh: sessions.fresh,
+                                persist: run.screenTools == nil, invoke: invoke, note: sessions.note)
     }
 
     func draw(_ prompt: String, source: URL?, cancel: RunCancellation, progress: ((RunProgress) -> Void)?,

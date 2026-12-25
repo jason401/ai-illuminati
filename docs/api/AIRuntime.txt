@@ -738,9 +738,12 @@ ModelHub.catalog | static var catalog: [ModelCatalogEntry] { get }
 ModelHub.chatModel(_:) | static func chatModel(_ account: Account) -> ModelRef
 ModelHub.choice(_:) | static func choice(_ role: ModelRole) -> ModelChoice
 ModelHub.chromeTools | static let chromeTools: String
+ModelHub.companyAliases(_:) | static func companyAliases(_ provider: Account.Provider) -> [String]
+ModelHub.companyColorID(_:) | static func companyColorID(_ provider: Account.Provider) -> String
 ModelHub.displayName(oldID:) | static func displayName(oldID id: String) -> String?
 ModelHub.draw(_:edit:cancel:progress:steps:) | static func draw(_ request: String, edit: URL?, cancel: RunCancellation, progress: ((RunProgress) -> Void)?, steps: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
 ModelHub.draw(_:prompt:edit:cancel:progress:) | static func draw(_ ref: ModelRef, prompt: String, edit: URL?, cancel: RunCancellation, progress: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
+ModelHub.effortLevel(_:hard:harder:picked:model:) | static func effortLevel(_ account: Account, hard: Bool, harder: Bool = false, picked: String? = nil, model: String? = nil) -> String?
 ModelHub.effortTitle(_:) | static func effortTitle(_ level: String?) -> String
 ModelHub.efforts(_:model:) | static func efforts(_ account: Account?, model: String?) -> [String]
 ModelHub.encodeChat(_:small:) | static func encodeChat(_ chat: String, small: String) -> String
@@ -772,6 +775,7 @@ ModelHub.models(for:) | static func models(for account: Account) -> [ModelInfo]
 ModelHub.modelsChanged | static var modelsChanged: Notification.Name { get }
 ModelHub.newPictures(_:since:sessions:) | static func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 ModelHub.online | static var online: Bool { get }
+ModelHub.paintsByDefault(_:) | static func paintsByDefault(_ provider: Account.Provider) -> Bool
 ModelHub.pairEntry(_:) | static func pairEntry(_ account: Account) -> Bool
 ModelHub.pairTwin(of:) | static func pairTwin(of id: String) -> String?
 ModelHub.peerMemory | static var peerMemory: (memory: PeerMemory, at: Date)? { get }
@@ -810,7 +814,6 @@ ModelRequest.session | var session: ModelSession?
 ModelRequest.timeout | var timeout: TimeInterval
 ModelRequest.web | var web: Bool
 ModelSession | struct ModelSession
-ModelSession.init(_:) | init(_ call: NativeSessionCall)
 ModelSources | enum ModelSources
 ModelSources.registerAll() | static func registerAll()
 ModelSources.remove(_:) | static func remove(_ record: ModelRecord) -> String?
@@ -933,8 +936,11 @@ SearXNG.address | static var address: String { get }
 SearXNG.ensure(cancellation:) | static func ensure(cancellation: DebateCancellation? = nil) -> String?
 SearXNG.stop() | static func stop()
 SessionStore | struct SessionStore
+SessionStore.ask(_:room:prompt:images:timeout:token:web:speaker:appendContext:fresh:persist:invoke:note:) | static func ask(_ account: Account, room: UUID, prompt: String, images: [URL], timeout: TimeInterval, token: RunCancellation, web: Bool, speaker: String, appendContext: Bool = false, fresh: String? = nil, persist: Bool = true, invoke: (String, [URL], ModelSession?) -> Result<String, ModelFailure>, note: (String) -> Void) -> Result<String, ModelFailure>
 SessionStore.ask(room:prompt:images:timeout:token:web:speaker:appendContext:fresh:persist:invoke:note:) | func ask(room: UUID, prompt: String, images: [URL], timeout: TimeInterval, token: RunCancellation, web: Bool, speaker: String, appendContext: Bool = false, fresh: String? = nil, persist: Bool = true, invoke: (String, [URL], ModelSession?) -> Result<String, ModelFailure>, note: (String) -> Void) -> Result<String, ModelFailure>
 SessionStore.directory(_:) | static func directory(_ room: UUID) -> URL
+SessionStore.pinnedAccount(_:room:) | static func pinnedAccount(_ provider: Account.Provider, room: UUID) -> String?
+SessionStore.reset(_:) | static func reset(_ room: UUID) throws
 SessionStore.turnMarker | static var turnMarker: String { get }
 SteerChannel | final class SteerChannel
 SteerChannel.close() | func close() -> [String]

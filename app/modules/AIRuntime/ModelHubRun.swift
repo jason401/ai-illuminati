@@ -24,8 +24,6 @@ public struct ModelRequest {
 /// The CLI session one turn goes on in (NativeSessions), handed from `SessionStore.ask` to the request it invokes.
 public struct ModelSession {
     let call: NativeSessionCall
-    /// A chat's own NativeSessions' session (ChatModels), until the chat keeps its sessions through the hub (B7).
-    public init(_ call: NativeSessionCall) { self.call = call }
 }
 
 /// A chat's CLI sessions for accounts that can keep one (NativeSessions): an app-owned account folder, not Gemini.
@@ -33,6 +31,23 @@ public struct SessionStore {
     /// Instructions before this line in a turn's instruction are fixed for the chat; the rest changes per message.
     public static var turnMarker: String { NativeSessions.turnMarker }
     public static func directory(_ room: UUID) -> URL { NativeSessions.directory(room) }
+    /// The account pinned as speaker for `provider` in `room` (NativeSessions.pinnedAccount), nil when none is.
+    public static func pinnedAccount(_ provider: Account.Provider, room: UUID) -> String? {
+        ModelHub.native.pinnedAccount(provider, room: room)
+    }
+    /// Marks every saved session in `room` invalid so the next turn starts fresh (NativeSessions.reset).
+    public static func reset(_ room: UUID) throws { try ModelHub.native.reset(room) }
+    /// NativeSessions.ask for any account, including ones without a dedicated session (which get the single fallback note
+    /// and `fresh ?? prompt` from NativeSessions rather than duplicating the rule in callers).
+    public static func ask(_ account: Account, room: UUID, prompt: String, images: [URL], timeout: TimeInterval,
+                           token: RunCancellation, web: Bool, speaker: String, appendContext: Bool = false,
+                           fresh: String? = nil, persist: Bool = true,
+                           invoke: (String, [URL], ModelSession?) -> Result<String, ModelFailure>,
+                           note: (String) -> Void) -> Result<String, ModelFailure> {
+        ModelHub.native.ask(account, room: room, prompt: prompt, images: images, timeout: timeout, token: token, web: web,
+                            speaker: speaker, appendContext: appendContext, fresh: fresh, persist: persist,
+                            invoke: { invoke($0, $1, $2.map(ModelSession.init)) }, note: note)
+    }
     let account: Account
     let native: NativeSessions
 
@@ -52,7 +67,7 @@ public struct SessionStore {
 extension ModelHub {
     /// Claude in Chrome's tools (`--chrome`); folder rules keep this allow rule when they replace the list.
     public static let chromeTools = Answerer.chromeTools
-    private static let native = NativeSessions()
+    fileprivate static let native = NativeSessions()
 
     /// The account's chat model answers (Answerer.ask).
     public static func ask(_ account: Account, _ request: ModelRequest, cancel: RunCancellation?,

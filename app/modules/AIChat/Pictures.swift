@@ -27,7 +27,8 @@ enum Pictures {
     static func rule(for provider: Account.Provider, delegate: Bool = false, paints: Bool? = nil, local: Bool = false, maker: String? = nil,
                      macLast: Bool = false) -> String {
         let svg = "Draw it as one SVG inside a ```svg code block (it is shown to the user as an image). Keep each SVG under 20 KB, give it a viewBox, and use simple shapes and text."
-        let how = paints ?? (provider == .codex)
+        let drawsOwn = paints ?? ModelHub.paintsByDefault(provider)
+        let how = drawsOwn
             ? "Make it with your image generation tool (do not run other commands for it)."
             : svg
         let when = local
@@ -67,7 +68,7 @@ enum Pictures {
             : "Pictures: only when the user asks for a picture, drawing, diagram, chart, logo or other visual, include one. \(how)"
         // Claude's result is only the text after its last tool call (ClaudeCLI.wholeAnswer keeps the earlier text, too).
         return """
-        \(when)\(local || delegate || !(paints ?? (provider == .codex)) ? "\nWrite picture blocks in your last text, after all your tool calls." : "")
+        \(when)\(local || delegate || !drawsOwn ? "\nWrite picture blocks in your last text, after all your tool calls." : "")
         To show an image file in your folders (a plot, a slide preview, a mockup), call show_image with its path and write the marker it returns \
         on its own line where the picture belongs. Without that tool, write ![name](<path>) on its own line.
         Pictures by the user or other AIs are attached as images, in order (Image 1, Image 2, …); look at them before you comment on them.
@@ -209,7 +210,7 @@ enum Pictures {
         var result = place(text, conversationID: conversationID, number: number, drawn: drawn, folders: folders, shown: shown, failures: failures, made: made)
         var next = number + result.images.count
         // Image files ChatGPT (or a painting Gemini) generated during this call.
-        if paints ?? (account.provider == .codex) {
+        if paints ?? ModelHub.paintsByDefault(account.provider) {
             for url in claim(newImages(account, since: since, sessions: sessions)) {
                 guard let data = try? Data(contentsOf: url),
                       let image = try? ImageStore.importImage(data, name: "picture-\(next).png", conversationID: conversationID) else { continue }

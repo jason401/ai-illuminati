@@ -62,14 +62,15 @@ extension Discussion {
         guard permits(account, room: room) else { return .failure(Enterprise.blocked(account)) }
         let marker = ["Plan", "계획", "Integrate deliverable", "최종 통합"].contains(role) ? "[MODE3 MODERATION]" : "[MODE3 SPEECH]"
         let full = "[COLLABORATION]\n" + prompt + "\n" + marker + "\nRole: " + role
-        let invoke: (String, [URL], NativeSessionCall?) -> Result<String, ModelFailure> = { text, pictures, session in
+        let invoke: (String, [URL], ModelSession?) -> Result<String, ModelFailure> = { text, pictures, session in
             self.models.ask(account, ChatCall(kind: .collaboration, prompt: text, images: pictures, timeout: 600, web: web, run: {
                 .app(account, self.activeWorkspace.map { WorkspaceInvocation(binding: $0, room: room, readOnly: !mutable, backupPath: self.activeWorkspaceBackupPath) }).thinkingHard()
             }, session: session, effort: (hard: true, harder: false, picks: (nil, nil))), cancel: token, progress: ran.watch())
         }
         if activeSessionRoom != nil {
-            return nativeSessions.ask(account, room: room, prompt: full, images: images, timeout: 600, token: token, web: web,
-                                      speaker: label(account), appendContext: true, invoke: invoke, note: { text in DispatchQueue.main.async { self.sessionNote = text } })
+            return SessionStore.ask(account, room: room, prompt: full, images: images, timeout: 600, token: token, web: web,
+                                    speaker: label(account), appendContext: true, invoke: invoke,
+                                    note: { text in DispatchQueue.main.async { self.sessionNote = text } })
         }
         return invoke(full, images, nil)
     }

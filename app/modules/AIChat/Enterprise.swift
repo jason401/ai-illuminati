@@ -79,7 +79,7 @@ public enum Enterprise {
         let folder = MemoryStore.file.deletingLastPathComponent().path
         return [MemoryStore.enterpriseFile.path] + MemoryStore.copies().map { folder + "/" + $0.name } + closed.flatMap { chat in
             ["/\(chat.id.uuidString).json", "/\(chat.id.uuidString).work", "/\(chat.id.uuidString).assets"].map { ChatPaths.dir + $0 }
-                + [NativeSessions.directory(chat.id).path]
+                + [SessionStore.directory(chat.id).path]
         }
     }
 

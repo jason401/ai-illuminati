@@ -786,10 +786,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   fails unlaunched when the model or the call would keep a transcript (provider trait, a session, Codex watched outside the
   screen; CLIAdapter.unlogged, internal). `encodeChat` (LocalChat.encode with `ModelTurn`s), `draw` (ImageEngine.draw with
   the ref's picture model; returns `ModelPicture`), `newPictures` (the CLI adapter's; CLIPictures.new stays until B),
-  `sessions(_:)` → `SessionStore` (NativeSessions' `ask`, `turnMarker`, `directory` for one eligible account; nil when not
-  eligible) and `ModelSession` (the opaque session a store's invoke hands to `ModelRequest.session`, so NativeSessionCall
-  stays out of the hub's signatures; B3b (2026-12-25) adds `ModelSession.init(_:)` so ChatModels hands the chat's own
-  NativeSessions' session to `ask` until B7 moves the chat's sessions to the hub), `wholeAnswer` and `chromeTools` (the same names). `screenSession(_:)` →
+  `sessions(_:)` → `SessionStore` (NativeSessions' `ask`, `turnMarker`, `directory`, plus B7's `pinnedAccount` and `reset`
+  for one eligible account or room; nil when not eligible) and `ModelSession` (the opaque session a store's invoke hands to
+  `ModelRequest.session`, so NativeSessionCall stays out of the hub's signatures; B3b's temporary `ModelSession.init(_:)`
+  became internal again in B7 once chat sessions moved to the hub), `wholeAnswer` and `chromeTools` (the same names). `screenSession(_:)` →
   `ScreenModelSession` (`isOn`, `profile`, `start`, `stop`, `keyframe`, `delta`, `decide`, `checkpoint`, `restore`, `reset`)
   for an `eye:` model; its implementation `LocalScreenSession` (EyeEngine's values handed on as AIModels Screen* values)
   stays internal. Tested in testModelHubRun (model_hub_run.swift: each call against its old path, fake_claude.py, pretend
@@ -840,6 +840,17 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   (a token that calls back before LocalWatch changes, so the chip redraws without naming it), `localTitle` (shortName ·
   engine) and `pinnedLocalTitle(room:)` (Illuminati.pin). The chat's own per-chat pick stays
   `ChatConfiguration.model/effort`. Tested in testModelHubChat.
+  B7 (2026-12-25, `ModelHubChat.swift`, `ModelHubRun.swift`) clears the remaining G8 references in AIChat (0 left):
+  `SessionStore.pinnedAccount(_:room:)`, `SessionStore.reset(_:)` and `SessionStore.ask(_:room:…)` (NativeSessions'
+  pinnedAccount, reset and any-account ask—including its single `!persist`/`!eligible` fallback—through the hub's shared
+  store, letting Discussion drop its own `NativeSessions`), `effortLevel(_:hard:harder:picked:model:)`
+  (CloudEffort.level for CloudModels.model, used by `Discussion.notingEffort`), `paintsByDefault(_:)` (true for ChatGPT,
+  which draws with its own image tool without picture-maker opt-in; Gemini is opt-in), `companyColorID(_:)` (the default
+  brand preset id for `AIColors.brand`), and `companyAliases(_:)` (Korean/English names and misspellings for
+  `Discussion.aiNames`). `AutoPick` stays in AIChat and keeps its explicit `usage: [String: AIUsage]` parameter (from
+  `model.latestUsage`, so SwiftUI observation and isolated test fixtures stay reactive and uncoupled from global state)
+  and `Account.isCloud` (avoiding `ModelHub.info` catalog lookups on every candidate check). Tested in testModelHubRun
+  and testModelHubChat.
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

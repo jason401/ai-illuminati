@@ -370,7 +370,7 @@ extension Discussion {
                                                                 "The AI may change the text, figures and slides in this folder (full auto: runs commands, uses the network). The folder is backed up before each answer, so it can be undone. Files only in the cloud are not in the backup.\n\nThe project gets its own folder in the sidebar and a TODO board.")
             alert.addButton(withTitle: L("연결", "Link")); alert.addButton(withTitle: L("취소", "Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn, let project = identifyHere(found) else { return }
-            try nativeSessions.reset(currentID)
+            try SessionStore.reset(currentID)
             change(currentID, save: true) { $0.workspace = ProjectWork.linking($0.workspace, to: project, first: true) }
             attachmentError = nil
             sessionNote = L("문서 프로젝트 연결됨 · 완전 자동 (답할 때마다 백업, Undo 가능)", "Documents project linked · full auto (backed up before each answer, Undo available)")
@@ -430,7 +430,7 @@ extension Discussion {
             if alert.suppressionButton?.state == .on { UserDefaults.app.set(true, forKey: confirmed) }
         }
         // The AI's earlier sessions knew other folders: the next question starts fresh ones from the chat.
-        do { try nativeSessions.reset(id) } catch { attachmentError = error.localizedDescription; return false }
+        do { try SessionStore.reset(id) } catch { attachmentError = error.localizedDescription; return false }
         change(id, save: true) { $0.workspace = ProjectWork.moving($0.workspace, to: project) }
         attachmentError = nil
         sessionNote = L("\(group.name) 프로젝트로 옮겼어요", "Moved into \(group.name)")
@@ -749,7 +749,7 @@ extension Discussion {
                     return Discussion.steered(.app(account, invocation, screen: self.screenAnswer(account, room: id, index: index)), steer).thinkingHarder(run.bigWork)
                         .picking(model: picks.model, effort: picks.effort, room: id.uuidString)
                 }
-                let sessions = ChatCall.Sessions(native: nativeSessions, room: id, speaker: speaker, fresh: freshPrompt,
+                let sessions = ChatCall.Sessions(room: id, speaker: speaker, fresh: freshPrompt,
                                                  note: { text in DispatchQueue.main.async { self.sessionNote = text } })
                 return models.ask(account, ChatCall(kind: .workspace(workspace), prompt: prompt, images: activeImages, timeout: 0, deadline: run.deadline,
                                                     web: true, run: conditions, sessions: sessions, effort: (hard: true, harder: run.bigWork, picks: picks)),

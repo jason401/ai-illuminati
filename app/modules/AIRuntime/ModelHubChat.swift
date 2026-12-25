@@ -61,6 +61,36 @@ extension ModelHub {
     }
     /// A level as the menus show it; nil is Auto (CloudEffort.title).
     public static func effortTitle(_ level: String?) -> String { CloudEffort.title(level) }
+    /// The thinking level a call runs with (CloudEffort.level for CloudModels.model); nil when the model has none.
+    public static func effortLevel(_ account: Account, hard: Bool, harder: Bool = false, picked: String? = nil,
+                                   model: String? = nil) -> String? {
+        CloudEffort.level(account, hard: hard, harder: harder, picked: picked,
+                          model: CloudModels.model(account, picked: model))
+    }
+
+    // MARK: Provider display and default image tool (B7)
+
+    /// True when this kind of AI always draws with its own image tool (ChatGPT), even without being toggled as a
+    /// picture maker (Gemini's image tool is opt-in as a picture maker).
+    public static func paintsByDefault(_ provider: Account.Provider) -> Bool { provider == .codex }
+    /// The default brand color preset id for each kind of AI (`AIColors.presets`).
+    public static func companyColorID(_ provider: Account.Provider) -> String {
+        switch provider {
+        case .claude: return "coral"
+        case .codex: return "green"
+        case .gemini: return "blue"
+        case .ollama: return "purple"
+        }
+    }
+    /// Words people use for each AI, in Korean and English (also common misspellings).
+    public static func companyAliases(_ provider: Account.Provider) -> [String] {
+        switch provider {
+        case .claude: return ["claude", "클로드", "클루드"]
+        case .codex: return ["chatgpt", "gpt", "지피티", "지피", "챗지피티", "codex", "코덱스"]
+        case .gemini: return ["gemini", "제미나이", "재미나이", "제미니"]
+        case .ollama: return ["illuminati", "일루미나티", "ollama", "올라마", "gemma", "젬마", "qwen", "큐웬", "로컬", "local"]
+        }
+    }
 
     // MARK: The chat's local chip
 

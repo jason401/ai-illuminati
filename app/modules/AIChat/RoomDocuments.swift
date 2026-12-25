@@ -1,13 +1,14 @@
 import Cocoa
 import PDFKit
 import AILocalization
+import AIRuntime
 import AIWorkspace
 import AIProjects
 
 extension Discussion {
     func restartRoomSessions(disconnect: Bool = false) {
         do {
-            try nativeSessions.reset(currentID)
+            try SessionStore.reset(currentID)
             if disconnect { change(currentID, save: true) { $0.documents = nil; $0.workspace = nil } }
             sessionNote = L("다음 질문에서 자료와 대화로 새 세션을 시작합니다.", "Next question starts fresh sessions from current materials and chat.")
         } catch { attachmentError = error.localizedDescription }
@@ -32,7 +33,7 @@ extension Discussion {
             let found = folder && configuration.mode == 0 ? roots.first.flatMap { try? ProjectProcess.inspect($0.path) } : nil
             let project = found.flatMap { identifyHere($0) }
             if found != nil && project == nil { return }
-            try nativeSessions.reset(currentID)
+            try SessionStore.reset(currentID)
             change(currentID, save: true) { conversation in
                 var binding = WorkspaceBinding(roots: project.map { [WorkspaceRoot(path: $0.root, directory: true, writable: true)] } ?? roots)
                 binding.project = project
@@ -77,7 +78,7 @@ extension Discussion {
                 guard (try path.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else { throw MaterialReader.error("일반 파일을 선택하세요.") }
                 return WorkspaceRoot(path: path.path, directory: false)
             }
-            try nativeSessions.reset(currentID)
+            try SessionStore.reset(currentID)
             change(currentID, save: true) { conversation in
                 var binding = conversation.workspace ?? WorkspaceBinding(roots: [])
                 for root in roots where !binding.roots.contains(where: { $0.path == root.path }) { binding.roots.append(root) }

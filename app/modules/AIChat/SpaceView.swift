@@ -210,7 +210,7 @@ extension Discussion {
         guard Enterprise.permits(account, lock: spaceLock(manifest)) else { refiner.notes[id] = Self.describe(Enterprise.blocked(account)); return }
         let folder = SpaceStore.folder(id)
         let html = SpacePictures.hide(SpaceStore.html(folder)), state = SpaceStore.state(folder), history = SpaceStore.refineLog(id)
-        let draws = account.provider == .codex
+        let draws = ModelHub.paintsByDefault(account.provider)
         SpaceStore.addRefine(id, SpaceRefineEntry(role: "user", text: request))
         let speaker = label(account)
         let cancel = DebateCancellation()
@@ -432,7 +432,7 @@ struct SpaceMainView: View {
             }
             Divider()
             ForEach(workers, id: \.id) { account in
-                Button((picked?.id == account.id ? "✓ " : "") + discussion.label(account) + (account.provider == .codex ? L(" · 그림 그리기 가능", " · can draw pictures") : "")) {
+                Button((picked?.id == account.id ? "✓ " : "") + discussion.label(account) + (ModelHub.paintsByDefault(account.provider) ? L(" · 그림 그리기 가능", " · can draw pictures") : "")) {
                     store.update(id) { $0.worker = account.id }
                 }
             }

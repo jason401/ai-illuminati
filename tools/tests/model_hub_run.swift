@@ -111,6 +111,27 @@ func testModelHubRun() {
            && ModelHub.sessions(gemini) == nil && SessionStore.turnMarker == NativeSessions.turnMarker
            && SessionStore.directory(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!) == NativeSessions.directory(UUID(uuidString: "00000000-0000-0000-0000-000000000001")!),
            "sessions: eligible, the turn marker and the folder are NativeSessions'")
+    // B7: pinnedAccount and reset through SessionStore match NativeSessions on disk.
+    let pinRoom = UUID(), speakerTurn = "[Complete transcript]\n[User]\nhi\n[MODE3 SPEECH]\nSpeak.", sid = UUID().uuidString
+    _ = ModelHub.sessions(claude)!.ask(room: pinRoom, prompt: speakerTurn, images: [], timeout: 30, token: DebateCancellation(), web: false, speaker: "C",
+                                       invoke: { _, _, session in
+                                           session?.call.observe(#"{"type":"result","session_id":"\#(sid)","is_error":false}"#)
+                                           return .success("ok")
+                                       }, note: { _ in })
+    expect(SessionStore.pinnedAccount(.claude, room: pinRoom) == claude.id
+           && SessionStore.pinnedAccount(.claude, room: pinRoom) == NativeSessions().pinnedAccount(.claude, room: pinRoom),
+           "SessionStore.pinnedAccount reads the speaker saved by ask")
+    try! SessionStore.reset(pinRoom)
+    expect(SessionStore.pinnedAccount(.claude, room: pinRoom) == nil
+           && NativeSessions().pinnedAccount(.claude, room: pinRoom) == nil,
+           "SessionStore.reset invalidates the room's sessions")
+    var ineligiblePrompt = "", ineligibleNote = ""
+    _ = SessionStore.ask(gemini, room: pinRoom, prompt: speakerTurn, images: [], timeout: 30, token: DebateCancellation(),
+                         web: false, speaker: "G", fresh: "fresh-only",
+                         invoke: { p, _, s in ineligiblePrompt = p; expect(s == nil, "ineligible account gets no session"); return .success("ok") },
+                         note: { ineligibleNote = $0 })
+    expect(ineligiblePrompt == "fresh-only" && ineligibleNote.contains("Gemini"),
+           "SessionStore.ask(_:…) falls back with fresh and the NativeSessions note for ineligible accounts")
 
     // The same names: chromeTools, wholeAnswer, encodeChat.
     let stream = [#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Before the tool."}]}}"#,
@@ -482,4 +503,29 @@ func testModelHubChat() {
     expect(ModelHub.localTitle(old) == LocalModel.shortName(old) + " · " + LocalModel.engine(old), "localTitle = shortName · engine")
     let room = UUID()
     expect(ModelHub.pinnedLocalTitle(room: room) == Illuminati.pin(room.uuidString).flatMap(Illuminati.spec(id:))?.title, "pinnedLocalTitle = Illuminati.pin")
+
+    // B7: effortLevel, paintsByDefault, companyColorID, companyAliases, youtube ability.
+    for account in [claude, codex, gemini, local] {
+        for hard in [false, true] {
+            for picked in [nil, "low", "high"] {
+                for model in [nil, "opus", "gemini-pro"] {
+                    expect(ModelHub.effortLevel(account, hard: hard, harder: hard, picked: picked, model: model)
+                           == CloudEffort.level(account, hard: hard, harder: hard, picked: picked, model: CloudModels.model(account, picked: model)),
+                           "effortLevel(\(account.provider), hard: \(hard), picked: \(picked ?? "nil"), model: \(model ?? "nil"))")
+                }
+            }
+        }
+    }
+    expect(!ModelHub.paintsByDefault(.claude) && ModelHub.paintsByDefault(.codex)
+           && !ModelHub.paintsByDefault(.gemini) && !ModelHub.paintsByDefault(.ollama),
+           "paintsByDefault: ChatGPT only")
+    expect(ModelHub.companyColorID(.claude) == "coral" && ModelHub.companyColorID(.codex) == "green"
+           && ModelHub.companyColorID(.gemini) == "blue" && ModelHub.companyColorID(.ollama) == "purple",
+           "companyColorID matches AIColors brand presets")
+    expect(ModelHub.companyAliases(.claude).contains("claude") && ModelHub.companyAliases(.codex).contains("chatgpt")
+           && ModelHub.companyAliases(.gemini).contains("gemini") && ModelHub.companyAliases(.ollama).contains("illuminati"),
+           "companyAliases keeps every AI's names")
+    expect(ModelHub.info(gemini).abilities.contains(.youtube) && !ModelHub.info(claude).abilities.contains(.youtube)
+           && !ModelHub.info(codex).abilities.contains(.youtube) && !ModelHub.info(local).abilities.contains(.youtube),
+           "youtube ability is Gemini only")
 }

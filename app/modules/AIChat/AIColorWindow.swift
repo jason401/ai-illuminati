@@ -34,7 +34,7 @@ extension View {
 }
 
 private final class ColorPanelWindow: NSPanel {
-    private var provider: Account.Provider = .claude
+    private var provider: Account.Provider?
     private var defaults: UserDefaults = .standard
     private var host: NSHostingView<AIColorView>?
 
@@ -78,6 +78,7 @@ private final class ColorPanelWindow: NSPanel {
     private var editing: Account.Provider?
 
     private func openColorPanel(front: Bool = true) {
+        guard let provider else { return }
         editing = provider
         let panel = NSColorPanel.shared
         panel.setTarget(nil); panel.setAction(nil)   // setting the color below must not save it to the AI before

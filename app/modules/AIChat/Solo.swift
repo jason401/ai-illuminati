@@ -521,7 +521,7 @@ extension Discussion {
     // of its organization.
     func spaceDrawers(chat id: UUID, excluded: Set<String> = []) -> [Account] {
         let painters = model.pictureMakers.filter { ModelHub.info($0).abilities.contains(.pictures) }
-        let makers = painters.isEmpty ? model.accounts.filter { $0.provider == .codex } : painters
+        let makers = painters.isEmpty ? model.accounts.filter { ModelHub.paintsByDefault($0.provider) } : painters
         let chatLock = lock(of: id)
         var left = makers.filter { !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) }, ordered: [Account] = []
         while let best = AutoPick.choose(left, usage: model.latestUsage, lock: nil, current: nil) {
@@ -863,7 +863,7 @@ extension Discussion {
         defer { if editsSpaces { SpaceLibrary.endAnswer(); syncSpaces(room: id, turn: index) } }
 
         var helper = ""
-        if Self.asksAboutYouTube(question), let gemini = model.accounts.first(where: { $0.provider.traits.youtube }), !mentions.contains(gemini.id),
+        if Self.asksAboutYouTube(question), let gemini = model.accounts.first(where: { ModelHub.info($0).abilities.contains(.youtube) }), !mentions.contains(gemini.id),
            mentions.isEmpty ? soloNext(room: id)?.id != gemini.id : true,   // Gemini answering itself searches on its own
            model.latestUsage[gemini.id]?.needsLogin != true, permits(gemini, room: id),
            AICapabilities.rule(gemini, .web) != .off {
@@ -1359,7 +1359,7 @@ extension Discussion {
         turn.append(memory)
         if provider.traits.kind == .cloud { turn.append(peer) }
         func join(_ list: [String]) -> String { list.map { $0.trimmingCharacters(in: .newlines) }.filter { !$0.isEmpty }.joined(separator: "\n") }
-        return join(parts) + "\n" + NativeSessions.turnMarker + (join(turn).isEmpty ? "" : "\n" + join(turn))
+        return join(parts) + "\n" + SessionStore.turnMarker + (join(turn).isEmpty ? "" : "\n" + join(turn))
     }
 
     func endSolo(_ id: UUID, _ index: Int, stopped: Bool = false) {

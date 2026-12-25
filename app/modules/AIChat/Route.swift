@@ -470,8 +470,8 @@ extension Discussion {
             if let reply = Self.judgeReplyForTests { return reply(judge, prompt) }
             // No workspace and no web: the judge has no tools at all.
             let run = RunConditions.app(judge.account).tagged("routing").picking(model: judge.model, effort: judge.effort)
-            guard case .success(let text) = Answerer.ask(judge.account, prompt: prompt, timeout: judge.local ? Route.localJudgeTimeout : Route.judgeTimeout,
-                                                         cancellation: cancellation, run: run) else { return nil }
+            let request = ModelRequest(prompt: prompt, timeout: judge.local ? Route.localJudgeTimeout : Route.judgeTimeout, run: run)
+            guard case .success(let text) = ModelHub.ask(judge.account, request, cancel: cancellation, progress: nil) else { return nil }
             return text
         }, label: judgeName)
     }

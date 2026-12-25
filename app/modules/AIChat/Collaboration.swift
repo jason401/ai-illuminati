@@ -57,12 +57,12 @@ extension Discussion {
     }
     func openArtifact(_ path: String) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
     func collaborationCall(_ account: Account, prompt: String, images: [URL], role: String,
-                           room: UUID, token: DebateCancellation, web: Bool = false, mutable: Bool = false, ran: AnswerModel = AnswerModel()) -> Result<String, Answerer.Failure> {
+                           room: UUID, token: DebateCancellation, web: Bool = false, mutable: Bool = false, ran: AnswerModel = AnswerModel()) -> Result<String, ModelFailure> {
         if token.isCancelled { return .failure(.failed("Cancelled")) }
         guard permits(account, room: room) else { return .failure(Enterprise.blocked(account)) }
         let marker = ["Plan", "계획", "Integrate deliverable", "최종 통합"].contains(role) ? "[MODE3 MODERATION]" : "[MODE3 SPEECH]"
         let full = "[COLLABORATION]\n" + prompt + "\n" + marker + "\nRole: " + role
-        let invoke: (String, [URL], NativeSessionCall?) -> Result<String, Answerer.Failure> = { text, pictures, session in
+        let invoke: (String, [URL], NativeSessionCall?) -> Result<String, ModelFailure> = { text, pictures, session in
             self.models.ask(account, ChatCall(kind: .collaboration, prompt: text, images: pictures, timeout: 600, web: web, run: {
                 .app(account, self.activeWorkspace.map { WorkspaceInvocation(binding: $0, room: room, readOnly: !mutable, backupPath: self.activeWorkspaceBackupPath) }).thinkingHard()
             }, session: session, effort: (hard: true, harder: false, picks: (nil, nil))), cancel: token, progress: ran.watch())

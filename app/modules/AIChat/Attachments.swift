@@ -67,16 +67,17 @@ extension Discussion {
         draft = ""
     }
 
-    func request(_ account: Account, prompt: String, timeout: TimeInterval = 240) -> Result<String, Answerer.Failure> {
+    func request(_ account: Account, prompt: String, timeout: TimeInterval = 240) -> Result<String, ModelFailure> {
         guard permits(account, room: currentID) else { return .failure(Enterprise.blocked(account)) }
         if activeImages.isEmpty { return answer(account, activeDocumentText + "\n" + prompt, timeout) }
-        return Answerer.ask(account, prompt: activeDocumentText + "\n" + imageContext + "\n" + prompt, timeout: timeout, images: activeImages, run: .app(account).tagged("attachment"))
+        return ModelHub.ask(account, ModelRequest(prompt: activeDocumentText + "\n" + imageContext + "\n" + prompt, images: activeImages, timeout: timeout,
+                                                  run: .app(account).tagged("attachment")), cancel: nil, progress: nil)
     }
 
     // fresh: a shorter prompt (summary + recent turns) for an AI that starts without a session it can resume.
     func requestDebate(_ account: Account, _ prompt: String, _ timeout: TimeInterval, _ token: DebateCancellation, hard: Bool = false, web: Bool = false,
                        fresh: String? = nil, workspace: WorkspaceBinding? = nil, screen: ChatApp.ScreenAnswer? = nil, steering: SteerChannel? = nil,
-                       progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, Answerer.Failure> {
+                       progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, ModelFailure> {
         // `workspace` replaces the chat's folders for this one request (a read-only view for a second AI).
         let activeWorkspace = workspace ?? self.activeWorkspace
         guard permits(account, room: activeSessionRoom ?? currentID) else { return .failure(Enterprise.blocked(account)) }

@@ -478,7 +478,7 @@ extension Discussion {
     static func sideView(_ binding: WorkspaceBinding) -> WorkspaceBinding { binding.side }
 
     func peerAnswer(_ peer: Account, prompt: String, view: WorkspaceBinding, room: UUID, timeout: TimeInterval,
-                    token: DebateCancellation, ran: AnswerModel = AnswerModel()) -> Result<String, Answerer.Failure> {
+                    token: DebateCancellation, ran: AnswerModel = AnswerModel()) -> Result<String, ModelFailure> {
         guard permits(peer, room: room) else { return .failure(Enterprise.blocked(peer)) }
         return models.ask(peer, ChatCall(kind: .workspace(view), prompt: prompt, timeout: timeout, web: true,
                                          run: { .app(peer, WorkspaceInvocation(binding: view, room: room)).tagged("ask_ai").thinkingHard() },
@@ -521,7 +521,7 @@ extension Discussion {
             let names = picked.accounts.map(self.label).joined(separator: ", ")
             self.changeTurn(id, index) { $0.activity = L("\(names)에게 묻는 중…", "Asking \(names)…") }
             // Everyone asked answers at the same time; the replies come back in the order asked.
-            var results = [Result<String, Answerer.Failure>?](repeating: nil, count: picked.accounts.count)
+            var results = [Result<String, ModelFailure>?](repeating: nil, count: picked.accounts.count)
             let resultLock = NSLock(), group = DispatchGroup()
             let models = picked.accounts.map { _ in AnswerModel() }
             for (n, peer) in picked.accounts.enumerated() {

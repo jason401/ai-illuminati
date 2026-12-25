@@ -516,7 +516,7 @@ D2·D3는 각자 자기 모듈의 `module_graph.txt` 줄, AIRuntime 줄의 새 �
 
 ### E. ② 채팅 내부 정리 (B 뒤, 별도 계획 문서 먼저)
 
-모델 접근과는 별개로, 채팅 묶음이 계속 커지지 않게 하는 일이다. ChatView 분리, TurnContext, Discussion 3분할, ChatRun이다. 시작 전에 `docs/AICHAT_INTERNAL_PLAN.md`를 따로 써서 승인을 받는다.
+모델 접근과는 별개로, 채팅 묶음이 계속 커지지 않게 하는 일이다. ChatView 분리, TurnContext, Discussion 3분할, ChatRun이다. 자세한 계획과 약 30분 TODO 표: [AICHAT_INTERNAL_PLAN.md](AICHAT_INTERNAL_PLAN.md)(41/40, 2026-12-26). 사용자 결정(2026-12-25)으로 승인 카드 없이 진행하고, 가드 변경(E2)·판정(E6)은 그 문서의 기준대로 한다. E4의 "ChatStore"는 이미 있는 public `enum ChatStore`와 겹쳐 `ConversationStore`로 부른다.
 
 | # | 내용 | 위험 |
 |---|---|---|

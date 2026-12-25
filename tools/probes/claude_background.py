@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Probe: two background Bash tasks of different length in one asking Claude call (as Steering.swift runs it: stream-json
+# Probe: two background Bash tasks of different length in one asking Claude call (as CLISteering.swift runs it: stream-json
 # input left open, --permission-prompt-tool stdio). Shows, in order, Claude's task events (background_tasks_changed with
 # its list length, task_started/notification), each result and each permission question (can_use_tool).
 #

@@ -142,10 +142,40 @@ extension ModelHub {
         ClaudeCLI.wholeAnswer(answer, stream: stream, from: from, to: to)
     }
 
-    /// The account searches the web for `query` and lists what it found (LocalWeb.aiSearch); `found` gets the results.
+    /// web_search by one AI account's own search, isolated (비서 웹 4/8): its prompt is the query and the reply format only (no
+    /// name, memory, conversation or board), and `run` gets `searchOnly` (Claude WebSearch alone, Codex's cached index, no
+    /// page reads that could carry the query elsewhere). The reply is read back as results (`LocalWeb.aiResults`) and given
+    /// in `LocalWeb.search`'s shape, through the same `found`. Failed when the account could not answer (no usage left,
+    /// signed out), so the caller can try the next one; a reply without results is "No results". Here, not in LocalWeb,
+    /// because it asks a cloud account (local code does not call the cloud, docs/three-part-measure.md "D0 재측정").
     public static func webSearch(_ account: Account, query: String, run: RunConditions,
                                  found: (([(title: String, url: String)]) -> Int)? = nil) -> LocalAgent.Output {
-        LocalWeb.aiSearch(account, query: query, run: run, found: found)
+        let query = LocalWeb.flat(query)
+        guard !query.isEmpty else { return LocalAgent.Output("web_search needs a query", failed: true) }
+        let limit = 8
+        var run = run
+        run.searchOnly = true
+        let prompt = """
+        Search the web for: \(query)
+
+        Reply only with up to \(limit) results, most useful first, each as:
+        N. title
+           URL
+           one or two lines on what the page says
+        Use only results your search returned, with their real URLs. Nothing else.
+        """
+        let answer = Answerer.ask(account, prompt: prompt, timeout: 180, web: true, run: run)
+        guard case .success(let text) = answer else {
+            let why: String
+            switch answer { case .failure(.failed(let reason)): why = reason; case .failure(.timedOut): why = "timed out"; default: why = "no tool" }
+            return LocalAgent.Output("The AI search failed (\(String(why.prefix(300)))).", failed: true)
+        }
+        let results = LocalWeb.aiResults(text).prefix(limit)
+        guard !results.isEmpty else { return LocalAgent.Output("No results for “\(query)”") }
+        let first = found?(results.map { (title: $0.title, url: $0.url) }) ?? 1
+        return LocalAgent.Output(results.enumerated().map { index, result in
+            "\(index + first). \(result.title.isEmpty ? result.url : result.title)\n   \(result.url)" + (result.snippet.isEmpty ? "" : "\n   " + result.snippet)
+        }.joined(separator: "\n\n"))
     }
 
     /// Whether its CLI asks to run a command outside its own sandbox (Codex's exec approval): once allowed the command

@@ -92,42 +92,6 @@ public enum LocalWeb {
         }.joined(separator: "\n\n"))
     }
 
-    /// web_search by one AI account's own search, isolated (비서 웹 4/8): its prompt is the query and the reply format only (no
-    /// name, memory, conversation or board), and `run` gets `searchOnly` (Claude WebSearch alone, Codex's cached index, no
-    /// page reads that could carry the query elsewhere). The reply is read back as results (`aiResults`) and given in
-    /// `search`'s shape, through the same `found`. Failed when the account could not answer (no usage left, signed out),
-    /// so the caller can try the next one; a reply without results is "No results".
-    public static func aiSearch(_ account: Account, query: String, limit: Int = 8, run: RunConditions, cancellation: DebateCancellation? = nil,
-                                found: (([(title: String, url: String)]) -> Int)? = nil) -> LocalAgent.Output {
-        let query = flat(query)
-        guard !query.isEmpty else { return LocalAgent.Output("web_search needs a query", failed: true) }
-        let limit = min(20, max(1, limit))
-        var run = run
-        run.searchOnly = true
-        let prompt = """
-        Search the web for: \(query)
-
-        Reply only with up to \(limit) results, most useful first, each as:
-        N. title
-           URL
-           one or two lines on what the page says
-        Use only results your search returned, with their real URLs. Nothing else.
-        """
-        let answer = Answerer.ask(account, prompt: prompt, timeout: 180, cancellation: cancellation, web: true, run: run)
-        if cancellation?.isCancelled == true { return LocalAgent.Output("Cancelled", failed: true) }
-        guard case .success(let text) = answer else {
-            let why: String
-            switch answer { case .failure(.failed(let reason)): why = reason; case .failure(.timedOut): why = "timed out"; default: why = "no tool" }
-            return LocalAgent.Output("The AI search failed (\(String(why.prefix(300)))).", failed: true)
-        }
-        let results = aiResults(text).prefix(limit)
-        guard !results.isEmpty else { return LocalAgent.Output("No results for “\(query)”") }
-        let first = found?(results.map { (title: $0.title, url: $0.url) }) ?? 1
-        return LocalAgent.Output(results.enumerated().map { index, result in
-            "\(index + first). \(result.title.isEmpty ? result.url : result.title)\n   \(result.url)" + (result.snippet.isEmpty ? "" : "\n   " + result.snippet)
-        }.joined(separator: "\n\n"))
-    }
-
     /// An AI's search reply as results: each "N. title" (or "N) ", a Markdown link, bold) starts one, its first http(s)
     /// address is the URL and up to two other lines are the summary. Entries without a web address and any other text
     /// (a closing paragraph, a note) are dropped.

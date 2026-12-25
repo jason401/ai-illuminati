@@ -681,7 +681,11 @@ public enum LocalThinking {
         case "off": return L("끔", "Off")
         case "on": return L("켬", "On")
         case nil: return L("자동", "Auto")
-        default: return CloudEffort.title(level)
+        // Its own names for `steps` (the same words as CloudEffort's), so local code does not reach into the cloud's.
+        case "low": return L("낮음", "Low")
+        case "medium": return L("중간", "Medium")
+        case "high": return L("높음", "High")
+        default: return level ?? L("자동", "Auto")
         }
     }
     // The menu's line for a level, with what it does.

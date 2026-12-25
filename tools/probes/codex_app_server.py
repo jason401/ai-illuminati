@@ -205,7 +205,7 @@ def turn(server, thread, text):
     say(f"approval requests: {asked}; agentMessage deltas: {deltas}; final answer: {final!r}")
     return final
 
-def resume_params(thread):   # --app-config: like thread/start and CodexAppServer.swift, the -c settings only
+def resume_params(thread):   # --app-config: like thread/start and CLICodexAppServer.swift, the -c settings only
     params = {"threadId": thread, "cwd": work, "excludeTurns": True}
     if not opt.app_config: params.update(approvalPolicy=opt.approval, sandbox=opt.sandbox)
     return params

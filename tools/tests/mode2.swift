@@ -3244,7 +3244,7 @@ do {
 }
 
 
-// MLX (MLXCluster.swift, with mlx_cluster.py from the app's resources): the model list, the entries' start commands,
+// MLX (LocalMLXCluster.swift, with mlx_cluster.py from the app's resources): the model list, the entries' start commands,
 // the helper's state in the test home, the two-Mac settings, and an MLX entry answering through a pretend venv: the
 // token count comes from the server, and Unload has the helper end its run (it would clean the other Mac) before the
 // app ends the process tree.

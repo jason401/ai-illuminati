@@ -5,7 +5,7 @@ import AILocalization
 import AIModels
 import AIRuntime
 
-// MLX (MLXCluster.swift). Settings → Accounts holds MLX itself (install, update on both Macs) and the link to the other
+// MLX (LocalMLXCluster.swift). Settings → Accounts holds MLX itself (install, update on both Macs) and the link to the other
 // Mac (stages 0–5, [Connect] on both Macs, ping, memory of both, "prepare to unplug"); the models window's MLX tab
 // holds the models for one Mac or two: what is here, the "to get" list and the Hugging Face search, with install,
 // delete and progress. A model joins the account list when it is installed; asking it starts the helper's server.

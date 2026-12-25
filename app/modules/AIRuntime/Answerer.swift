@@ -2,12 +2,6 @@ import Foundation
 import AIAccounts
 import AILocalization
 
-// Where the AI tools themselves live: the user's own home (not the app's test home), as each tool installs itself.
-public enum ToolHome {
-    public static var path: String { FileManager.default.homeDirectoryForCurrentUser.path }
-    public static var agyInstalled: Bool { FileManager.default.isExecutableFile(atPath: path + "/.local/bin/agy") }
-}
-
 // How one call is started, decided by the caller (chat, project work) and only applied here: what goes before the
 // tool's arguments, a wrapper program, the environment, the process group, and the linked folders. No permission
 // rules live here; whoever builds it (the app: `RunConditions.app` in RunConditionsApp.swift) keeps them.
@@ -35,7 +29,7 @@ public struct RunConditions {
     public var model: String? = nil
     public var effort: String? = nil
     public var room: String? = nil                 // the chat or TODO whose Illuminati model stays (Illuminati.pin)
-    // The assistant's isolated search (LocalWeb.aiSearch): with web, search only. Claude gets WebSearch alone (no WebFetch,
+    // The assistant's isolated search (ModelHub.webSearch): with web, search only. Claude gets WebSearch alone (no WebFetch,
     // no Chrome, no CLAUDE.md), Codex the cached index (web_search="cached", no live pages) and no shell; others refuse.
     public var searchOnly = false
     var textOnly = false                           // `stream`: the progress wanted is the reply's text alone, every piece at once; no Chrome

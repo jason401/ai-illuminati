@@ -71,7 +71,7 @@ spare를 60 s 놀린 뒤 사용 (16:30): spare 첫 token 1.55, result 1.83, 종�
 
 ## 7.2 s 중 어디까지가 CLI인가
 `~/Library/Logs/AI Illuminati/eye.jsonl`의 cloud 행 12개(12-22 회차 3, 빌드 6ccc762). 그 빌드의 `EyeCloud.decide`는
-`Answerer.ask`가 돌아온 뒤(= 프로세스 종료 뒤) `ms: Date() − started`로 파싱했다(`git show 6ccc762:app/modules/AIRuntime/EyeCloud.swift`
+`Answerer.ask`가 돌아온 뒤(= 프로세스 종료 뒤) `ms: Date() − started`로 파싱했다(`git show 6ccc762:app/modules/AIRuntime/CloudEye.swift`
 142~158행). 그래서 그 행의 `decodeMS`는 호출 전체이고, 중앙값 **3.5 s**(2.6~5.5)로 벤치 cold "종료" 3.2~3.4 s와 맞는다.
 `decisionMS` 중앙값 7.1 s, 나머지 **3.7 s**(0.2~6.2, 두 무리)는 CLI 밖이다(단계 기준점 `since`가 목표 시작·대기 시작일 때의 시간,
 marks 수집 등; 이 로그로는 더 못 나눈다). 지금 빌드는 줄 단위 실행이라 이 행들과 직접 비교되지 않는다.

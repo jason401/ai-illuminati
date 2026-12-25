@@ -243,7 +243,7 @@ ToolContext에 선택적인 프로젝트 scope, turn/run ID, generation, 허용 
 | Solo.swift | 프로젝트 실행 진입, repo 소유권, checkpoint 기반 인계, 같은 turn에서 도구 결과 처리 |
 | Discussion.swift | 요청 deadline/승인 대기 반영, 실행 cwd, turn별 프로젝트 결과 저장 |
 | Debate.swift | CLI/broker 자식 프로세스 종료 완료 확인, Stop 전파 |
-| NativeSessions.swift | 계정 인계 시 세션과 prompt 범위 정리, cwd 호환 확인 |
+| CLISessions.swift | 계정 인계 시 세션과 prompt 범위 정리, cwd 호환 확인 |
 | ToolHub.swift | context별 목록/호출 필터, generation 검사, capability register/revoke |
 | workspace_mcp.py | 프로젝트 도구 요청/응답 전달, 긴 timeout 처리 |
 | GitLink.swift (신규) | scope 고정 Git 도구, argument/path 검증, 원격 결과 확인 |

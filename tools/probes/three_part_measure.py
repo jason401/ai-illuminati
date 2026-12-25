@@ -25,17 +25,15 @@ AST_MODULES = ["AIRuntime", "AIWorkspace", "AIProjects", "AIChatRecords", "AICha
 APP = "main"  # module name swiftc gives the App sources
 KEEP = {"AIRuntime", "AIIntegrations", APP}  # whose references to their own names are kept
 
-# M7 groups of AIRuntime files, as THREE_PART_PLAN D2 (AILocal), D3 (AICloud) and D4 (the window) list them.
-# Besides these, every `Local*` file is local and every `ModelHub*` file is common.
-CLOUD = {"CLIAdapter", "ClaudeCLI", "CodexCLI", "GeminiCLI", "CloudModels", "CloudModelCatalog", "CloudPick",
-         "CloudResolver", "CodexAppServer", "NativeSessions", "Steering"}
-LOCAL = {"MLXCluster", "ImageEngine", "EyeEngine", "EyeCheck", "PictureSettings", "ModelSources", "Illuminati", "Zstd"}
-COMMON = {"Answerer", "Cancellation", "Usage", "TokenUsage", "TokenSync"}
+# M7 groups of AIRuntime files by file name prefix (docs/three-part-measure.md "D0 재측정" 대체안, 36/40):
+# `CLI*`·`Cloud*` cloud, `Local*` local, these and every `ModelHub*` file common.
+CLOUD_PREFIX, LOCAL_PREFIX = ("CLI", "Cloud"), "Local"
+COMMON = {"Answerer", "Cancellation", "Usage", "TokenUsage", "TokenSync", "Zstd"}
 
 # Eye bundle candidate (THREE_PART_PLAN C1/C4/C5).
 EYE_APP = {"app/macos/EyeApp.swift", "app/macos/EyeModelSettings.swift", "app/macos/EyeOverlay.swift"}
 EYE_MAC = {"app/modules/AIIntegrations/MacControl.swift", "app/modules/AIIntegrations/MacElements.swift"}
-EYECLOUD = "app/modules/AIRuntime/EyeCloud.swift"
+EYECLOUD = "app/modules/AIRuntime/CloudEye.swift"
 SETTINGS = "app/macos/Settings.swift"
 # EyeCloud members that become EyePrompt (C1); `Reached` goes with `reached`. EyeBench is the bench variant.
 EYE_PROMPT = {"prompt", "parseAll", "parse", "lines", "object", "answer", "web", "checkPrompt", "reached", "Reached",
@@ -305,11 +303,9 @@ def m7(refs):
         if module_of(path) != "AIRuntime":
             return None
         s = stem(path)
-        if s == "EyeCloud":
-            return "eyecloud"
-        if s in CLOUD:
+        if s.startswith(CLOUD_PREFIX):
             return "cloud"
-        if s in LOCAL or s.startswith("Local"):
+        if s.startswith(LOCAL_PREFIX):
             return "local"
         if s in COMMON or s.startswith("ModelHub"):
             return "common"
@@ -317,8 +313,8 @@ def m7(refs):
 
     use = lambda f, l: group(f)
     decl = lambda mod, path, f, l: group(f) if mod == "AIRuntime" else None
-    section("M7: AIRuntime cloud / local / common / EyeCloud")
-    groups = ["cloud", "local", "common", "eyecloud"]
+    section("M7: AIRuntime cloud / local / common")
+    groups = ["cloud", "local", "common"]
     files = {g: [f for f in runtime if group(f) == g] for g in groups + ["unassigned"]}
     for g in groups + ["unassigned"]:
         lines = sum(read(f).count("\n") for f in files[g])
@@ -557,7 +553,7 @@ def misc(refs):
     p(f"- AIWorkspace words: `LocalAgent.Output` {output}, `Answerer.chromeTools` {chrome}")
     uses_of(refs, lambda mod, path: mod == "AIRuntime" and bare(path) == "DebateCancellation.attach", "DebateCancellation.attach calls")
     uses_of(refs, lambda mod, path: mod == "AIRuntime" and segments(path)[0] == "ToolHome", "ToolHome uses")
-    for name, file in (("NativePermission", "Steering"), ("NativeVerdict", "Steering")):
+    for name, file in (("NativePermission", "CLISteering"), ("NativeVerdict", "CLISteering")):
         src = code_only(read(f"app/modules/AIRuntime/{file}.swift"))
         lines = src.split("\n")
         start = next(i + 1 for i, l in enumerate(lines) if re.search(r'\b(struct|enum|class)\s+' + name + r'\b', l))

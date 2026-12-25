@@ -1,6 +1,12 @@
 import Foundation
 import AIAccounts
 
+// Where the AI tools themselves live: the user's own home (not the app's test home), as each tool installs itself.
+public enum ToolHome {
+    public static var path: String { FileManager.default.homeDirectoryForCurrentUser.path }
+    public static var agyInstalled: Bool { FileManager.default.isExecutableFile(atPath: path + "/.local/bin/agy") }
+}
+
 // What one provider's command line tool needs to be known for: its program, its arguments and environment, how its
 // output is read, its stream events, the model it says it ran and the pictures it drew. Answerer keeps the rest
 // (cancellation, time limit, the process, steering, progress, running Codex's app-server). Claude (A3), Codex (A4) and

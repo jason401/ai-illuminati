@@ -1,6 +1,6 @@
 # 세 묶음 구조 전환 계획: ① 모델 · ② 채팅 · ③ Eye (2026-12-24, HEAD 43c7612)
 
-상태: 진행 중(2026-12-25 TODO 보드에 4절 표대로 등록). UI 개선은 17e9ed3에서 끝났다. 그 commit이 ChatWindow·Discussion·ProjectChat·Attachments·SettingsWindow를 고쳐서 이 문서의 줄 번호(43c7612 기준)는 어긋날 수 있다. 각 TODO는 시작할 때 함수 이름으로 다시 찾는다.
+상태: 진행 중(2026-12-25 TODO 보드에 4절 표대로 등록). D0 재측정(35/40)이 AICloud·AILocal NO-GO라서 D1~D3(36·36b·37·38/40)은 모듈을 만들지 않고, 36/40이 그 대신 AIRuntime 파일 이름 접두사 정리와 local→cloud 끊기를 했다(docs/three-part-measure.md "D0 재측정" 대체안·결과). UI 개선은 17e9ed3에서 끝났다. 그 commit이 ChatWindow·Discussion·ProjectChat·Attachments·SettingsWindow를 고쳐서 이 문서의 줄 번호(43c7612 기준)는 어긋날 수 있다. 각 TODO는 시작할 때 함수 이름으로 다시 찾는다.
 근거: 코드를 직접 읽고 `rg`와 짧은 스크립트로 셌다. 숫자는 이 HEAD 기준이라 시작할 때 P0-1에서 다시 잰다.
 검토: 초안을 ChatGPT (학교)가 리뷰했다. 받아들인 것: 실행 계약 이름을 먼저 typealias로, 취소 토큰의 Process 문제, `ModelPick`을 enum으로, effort 저장, C1·C2 순서, boundary 줄 교체, G8 범위, 하위 폴더 대안 폐기.
 관계: `docs/MODEL_HUB_PLAN.md`(M7~M13)를 포함한다. 그 문서의 M8·M9 절(바꿀 줄 번호, 인자 비교 테스트)은 그대로 쓴다. **M10의 ModelHub 위치와 M12의 모듈 모양은 이 문서로 바뀐다**(2.4절).
@@ -13,7 +13,7 @@
 
 | # | 문장 | 확인 방법 |
 |---|---|---|
-| T1 | 모듈이 공용 기반 + 세 묶음으로 나뉜다 | `tools/module_graph.txt`가 2.2절과 같음 (G1) |
+| T1 | ~~모듈이 공용 기반 + 세 묶음으로 나뉜다~~ **취소(D0 NO-GO, 35/40)**: ① 안은 모듈 대신 AIRuntime 파일 이름 접두사(`CLI*`·`Cloud*` / `Local*` / 나머지 창구)로 나눈다(36/40) | ~~`tools/module_graph.txt`가 2.2절과 같음~~ → `python3 tools/probes/three_part_measure.py`의 cloud↔local 0 (docs/three-part-measure.md "대체안 결과") |
 | T2 | ②·③ 모듈은 ①에서 `AIRuntime`(창구)와 `AIModels`(값 타입)만 import한다 | G1: ②·③ 줄에 `AICloud`·`AILocal`이 없음 |
 | T3 | ②와 ③은 서로 import하지 않는다 | G1: AIChat 계열 줄에 AIEye가 없고, AIEye 줄에 AIChat 계열이 없음 |
 | T4 | ②·③ 코드에 provider 상수 비교가 없다 (`.claude` `.codex` `.gemini` `.ollama`) | 새 검사 G8 = 0 |
@@ -432,7 +432,7 @@ A1~A6은 `docs/MODEL_HUB_PLAN.md` M8·M9와 같다. 그 문서의 "바꾸는 곳
 목표: Eye 코드가 한 모듈에 있고, 모델은 창구로만 받는다.
 
 **C1 EyeCloud 나누기 (먼저: C2가 이 결과를 씀)**
-- AIRuntime의 `EyeCloud.swift`(504줄)에서 Eye 지식을 AIIntegrations로 옮긴다(C4에서 AIEye로 같이 감).
+- AIRuntime의 `CloudEye.swift`(504줄)에서 Eye 지식을 AIIntegrations로 옮긴다(C4에서 AIEye로 같이 감).
   - `EyePrompt.swift`(새): `prompt`(180~223행), `parseAll/parse/lines/object/answer`(225~336행), `web`(338~360행), `checkPrompt/reached`(442~475행), `LineFeed`(477~490행), `shrunk`(492~503행), 상수 `marks/most/alone/last/longest/timeout/checkTimeout`. 파싱 결과는 `EyeEngine.Answer` 대신 **`EyeAnswer`(Eye 코어 타입)를 바로** 만든다. 그러면 Eye가 EyeEngine 타입을 쓸 일이 없어진다.
   - `EyeBench.swift`(새): `bench`, `measured`, `tag`, `Tag`, `benchNote`(144~178행). C2a의 `ask.score`를 여기서 만든다.
 - 과도기: AIIntegrations는 AIRuntime를 import하지 않으니, AIRuntime에 남는 `EyeCloud.decide/decideStreaming/check`(362~440행)는 Eye 함수를 직접 부를 수 없다. 그래서 이 세 함수는 **프롬프트 문자열과 줄 파서 closure를 인자로 받게** 바꾸고, App(EyeController)이 `EyePrompt`의 함수를 넘긴다. 동작은 같다. 이 세 함수는 C2b에서 없어진다.
@@ -451,7 +451,7 @@ A1~A6은 `docs/MODEL_HUB_PLAN.md` M8·M9와 같다. 그 문서의 "바꾸는 곳
 - `decideCloud`(546~561행)·`verifyCloud`(563~580행): `ModelHub.stream(ref, request)`·`ask(ref, request)` + `EyePrompt`. `request.ephemeral = true`, 그림은 `request.images`. `EyeCloud.decide/decideStreaming/check`와 `Answerer.chatDir` 사용(397행)이 없어진다.
 - `EyeCheck.swift`(67줄, 고정 화면 채점)는 이 단계에서 AIRuntime에 둔다. AIIntegrations는 AIRuntime를 직접 import할 수 없어서(graph의 `AIRuntime*`은 인터페이스만) 옮기면 `ModelHub.screenSession`을 못 부른다. C4에서 AIEye(AIRuntime import 가능)로 옮기면서 `EyeEngine` 호출을 `screenSession`으로 바꾼다.
 - 테스트: `testEyeCloud`, `testEyeCloudCLI`, `testEyeRecovery` 그대로. 실기: 빠름·정확·고정·로컬 각 1번.
-- 끝나면 G8의 `app/macos/Eye*.swift` = 0, AIRuntime의 `EyeCloud.swift`에는 A9로 흡수할 일반 부분만 남는다(A9가 먼저 끝났으면 파일 삭제).
+- 끝나면 G8의 `app/macos/Eye*.swift` = 0, AIRuntime의 `CloudEye.swift`에는 A9로 흡수할 일반 부분만 남는다(A9가 먼저 끝났으면 파일 삭제).
 
 **C3 EyeController를 App 밖으로 꺼낼 seam**
 - `EyeController`가 AppModel에서 직접 읽는 것(P0-1에서 목록. 예상: 계정 목록, 사용량, Eye 설정 값, 채팅 기록 `record`, `chatBusy`, 승인 카드)을 protocol `EyeAppLink`로 묶는다. App이 구현한다.

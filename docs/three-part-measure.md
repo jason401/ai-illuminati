@@ -469,6 +469,46 @@ EyeCloud는 cloud 묶음의 internal 9개를 쓰고, CodexCLI도 EyeCloud intern
 파일 이름도 고친다(`grep -rn "<옛이름>" app tools docs`, 확장자 없이 찾는다). `tools/size_limits.txt`·`tools/test_map.txt`·`module_guard.sha256`에는
 AIRuntime 파일 이름이 없다(2026-12-26 확인). 그래서 가드 변경이나 승인이 필요 없다.
 
-36~39/40 나누기(제안): 36 cloud 이름 바꾸기 + CloudUsage 나누기 + ToolHome 옮기기 / 37 local 이름 바꾸기 /
+(36/40에서 아래 넷을 한 번에 했다. 결과는 다음 절.) 36~39/40 나누기(제안): 36 cloud 이름 바꾸기 + CloudUsage 나누기 + ToolHome 옮기기 / 37 local 이름 바꾸기 /
 38 local→cloud 끊기(`CloudEffort.title`, `aiSearch`를 창구로) + 이 스크립트로 cloud↔local 0 확인 / 39 MODULES.md·THREE_PART_PLAN
 정리(T1 취소, NO-GO 표). 40(D5 문서·시작 시간)은 모듈이 그대로라서 시작 시간 비교를 하지 않고 문서만 정리한다.
+
+### 대체안 결과 (36/40, 2026-12-26)
+
+D1a(취소 토큰 closure, RunConditions 의존 분리)는 NO-GO라서 하지 않았다. 대신 위 대체안의 36~38 몫과 39 몫의 문서 정리
+(MODULES.md AIRuntime 절, THREE_PART_PLAN 상태 줄과 T1 취소)를 이 TODO에서 했다. 36b·37·38/40은 NO-GO 줄만 적고,
+39/40은 T1~T8 기계 확인을 한다.
+
+- 이름 바꾸기(`git mv`, 내용 그대로): cloud 7개(CLIClaude, CLICodex, CLIGemini, CLICodexAppServer, CLISessions, CLISteering,
+  CloudEye), local 6개(LocalEyeEngine, LocalIlluminati, LocalImageEngine, LocalMLXCluster, LocalModelSources, LocalPictureSettings).
+- 나누기·옮기기: Usage.swift의 `CodexUsage`·`ClaudeUsage`·`GeminiUsage`와 그들만 쓰는 `describeLeft`·`parseISODate` → 새
+  CloudUsage.swift(Usage.swift에는 `UsageWindow`·`AIUsage`만). `ToolHome` → CLIAdapter.swift. 타입 이름은 그대로다.
+- local→cloud 끊기: `LocalThinking.title`이 `CloudEffort.title` 대신 자기 단계(low·medium·high) 이름을 갖는다(같은 글자).
+  `LocalWeb.aiSearch` 본문은 유일한 호출부였던 `ModelHub.webSearch`로 옮겼다. 결과를 읽는 `LocalWeb.aiResults`는 그대로 LocalWeb에 있다.
+  public 이름 1개가 빠졌다(`LocalWeb.aiSearch`, docs/api/AIRuntime.txt). `limit`(늘 8)과 `cancellation`(늘 nil)
+  인자는 부르는 곳이 쓰지 않아서 상수로 바꿨다.
+- `tools/probes/three_part_measure.py`는 이제 접두사로 묶는다(`CLI*`·`Cloud*` cloud, `Local*` local, 나머지 common, Zstd는 common).
+
+같은 명령의 결과(AIRuntime 41개 파일, 어느 묶음에도 없는 파일 0):
+
+| 묶음 | 파일 | 줄 |
+|---|---:|---:|
+| cloud (`CLI*`·`Cloud*`) | 13 | 3,329 |
+| local (`Local*`) | 17 | 7,376 |
+| common | 11 | 2,622 |
+
+| 쓰는 쪽 → 선언된 쪽 | 이름 | internal | public | internal, 중첩 묶음 | D0 |
+|---|---:|---:|---:|---:|---:|
+| cloud → local | 0 | 0 | 0 | 0 | 0 |
+| **local → cloud** | **0** | 0 | 0 | 0 | 1 |
+| cloud → common | 49 | 16 | 33 | 18 | 14 (EyeCloud 따로) |
+| local → common | 21 | 2 | 19 | 3 | 4 |
+| common → cloud | 114 | 80 | 34 | 89 | 89 |
+| common → local | 112 | 34 | 78 | 30 | 30 |
+
+cloud↔local 직접 참조는 이제 양쪽 0이다. local→common에서 `Answerer.ask`가 빠졌다(남은 것: `AIUsage.init`, `UsageWindow.init`,
+단어 `Answerer`). common→local은 Zstd가 common으로 와서 2개 줄었지만 `ModelHub.webSearch`가 `LocalWeb.flat`·`aiResults`를 써서
+2개 늘어 30 그대로다. cloud→common이 14에서 18로 는 것은 묶음이 바뀌어서다: 쿼터 읽기(CloudUsage)가 cloud로 와서
+`AIUsage.init`·`UsageWindow.init`·`UsageWindow.usedPercent`·`Answerer.chatDir` 4개가 더해지고(`ClaudeUsage.binary`는 cloud 안이 되어 빠짐),
+CloudEye의 `ModelHub.unusable` 1개가 더해졌다. 이 분리를 지키는 가드는 없다(새 가드는 승인 필요). 다시 잴 때는 이 스크립트로
+cloud↔local 0을 확인한다.

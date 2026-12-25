@@ -29,7 +29,7 @@ Client → server (요청, `id` 있음)
 
 | 메서드 | 쓰임 | 실측 메모 |
 |---|---|---|
-| `initialize` `{clientInfo}` → 다음 `initialized` 알림 | 연결 시작 | 사용량 읽기(`Usage.swift`)와 같은 방식 |
+| `initialize` `{clientInfo}` → 다음 `initialized` 알림 | 연결 시작 | 사용량 읽기(`CloudUsage.swift`)와 같은 방식 |
 | `configRequirements/read` | 관리 정책 읽기 | 개인 `requirements: null`; 학교 `allowedApprovalPolicies`, `allowedSandboxModes`, `allowedWebSearchModes`, `network{enabled, domains, deniedDomains}` |
 | `thread/start` `{cwd, approvalPolicy, sandbox}` | 새 대화 | 결과 `thread.id`(= rollout 세션 id), `thread.path` |
 | `thread/resume` `{threadId, cwd, approvalPolicy, sandbox, excludeTurns}` | 이어가기 | 새 프로세스에서도 됨. exec의 `thread_id`도 됨 |
@@ -179,7 +179,7 @@ reviewer `user`/`auto_review`, web search `cached`/`disabled`, network 관리 �
 
 ## 구현 (5/6-b, 2026-12-04)
 
-- `app/modules/AIRuntime/CodexAppServer.swift`: progress가 있는 Codex 답(사용자가 보는 답)만 app-server로. progress 없는
+- `app/modules/AIRuntime/CLICodexAppServer.swift`: progress가 있는 Codex 답(사용자가 보는 답)만 app-server로. progress 없는
   호출(검수 보조, 요약 등)은 exec 그대로. `CodexAppServer.plan`이 다 만든 exec 인자를 `-c` 설정 + `app-server`로 바꾼다
   (`--sandbox`→`-c sandbox_mode`, `--search`→`-c web_search="live"`(이미 `-c web_search`가 있으면 그 값),
   `-C`→`thread/start.cwd`, `--image`→`localImage`, `--ephemeral`→`thread/start.ephemeral`, `exec resume <id>`→`thread/resume`).

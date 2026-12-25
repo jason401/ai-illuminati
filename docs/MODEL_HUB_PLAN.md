@@ -3,7 +3,7 @@
 > 2026-12-25: 전체 순서와 M10 위치(ModelHub는 AIRuntime), M12 모양(AIRunCore 대신 AIModels)은 `docs/THREE_PART_PLAN.md`가 대신한다. M8·M9 절은 그대로 쓴다.
 
 상태: `docs/THREE_PART_PLAN.md`의 TODO로 진행. 이 문서는 M8·M9 상세(바꿀 줄, 인자 비교 테스트)를 위해 남긴다.
-근거: 코드 직접 읽음 (AIModels 2파일, AIRuntime Cloud*/Local*/Answerer/ModelSources, Route.swift, EyeCloud.swift, EyeApp.swift, ModelsRoles.swift). 숫자는 `rg`로 셈.
+근거: 코드 직접 읽음 (AIModels 2파일, AIRuntime Cloud*/Local*/Answerer/ModelSources, Route.swift, CloudEye.swift, EyeApp.swift, ModelsRoles.swift). 숫자는 `rg`로 셈.
 
 ---
 
@@ -98,7 +98,7 @@ M8·M9는 M7 결과와 상관없이 가치가 있다. M10은 M8 뒤면 된다(M9
   ```
 - **바꾸는 곳 (기계적, trait 질문인 것만):**
   - Answerer.swift: 400(maxPromptBytes), 405(pictures == .files), 423(searchOnly), 471(streams), 393/163/240/256(kind == .local)
-  - EyeCloud.swift 31: `traits.noTranscriptFlag && traits.pictures == .inline && !account.isSchool && AICapabilities.rule(account, .screen) != .off`. 학교 계정 제외와 화면 권한 조건은 그대로 두고, 학교 계정·화면 off 계정이 false인 회귀 테스트를 둔다
+  - CloudEye.swift 31: `traits.noTranscriptFlag && traits.pictures == .inline && !account.isSchool && AICapabilities.rule(account, .screen) != .off`. 학교 계정 제외와 화면 권한 조건은 그대로 두고, 학교 계정·화면 off 계정이 false인 회귀 테스트를 둔다
   - AICapabilities.swift 22/28: `traits.userSettings`
   - Solo.swift 14곳, Settings.swift 10곳, AISettingsGrid 6곳, RunConditionsApp 6곳 중 kind/streams 질문인 것
   - `provider == .ollama` → `provider.traits.kind == .local` 또는 `account.isLocal` 편의 속성
@@ -110,7 +110,7 @@ M8·M9는 M7 결과와 상관없이 가치가 있다. M10은 M8 뒤면 된다(M9
 ### M9. CLI 어댑터 (AIRuntime 안에서 파일 분리)
 
 - **왜:** Answerer의 provider switch 세 덩어리(인자 425~469, 결과 700~748, 스트림 992~1050)와 CloudModels의 `apply`/`reported`/`session`/`logged` switch가 같은 provider 지식을 네 군데 나눠 갖고 있다.
-- **추가:** `app/modules/AIRuntime/CLIAdapter.swift` (protocol, internal) + `ClaudeCLI.swift`, `CodexCLI.swift`, `GeminiCLI.swift`
+- **추가:** `app/modules/AIRuntime/CLIAdapter.swift` (protocol, internal) + `CLIClaude.swift`, `CLICodex.swift`, `CLIGemini.swift`
   ```swift
   protocol CLIAdapter {
       var binary: String? { get }
@@ -162,7 +162,7 @@ M8·M9는 M7 결과와 상관없이 가치가 있다. M10은 M8 뒤면 된다(M9
 - **AIRuntime 쪽:** `CloudPick.best` + `EyeCloud.mid`를 `CloudResolver`(새 파일 `app/modules/AIRuntime/CloudResolver.swift`) 하나로: 정책 표(`"small"`: [(.claude,"haiku"), (.codex, smallModel), (.gemini, smallModel, googleOnly)], `"accurate"`: [(.claude,"sonnet"), (.codex, midModel)])를 데이터로 두고 같은 "가장 여유 있는 계정" 루프 하나로 처리. `LocalResolver`는 role의 local 기본값(`eye.pointer` 모델, 답하는 large 로컬). `ModelSources.registerAll()`에서 둘 다 등록.
 - **기능 쪽 교체:**
   - Route.swift 386~396 `RouteJudge.pick` → `ModelHub.pick(.chatJudge, ask)` 결과를 `RouteJudge`로 변환. 테스트 `testRouteJudged`(tools/tests/project_work.swift:937) 그대로 통과해야 함.
-  - EyeCloud.swift `pick`/`mid` → 삭제하고 `ModelHub.pick(.eyeStep, ask)`. `allowed`(31행)는 `ModelAsk.allowed`로 Eye가 넘김.
+  - CloudEye.swift `pick`/`mid` → 삭제하고 `ModelHub.pick(.eyeStep, ask)`. `allowed`(31행)는 `ModelAsk.allowed`로 Eye가 넘김.
   - EyeApp.swift 116~145 `EyeModelChoice` → `ModelChoice`로 대체. `eyeBrain` 값은 `ModelStore.migrate`와 같은 방식으로 `eye.step` role에 한 번 옮기고 키는 남김. 동의(`eyeCloudConsent`, EyeModelSettings.swift 16)는 role이 아니라 기능 몫이니 그대로, `ask.allowed`에 포함.
   - EyeApp.swift 339의 직접 고르기(`"sonnet" : "haiku"`, `midModel`)도 resolver 경유.
 - **CloudModels(계정별 채팅 모델)는 이번엔 role로 안 옮김.** 계정 하나 = 채팅 참여자 하나이고 계정마다 "이 계정이 쓸 모델"이라 role(용도)과 성격이 다름. 모델 창에서 같이 보여주기만(M11).

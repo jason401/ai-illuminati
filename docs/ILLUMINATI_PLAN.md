@@ -18,7 +18,7 @@
 
 - `Account.Provider.ollama` 계정이 **모델마다 하나**: `ollama-local`(Gemma 4 E4B), `ollama-12b`(둘은 `model`이 비어 있고
   id가 모델을 말함), `ollama:<model>`, 로컬 서버·MLX(`server`, `serverCommand`, 두 대면 id에 `-pair`).
-  (`AIAccounts/Accounts.swift:22`, `AIRuntime/Local.swift:13-36`, `AIRuntime/MLXCluster.swift:61-71`)
+  (`AIAccounts/Accounts.swift:22`, `AIRuntime/Local.swift:13-36`, `AIRuntime/LocalMLXCluster.swift:61-71`)
 - 그래서 설정이 모델마다 따로다: 인터넷·터미널 등(`aiCapabilities.<capability>.<id>`), 손(`localHands`),
   생각(`localThinking`), 안내문(`localPrompt`), 자동으로 부르기(`autoTeamPicks`), 그림 담당(`pictureMakersOn`) 등.
   2026-12-03 Gemma가 날씨 검색을 못 한 원인이 이것: `ollama-local`에만 "인터넷 끔"이 남아 있었다.

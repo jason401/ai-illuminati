@@ -21,7 +21,7 @@ public struct EnterpriseLock: Codable, Equatable {
 public struct Account: Codable, Equatable {
     public enum Provider: String, Codable, CaseIterable {
         case claude, codex, gemini
-        // Illuminati: the models on this Mac as one AI (AIRuntime's Illuminati.swift). The raw value stays "ollama", so saved
+        // Illuminati: the models on this Mac as one AI (AIRuntime's LocalIlluminati.swift). The raw value stays "ollama", so saved
         // lists and settings read as before; an entry of the old kind (one model) is moved to Illuminati at app start.
         case ollama
         public var title: String {

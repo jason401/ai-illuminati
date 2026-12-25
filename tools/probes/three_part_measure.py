@@ -21,12 +21,14 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from check_module_dependencies import code_only  # noqa: E402
 
-AST_MODULES = ["AIRuntime", "AIWorkspace", "AIProjects", "AIChatRecords", "AIChat", "AIIntegrations", "AIAssistant"]
+AST_MODULES = ["AIRuntime", "AIWorkspace", "AIProjects", "AIChatRecords", "AIChat", "AIIntegrations", "AIAssistant", "AIEye"]
 APP = "main"  # module name swiftc gives the App sources
 KEEP = {"AIRuntime", "AIIntegrations", APP}  # whose references to their own names are kept
 
-# M7 groups of AIRuntime files.
-CLOUD = {"CloudModels", "CloudModelCatalog", "CloudPick", "CodexAppServer", "NativeSessions", "Steering"}
+# M7 groups of AIRuntime files, as THREE_PART_PLAN D2 (AILocal), D3 (AICloud) and D4 (the window) list them.
+# Besides these, every `Local*` file is local and every `ModelHub*` file is common.
+CLOUD = {"CLIAdapter", "ClaudeCLI", "CodexCLI", "GeminiCLI", "CloudModels", "CloudModelCatalog", "CloudPick",
+         "CloudResolver", "CodexAppServer", "NativeSessions", "Steering"}
 LOCAL = {"MLXCluster", "ImageEngine", "EyeEngine", "EyeCheck", "PictureSettings", "ModelSources", "Illuminati", "Zstd"}
 COMMON = {"Answerer", "Cancellation", "Usage", "TokenUsage", "TokenSync"}
 
@@ -309,7 +311,7 @@ def m7(refs):
             return "cloud"
         if s in LOCAL or s.startswith("Local"):
             return "local"
-        if s in COMMON:
+        if s in COMMON or s.startswith("ModelHub"):
             return "common"
         return "unassigned"
 
@@ -485,9 +487,10 @@ def provider_and_words():
     section("1.2: AIRuntime public types used, word match (code only [raw])")
     areas = collections.OrderedDict()
     areas["AIChat"] = sources("app/modules/AIChat")
-    areas["App Eye files"] = sorted(EYE_APP)
+    areas["App Eye files"] = sorted(f for f in EYE_APP if (ROOT / f).is_file())
     areas["App rest"] = [f for f in sources("app/macos") if f not in EYE_APP]
-    areas["Eye core"] = [f for f in sources("app/modules/AIIntegrations") if stem(f).startswith("Eye")]
+    areas["Eye core"] = [f for f in sources("app/modules/AIIntegrations") if stem(f).startswith("Eye")] + \
+        sources("app/modules/AIEye")  # AIEye since C4/C5
     others = ["AIWorkspace", "AIProjects", "AIChatRecords", "AIAssistant", "AIIntegrations"]
     for m in others:
         fs = sources(f"app/modules/{m}")
@@ -593,11 +596,12 @@ def main():
     p(f"references read: {len(rows)}; without a declaration place (not grouped): {sum(1 for r in rows if not r[5])}")
     provider_and_words()
     m7(refs)
-    eye(refs, with_bench=True, with_app=False)
-    eye(refs)
-    eye(refs, with_bench=True)
-    eye(refs, with_bench=True, with_tab=True)
-    controller(refs)
+    if all((ROOT / f).is_file() for f in EYE_APP | EYE_MAC):  # before C5 moved the Eye files to AIEye
+        eye(refs, with_bench=True, with_app=False)
+        eye(refs)
+        eye(refs, with_bench=True)
+        eye(refs, with_bench=True, with_tab=True)
+        controller(refs)
     misc(refs)
 
 

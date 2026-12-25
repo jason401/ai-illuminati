@@ -6,6 +6,8 @@
 
 ## 요약 (예비 판단)
 
+**D0 재측정(35/40) 결과는 맨 끝 "D0 재측정" 절에 있다: AICloud·AILocal NO-GO. 대신 파일 이름 접두사로 정리한다.** 아래 표는 P0-1 때의 예비 판단이다.
+
 GO 기준(M7): 방향마다 새로 public으로 여는 이름 30개 이하(중첩 타입은 바깥 타입으로 묶음), cloud↔local 직접 참조 없음.
 
 | 후보 | 예비 판단 | 근거 |
@@ -312,3 +314,161 @@ G8: AIProjects 4 → 0, AIWorkspace 14 → 0, AIChatRecords 2 → 0, AssistantAp
 - 그대로 두는 모델 아닌 것: ToolHub의 `LocalWeb.search`·`LocalWeb.fetch`(SearXNG와 HTTP 읽기, 모델 호출 없음).
   AI 검색(`LocalWeb.aiSearch`)만 `ModelHub.webSearch`로 바꿨다.
 - `PictureMade`는 AIModels 값이라 AIChatRecords ChatValues.swift가 AIModels에서 바로 쓴다(AIRuntime import 없앰).
+
+## D0 재측정 (35/40, 2026-12-26, HEAD e05d8a0)
+
+결정: NO-GO
+
+AICloud·AILocal 모듈은 만들지 않는다. 근거: common→cloud가 새 public 89개로 기준 30을 넘는다. 그리고 local→cloud 직접 참조가 1개 있다
+(`CloudEffort.title`, `Local.swift:684`). 사용자 결정(2026-12-25)에 따라 사용자 승인 없이 이 기준으로 판정했다.
+
+다시 재기: `python3 tools/probes/three_part_measure.py`. 이번에 바꾼 점: M7 묶음을 THREE_PART_PLAN D2·D3·D4의 파일 목록에 맞췄다
+(cloud에 `CLIAdapter`·`ClaudeCLI`·`CodexCLI`·`GeminiCLI`·`CloudResolver` 추가, local에 모든 `Local*` 추가, common에 모든
+`ModelHub*` 추가). AST를 읽는 모듈에 AIEye를 넣었다. App Eye 파일이 C5에서 AIEye로 옮겨갔기 때문에 3·4절의 Eye 묶음 변형은
+건너뛴다. 방법은 위 "방법" 절과 같다. 이름 수는 중첩 타입을 바깥 타입으로 묶어서 셌고, 단어 일치로 찾은 것도 넣었다.
+읽은 참조는 40,939개다. 선언 위치가 없어서 묶음을 알 수 없는 참조 439개는 뺐다.
+
+**기능 쪽 전제.** G8(`python3 tools/check_modules.py fast`)은 7개 범위 합계 0이다(AIChat, AIProjects, AIWorkspace,
+AIChatRecords, AIEye, AssistantApp, ToolHub 모두 0). P0-2 기준값 575(그때 8개 범위)에서 0이 됐다. C6에서 Eye 범위 둘이 `app/modules/AIEye` 하나로 합쳐졌다. 그래서 아래 숫자는 AIRuntime 안의
+결합만 보여준다.
+
+### 묶음별 줄 수
+
+| 묶음 | 파일 | 줄 | P0-1 |
+|---|---|---:|---:|
+| cloud | CLIAdapter, ClaudeCLI, CloudModelCatalog, CloudModels, CloudPick, CloudResolver, CodexAppServer, CodexCLI, GeminiCLI, NativeSessions, Steering (11) | 2,738 | 1,731 (6) |
+| local | EyeEngine, Illuminati, ImageEngine, Local, LocalAgent, LocalAgentTools, LocalGauge, LocalHands, LocalResolver, LocalScreenSession, LocalServer, LocalStorage, LocalTuning, LocalWeb, MLXCluster, ModelSources, PictureSettings, Zstd (18) | 7,796 | 7,728 (17) |
+| common | Answerer, Cancellation, ModelHub, ModelHubChat, ModelHubLocal, ModelHubPictures, ModelHubRun, TokenSync, TokenUsage, Usage (10) | 2,698 | 2,325 (5) |
+| EyeCloud | EyeCloud (1) | 93 | 504 |
+
+40개 파일이 모두 어느 한 묶음에 들어갔다(어느 묶음에도 없는 파일 0). 합계는 13,325줄이다.
+
+### 방향별 숫자
+
+목표 구조(2.2절)에서는 AIRuntime(common)이 AICloud·AILocal을 import한다. 위→아래 방향에 나오는 internal 이름은 아래 모듈이
+새로 public으로 열어야 한다. 아래→위 방향은 import할 수 없으므로 AIModels로 내리거나 주입해야 한다(D1).
+
+| 쓰는 쪽 → 선언된 쪽 | 이름 | internal | public | 새 public (중첩 묶음) | 기준 30 | P0-1 |
+|---|---:|---:|---:|---:|---|---:|
+| common → cloud (AICloud가 열 이름) | 111 | 80 | 31 | **89** | **초과** | 45 |
+| common → local (AILocal이 열 이름) | 111 | 33 | 78 | **30** | 한계와 같음 | 19 |
+| cloud → common (AIModels로 내리거나 주입) | 40 | 12 | 28 | 14 | 안 | 3 |
+| local → common (같음) | 23 | 3 | 20 | 4 | 안 | 2 |
+| **cloud → local** | 0 | 0 | 0 | 0 | 직접 참조 없음 | 0 |
+| **local → cloud** | **1** | 0 | 1 | 0 | **직접 참조 1** | 1 |
+| EyeCloud → cloud | 11 | 7 | 4 | 9 | | 9 |
+| cloud → EyeCloud | 2 | 2 | 0 | 2 | | 0 |
+| EyeCloud → common / common → EyeCloud | 1 / 1 | 1 / 0 | 0 / 1 | 1 / 0 | | 7 / 0 |
+
+common→cloud가 45에서 89로 늘었다. M9(CLI 어댑터)가 provider 분기를 `CLIAdapter`와 `ClaudeCLI`·`CodexCLI`·`GeminiCLI`로
+옮겼다. 그런데 이 어댑터를 부르는 쪽은 여전히 common의 `Answerer`와 `ModelHub*`이고, 어댑터의 internal 멤버와 `CLICall`·
+`CLIPlace` 같은 값 타입을 직접 쓴다. 그래서 provider 지식은 cloud에 모였지만, 창구와 cloud 사이의 접점은 오히려 넓어졌다.
+common→local은 M10의 `ModelHub*`가 `LocalResolver`와 `Illuminati` 내부를 직접 써서 19에서 30이 됐다.
+
+### 방향별로 새로 public으로 열어야 할 이름
+
+**common → cloud 89** (쓰는 파일과 이름 수, 겹침 포함: Answerer 69, ModelHub 11, ModelHubChat 15, ModelHubRun 14, TokenUsage 8)
+- `CLIAdapter`(타입) 그리고 appServer(_:call:), appUsage(_:into:), arguments, binary, environment, newPictures(_:since:sessions:), place,
+  reportedModel(_:events:ran:), result(output:outFile:call:end:), session, streamEvent(_:into:), streamsText, tokenLog,
+  unlogged(watched:run:session:): 15
+- `CLIAdapters`·`.adapter` 2, `CLIArguments`의 arguments, askedJSON, asks, channel, input, unlogged 6
+- `CLICall`(+ `Permissions.init`)·`init(prompt:…)` 2, `CLIEnd`·`init` 2, `CLIPlace`·arguments·directory·init·removed·screenInRun 6,
+  `CLIRan`·`init` 2, `CLISetup`·`init` 2, `CLIUsage`·counts·found·init·model·session 6
+- `ClaudeCLI`·`wholeAnswer(_:stream:from:to:)` 2, `CloudEffort.apply(_:provider:level:model:)` 1,
+  `CloudModelCatalog`(+ `State.generation`·`signingIn`)·`read`·`shared` 3, `CloudModels`의 apply·catalogState·noteSeen 3
+- `CloudResolver`·abilities·best·fixed·info·unusable 6, `CodexAppServer`(+ `Plan.arguments`·`cwd`) 1
+- `CodexTurn`·answer·close()·endedAt·failure·feed·init·interrupt(wait:)·start()·succeeded 10
+- `NativeSessionCall`의 compacted, completed, directory, init(id:resume:directory:system:), nativeID, observe, system 7
+- `SteerChannel.attach()`·`detach()` 2, `SteerLink`·channel·closeInput()·cutOff·end·init(channel:input:)·permission·saw·write 9,
+  `StreamState`·`init` 2
+
+**common → local 30** (Answerer 37, ModelHub 38, ModelHubChat 16, ModelHubLocal 27, ModelHubPictures 11, ModelHubRun 8, TokenUsage 1)
+- `Illuminati`(+ `Need.quick`, `Spec.isPair`·`tools`·`vision`, `StartFailure`·`.memory`), bench(_:now:), isBenched(_:now:),
+  measured(_:stats:), movedNote(_:_:_:reason:), quickKinds, resolved, spec(of:), squeezedNote, startFailure, tier, unresolved: 12
+- `ImageEngine.draw(_:repo:source:cancellation:progress:steps:)` 1, `LocalChat.encode(system:messages:user:)`·`fitted(_:tier:)` 2,
+  `LocalHands.answer(…)` 1, `LocalModel.ask(…)` 1, `LocalServer.ask(…)` 1
+- `LocalResolver`·fixed(_:role:ask:)·found·pick·picture·row 6, `LocalThinking.longWait`·`thinks` 2, `MLXCluster.isPushed`·`pushed` 2
+- `Zstd`·`Zstd.decode` 2. `Zstd`를 쓰는 곳은 TokenUsage.swift:290(common) 하나뿐이다. 묶음을 잘못 나눈 것이므로 common으로 옮기면
+  common→local은 28이다.
+
+**cloud → common 14** (AICloud가 아래로 받아야 할 것): `AgentProgress.init(…)`(ClaudeCLI), `Answerer`(단어), `Answerer.chromeTools`
+(ClaudeCLI), `Answerer.tomlString`(CodexAppServer, CodexCLI), `ClaudeUsage.binary`(ClaudeCLI), `RunConditions`(+ `Folders.directory`,
+`ScreenTools.arguments`)·`textOnly`, `StreamParser`·`activity(tool:)`, `TokenLedger.claudeLog`·`codexLog`·`geminiLog`, `TokenLog`·`init(…)`.
+public 28은 `AIUsage`·`AgentProgress`·`AnswerProgress`·`CodexUsage`·`DebateCancellation`·`GeminiUsage`·`ModelFailure`·
+`RunConditions`·`TokenCounts`·`ToolHome`의 멤버다.
+
+**local → common 4**: `AIUsage.init(name:account:)`(Local), `Answerer`(단어), **`Answerer.ask(…)`(LocalWeb.swift:116)**,
+`UsageWindow.init(usedPercent:resetsAt:)`(Local, LocalServer). public 20은 `AIUsage`, `AnswerProgress`, `DebateCancellation`의
+attach·detach·end·isCancelled, `ModelFailure`, `RunConditions.searchOnly`·`thinkHard`이다.
+
+### cloud ↔ local 직접 호출
+
+- cloud → local: 0.
+- local → cloud: 1. `Local.swift:684`의 `LocalThinking.title`이 `default: return CloudEffort.title(level)`로 클라우드 수준 이름을 가져다 쓴다.
+- 공통 타입을 거치지만 실제로는 local이 cloud를 부르는 곳: 1. `LocalWeb.aiSearch`(LocalWeb.swift:100~125)가
+  `Answerer.ask(account, …, web: true)`로 클라우드 계정에 웹 검색을 맡긴다. 이 함수는 `ModelHub.webSearch`(ModelHubRun.swift:146)를
+  통해서만 불린다.
+
+### 판정
+
+| 기준 | AICloud | AILocal |
+|---|---|---|
+| 방향마다 새 public 30개 이하 | common→cloud **89 (불합격)**, cloud→common 14 | common→local 30(Zstd를 옮기면 28), local→common 4 (합격) |
+| cloud↔local 직접 호출 없음 | cloud→local 0 | local→cloud **1 (불합격)**, 그리고 LocalWeb.aiSearch의 클라우드 호출 |
+| 결과 | NO-GO | NO-GO |
+
+AILocal만 따로 보면 `CloudEffort.title`을 끊고 `aiSearch`를 창구로 옮긴 뒤에는 기준을 통과할 수 있다. 그래도 지금 숫자로는
+불합격이다. 또 30은 기준의 한계값이라 여유가 없다. AILocal만 만들 경우의 이득(T1의 절반)보다 D1a·D1b(AIModels 약속 변경)와
+graph 변경의 비용이 더 크다. 그래서 두 모듈 모두 NO-GO로 정한다. 다음 재측정은 E단계 뒤에 같은 명령으로 한다(위 표와 비교).
+
+### LocalAgent·LocalWeb·ToolHome의 자리
+
+- **LocalAgent**(LocalAgent.swift, LocalAgentTools.swift): local 묶음에 그대로 둔다. 이름이 이미 `Local*` 접두사다.
+  `LocalAgent.Output`은 도구 결과를 담는 public 값이다. AIWorkspace가 15곳에서 쓰고(LocalShell 생성 7·반환형 5,
+  FileBridge 생성 2·반환형 1), App의 ToolHub와 RunConditionsApp도 쓴다. NO-GO라서 D1의 AIModels 이동은 없다. 따라서
+  LocalAgent.swift에 그대로 둔다.
+- **LocalWeb**(SearXNG 검색, HTTP 읽기, AI 검색): `search`·`fetch`는 모델을 부르지 않는 로컬 도구다. 그래서 local 묶음,
+  `LocalWeb.swift`에 둔다. SearXNG를 쓰는 비서 1곳은 App `ToolHub.swift`의 비서 웹 검색이다(`LocalWeb.search` 511행,
+  `LocalWeb.fetch` 455·572행). AIAssistant 모듈은 설정 문자열(`AIAssistant.swift:229`의 `webSearch`)만 갖고 AST 참조는 0이다.
+  RunConditionsApp의 로컬 모델 web 도구(223·226행)도 같다. 둘 다 G8에 걸리지 않으므로 지금처럼 LocalWeb을 직접 부른다.
+  `aiSearch`만 자리가 틀렸다. 이 함수는 클라우드 계정을 부르므로 창구 쪽이다. 본문을 ModelHubRun.swift의 `ModelHub.webSearch`로
+  옮기고, 결과 줄을 읽는 `aiResults` 같은 순수 함수만 LocalWeb에 남긴다. 그러면 local→common의 `Answerer.ask`가 없어진다.
+- **ToolHome**(지금 Answerer.swift 6~9행): 쓰는 곳은 13곳이다. cloud 7곳(CloudModelCatalog 3, CodexCLI 2, GeminiCLI 2),
+  Usage 2곳(쿼터 읽기 `CodexUsage`·`GeminiUsage`, D3가 cloud로 분류한 부분), Answerer 1곳, App 3곳(Login 2, TokenStats 1)이다.
+  local은 0곳이다. CLI 도구 집 폴더와 `~/.local/bin/agy` 검사라서 cloud 쪽에 둔다. `CLIAdapter.swift`로 옮기고 public은 그대로
+  둔다(App이 쓴다).
+
+### D1 준비: `DebateCancellation.attach`를 부르는 곳
+
+**6곳**으로 P0-1과 같다: Answerer, LocalStorage, MLXCluster(AIRuntime 3), FileBridge, Workspace(AIWorkspace 2), ProjectWork(AIProjects 1).
+`SteerChannel.attach()`는 다른 함수라서 세지 않았다. NO-GO라서 D1(취소 토큰을 closure 방식으로 바꿔 AIModels로 내리기)은 하지 않는다.
+나중에 다시 GO가 나오면 이 6줄부터 고친다.
+
+### 대체안
+
+대체안: 36~39/40 대신 AIRuntime 안 파일 이름 접두사(Cloud*·Local*·CLI*) 정리 + G8 유지
+
+- 모듈·graph·AIModels 약속은 바꾸지 않는다. 하위 폴더는 쓰지 않는다. `tools/build_modules.sh`는 `app/modules/<M>/*.swift`만
+  컴파일하기 때문이다. 바꾸는 것은 파일 이름(`git mv`)과 몇 개의 선언 위치뿐이다. 타입 이름은 그대로라서 파일 이름 바꾸기만으로는
+  `docs/api/AIRuntime.txt`와 G8 숫자가 변하지 않는다. 예외는 `LocalWeb.aiSearch`(public, `docs/api/AIRuntime.txt`에 있음)다.
+  본문을 `ModelHub.webSearch`로 옮기고 지우면 S1 스냅샷을 갱신해야 하고, MODULES.md에 이유 한 줄을 적어야 한다.
+- T2("기능은 창구만")는 graph가 아니라 G8(실패 모드, 합계 0)이 계속 지킨다.
+
+파일 목록 (AIRuntime 40개 → 41개):
+
+| 묶음 | 그대로 | 이름 바꾸기 | 나누기·옮기기 |
+|---|---|---|---|
+| cloud (`CLI*`·`Cloud*`) | CLIAdapter, CloudModelCatalog, CloudModels, CloudPick, CloudResolver | ClaudeCLI → **CLIClaude**, CodexCLI → **CLICodex**, GeminiCLI → **CLIGemini**, CodexAppServer → **CLICodexAppServer**, NativeSessions → **CLISessions**, Steering → **CLISteering**, EyeCloud → **CloudEye** | Usage.swift의 `CodexUsage`·`ClaudeUsage`·`GeminiUsage`(47행~끝) → 새 **CloudUsage.swift**. `ToolHome`(Answerer.swift 6~9행) → CLIAdapter.swift |
+| local (`Local*`) | Local, LocalAgent, LocalAgentTools, LocalGauge, LocalHands, LocalResolver, LocalScreenSession, LocalServer, LocalStorage, LocalTuning, LocalWeb | EyeEngine → **LocalEyeEngine**, Illuminati → **LocalIlluminati**, ImageEngine → **LocalImageEngine**, MLXCluster → **LocalMLXCluster**, ModelSources → **LocalModelSources**, PictureSettings → **LocalPictureSettings** | `LocalWeb.aiSearch` 본문 → ModelHubRun.swift. `Local.swift:684`의 `CloudEffort.title` 대신 로컬 쪽 수준 이름 |
+| common (접두사 없음) | Answerer, Cancellation, ModelHub, ModelHubChat, ModelHubLocal, ModelHubPictures, ModelHubRun, TokenSync, TokenUsage, Usage(`UsageWindow`·`AIUsage`만), Zstd | – | Zstd는 TokenUsage만 쓰므로 common이다(D2 목록에서 뺀다) |
+
+EyeCloud는 cloud 묶음의 internal 9개를 쓰고, CodexCLI도 EyeCloud internal 2개를 쓴다. 그래서 cloud 묶음에 넣는다(CloudEye).
+이름을 바꿀 때 같이 고칠 곳은 다음과 같다. `tools/probes/three_part_measure.py`에서는 CLOUD·LOCAL 집합(접두사로 바꿔도 된다),
+`group()`의 `s == "EyeCloud"` 비교, `misc()`가 읽는 `app/modules/AIRuntime/Steering.swift`(`NativePermission`·`NativeVerdict`)를
+고친다. 하나라도 놓치면 스크립트가 FileNotFoundError로 멈추거나 CloudEye를 어느 묶음에도 넣지 못한다. 또 문서와 주석에 나오는
+파일 이름도 고친다(`grep -rn "<옛이름>" app tools docs`, 확장자 없이 찾는다). `tools/size_limits.txt`·`tools/test_map.txt`·`module_guard.sha256`에는
+AIRuntime 파일 이름이 없다(2026-12-26 확인). 그래서 가드 변경이나 승인이 필요 없다.
+
+36~39/40 나누기(제안): 36 cloud 이름 바꾸기 + CloudUsage 나누기 + ToolHome 옮기기 / 37 local 이름 바꾸기 /
+38 local→cloud 끊기(`CloudEffort.title`, `aiSearch`를 창구로) + 이 스크립트로 cloud↔local 0 확인 / 39 MODULES.md·THREE_PART_PLAN
+정리(T1 취소, NO-GO 표). 40(D5 문서·시작 시간)은 모듈이 그대로라서 시작 시간 비교를 하지 않고 문서만 정리한다.

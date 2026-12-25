@@ -482,6 +482,7 @@ B9와 같이 Eye의 문자열 보간 안에 남은 직접 참조도 따로 확�
 ### D. ① 모듈 분리 (AICloud·AILocal, 재측정 GO일 때만)
 
 **D0 재측정 → GO/NO-GO (승인)**: B·C가 끝나면 기능 쪽 직접 참조가 0이라, M7 숫자는 AIRuntime 내부 결합만 남는다. GO 기준은 `docs/MODEL_HUB_PLAN.md` M7과 같다(방향마다 새 public 30개 이하, cloud↔local 직접 호출 없음).
+- 결과(2026-12-26, HEAD e05d8a0): **NO-GO**. common→cloud 89(30 초과), local→cloud 직접 1(`CloudEffort.title`). 36~39/40은 아래 "NO-GO일 때"를 따른다. 파일 목록: [three-part-measure.md](three-part-measure.md) "D0 재측정".
 
 **D1 실행 계약 값을 AIModels로 (AIModels 약속 변경: 승인)**
 - `RunConditions`(Answerer.swift 77~128행), `DebateCancellation`(Cancellation.swift) → `RunCancellation`, `AnswerProgress`·`AgentProgress`(822~858행) → `RunProgress`, `Answerer.Failure` → `ModelFailure`, `AIUsage`·`UsageWindow`(Usage.swift 7~45행), `LocalAgent.Output`, `ToolHome`(6~16행, 확인 필요)를 옮긴다.

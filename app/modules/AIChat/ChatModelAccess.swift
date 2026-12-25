@@ -13,7 +13,7 @@ protocol ChatModelAccess {
     func ask(_ account: Account, _ call: ChatCall, cancel: RunCancellation, progress: ((RunProgress) -> Void)?) -> Result<String, ModelFailure>
     // One picture by this Mac's picture model; `steps(step, of)` after each step.
     func draw(_ prompt: String, source: URL?, cancel: RunCancellation, progress: ((RunProgress) -> Void)?,
-              steps: @escaping (Int, Int) -> Void) -> Result<ImageEngine.Picture, ModelFailure>
+              steps: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
 }
 
 // One model call a chat built. `kind` is what a fake answers by; the rest is how the real call runs.
@@ -69,7 +69,7 @@ struct ChatModels: ChatModelAccess {
     }
 
     func draw(_ prompt: String, source: URL?, cancel: RunCancellation, progress: ((RunProgress) -> Void)?,
-              steps: @escaping (Int, Int) -> Void) -> Result<ImageEngine.Picture, ModelFailure> {
-        ImageEngine.draw(prompt, source: source, cancellation: cancel, progress: progress, steps: steps)
+              steps: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure> {
+        ModelHub.draw(prompt, edit: source, cancel: cancel, progress: progress, steps: steps)
     }
 }

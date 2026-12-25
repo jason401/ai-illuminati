@@ -153,21 +153,21 @@ public final class Discussion: ObservableObject {
     }
 
     // Who draws the ```picture requests of `account`'s reply, in order: the cloud picture makers by usage left, and this
-    // Mac's picture model (nil) where Settings by AI puts it (ImageEngine.order). Last: after the makers with enough usage
+    // Mac's picture model (nil) where Settings by AI puts it (ModelHub.pictureOrder). Last: after the makers with enough usage
     // left, before those running low; first: before them all, even an `account` that paints itself (then every maker
     // stands in). Empty: `account` draws itself (last: a maker answering keeps its own image tool). `excluded` takes
     // account ids and `macDrawer` for this Mac.
     func pictureDrawers(for account: Account, chat id: UUID, excluded: Set<String> = []) -> [Account?] {
         let clouds: [Account?] = pictureMakers(for: account, chat: id, excluded: excluded)
         guard macDraws, !excluded.contains(Self.macDrawer) else { return clouds }
-        if ImageEngine.order == .first { return [nil] + pictureMakers(for: account, chat: id, excluded: excluded, self: true) }
+        if ModelHub.pictureOrder == .first { return [nil] + pictureMakers(for: account, chat: id, excluded: excluded, self: true) }
         if model.pictureMakers.contains(where: { $0.id == account.id }) { return [] }
         let ample = clouds.prefix { AutoPick.enough(model.latestUsage[$0!.id], purpose: .chat) }
         return Array(ample) + [nil] + clouds.dropFirst(ample.count)
     }
     static let macDrawer = "this-mac-pictures"
     // This Mac's picture model draws for the AIs: Illuminati on, a picture model installed, its picture maker not off.
-    var macDraws: Bool { model.localEnabled && ImageEngine.order != .off && ImageEngine.chosen != nil }
+    var macDraws: Bool { model.localEnabled && ModelHub.pictureOrder != .off && ModelHub.pictureModel(.imageDraw) != nil }
 
     // How `account` makes pictures in this chat (draws itself, or asks a picture maker or this Mac).
     func pictureRule(_ account: Account, chat id: UUID? = nil) -> String {
@@ -181,7 +181,7 @@ public final class Discussion: ObservableObject {
     }
     // `account` draws with its image tool: ChatGPT always, Gemini while it is a picture maker.
     func paints(_ account: Account) -> Bool {
-        account.provider.traits.paints && (account.provider == .codex || model.pictureMakers.contains { $0.id == account.id })
+        ModelHub.info(account).abilities.contains(.pictures) && (account.provider == .codex || model.pictureMakers.contains { $0.id == account.id })
     }
 
     // Collects the pictures in one AI reply (numbered in order, stored with the chat). Each ```picture request goes to
@@ -204,7 +204,7 @@ public final class Discussion: ObservableObject {
                 // a maker out of usage or failing stays out for the reply's other pictures (`excluded`).
                 var files: [Data]?, why: String?, picture: PictureMade?, tried: [String] = [], skipped: Set<String> = []
                 // Drawn only here: it starts from a chat picture, or names a picture model of this Mac (the user asked for a local one).
-                let here = ImageEngine.startingPicture(block.request) != nil || Pictures.localModel(block.request) != nil
+                let here = ModelHub.startingPicture(block.request) != nil || Pictures.localModel(block.request) != nil
                 let first = pictureDrawers(for: account, chat: id, excluded: excluded)
                 while files == nil, !token.isCancelled, let next = pictureDrawers(for: account, chat: id, excluded: excluded.union(skipped)).first {
                     guard let maker = next else {
@@ -213,7 +213,7 @@ public final class Discussion: ObservableObject {
                         case .success(let done):
                             files = [done.png]; picture = done.made; why = nil
                             // Last: the makers it stood in for, out of usage or failed (none when it drew first by choice).
-                            let low = ImageEngine.order == .last ? first.drop { $0 != nil }.dropFirst().compactMap { $0.map(label) } : []
+                            let low = ModelHub.pictureOrder == .last ? first.drop { $0 != nil }.dropFirst().compactMap { $0.map(label) } : []
                             stoodIn += (tried + (here ? [] : low)).filter { !stoodIn.contains($0) }
                         case .failure(let failed):
                             skipped.insert(Self.macDrawer)
@@ -225,7 +225,7 @@ public final class Discussion: ObservableObject {
                     guard permits(maker, room: id) else { excluded.insert(maker.id); continue }
                     if let index { changeTurn(id, index) { $0.status = L("\(self.label(maker))가 그림 그리는 중…", "\(self.label(maker)) is drawing…") } }
                     let started = Date()
-                    switch models.answer(maker, prompt: Pictures.makerPrompt(block.request, paints: maker.provider.traits.paints), timeout: 600, cancel: token, web: false) {
+                    switch models.answer(maker, prompt: Pictures.makerPrompt(block.request, paints: ModelHub.info(maker).abilities.contains(.pictures)), timeout: 600, cancel: token, web: false) {
                     case .success(let reply):
                         let made = Pictures.made(by: maker, reply: reply, since: started)
                         if made.isEmpty { excluded.insert(maker.id); tried.append(label(maker)) } else { files = made }
@@ -264,14 +264,14 @@ public final class Discussion: ObservableObject {
 
     // One ```picture request drawn by this Mac's picture model, its steps in the turn's status line. A request written for
     // a cloud maker ("…the sign says \"OPEN\"…") goes to a model that writes words when one is here (Pictures.forMac).
-    private func drawHere(_ request: String, label: String, id: UUID, index: Int?, token: DebateCancellation) -> Result<ImageEngine.Picture, ModelFailure> {
+    private func drawHere(_ request: String, label: String, id: UUID, index: Int?, token: DebateCancellation) -> Result<ModelPicture, ModelFailure> {
         if let index { changeTurn(id, index) { $0.status = L("이 Mac이 그림\(label) 그리는 중…", "This Mac is drawing picture\(label)…") } }
         let steps: (Int, Int) -> Void = { step, of in
             if let index { self.changeTurn(id, index) { $0.status = L("이 Mac이 그림\(label) 그리는 중 \(step)/\(of)", "This Mac is drawing picture\(label) \(step)/\(of)") } }
         }
         let request = Pictures.forMac(request)
-        // "from: image 2" starts from a picture of this chat; one that is not there draws from the words (ImageEngine says so).
-        let source = ImageEngine.startingPicture(request).flatMap { Pictures.source($0, in: conversation(id).turns) }
+        // "from: image 2" starts from a picture of this chat; one that is not there draws from the words (the picture model says so).
+        let source = ModelHub.startingPicture(request).flatMap { Pictures.source($0, in: conversation(id).turns) }
         let result = models.draw(request, source: source?.url, cancel: token, progress: nil, steps: steps)
         guard case .success(var picture) = result, let source else { return result }
         picture.made.from = Pictures.number(source)
@@ -288,7 +288,8 @@ public final class Discussion: ObservableObject {
             var turn = ChatTurn(question: question)
             turn.askedAt = Date(); turn.answeredAt = Date()
             turn.mode = configuration(of: id).mode; turn.modeVersion = Self.modernModes ? 2 : nil
-            turn.final = PictureSettings.help(ImageEngine.chosen?.defaults ?? .init(), model: ImageEngine.chosen?.title)
+            let standard = ModelHub.pictureModel(.imageDraw)
+            turn.final = PictureOptions.help(standard?.defaults ?? .init(), model: standard?.title)
             turn.finalBy = L("이 Mac", "This Mac")
             if id == currentID { shownTurns += 1 }
             change(id, save: true) { c in
@@ -297,8 +298,8 @@ public final class Discussion: ObservableObject {
             }
             return nil
         }
-        var parsed = PictureSettings.typed(typed)
-        if parsed.settings.model == nil, let picked { parsed.settings.model = ImageEngine.model(named: picked)?.alias ?? picked }
+        var parsed = PictureOptions.typed(typed)
+        if parsed.settings.model == nil, let picked { parsed.settings.model = ModelHub.pictureModel(named: picked)?.alias ?? picked }
         guard !parsed.prompt.isEmpty else {
             return L("/draw 뒤에 그릴 내용을 적어 주세요. 예: /draw 16:9 an orange cat on the moon --steps 4 (/draw help: 옵션 목록)",
                      "Write what to draw after /draw, e.g. /draw 16:9 an orange cat on the moon --steps 4 (/draw help: the options)")
@@ -307,7 +308,7 @@ public final class Discussion: ObservableObject {
         let request = parsed.request
         let (source, why) = Self.drawSource(parsed.settings, attached: images, turns: conversation(id).turns)
         if let why { return why }
-        let drawer = ImageEngine.model(for: parsed.settings).model
+        let drawer = ModelHub.pictureModel(for: parsed.settings).model
         if source != nil, drawer?.img2img == false {
             return L("그림 모델에 아직 사진 부품이 없어요. 모델 창의 MLX 그림 모델에서 [사진 부품 받기]를 눌러 주세요 (약 170MB).",
                      "The picture model has no photo part yet. Press Get Photo Part in the models window (MLX picture models, about 170 MB).")
@@ -341,7 +342,7 @@ public final class Discussion: ObservableObject {
             }
             let result = worker.models.draw(request, source: source?.url, cancel: cancellation, progress: progress, steps: steps)
             if cancellation.isCancelled { return worker.finish(id, index, error: L("그림을 멈췄어요.", "Drawing stopped.")) }
-            var picture: ImageEngine.Picture
+            var picture: ModelPicture
             switch result {
             case .success(let drawn): picture = drawn
                 if let source { picture.made.from = Pictures.number(source) }
@@ -360,7 +361,7 @@ public final class Discussion: ObservableObject {
     }
 
     // The starting picture of a /draw: one attached photo, or the chat's picture named by --from; or why not.
-    static func drawSource(_ settings: PictureSettings, attached: [ChatImage], turns: [ChatTurn]) -> (ChatImage?, String?) {
+    static func drawSource(_ settings: PictureOptions, attached: [ChatImage], turns: [ChatTurn]) -> (ChatImage?, String?) {
         if attached.count > 1 { return (nil, L("원본 사진은 한 장만 붙여 줘.", "Attach only one starting photo.")) }
         if let photo = attached.first {
             if settings.from != nil { return (nil, L("첨부 사진과 --from은 같이 못 써. 하나만 골라 줘.", "An attached photo and --from cannot go together. Pick one.")) }

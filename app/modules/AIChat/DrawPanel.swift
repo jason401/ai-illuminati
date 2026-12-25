@@ -11,7 +11,7 @@ enum DrawPanel {
     static let foldedKey = "drawPanelFolded"
 
     // This Mac can draw now: a runnable picture model and local models on.
-    static func available(_ d: Discussion) -> Bool { d.model.localEnabled && ImageEngine.chosen != nil }
+    static func available(_ d: Discussion) -> Bool { d.model.localEnabled && ModelHub.pictureModel(.imageDraw) != nil }
 
     // "/", "/d", "/dr"… "/그" as the first word, the cursor at its end: "/draw" may be what is meant.
     static func slash(_ text: String, cursor: Int) -> (location: Int, query: String)? {
@@ -56,20 +56,20 @@ enum DrawPanel {
     // What the box holds, read as it will be sent. `partial`: an option name being typed at the very end ("--s" → "s"),
     // left out of the reading so it is not an error yet; `waiting`: an option written with its value still to come.
     struct Reading {
-        var typed: PictureSettings.Typed
+        var typed: PictureOptions.Typed
         var partial: String?
-        var completions: [PictureSettings.Option]
-        var waiting: PictureSettings.Option?
+        var completions: [PictureOptions.Option]
+        var waiting: PictureOptions.Option?
     }
     static func read(_ text: String) -> Reading {
-        var body = text, partial: String?, waiting: PictureSettings.Option?
+        var body = text, partial: String?, waiting: PictureOptions.Option?
         let ended = text.last?.isWhitespace ?? true
         if let last = text.split(whereSeparator: \.isWhitespace).last {
             let word = String(last)
-            let name = PictureSettings.optionName(word) ?? (["--", "—", "–"].contains(word) ? "" : nil)
+            let name = PictureOptions.optionName(word) ?? (["--", "—", "–"].contains(word) ? "" : nil)
             if let name, !name.contains("=") {
-                let option = PictureSettings.option(named: name.lowercased())
-                if !ended, !(option.map { $0.value.isEmpty } ?? false), !PictureSettings.completions(name).isEmpty {
+                let option = PictureOptions.option(named: name.lowercased())
+                if !ended, !(option.map { $0.value.isEmpty } ?? false), !PictureOptions.completions(name).isEmpty {
                     partial = name
                     body = String(text[..<last.startIndex])
                 } else if ended, let option, !option.value.isEmpty {
@@ -78,8 +78,8 @@ enum DrawPanel {
                 }
             }
         }
-        let completions = partial.map(PictureSettings.completions) ?? []
-        return Reading(typed: PictureSettings.typed(body), partial: partial, completions: completions, waiting: waiting)
+        let completions = partial.map(PictureOptions.completions) ?? []
+        return Reading(typed: PictureOptions.typed(body), partial: partial, completions: completions, waiting: waiting)
     }
 
     // A tap on an option or a ratio: it goes at the end of the message, the cursor after it.
@@ -89,7 +89,7 @@ enum DrawPanel {
         replace(NSRange(location: text.length, length: 0), with: (space ? " " : "") + token, editor)
     }
     // Tab: the half-typed name at the end becomes the option ("--s" → "--steps ").
-    static func complete(_ option: PictureSettings.Option, _ editor: NSTextView) {
+    static func complete(_ option: PictureOptions.Option, _ editor: NSTextView) {
         let text = editor.string as NSString
         var start = text.length
         while start > 0, !(CharacterSet.whitespacesAndNewlines.contains(UnicodeScalar(text.character(at: start - 1)) ?? " ")) { start -= 1 }
@@ -116,7 +116,7 @@ struct DrawOptionsPanel: View {
 
     var body: some View {
         let reading = DrawPanel.read(text)
-        let model = ImageEngine.chosen
+        let model = ModelHub.pictureModel(.imageDraw)
         let defaults = model?.defaults ?? .init()
         let again = Pictures.lastMade(discussion.current.turns)
         VStack(alignment: .leading, spacing: 4) {
@@ -125,7 +125,7 @@ struct DrawOptionsPanel: View {
                 Text(L("이 Mac에서 그림", "Draw on this Mac")).font(.system(size: 12, weight: .semibold))
                 if let model { Text(model.title).font(.system(size: 11)).foregroundColor(.secondary) }
                 Spacer()
-                Text(L("기본 ", "Default ") + "1:1 · " + PictureSettings().preview(defaults)).font(.system(size: 10)).foregroundColor(.secondary)
+                Text(L("기본 ", "Default ") + "1:1 · " + PictureOptions().preview(defaults)).font(.system(size: 10)).foregroundColor(.secondary)
                 Button(action: { fold.folded.toggle() }) {
                     Image(systemName: fold.folded ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold)).frame(width: 22, height: 22)
                 }
@@ -140,7 +140,7 @@ struct DrawOptionsPanel: View {
             } else if !fold.folded {
                 HStack(spacing: 4) {
                     Text(L("비율", "Shape")).font(.system(size: 11)).foregroundColor(.secondary).frame(width: 34, alignment: .leading)
-                    ForEach(PictureSettings.ratios, id: \.self) { ratio in
+                    ForEach(PictureOptions.ratios, id: \.self) { ratio in
                         let on = (reading.typed.settings.ratio ?? "1:1") == ratio && reading.typed.settings.size?.contains("x") != true
                         Button(action: { if let editor = discussion.mentionEditor { DrawPanel.put("--ar " + ratio, removing: ["ar", "ratio", "aspect"], ratio: true, editor, exactSize: true) } }) {
                             Text(ratio).font(.system(size: 11).monospacedDigit()).padding(.horizontal, 8).frame(minHeight: 22)
@@ -151,7 +151,7 @@ struct DrawOptionsPanel: View {
                     }
                 }
                 .padding(.horizontal, 4)
-                ForEach(PictureSettings.options, id: \.name) { option in
+                ForEach(PictureOptions.options, id: \.name) { option in
                     row(option, highlighted: false) { DrawPanel.append(option.typed.trimmingCharacters(in: .whitespaces) + (option.value.isEmpty ? "" : " "), $0) }
                 }
                 if let again {
@@ -197,7 +197,7 @@ struct DrawOptionsPanel: View {
     }
 
     // "지금 읽은 설정": what goes to the picture model, or each reason it would not draw.
-    private func reading_(_ reading: DrawPanel.Reading, _ defaults: PictureSettings.Defaults) -> some View {
+    private func reading_(_ reading: DrawPanel.Reading, _ defaults: PictureOptions.Defaults) -> some View {
         var typed = reading.typed
         let attached = discussion.pendingImages
         if typed.errors.isEmpty, let why = Discussion.drawSource(typed.settings, attached: attached, turns: discussion.current.turns).1 { typed.errors.append(why) }
@@ -220,7 +220,7 @@ struct DrawOptionsPanel: View {
         .background((typed.errors.isEmpty ? Color.green : Color.red).opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
     }
 
-    private func row(_ option: PictureSettings.Option, highlighted: Bool, _ pick: @escaping (NSTextView) -> Void) -> some View {
+    private func row(_ option: PictureOptions.Option, highlighted: Bool, _ pick: @escaping (NSTextView) -> Void) -> some View {
         Button(action: { if let editor = discussion.mentionEditor { pick(editor) } }) {
             HStack(spacing: 8) {
                 Text("--" + option.name).font(.system(size: 12).monospaced()).foregroundColor(.orange).frame(width: 64, alignment: .leading)

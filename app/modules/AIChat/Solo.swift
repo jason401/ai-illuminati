@@ -519,7 +519,7 @@ extension Discussion {
     // Settings by AI), else any ChatGPT account; those whose usage is not known yet last. In an Enterprise chat only those
     // of its organization.
     func spaceDrawers(chat id: UUID, excluded: Set<String> = []) -> [Account] {
-        let painters = model.pictureMakers.filter { $0.provider.traits.paints }
+        let painters = model.pictureMakers.filter { ModelHub.info($0).abilities.contains(.pictures) }
         let makers = painters.isEmpty ? model.accounts.filter { $0.provider == .codex } : painters
         let chatLock = lock(of: id)
         var left = makers.filter { !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) }, ordered: [Account] = []

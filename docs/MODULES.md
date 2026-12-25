@@ -794,6 +794,19 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   for an `eye:` model; its implementation `LocalScreenSession` (EyeEngine's values handed on as AIModels Screen* values)
   stays internal. Tested in testModelHubRun (model_hub_run.swift: each call against its old path, fake_claude.py, pretend
   picture and Eye servers).
+  B4 (2026-12-25, `ModelHubPictures.swift`) gives the chat this Mac's picture models through the hub, so AIChat names
+  neither ImageEngine nor PictureSettings: `pick(.imageDraw)`/`pick(.imageEdit)` now answer with ImageEngine's choice
+  (the role's model, else the catalog's first / one that edits; a gone pick falls back, never `.unavailable`, and one in
+  `ask.skip` hands over to the next in the catalog's order; internal LocalResolver.picture; `info(ref)` of an `image:`
+  model reads its manifest, not the whole ModelStore scan), `pictureModel(_:)` (that pick's model), `pictureModels` (the supported installed ones),
+  `pictureModel(named:)`, `pictureModel(for:)`, `pictureOrder`, `startingPicture`, and `draw(_:edit:cancel:progress:steps:)`
+  (ImageEngine.draw as the request says, for the chat's own requests; `draw(ref, …)` stays for a caller with a pick).
+  The models window gets and deletes picture models through `catalog`, `install(_:cancel:progress:)` and `remove(_:)`
+  (decision (a): DrawPanel and the window keep their screens; only `image:` refs, any other says why). The aliases
+  `PictureModel` (= ImageEngine.Model), `PictureOptions` (= PictureSettings), `PictureOrder` (= ImageEngine.Order),
+  `ModelCatalogEntry` (= ImageEngine.Entry) and `ModelPicture` (= AIModels.ModelPicture, which AIChat does not import)
+  are the names features use now; the types become AIModels values under these names when the engine moves to AILocal
+  (D2). Tested in testModelHubRun (each against ImageEngine's answer).
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

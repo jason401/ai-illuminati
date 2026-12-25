@@ -26,6 +26,28 @@ enum LocalResolver {
         return none
     }
 
+    /// This Mac's picture model for drawing or editing, as ImageEngine chooses it: the role's model, else the catalog's
+    /// first (drawing) or one that edits (editing). A picked model that is gone falls back the same way, never unavailable;
+    /// one in `ask.skip` hands over to the next in the catalog's order.
+    static func picture(_ role: ModelRole, _ ask: ModelAsk) -> ModelPick {
+        let edit = role == .imageEdit
+        let none = ModelPick.none(edit ? L("말로 고칠 수 있는 그림 모델이 없어요", "No picture model here edits by words")
+                                       : L("이 Mac에 그림 모델이 없어요", "No picture model on this Mac"))
+        let first = edit ? ImageEngine.model(for: PictureSettings(edit: true)).model : ImageEngine.chosen
+        let order = ImageEngine.catalog.map(\.repo)
+        let rank = { (m: ImageEngine.Model) in order.firstIndex(of: m.repo) ?? order.count }
+        let rest = ImageEngine.installed().filter { $0.supported && (!edit || $0.edits) && $0.repo != first?.repo }
+            .enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
+        for model in (first.map { [$0] } ?? []) + rest {
+            let id = ModelRecord.id(.image, model.repo)
+            let record = ModelRecord(engine: .image, name: model.repo, title: model.title,
+                                     tasks: model.edits ? [.imageDraw, .imageEdit] : [.imageDraw], installed: true)
+            let row = row(id, record, Illuminati.account)
+            if !ask.skip.contains(id), ask.allowed(Illuminati.account), ask.need.isSubset(of: row.abilities) { return .picked(row, note: nil) }
+        }
+        return none
+    }
+
     static func fixed(_ id: String, role: ModelRole, ask: ModelAsk) -> ModelPick {
         guard let row = info(id, role: role, ask: ask) else {
             return .unavailable(L("고른 로컬 모델을 쓸 수 없어요", "The selected local model is unavailable"))
@@ -45,6 +67,11 @@ enum LocalResolver {
             let repo = String(id.dropFirst("eye:".count))
             guard MLXCluster.validRepo(repo), EyeEngine.engineReady, EyeEngine.modelReady(repo) else { return nil }
             return (ModelRecord(engine: .eye, name: repo, tasks: [.vision, .eyeAction], installed: true), EyeEngine.account(repo))
+        }
+        // A picture model straight from its manifests, without scanning every engine's folders.
+        if id.hasPrefix(ModelRecord.Engine.image.rawValue + ":") {
+            guard let record = ModelSources.images().first(where: { $0.id == id && $0.status != .unsupported }) else { return nil }
+            return (record, Illuminati.account)
         }
         guard let found = ModelStore.scan().first(where: { $0.id == id && $0.installed && $0.status != .unsupported }) else { return nil }
         return (found, Illuminati.account)

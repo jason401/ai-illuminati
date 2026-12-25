@@ -34,6 +34,7 @@ public enum ModelHub {
 
     static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage], online: Bool,
                      models: (Account) -> [String], googleReachable: () -> Bool) -> ModelPick {
+        if role.engines == [.image] { return LocalResolver.picture(role, ask) }
         let eye = role == .eyeStep
         func allowed(_ account: Account) -> Bool {
             account.isCloud && !account.isSchool && (!eye || EyeCloud.allowed(account)) && ask.allowed(account)

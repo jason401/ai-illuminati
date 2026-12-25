@@ -15,13 +15,13 @@ import AISpaces
 // - With picture makers on (Settings by AI), every other AI writes a ```picture request instead and a
 //   maker on the same Enterprise/personal side draws it (Discussion.collectPictures): ChatGPT and Gemini
 //   with their image tool, Claude as SVG, this Mac's picture model (Illuminati's picture maker: first, last or off)
-//   with ImageEngine. One request format serves them all, so a request can fall back from one to the next.
+//   (ModelHub.draw). One request format serves them all, so a request can fall back from one to the next.
 // Pictures are stored with the chat like attached photos (chats/<id>.assets, deleted with the chat)
 // and are passed to every AI that speaks afterwards, so they can look at and critique them.
 enum Pictures {
     // What each AI is told about making pictures. `delegate`: a picture maker (Settings by AI) draws for this AI,
     // which writes a ```picture request block instead of drawing. `paints`: it draws with its image generation tool.
-    // `local`: the picture model on this Mac draws (ImageEngine): an English paragraph and a ratio line, no text in it.
+    // `local`: the picture model on this Mac draws (ModelHub.draw): an English paragraph and a ratio line, no text in it.
     // `maker`: the picture maker's name, so the AI does not tell the user this Mac drew what a cloud AI drew.
     // `macLast`: this Mac's picture model draws when the cloud makers cannot (the same English paragraph and ratio).
     static func rule(for provider: Account.Provider, delegate: Bool = false, paints: Bool? = nil, local: Bool = false, maker: String? = nil,
@@ -77,7 +77,7 @@ enum Pictures {
 
     // When a model here edits by words (Qwen-Image 2.1): how an AI asks for an edit instead of a redraw.
     static func editLine() -> String {
-        guard ImageEngine.installed().contains(where: { $0.supported && $0.edits }) else { return "" }
+        guard ModelHub.pictureModels.contains(where: \.edits) else { return "" }
         return """
         \nTo change one thing in a photo or picture of this chat (add or remove an object, change a color, the sky, the \
         clothes, the words on a sign), write "edit: image 3" (its Image number) instead of from and strength, and write the \
@@ -89,8 +89,8 @@ enum Pictures {
     // With two or more picture models here: which ones, and when an AI's block names one ("model: …"). A model that draws
     // transparency or text is named for those pictures; everything else stays with the default (the user's ●).
     static func modelsLine() -> String {
-        let models = ImageEngine.installed().filter(\.supported)
-        guard models.count > 1, let standard = ImageEngine.chosen else { return "" }
+        let models = ModelHub.pictureModels
+        guard models.count > 1, let standard = ModelHub.pictureModel(.imageDraw) else { return "" }
         let names = models.map { $0.alias + ($0.repo == standard.repo ? " (default)" : "") }.joined(separator: ", ")
         var line = "\nPicture models on this Mac: \(names). Leave out a model line to use the default. Add \"model: <name>\" when the user asks for one"
         if let alpha = models.first(where: { $0.can.contains("alpha") }), alpha.repo != standard.repo {
@@ -105,8 +105,8 @@ enum Pictures {
     // How the AI keeps a picture on this Mac when the user asks for a local model: a block naming one of them is drawn
     // here only (Discussion.collectPictures), never handed to a picture maker.
     static func localLine() -> String {
-        let models = ImageEngine.installed().filter(\.supported)
-        guard let standard = ImageEngine.chosen ?? models.first else { return "" }
+        let models = ModelHub.pictureModels
+        guard let standard = ModelHub.pictureModel(.imageDraw) ?? models.first else { return "" }
         let names = models.map { $0.alias + ($0.repo == standard.repo && models.count > 1 ? " (default)" : "") }.joined(separator: ", ")
         let writer = models.first { $0.repo.lowercased().contains("qwen") }
         return """
@@ -117,10 +117,10 @@ enum Pictures {
     }
 
     // The picture model of this Mac a request names ("model: qwen"), nil when it names none or one not here.
-    static func localModel(_ request: String) -> ImageEngine.Model? {
+    static func localModel(_ request: String) -> PictureModel? {
         guard let line = request.range(of: #"(?im)^\s*model\s*:\s*\S+\s*$"#, options: .regularExpression) else { return nil }
         let name = request[line].split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-        return ImageEngine.model(named: name)
+        return ModelHub.pictureModel(named: name)
     }
 
     // What a picture maker is asked to do for another AI's ```picture request. `paints`: with its image tool, else as SVG.
@@ -140,20 +140,20 @@ enum Pictures {
     static func forMac(_ request: String) -> String {
         guard request.range(of: #""[^"\n]{1,40}""#, options: .regularExpression) != nil,
               request.range(of: #"(?im)^\s*model\s*:"#, options: .regularExpression) == nil,
-              let writer = ImageEngine.installed().first(where: { $0.supported && $0.repo.lowercased().contains("qwen") }),
-              writer.repo != ImageEngine.chosen?.repo else { return request }
+              let writer = ModelHub.pictureModels.first(where: { $0.repo.lowercased().contains("qwen") }),
+              writer.repo != ModelHub.pictureModel(.imageDraw)?.repo else { return request }
         return request + "\nmodel: " + writer.alias
     }
 
     // What a picture maker made for one request: new image files of its image tool, else the SVG in its reply.
     static func made(by maker: Account, reply: String, since: Date) -> [Data] {
-        maker.provider.traits.paints ? newImages(maker, since: since).compactMap { try? Data(contentsOf: $0) }
+        ModelHub.info(maker).abilities.contains(.pictures) ? newImages(maker, since: since).compactMap { try? Data(contentsOf: $0) }
             : svgBlocks(in: reply).prefix(1).compactMap { render(svg: $0.svg) }
     }
 
     // "/draw 16:9 a cat on the moon --steps 4" (or "/그림 …") at the start of a message: the user's own words go straight
     // to this Mac's picture model, no AI in between. Returns what follows the command word as typed (empty when nothing
-    // does), nil when it is not this command; PictureSettings.typed reads the ratio and the options out of it.
+    // does), nil when it is not this command; PictureOptions.typed reads the ratio and the options out of it.
     static let directWords = ["draw", "그림"]
     static func direct(_ text: String) -> String? {
         let trimmed = text.drop { $0.isWhitespace }
@@ -329,7 +329,7 @@ enum Pictures {
     static func ordered(_ turns: [ChatTurn]) -> [ChatImage] {
         turns.flatMap { t in (t.images ?? []) + t.entries.flatMap { $0.images ?? [] } + (t.finalImages ?? []) }
     }
-    // A starting picture named by "from" (PictureSettings.reference): "last", "image 2" (the AIs' Image 2), "3" (그림 3).
+    // A starting picture named by "from" (PictureOptions.reference): "last", "image 2" (the AIs' Image 2), "3" (그림 3).
     static func source(_ ref: String, in turns: [ChatTurn]) -> ChatImage? {
         let list = ordered(turns)
         if ref == "last" { return list.last }
@@ -395,7 +395,7 @@ enum Pictures {
     // same time do not take each other's pictures. nil (not known): every folder changed since the call started.
     // Each CLI's adapter knows its image tool's folders (CodexCLI, GeminiCLI); Claude and this Mac's models have none.
     static func newImages(_ account: Account, since: Date, sessions: [String]? = nil) -> [URL] {
-        CLIPictures.new(account, since: since, sessions: sessions.flatMap { $0.isEmpty ? nil : Set($0) })
+        ModelHub.newPictures(account, since: since, sessions: sessions.flatMap { $0.isEmpty ? nil : Set($0) })
     }
 
     // Image tool files already taken by an answer: another answer that looks at the same folders does not take them again.

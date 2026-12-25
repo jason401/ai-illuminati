@@ -2,6 +2,7 @@ import Cocoa
 import SwiftUI
 import AIAccounts
 import AILocalization
+import AIModels
 import AIRuntime
 
 // MLX (MLXCluster.swift). Settings → Accounts holds MLX itself (install, update on both Macs) and the link to the other
@@ -138,7 +139,7 @@ final class MLXStore: ObservableObject {
         imagePulls[repo] = pull
         message = nil
         DispatchQueue.global(qos: .userInitiated).async {
-            let failure = ImageEngine.pull(repo, cancellation: pull.cancellation) { step, fraction in
+            let failure = ModelHub.install(.local(recordID: ModelRecord.id(.image, repo)), cancel: pull.cancellation) { step, fraction in
                 DispatchQueue.main.async { self.imagePulls[repo]?.step = step; self.imagePulls[repo]?.fraction = fraction }
             }
             DispatchQueue.main.async {
@@ -150,7 +151,7 @@ final class MLXStore: ObservableObject {
     }
     func deleteImage(_ repo: String, title: String) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let failure = ImageEngine.remove(repo)
+            let failure = ModelHub.remove(.local(recordID: ModelRecord.id(.image, repo)))
             DispatchQueue.main.async {
                 if let failure { self.message = "\(title): \(failure)" }
                 self.refresh(deep: false)
@@ -517,7 +518,7 @@ struct MLXTab: View {
     // removed) or delete. They draw for /draw, for a chat whose Illuminati model is one of them, and for the AIs as
     // Settings by AI orders (Illuminati's picture maker).
     @ViewBuilder private var imageRows: some View {
-        let entries = ImageEngine.catalog
+        let entries = ModelHub.catalog
         let others = store.images.filter { m in !entries.contains { $0.repo == m.repo } }
         ForEach(entries, id: \.repo) { entry in
             let have = store.images.first { $0.repo == entry.repo }

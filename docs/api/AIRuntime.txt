@@ -719,30 +719,42 @@ MLXCluster.unpair() | static func unpair()
 MLXCluster.update(progress:) | static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String)
 MLXCluster.validRepo(_:) | static func validRepo(_ repo: String) -> Bool
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
+ModelCatalogEntry | typealias ModelCatalogEntry = ImageEngine.Entry
 ModelFailure | typealias ModelFailure = Answerer.Failure
 ModelHub | enum ModelHub
 ModelHub.ask(_:_:cancel:) | static func ask(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?) -> Result<String, ModelFailure>
 ModelHub.ask(_:_:cancel:progress:) | static func ask(_ account: Account, _ request: ModelRequest, cancel: RunCancellation?, progress: ((RunProgress) -> Void)?) -> Result<String, ModelFailure>
 ModelHub.candidates(_:_:) | static func candidates(_ role: ModelRole, _ ask: ModelAsk) -> [ModelInfo]
+ModelHub.catalog | static var catalog: [ModelCatalogEntry] { get }
 ModelHub.choice(_:) | static func choice(_ role: ModelRole) -> ModelChoice
 ModelHub.chromeTools | static let chromeTools: String
+ModelHub.draw(_:edit:cancel:progress:steps:) | static func draw(_ request: String, edit: URL?, cancel: RunCancellation, progress: ((RunProgress) -> Void)?, steps: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
 ModelHub.draw(_:prompt:edit:cancel:progress:) | static func draw(_ ref: ModelRef, prompt: String, edit: URL?, cancel: RunCancellation, progress: @escaping (Int, Int) -> Void) -> Result<ModelPicture, ModelFailure>
 ModelHub.encodeChat(system:turns:user:for:) | static func encodeChat(system: String, turns: [ModelTurn], user: String, for account: Account) -> String
 ModelHub.info(_:) | static func info(_ account: Account) -> ModelInfo
 ModelHub.info(_:) | static func info(_ ref: ModelRef) -> ModelInfo?
+ModelHub.install(_:cancel:progress:) | static func install(_ ref: ModelRef, cancel: RunCancellation, progress: @escaping (String, Double?) -> Void) -> String?
 ModelHub.localLoad | static var localLoad: LocalLoad { get }
 ModelHub.models(for:) | static func models(for account: Account) -> [ModelInfo]
 ModelHub.newPictures(_:since:sessions:) | static func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 ModelHub.online | static var online: Bool { get }
 ModelHub.pick(_:_:) | static func pick(_ role: ModelRole, _ ask: ModelAsk) -> ModelPick
 ModelHub.pick(_:_:accounts:usage:probe:) | static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String : AIUsage], probe: Bool = true) -> ModelPick
+ModelHub.pictureModel(_:) | static func pictureModel(_ role: ModelRole) -> PictureModel?
+ModelHub.pictureModel(for:) | static func pictureModel(for options: PictureOptions) -> (model: PictureModel?, unknown: String?)
+ModelHub.pictureModel(named:) | static func pictureModel(named name: String) -> PictureModel?
+ModelHub.pictureModels | static var pictureModels: [PictureModel] { get }
+ModelHub.pictureOrder | static var pictureOrder: PictureOrder { get }
+ModelHub.remove(_:) | static func remove(_ ref: ModelRef) -> String?
 ModelHub.screenSession(_:) | static func screenSession(_ ref: ModelRef) -> (any ScreenModelSession)?
 ModelHub.sessions(_:) | static func sessions(_ account: Account) -> SessionStore?
 ModelHub.set(_:_:) | static func set(_ role: ModelRole, _ choice: ModelChoice)
+ModelHub.startingPicture(_:) | static func startingPicture(_ request: String) -> String?
 ModelHub.stream(_:_:cancel:onText:) | static func stream(_ ref: ModelRef, _ request: ModelRequest, cancel: RunCancellation?, onText: @escaping (String) -> Void) -> Result<String, ModelFailure>
 ModelHub.update(accounts:usage:) | static func update(accounts: [Account], usage: [String : AIUsage])
 ModelHub.usage(_:) | static func usage(_ account: Account) -> AIUsage?
 ModelHub.wholeAnswer(_:stream:from:to:) | static func wholeAnswer(_ answer: String, stream: String, from: Int, to: Int) -> String
+ModelPicture | typealias ModelPicture = ModelPicture
 ModelRequest | struct ModelRequest
 ModelRequest.ephemeral | var ephemeral: Bool
 ModelRequest.images | var images: [URL]
@@ -780,6 +792,9 @@ NativeVerdict | enum NativeVerdict
 NativeVerdict.allow | case allow
 NativeVerdict.deny(_:) | case deny(String)
 PictureMade | typealias PictureMade = PictureMade
+PictureModel | typealias PictureModel = ImageEngine.Model
+PictureOptions | typealias PictureOptions = PictureSettings
+PictureOrder | typealias PictureOrder = ImageEngine.Order
 PictureSettings | struct PictureSettings
 PictureSettings.Defaults | struct Defaults
 PictureSettings.Defaults.edge | var edge: Int

@@ -649,12 +649,12 @@ public enum RemoteChats {
     }
 
     // "/draw" in the page's message box, as on the Mac (ChatWindow's option panel): only while this Mac has a picture
-    // model. "options" is PictureSettings' one table; the page asks drawCheck what a typed line would draw.
+    // model. "options" is PictureOptions' one table; the page asks drawCheck what a typed line would draw.
     static func drawPicks(_ d: Discussion) -> [String: Any]? {
-        guard let model = ImageEngine.chosen, d.model.localEnabled else { return nil }
+        guard let model = ModelHub.pictureModel(.imageDraw), d.model.localEnabled else { return nil }
         let defaults = model.defaults
-        return ["model": model.title, "ratios": PictureSettings.ratios, "defaults": PictureSettings().preview(defaults),
-                "options": PictureSettings.options.map { ["name": $0.name, "value": $0.value, "range": $0.range, "summary": $0.summary, "typed": $0.typed] },
+        return ["model": model.title, "ratios": PictureOptions.ratios, "defaults": PictureOptions().preview(defaults),
+                "options": PictureOptions.options.map { ["name": $0.name, "value": $0.value, "range": $0.range, "summary": $0.summary, "typed": $0.typed] },
                 "examples": ["/draw 16:9 a lighthouse at dusk --hq", "/draw a red fox in snow --draft --seed 7"],
                 "title": L("이 Mac에서 그림", "Draw on this Mac")]
     }
@@ -666,13 +666,13 @@ public enum RemoteChats {
         var out: [String: Any] = [:]
         let chat = room.flatMap { id in d.conversations.first { $0.id == id } }
         if let typed = Pictures.direct(text) {
-            let parsed = PictureSettings.typed(typed)
+            let parsed = PictureOptions.typed(typed)
             var errors = parsed.errors
             if errors.isEmpty {
                 let photos = Array(repeating: ChatImage(conversationID: room ?? UUID(), name: "photo.png"), count: min(max(attached, 0), 2))   // 2: "only one"
                 if let why = Discussion.drawSource(parsed.settings, attached: photos, turns: chat?.turns ?? []).1 { errors.append(why) }
             }
-            out["preview"] = parsed.settings.preview(ImageEngine.chosen?.defaults ?? .init(), attached: attached > 0)
+            out["preview"] = parsed.settings.preview(ModelHub.pictureModel(.imageDraw)?.defaults ?? .init(), attached: attached > 0)
             out["errors"] = errors
             out["prompt"] = parsed.prompt
         }

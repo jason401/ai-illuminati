@@ -195,6 +195,45 @@ private func modelHubDraw() {
         expect(a.png == b.png && a.made == b.made && b.made.seed == 7 && oldSteps == [1, 2] && newSteps == oldSteps,
                "draw = ImageEngine.draw: the same PNG, settings and steps: \(a.made) / \(b.made)")
     } else { expect(false, "draw failed: \(old) / \(new)") }
+    // The chat's draw (B4): the request picks its model, as ImageEngine.draw did.
+    var hubSteps: [Int] = []
+    if case .success(let a) = old, case .success(let c) = ModelHub.draw(request, edit: nil, cancel: DebateCancellation(), progress: nil,
+                                                                         steps: { step, _ in hubSteps.append(step) }) {
+        expect(a.png == c.png && a.made == c.made && hubSteps == oldSteps, "draw(request) = ImageEngine.draw: \(a.made) / \(c.made)")
+    } else { expect(false, "draw(request) failed") }
+    // What the chat reads about the picture models = ImageEngine's answers.
+    let z = ModelHub.pictureModel(.imageDraw)
+    expect(ModelHub.pictureModels == ImageEngine.installed().filter(\.supported) && z == ImageEngine.chosen && z?.repo == "Tongyi-MAI/Z-Image-Turbo"
+           && ModelHub.pictureModel(.imageEdit) == nil && ImageEngine.model(for: PictureSettings(edit: true)).model == nil
+           && ModelHub.pictureModel(named: "z-image") == ImageEngine.model(named: "z-image")
+           && ModelHub.pictureModel(for: PictureOptions(model: "nope")) == ImageEngine.model(for: PictureSettings(model: "nope"))
+           && ModelHub.pictureOrder == ImageEngine.order && ModelHub.startingPicture("a cat\nfrom: image 2") == "image 2"
+           && ModelHub.catalog == ImageEngine.catalog, "picture models through the hub = ImageEngine")
+    if case .picked(let info, _) = ModelHub.pick(.imageDraw, ModelAsk()) {
+        expect(info.ref == .local(recordID: "image:Tongyi-MAI/Z-Image-Turbo") && info.abilities.contains(.pictures), "pick(.imageDraw): \(info)")
+    } else { expect(false, "pick(.imageDraw) found no picture model") }
+    expect(ModelHub.pick(.imageDraw, ModelAsk(skip: ["image:Tongyi-MAI/Z-Image-Turbo"])) != ModelHub.pick(.imageDraw, ModelAsk()),
+           "a skipped picture model is not picked")
+    // A role's model that is gone falls back to the catalog's first, as ImageEngine.chosen.
+    let role = ModelStore.model(for: .imageDraw)
+    ModelStore.set(.imageDraw, to: "image:gone/model")
+    expect(ModelHub.pictureModel(.imageDraw) == ImageEngine.chosen && ImageEngine.chosen != nil, "a gone pick falls back")
+    ModelStore.set(.imageDraw, to: role)
+    expect(ModelHub.install(.local(recordID: "eye:a/b"), cancel: DebateCancellation(), progress: { _, _ in }) != nil
+           && ModelHub.remove(.cloud(accountID: "hub-run-c", model: nil, effort: nil)) != nil, "only picture models are got and deleted here")
+    // A second model that edits: drawing stays with the catalog's first, editing goes to it, a skipped one hands over.
+    let qwen = "Qwen/Qwen-Image-2.1-Turbo", qwenID = ModelRecord.id(.image, qwen)
+    try! fm.createDirectory(atPath: folder + "/Qwen--Qwen-Image-2.1-Turbo", withIntermediateDirectories: true)
+    try! #"{"format": 1, "family": "qwen-image-2.1", "bytes": 1, "can": ["draw", "img2img", "edit"], "source": {"repo": "Qwen/Qwen-Image-2.1-Turbo"}}"#
+        .write(toFile: folder + "/Qwen--Qwen-Image-2.1-Turbo/manifest.json", atomically: true, encoding: .utf8)
+    expect(ModelHub.pictureModel(.imageDraw) == ImageEngine.chosen && ImageEngine.chosen?.repo == "Tongyi-MAI/Z-Image-Turbo"
+           && ModelHub.pictureModel(.imageEdit)?.repo == qwen && ImageEngine.model(for: PictureSettings(edit: true)).model?.repo == qwen,
+           "two picture models: the same choices as ImageEngine")
+    if case .picked(let next, _) = ModelHub.pick(.imageDraw, ModelAsk(skip: ["image:Tongyi-MAI/Z-Image-Turbo"])) {
+        expect(next.ref == .local(recordID: qwenID), "a skipped picture model hands over to the next: \(next.ref)")
+    } else { expect(false, "no picture model after the skipped one") }
+    expect(ModelHub.info(.local(recordID: qwenID))?.abilities.contains(.pictures) == true
+           && ModelHub.info(.local(recordID: "image:not/here")) == nil, "info(ref) reads a picture model from its manifest")
     expect(LocalModel.gate.wait(timeout: .now()) == .success, "the local turn is given back")
     LocalModel.gate.signal()
     for ref in [ModelRef.cloud(accountID: "hub-run-c", model: nil, effort: nil), .local(recordID: "image:not/here"), .local(recordID: "eye:a/b")] {

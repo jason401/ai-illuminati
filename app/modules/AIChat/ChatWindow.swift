@@ -2405,7 +2405,7 @@ struct ChatView<Model: ChatSettings>: View {
                 Divider()
                 Text(L("그림 모델: 고르면 이 방 메시지를 그대로 그려요", "Picture models: picked, this chat's messages are drawn as written"))
                 ForEach(pictures, id: \.id) { choice in
-                    Button((picked == choice.id ? "✓ " : "") + choice.title + (ImageEngine.chosen.map { Discussion.picturePrefix + $0.repo == choice.id } == true ? L(" · 기본", " · default") : "")) {
+                    Button((picked == choice.id ? "✓ " : "") + choice.title + (ModelHub.pictureModel(.imageDraw).map { Discussion.picturePrefix + $0.repo == choice.id } == true ? L(" · 기본", " · default") : "")) {
                         discussion.pickModel(choice.id, room: discussion.currentID)
                     }
                 }
@@ -4843,7 +4843,7 @@ final class ChatModelChoices: ObservableObject {
         return CloudModels.choices(account)
     }
     static func pictures() -> [CloudModels.Choice] {
-        ImageEngine.installed().filter(\.supported).map { CloudModels.Choice(id: Discussion.picturePrefix + $0.repo, title: "🖼 " + $0.title) }
+        ModelHub.pictureModels.map { CloudModels.Choice(id: Discussion.picturePrefix + $0.repo, title: "🖼 " + $0.title) }
     }
 }
 

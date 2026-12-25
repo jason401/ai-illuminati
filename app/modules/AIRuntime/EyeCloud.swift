@@ -79,11 +79,7 @@ public enum EyeCloud {
     static let notForEye = ["image", "audio", "realtime", "tts", "transcribe", "embedding", "search"]
     /// Whether Eye can send the screen to this model of this kind of account (Claude's four, ChatGPT's text models).
     public static func supports(_ provider: Account.Provider, model: String) -> Bool {
-        switch provider {
-        case .claude: return true
-        case .codex: return Set(parts(model)).isDisjoint(with: notForEye)
-        case .gemini, .ollama: return false
-        }
+        CLIAdapters.adapter(provider)?.readsScreen(model: model) ?? false
     }
 
     /// Why this account and model cannot take the screen now, in the user's words; nil when it can. The panel's menu,

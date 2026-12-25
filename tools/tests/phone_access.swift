@@ -367,9 +367,9 @@ func testPhoneServer() {
     // phone is saved in the chat (so the Mac's chips show it), and what the chat cannot take is refused.
     func chips() -> [String: Any] { call("GET", "/api/chat/\(room.uuidString)").1["config"] as? [String: Any] ?? [:] }
     func configure(_ body: [String: Any], _ to: UUID? = nil) -> Int { call("POST", "/api/chat/\((to ?? room).uuidString)/configure", body).0 }
-    let opus = CloudModels.claudeChoices[1].id
+    let opus = ClaudeCLI.models[1].id
     expect(chips()["account"] as? String == "phone-claude" && chips()["modelOff"] as? Bool == false
-           && (chips()["models"] as? [[String: Any]])?.count == CloudModels.claudeChoices.count && (chips()["efforts"] as? [[String: Any]])?.count == 5,
+           && (chips()["models"] as? [[String: Any]])?.count == ClaudeCLI.models.count && (chips()["efforts"] as? [[String: Any]])?.count == 5,
            "phone server: the chips come with the chat, with its one account's models and levels \(chips())")
     expect(configure(["model": opus]) == 200 && configure(["effort": "high"]) == 200 && chat.configuration(of: room).model == opus
            && chat.configuration(of: room).effort == "high" && chips()["model"] as? String == opus && chips()["effortTitle"] as? String == CloudEffort.title("high"),

@@ -572,6 +572,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   adapter (`CodexCLI.newPictures`: generated_images/<thread>/…; `GeminiCLI.newPictures`: agy's brain/<conversation>/…). The
   chat's `Pictures.newImages` calls it for every account, so the CLI's folder layout stays in the runtime; ModelHub's
   `newPictures` replaces it (A10). Checked by testCodexCLI, testGeminiCLI and testChatMarkdown.
+- `CLIPrompt.notes` (2026-12-25, A6): what the chat's prompt tells a provider's AI about commands in a turn that may only
+  look (`CLIAdapter.promptNotes`; Claude: look with ls/grep/rg, its sandbox writes only its own folder; "" for the others:
+  the chat's own "Do not run commands."). Solo.composeInstruction used to choose this line by `provider == .claude`; the
+  CLI's sandbox is runtime knowledge. ModelHub takes it with the call (A10). Checked by testClaudeCLI and testProjectWork.
 - `AnswerProgress.agent(AgentProgress)`: Claude subagent activity grouped by each Agent (or Task) call's
   `toolUseID`, including nested calls. Chat consumers can read the `kind` (started, text, tool, finished), launch
   metadata (`description`, `subagentType`, `prompt`), `text` (assistant text, tool input summary, or result preview),

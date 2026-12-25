@@ -42,6 +42,8 @@ Answerer.stream(_:prompt:timeout:cancellation:images:run:onText:) | static func 
 Answerer.toolForTests | static var toolForTests: String?
 CLIPictures | enum CLIPictures
 CLIPictures.new(_:since:sessions:) | static func new(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
+CLIPrompt | enum CLIPrompt
+CLIPrompt.notes(_:terminal:) | static func notes(_ provider: Account.Provider, terminal: Bool) -> String
 ClaudeUsage | enum ClaudeUsage
 ClaudeUsage.forget(_:) | static func forget(_ account: Account)
 ClaudeUsage.read(_:) | static func read(_ account: Account) -> AIUsage

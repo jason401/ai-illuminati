@@ -4,7 +4,8 @@ import AIAccounts
 // What one provider's command line tool needs to be known for: its program, its arguments and environment, how its
 // output is read, its stream events, the model it says it ran and the pictures it drew. Answerer keeps the rest
 // (cancellation, time limit, the process, steering, progress, running Codex's app-server). Claude (A3), Codex (A4) and
-// Gemini (A5) are here (docs/MODEL_HUB_PLAN.md M9).
+// Gemini (A5) are here (docs/MODEL_HUB_PLAN.md M9); A6 moved CloudModels', CloudEffort's, CloudPick's, Eye's and
+// TokenLedger's provider switches here too, so the rest of AIRuntime asks the adapter or ProviderTraits.
 protocol CLIAdapter {
     var binary: String? { get }
     /// What the call makes for itself before its arguments and where it runs (Gemini: its pictures copied into a folder its
@@ -24,8 +25,36 @@ protocol CLIAdapter {
     /// A server to run this call instead (Codex's app-server, with progress), decided on the final arguments; nil: the
     /// arguments as they are. Answerer runs it.
     func appServer(_ arguments: [String], call: CLICall) -> CodexAppServer.Plan?
-    /// What the prompt tells this AI about its tools.
+    /// What a turn that may only look (no project work, no full access) tells this AI about commands, when its terminal is
+    /// on (`terminal`); "": it is told not to run any (the chat's own line).
     func promptNotes(terminal: Bool) -> String
+
+    /// The model and the thinking level on the finished command line (after the workspace and stdin rewriting, which rely
+    /// on positions). CloudModels.apply and CloudEffort.apply check the name and the level first.
+    func withModel(_ arguments: [String], model: String) -> [String]
+    func withEffort(_ arguments: [String], level: String, model: String?) -> [String]
+    /// The thinking levels this account's model takes, lowest first (CloudEffort.levels); `model`: the call's, nil on Auto.
+    func effortLevels(_ account: Account, model: String?) -> [String]
+    /// Its level names, lowest first, and whether a saved name is one of its levels.
+    var effortOrder: [String] { get }
+    func takes(effort level: String) -> Bool
+    /// The models it offers by name without a catalog (ProviderTraits.catalog `.fixed`), else [].
+    var fixedModels: [CloudModels.Choice] { get }
+    /// The model its JSON events name (`events`; plain output is the answer itself, which may hold any JSON).
+    func outputModel(_ output: String, events: Bool) -> String?
+    /// The one session (Codex thread, agy conversation) one process's output named, else nil (without reading it when
+    /// the tool names none of its own).
+    func session(_ output: String) -> String?
+    /// Sends its reply as text pieces while it writes it (Answerer.stream); else it answers whole.
+    var streamsText: Bool { get }
+    /// Whether Eye can send the screen to this model of it.
+    func readsScreen(model: String) -> Bool
+    /// Its small quick model and level for a short side call (CloudPick.best), from the account's list; nil: not now.
+    func quickPick(_ models: () -> [String], googleReachable: () -> Bool) -> (model: String?, effort: String?)?
+    /// Its session logs as TokenLedger reads them; nil: none.
+    var tokenLog: TokenLog? { get }
+    /// One JSON line of a call that leaves no log, read for its usage (TokenLedger.recordApp).
+    func appUsage(_ json: [String: Any], into usage: inout CLIUsage)
 }
 
 /// One call as askOnce reads it once: what is asked, under which rules, and the steps Answerer keeps for itself.
@@ -111,6 +140,15 @@ struct StreamState {
     var agents: [String: ClaudeCLI.Agent] = [:]   // Claude's subagents by their tool use id
 }
 
+/// The usage one call printed (TokenLedger.recordApp), filled line by line by its adapter.
+struct CLIUsage {
+    var counts = TokenCounts()
+    var found = false
+    var session: String?
+    var model: String?
+    static func int(_ value: Any?) -> Int { (value as? NSNumber)?.intValue ?? 0 }
+}
+
 // Each provider's adapter. Here, not as `Account.Provider.cli`: logic in an extension of AIAccounts' type is against the
 // module rules (AGENTS.md, G4).
 enum CLIAdapters {
@@ -123,6 +161,52 @@ enum CLIAdapters {
         case .ollama: return nil
         }
     }
+
+    /// A process's JSON lines; other lines are skipped.
+    static func events(_ output: String) -> [[String: Any]] {
+        output.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+    }
+
+    /// The one session id the events named (a UUID), else nil: more than one is never this call's.
+    static func one(_ ids: [String?]) -> String? {
+        let ids = Set(ids.compactMap { $0 })
+        guard ids.count == 1, let id = ids.first, UUID(uuidString: id) != nil else { return nil }
+        return id
+    }
+}
+
+// A CLI's own session log, read for the model one call ran (CodexCLI.logged, GeminiCLI.logged).
+enum CLILog {
+    static func date(_ value: String) -> Date? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = format.date(from: value) { return date }
+        format.formatOptions = [.withInternetDateTime]
+        return format.date(from: value)
+    }
+
+    static func rows(_ file: URL) -> [[String: Any]]? {
+        // Model lookup must not load multi-GB histories. Keep the current tail plus session_meta's first line.
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd() else { return nil }
+        let limit: UInt64 = 4 * 1024 * 1024
+        try? handle.seek(toOffset: 0)
+        let head = (try? handle.read(upToCount: 65536)) ?? Data()
+        let offset = size > limit ? size - limit : 0
+        guard (try? handle.seek(toOffset: offset)) != nil, let data = try? handle.read(upToCount: Int(limit)) else { return nil }
+        var lines = String(decoding: data, as: UTF8.self).components(separatedBy: "\n")
+        if offset > 0 {
+            lines.removeFirst() // partial first line
+            if let first = String(decoding: head, as: UTF8.self).components(separatedBy: "\n").first { lines.insert(first, at: 0) }
+        }
+        var rows: [[String: Any]] = []
+        for line in lines where !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let row = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return nil }
+            rows.append(row)
+        }
+        return rows
+    }
 }
 
 // The pictures an AI's own image tool saved during an answer, for the chat (Pictures.newImages) until ModelHub takes
@@ -130,5 +214,13 @@ enum CLIAdapters {
 public enum CLIPictures {
     public static func new(_ account: Account, since: Date, sessions: Set<String>?) -> [URL] {
         CLIAdapters.adapter(account.provider)?.newPictures(account, since: since, sessions: sessions) ?? []
+    }
+}
+
+// What the chat's prompt tells a provider's AI about commands in a turn that may only look (CLIAdapter.promptNotes);
+// "": the chat's own "do not run commands". For the chat (Solo) until ModelHub takes the call (A10).
+public enum CLIPrompt {
+    public static func notes(_ provider: Account.Provider, terminal: Bool) -> String {
+        CLIAdapters.adapter(provider)?.promptNotes(terminal: terminal) ?? ""
     }
 }

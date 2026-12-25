@@ -271,3 +271,26 @@ App 대상 네 파일과 Workspace에 남은 상수는 37건이다. 이 중 Work
 | RunConditionsApp | 6 | Codex MCP 비활성화·자격 증명 차단·승인 정책, Gemini 설정 파일의 웹 권한, Claude·Codex의 native 승인 카드. 카드 지원 여부는 세션이나 검색 기능으로 판정하지 않는다 |
 | main | 12 | 사용량 판독기 4개, ChatGPT 중복 로그인 경고, 메뉴 막대 약칭 3개와 색 4개 |
 | Workspace | 12 | `screenArguments`와 `arguments`의 CLI별 도구 연결·권한 인자 및 로컬 무처리 각 4건, Codex 관리 정책 조회·고정 4건 |
+
+## A6 (9/40) 뒤 AIRuntime
+
+`rg -n 'case \(?\.(claude|codex|gemini)\b' app/modules/AIRuntime` 결과는 `CLIAdapter.swift`의 `CLIAdapters.adapter` 세 줄뿐이다
+(ProviderTraits는 AIAccounts, CloudModelCatalog에는 원래 없음). 옮긴 곳:
+
+| 전 | 후 |
+|---|---|
+| `CloudModels.apply`·`CloudEffort.apply`의 switch | `CLIAdapter.withModel`·`withEffort` (이름·수준 검사는 CloudModels/CloudEffort에 남김) |
+| `CloudEffort.levels`·`accepts`·`codexRank`·`codexConfigModel` | `effortLevels`·`takes(effort:)`·`effortOrder`, `CodexCLI.rank`·`configModel` |
+| `CloudModels.claudeChoices`·`choices` switch | `ClaudeCLI.models` = `fixedModels`, `choices`는 `traits.catalog`로 |
+| `CloudModels.resolved`·`reported`·`session`·`logged` | `ClaudeCLI.resolved`, `outputModel`, `session`, `CodexCLI.logged`·`GeminiCLI.logged` (로그 읽기는 `CLILog`) |
+| `CloudPick.best` switch | `quickPick` |
+| `EyeCloud.supports` switch | `readsScreen(model:)` |
+| `TokenLedger`의 provider별 폴더·needle·switch, `recordApp`의 `(provider, type)` switch | `TokenLog`(TokenUsage.swift의 세 값, 어댑터 `tokenLog`가 고름), `appUsage` |
+| Answerer: `stream`의 Claude 확인, seen 모델 catalog, Codex·Gemini의 `.model("")`, session | `streamsText`, `traits.catalog == .fixed`, `reportedModel`이 ""를 돌려줌, `cli.session` |
+| Solo `composeInstruction`의 Claude 전용 "Run commands only to look" | `ClaudeCLI.promptNotes`, AIChat은 `CLIPrompt.notes` |
+
+Answerer.swift 줄 수: A3 전 1,053 → A5 뒤 630 → A6 뒤 629. A6에서 Answerer에 남은 provider 분기는 거의 없었고(4곳, 모두 1줄)
+대부분은 CloudModels(396 → 235줄)에서 줄었다. G8 409 → 408(Solo 1건).
+
+남은 `provider ==` 비교(case 아님)와 맡을 단계: EyeCloud 5곳(C1·A8: sonnet 고르기, Gemini·로컬 제외 문구, 메뉴 후보),
+NativeSessions 4곳(A10 `sessions`: 세션 폴더 구조), Illuminati 2곳(`.ollama` 옛 계정 이전). 실기 확인(5절 A3~A6 열)은 사용자 Mac에서.

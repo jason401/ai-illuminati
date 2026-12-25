@@ -8831,8 +8831,8 @@ func testChatMarkdown() {
     expect(mine.map { $0.deletingLastPathComponent().lastPathComponent } == [threadA]
            && Pictures.newImages(painter, since: Date().addingTimeInterval(-60)).count == 2, "image tool files: only this call's thread when it is known")
     expect(Pictures.claim(mine) == mine && Pictures.claim(mine).isEmpty, "image tool files: taken by one answer only")
-    expect(CloudModels.session("{\"type\":\"thread.started\",\"thread_id\":\"\(threadA)\"}\n{\"type\":\"turn.completed\"}", provider: .codex) == threadA
-           && CloudModels.session("{\"type\":\"thread.started\",\"thread_id\":\"\(threadA)\"}", provider: .claude) == nil,
+    expect(cliSession("{\"type\":\"thread.started\",\"thread_id\":\"\(threadA)\"}\n{\"type\":\"turn.completed\"}", provider: .codex) == threadA
+           && cliSession("{\"type\":\"thread.started\",\"thread_id\":\"\(threadA)\"}", provider: .claude) == nil,
            "the Codex thread a call ran in is read from its events")
     expect(Pictures.nextNumber([ChatTurn(question: "q", finalImages: [ChatImage(conversationID: roomID, name: "picture-9.png")],
                                          moreAnswers: [.init(round: 1, speaker: "B", text: "", failed: false, images: [ChatImage(conversationID: roomID, name: "x.png")])])]) == 10,
@@ -9254,9 +9254,9 @@ func testCloudModels() {
     let agy = "Fetching available models...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\n"
     expect(CloudModels.parseGemini(agy).map(\.id) == ["gemini-3.8-flash-high", "claude-sonnet-4-6"], "agy models list")
     let stream = #"{"type":"system","subtype":"init","model":"claude-fable-5-1","tools":[]}"# + "\n" + #"{"type":"result","result":"hi"}"#
-    expect(CloudModels.resolved(stream) == "claude-fable-5-1", "Claude stream names its model")
-    expect(CloudModels.resolved(#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[]}}"#) == "claude-opus-5-5", "or in an assistant message")
-    expect(CloudModels.resolved("plain answer text") == nil, "plain text: unknown")
+    expect(ClaudeCLI.resolved(stream) == "claude-fable-5-1", "Claude stream names its model")
+    expect(ClaudeCLI.resolved(#"{"type":"assistant","message":{"model":"claude-opus-5-5","content":[]}}"#) == "claude-opus-5-5", "or in an assistant message")
+    expect(ClaudeCLI.resolved("plain answer text") == nil, "plain text: unknown")
     CloudModels.noteSeen(stream, account: claude, picked: "fable", defaults: defaults)
     CloudModels.noteSeen(#"{"type":"system","model":"claude-opus-5-5"}"#, account: claude, picked: nil, defaults: defaults)
     CloudModels.noteSeen(stream, account: codex, picked: nil, defaults: defaults)
@@ -9268,12 +9268,12 @@ func testCloudModels() {
     expect(CloudModels.seenTitle("claude-opus-5-5", picked: "opus[1m]") == "Opus 5.5 [1m]" && CloudModels.seenTitle("claude-opus-5-5[1m]", picked: "opus[1m]") == "Opus 5.5 [1m]"
            && CloudModels.seenTitle("claude-fable-5-1", picked: "fable") == "Fable 5.1", "a typed [1m] stays in the title")
     // The model one answer ran on: only from JSON event output, never guessed.
-    expect(CloudModels.reported(stream, provider: .claude, events: true) == "claude-fable-5-1", "a Claude answer reports its stream's model")
-    expect(CloudModels.reported(stream, provider: .claude, events: false) == nil, "plain output (the answer itself) reports none")
-    expect(CloudModels.reported(#"{"type":"turn.started","model":"gpt-6.1-sol"}"#, provider: .codex, events: true) == "gpt-6.1-sol", "Codex: a model field in its events")
-    expect(CloudModels.reported(#"{"type":"item.completed","item":{"type":"agent_message","text":"hi"}}"#, provider: .codex, events: true) == nil, "Codex events without a model: none")
-    expect(CloudModels.reported(#"{"model":"gpt-6.1-sol"}"#, provider: .codex, events: true) == nil, "a JSON line that is no event: none")
-    expect(CloudModels.reported(stream, provider: .gemini, events: true) == nil, "agy: none")
+    expect(cliReported(stream, provider: .claude, events: true) == "claude-fable-5-1", "a Claude answer reports its stream's model")
+    expect(cliReported(stream, provider: .claude, events: false) == nil, "plain output (the answer itself) reports none")
+    expect(cliReported(#"{"type":"turn.started","model":"gpt-6.1-sol"}"#, provider: .codex, events: true) == "gpt-6.1-sol", "Codex: a model field in its events")
+    expect(cliReported(#"{"type":"item.completed","item":{"type":"agent_message","text":"hi"}}"#, provider: .codex, events: true) == nil, "Codex events without a model: none")
+    expect(cliReported(#"{"model":"gpt-6.1-sol"}"#, provider: .codex, events: true) == nil, "a JSON line that is no event: none")
+    expect(cliReported(stream, provider: .gemini, events: true) == nil, "agy: none")
     // Exact per-call log matching, isolated fixtures: no real provider folders or credentials.
     let logs = folder.appendingPathComponent("model-logs")
     let sid = UUID().uuidString.lowercased(), other = UUID().uuidString.lowercased()
@@ -9294,7 +9294,7 @@ func testCloudModels() {
     log(rollout, [meta, context(-60, "gpt-old"), context(1, "gpt-actual")])
     log("sessions/rollout-\(other).jsonl", [["type": "session_meta", "payload": ["id": other, "cwd": "/call"]], context(2, "gpt-unrelated")])
     func logged(_ output: String = thread, _ provider: Account.Provider = .codex, _ cwd: String = "/call") -> String? {
-        CloudModels.logged(output, provider: provider, home: logs.path, since: start, directory: cwd)
+        (provider == .codex ? CodexCLI.logged : GeminiCLI.logged)(output, logs.path, start, cwd)
     }
     expect(logged() == "gpt-actual", "exact thread and current turn, ignoring another newer session and old model")
     expect(logged(thread, .codex, "/other") == nil, "a thread from another working folder is not this call")
@@ -9315,8 +9315,8 @@ func testCloudModels() {
     expect(logged(gemini, .gemini) == nil, "a missing final model never reuses an earlier step")
     expect(logged("{\"type\":\"result\",\"session_id\":\"\(UUID().uuidString)\"}", .gemini) == nil, "missing Gemini log: unknown")
     expect(logged(gemini + "\n{\"type\":\"system\",\"session_id\":\"\(other)\"}", .gemini) == nil, "conflicting conversation IDs: unknown")
-    expect(CloudModels.reported(#"{"type":"item.completed","item":{"type":"command_execution","model":"fake"}}"#, provider: .codex, events: true) == nil, "tool models are not answer models")
-    expect(CloudModels.reported(#"{"type":"item.completed","item":{"type":"agent_message","model":"gpt-final"}}"#, provider: .codex, events: true) == "gpt-final", "assistant event model is supported")
+    expect(cliReported(#"{"type":"item.completed","item":{"type":"command_execution","model":"fake"}}"#, provider: .codex, events: true) == nil, "tool models are not answer models")
+    expect(cliReported(#"{"type":"item.completed","item":{"type":"agent_message","model":"gpt-final"}}"#, provider: .codex, events: true) == "gpt-final", "assistant event model is supported")
     let broken = logs.appendingPathComponent(transcript)
     try! "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-earlier\"}\n{\"type\":".write(to: broken, atomically: true, encoding: .utf8)
     expect(logged(gemini, .gemini) == nil, "a truncated final log never reuses an earlier model")
@@ -9353,4 +9353,12 @@ if let testOnly {
 }
 if testClaim != nil {
     print("PASS: shard \(testShard) ran \(testsRun.count) of \(testsSeen.count) tests: AI_ILLUMINATI_TEST_ONLY=\(testsRun.isEmpty ? "-" : testsRun.joined(separator: ","))")
+}
+
+// The model and session a provider's output names, through its CLI adapter (CloudModels.reported/session before A6).
+func cliReported(_ output: String, provider: Account.Provider, events: Bool) -> String? {
+    CLIAdapters.adapter(provider)?.outputModel(output, events: events)
+}
+func cliSession(_ output: String, provider: Account.Provider) -> String? {
+    CLIAdapters.adapter(provider)?.session(output)
 }

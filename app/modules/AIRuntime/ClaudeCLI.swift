@@ -107,10 +107,51 @@ struct ClaudeCLI: CLIAdapter {
         }
     }
 
-    func reportedModel(_ output: String, events: Bool, ran: CLIRan) -> String? { CloudModels.reported(output, provider: .claude, events: events) }
+    // Its stream names the model; nil when it does not (plain output). No log is read.
+    func reportedModel(_ output: String, events: Bool, ran: CLIRan) -> String? { outputModel(output, events: events) }
+    func outputModel(_ output: String, events: Bool) -> String? { events ? Self.resolved(output) : nil }
+    func session(_ output: String) -> String? { nil }   // the session id is the caller's (--session-id)
+    var streamsText: Bool { true }
     func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL] { [] }
     func appServer(_ arguments: [String], call: CLICall) -> CodexAppServer.Plan? { nil }
-    func promptNotes(terminal: Bool) -> String { "" }
+    // Claude's opinion mode has Bash in a sandbox that writes only its own folder (Workspace), so `ls` needs no card.
+    func promptNotes(terminal: Bool) -> String {
+        terminal ? "Run commands only to look (ls, grep, rg) when you have a shell; do not change files with them." : ""
+    }
+
+    // Model and level go at the end. Claude Code takes all five levels on every model (the server may lower xhigh and
+    // max), checked 2026-11-22.
+    func withModel(_ arguments: [String], model: String) -> [String] { arguments + ["--model", model] }
+    func withEffort(_ arguments: [String], level: String, model: String?) -> [String] { arguments + ["--effort", level] }
+    func effortLevels(_ account: Account, model: String?) -> [String] { Array(CloudEffort.all.prefix(5)) }
+    var effortOrder: [String] { CloudEffort.all }
+    func takes(effort level: String) -> Bool { CloudEffort.all.contains(level) }
+    static let models = [CloudModels.Choice(id: "fable", title: "Fable"), CloudModels.Choice(id: "opus", title: "Opus"),
+                         CloudModels.Choice(id: "sonnet", title: "Sonnet"), CloudModels.Choice(id: "haiku", title: "Haiku")]
+    var fixedModels: [CloudModels.Choice] { Self.models }
+    func readsScreen(model: String) -> Bool { true }   // all four read pictures
+    func quickPick(_ models: () -> [String], googleReachable: () -> Bool) -> (model: String?, effort: String?)? { ("haiku", "low") }
+    var tokenLog: TokenLog? { TokenLedger.claudeLog }
+
+    // Its `result` event holds the call's usage, and the model when it used one.
+    func appUsage(_ json: [String: Any], into usage: inout CLIUsage) {
+        guard json["type"] as? String == "result", let u = json["usage"] as? [String: Any] else { return }
+        usage.session = json["session_id"] as? String ?? usage.session
+        if let models = json["modelUsage"] as? [String: Any], models.count == 1 { usage.model = models.keys.first }
+        usage.counts = TokenCounts(input: CLIUsage.int(u["input_tokens"]), cacheWrite: CLIUsage.int(u["cache_creation_input_tokens"]),
+                                   cacheRead: CLIUsage.int(u["cache_read_input_tokens"]), output: CLIUsage.int(u["output_tokens"]))
+        usage.found = true
+    }
+
+    // The model of the first assistant message or the init line in Claude's stream-json output.
+    static func resolved(_ output: String) -> String? {
+        for line in output.split(separator: "\n") where line.contains("\"model\"") {
+            guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
+            let name = (json["type"] as? String == "system" ? json["model"] : (json["message"] as? [String: Any])?["model"]) as? String
+            if let name, CloudModels.valid(name), name.hasPrefix("claude-") { return name }
+        }
+        return nil
+    }
 
     // Claude's result holds only what it wrote after its last tool call, so a body written before a tool (a face, a memory
     // note, a file read) was lost and only a closing line was kept. The answer is everything the main conversation wrote

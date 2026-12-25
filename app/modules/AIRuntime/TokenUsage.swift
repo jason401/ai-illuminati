@@ -95,10 +95,22 @@ public struct TokenReport: Equatable {
     public var readAt: Date
 }
 
+// One provider's session logs as TokenLedger reads them; each CLI adapter names its own (CLIAdapter.tokenLog).
+struct TokenLog {
+    let home: String              // its folder under the tool home (and an account's own folder holds the same)
+    let perAccount: Bool          // accounts' own folders hold logs; else only the tool home's
+    let folders: [String]         // under that folder
+    let packed: Bool              // finished logs may be .zst
+    let file: String?             // only files ending so
+    let needles: [[String]]       // a line can hold a count when it has every needle of one set
+    let named: Bool               // the file name names its session (Codex: rollout-<time>-<uuid>)
+    let add: (_ json: [String: Any], _ hour: Int?, _ path: String, _ state: inout TokenLedger.FileState, _ saved: inout TokenLedger.Saved) -> Void
+}
+
 public enum TokenLedger {
     private static let lock = NSLock()
 
-    private struct FileState: Codable {
+    struct FileState: Codable {
         var n: Int                        // a short id (Claude message owners, Codex session owners)
         var size: Int64
         var offset: Int64                 // read up to here (the end of the last whole line; .zst: in the unpacked text)
@@ -113,11 +125,11 @@ public enum TokenLedger {
         var buckets: [String: TokenCounts] = [:]   // "<UTC hour since 1970>|<model>"
         var legacy: [String: TokenCounts]? = nil   // version 2 sums by local day ("yyyy-MM-dd")
     }
-    private struct Session: Codable {
+    struct Session: Codable {
         var owner: Int                    // the file that counted it
         var high: [Int]                   // input, cached, cache write, output, reasoning
     }
-    private struct Saved: Codable {
+    struct Saved: Codable {
         var version: Int
         var files: [String: FileState]
         var next: Int
@@ -142,27 +154,27 @@ public enum TokenLedger {
     // "outside the app" sources. The app passes ToolHome.path; tests pass a scratch folder.
     public static func read(_ accounts: [Account], toolHome: String) -> TokenReport {
         lock.lock(); defer { lock.unlock() }
-        let gemini = toolHome + "/.gemini/antigravity-cli/brain"
-        var roots: [(String?, Account.Provider, String)] = []
-        for a in accounts where a.provider == .claude || a.provider == .codex {
-            roots.append((a.id, a.provider, a.dir ?? toolHome + (a.provider == .claude ? "/.claude" : "/.codex")))
+        // Each provider's logs as its CLI adapter names them (CLIAdapter.tokenLog), in the providers' order.
+        let kinds = Account.Provider.allCases.compactMap { p in CLIAdapters.adapter(p)?.tokenLog.map { (p, $0) } }
+        var roots: [(String?, Account.Provider, String, TokenLog)] = []
+        for a in accounts {
+            guard let log = kinds.first(where: { $0.0 == a.provider })?.1, log.perAccount else { continue }
+            roots.append((a.id, a.provider, a.dir ?? toolHome + log.home, log))
         }
-        for (p, folder) in [(Account.Provider.claude, toolHome + "/.claude"), (.codex, toolHome + "/.codex"), (.gemini, gemini)]
-        where !roots.contains(where: { $0.2 == folder }) {
-            roots.append((nil, p, folder))
+        for (p, log) in kinds where !roots.contains(where: { $0.2 == toolHome + log.home }) {
+            roots.append((nil, p, toolHome + log.home, log))
         }
         var saved = load()
         var old = saved.files
         saved.files = [:]
         var entries: [TokenEntry] = []
         var folders: [TokenFolder] = []
-        for (id, provider, folder) in roots {
+        for (id, provider, folder, log) in roots {
             var status = TokenFolder(provider: provider, accountID: id, folder: folder, exists: FileManager.default.fileExists(atPath: folder))
             var states: [FileState] = []
-            let subs = provider == .claude ? ["/projects"] : provider == .codex ? ["/sessions", "/archived_sessions"] : [""]
-            for file in subs.flatMap({ logs(in: folder + $0, zst: provider == .codex) }).sorted()
-            where provider != .gemini || file.hasSuffix("/transcript.jsonl") {
-                let state = update(file, old.removeValue(forKey: file), provider, &saved)
+            for file in log.folders.flatMap({ logs(in: folder + $0, zst: log.packed) }).sorted()
+            where log.file.map({ file.hasSuffix($0) }) ?? true {
+                let state = update(file, old.removeValue(forKey: file), log, &saved)
                 saved.files[file] = state
                 states.append(state)
                 status.files += 1
@@ -256,7 +268,7 @@ public enum TokenLedger {
 
     // Reads what was added since last time; a file that got shorter (rewritten) is read again from the start, and what
     // it counted before (its buckets, the messages and session it owned) is counted again from it.
-    private static func update(_ path: String, _ previous: FileState?, _ provider: Account.Provider, _ saved: inout Saved) -> FileState {
+    private static func update(_ path: String, _ previous: FileState?, _ log: TokenLog, _ saved: inout Saved) -> FileState {
         let size = ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? 0
         var state: FileState
         if let previous { state = previous } else { state = FileState(n: saved.next, size: 0, offset: 0); saved.next += 1 }
@@ -267,10 +279,10 @@ public enum TokenLedger {
             state = FileState(n: n, size: 0, offset: 0)
         }
         if state.legacy != nil && state.buckets.isEmpty { restart() }   // a deleted log of the old format came back: read it whole
-        if provider == .codex && state.session == nil { state.session = codexSession(path) }
+        if log.named && state.session == nil { state.session = codexSession(path) }
         state.gone = nil
         let packed = path.hasSuffix(".zst")
-        if packed ? size != state.size && state.size != 0 : size < state.offset { restart(); if provider == .codex { state.session = codexSession(path) } }
+        if packed ? size != state.size && state.size != 0 : size < state.offset { restart(); if log.named { state.session = codexSession(path) } }
         if packed && size == state.size { return state }
         guard packed || size > state.offset else { state.size = size; return state }
         var data: Data
@@ -279,7 +291,7 @@ public enum TokenLedger {
                 state.size = size; state.failed = true; return state
             }
             data = unpacked
-            if data.count < state.offset { restart(); if provider == .codex { state.session = codexSession(path) } }
+            if data.count < state.offset { restart(); if log.named { state.session = codexSession(path) } }
             data = data.subdata(in: Int(state.offset) ..< data.count)
             if data.last != 0x0A { data.append(0x0A) }   // a finished file: its last line is whole
         } else {
@@ -293,15 +305,11 @@ public enum TokenLedger {
         // Up to the last newline: a line still being written is read next time.
         guard let end = data.lastIndex(of: 0x0A) else { return state }
         let used = end - data.startIndex + 1
-        for range in lines(data, length: used, provider) {
+        for range in lines(data, length: used, log.needles) {
             guard let json = try? JSONSerialization.jsonObject(with: data.subdata(in: range)) as? [String: Any] else { continue }
             let stamp = (json["timestamp"] ?? json["created_at"]) as? String
             let hour = stamp.flatMap(date).map { Int(floor($0.timeIntervalSince1970 / 3600)) }
-            switch provider {
-            case .claude: addClaude(json, hour: hour, to: &state, &saved)
-            case .codex: addCodex(json, hour: hour, to: &state, &saved)
-            default: addGemini(json, hour: hour, path: path, to: &state)
-            }
+            log.add(json, hour, path, &state, &saved)
         }
         state.offset += Int64(used)
         return state
@@ -310,10 +318,7 @@ public enum TokenLedger {
     // The lines that can hold a count, found with memchr/memmem: Data's own slicing and search made
     // the first read of a few gigabytes several times slower.
     // A line is kept when it has every needle of one of the sets.
-    private static func lines(_ data: Data, length: Int, _ provider: Account.Provider) -> [Range<Int>] {
-        let sets: [[String]] = provider == .claude ? [["\"usage\"", "\"assistant\""]]
-            : provider == .codex ? [["\"token_count\""], ["\"session_meta\""], ["\"turn_context\""]]
-            : [["\"PLANNER_RESPONSE\"", "\"output_tokens\""]]
+    private static func lines(_ data: Data, length: Int, _ sets: [[String]]) -> [Range<Int>] {
         return data.withUnsafeBytes { raw -> [Range<Int>] in
             guard let base = raw.baseAddress else { return [] }
             var found: [Range<Int>] = []
@@ -330,6 +335,21 @@ public enum TokenLedger {
     }
 
     private static func key(_ hour: Int, _ model: String?) -> String { "\(hour)|" + (model ?? "").replacingOccurrences(of: "|", with: "/") }
+
+    // The three logs the CLI adapters name: Claude's projects, Codex's sessions (packed when finished, named by their
+    // thread), agy's conversation transcripts (only the tool home's).
+    static let claudeLog = TokenLog(home: "/.claude", perAccount: true, folders: ["/projects"], packed: false, file: nil,
+                                    needles: [["\"usage\"", "\"assistant\""]], named: false) { json, hour, _, state, saved in
+        addClaude(json, hour: hour, to: &state, &saved)
+    }
+    static let codexLog = TokenLog(home: "/.codex", perAccount: true, folders: ["/sessions", "/archived_sessions"], packed: true, file: nil,
+                                   needles: [["\"token_count\""], ["\"session_meta\""], ["\"turn_context\""]], named: true) { json, hour, _, state, saved in
+        addCodex(json, hour: hour, to: &state, &saved)
+    }
+    static let geminiLog = TokenLog(home: "/.gemini/antigravity-cli/brain", perAccount: false, folders: [""], packed: false,
+                                    file: "/transcript.jsonl", needles: [["\"PLANNER_RESPONSE\"", "\"output_tokens\""]], named: false) { json, hour, path, state, _ in
+        addGemini(json, hour: hour, path: path, to: &state)
+    }
 
     private static func addClaude(_ json: [String: Any], hour: Int?, to state: inout FileState, _ saved: inout Saved) {
         guard json["type"] as? String == "assistant", let message = json["message"] as? [String: Any],
@@ -417,29 +437,14 @@ public enum TokenLedger {
     // Records one call's usage as the CLI returned it. Claude's `result` event and Codex's `turn.completed` events
     // in `output` (JSON lines) are read; anything else records nothing.
     public static func recordApp(_ account: Account, output: String, model: String?, kind: String?, folder: String?, at: Date = Date()) {
-        var counts = TokenCounts(), found = false, id: String?, ranOn = model
+        var usage = CLIUsage(model: model)
+        let cli = CLIAdapters.adapter(account.provider)   // each line read by the provider's adapter (CLIAdapter.appUsage)
         for line in output.split(separator: "\n") where line.contains("\"usage\"") || line.contains("thread.started") {
             guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { continue }
-            switch (account.provider, json["type"] as? String) {
-            case (.claude, "result"?):
-                guard let u = json["usage"] as? [String: Any] else { continue }
-                id = json["session_id"] as? String ?? id
-                if let models = json["modelUsage"] as? [String: Any], models.count == 1 { ranOn = models.keys.first }
-                counts = TokenCounts(input: int(u["input_tokens"]), cacheWrite: int(u["cache_creation_input_tokens"]),
-                                     cacheRead: int(u["cache_read_input_tokens"]), output: int(u["output_tokens"]))
-                found = true
-            case (.codex, "thread.started"?):
-                id = json["thread_id"] as? String ?? id
-            case (.codex, "turn.completed"?):
-                guard let u = json["usage"] as? [String: Any] else { continue }
-                let cached = int(u["cached_input_tokens"])
-                counts += TokenCounts(input: max(int(u["input_tokens"]) - cached, 0), cacheRead: cached, output: int(u["output_tokens"]),
-                                      reasoning: u["reasoning_output_tokens"] != nil ? int(u["reasoning_output_tokens"]) : nil)
-                found = true
-            default: continue
-            }
+            cli?.appUsage(json, into: &usage)
         }
-        guard found, !counts.isEmpty else { return }
+        let counts = usage.counts, id = usage.session, ranOn = usage.model
+        guard usage.found, !counts.isEmpty else { return }
         let record = AppRecord(id: id ?? UUID().uuidString, at: at, provider: account.provider.rawValue, account: account.id,
                                model: ranOn, kind: kind, folder: folder, counts: counts)
         guard var data = try? appCoder.encode(record) else { return }

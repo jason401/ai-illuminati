@@ -159,7 +159,7 @@ public enum Answerer {
     /// through `ask` and `onText` is never called (Codex reports finished steps only).
     public static func stream(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil,
                               images: [URL] = [], run: RunConditions, onText: @escaping (String) -> Void) -> Result<String, Failure> {
-        guard account.provider == .claude else { return ask(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, run: run) }
+        guard CLIAdapters.adapter(account.provider)?.streamsText == true else { return ask(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, run: run) }
         var run = run
         run.textOnly = true
         return ask(account, prompt: prompt, timeout: timeout, cancellation: cancellation, images: images, run: run) { update in
@@ -323,7 +323,7 @@ public enum Answerer {
                     images: [URL] = [], web: Bool = false, session: NativeSessionCall? = nil, run: RunConditions,
                     model: String? = nil, effort: String? = nil, progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, Failure> {
         if cancellation?.isCancelled == true { return .failure(.failed("Cancelled")) }
-        let catalog = account.provider == .claude ? CloudModelCatalog.shared.read(account) : nil
+        let catalog = account.provider.traits.catalog == .fixed ? CloudModelCatalog.shared.read(account) : nil   // its seen models
         let modelGeneration: UUID? = catalog.flatMap { $0.signingIn ? nil : $0.generation }
         let outFile = chatDir + "/answer-\(UUID().uuidString).txt"
         defer { try? FileManager.default.removeItem(atPath: outFile) }
@@ -541,8 +541,7 @@ public enum Answerer {
             let name = cli.reportedModel(output, events: events, ran: CLIRan(account: account, environment: executionEnvironment, since: began, directory: executionDirectory.path))
             // Empty means checked but unknown; nil on older saved replies remains absent.
             if let name { report(.model(name), to: progress) }
-            else if account.provider == .codex || account.provider == .gemini { report(.model(""), to: progress) }
-            if let id = CloudModels.session(output, provider: account.provider) { report(.session(id), to: progress) }
+            if let id = cli.session(output) { report(.session(id), to: progress) }
         }
         return .success(text)
     }

@@ -1352,10 +1352,9 @@ extension Discussion {
                 Use process foreground commands, never leave background writers.
                 """)
         } else {
-            // Claude's opinion mode has Bash in a sandbox that writes only its own folder (Workspace), so `ls` needs no card.
-            turn.append(fullAccess && terminalAllowed ? Self.fullAccessNote
-                        : provider == .claude && terminalAllowed ? "Run commands only to look (ls, grep, rg) when you have a shell; do not change files with them."
-                        : "Do not run commands.")
+            // An answer that may only look runs commands as far as its CLI is safe (CLIPrompt; Claude: a sandbox that writes only its own folder).
+            let look = CLIPrompt.notes(provider, terminal: terminalAllowed)
+            turn.append(fullAccess && terminalAllowed ? Self.fullAccessNote : look.isEmpty ? "Do not run commands." : look)
         }
         if !terminalAllowed { turn.append("This AI account has the native terminal tool disabled.") }
         parts.append("Reply in the language of the user's latest message unless they ask for another.")

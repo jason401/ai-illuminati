@@ -34,11 +34,9 @@ public enum CloudPick {
         for provider in providers {
             let ready = accounts.filter { $0.provider == provider && allowed($0) && usage[$0.id]?.needsLogin != true && left($0) > 0 }
             guard let best = ready.enumerated().max(by: { left($0.element) != left($1.element) ? left($0.element) < left($1.element) : $0.offset > $1.offset })?.element else { continue }
-            switch provider {
-            case .claude: return Pick(account: best, model: "haiku", effort: "low")
-            case .codex: return Pick(account: best, model: smallModel(models(best)), effort: "low")
-            case .gemini: if googleReachable() { return Pick(account: best, model: smallModel(models(best)), effort: nil) }
-            case .ollama: continue
+            // Its small model, as its CLI knows it (CLIAdapter.quickPick).
+            if let quick = CLIAdapters.adapter(provider)?.quickPick({ models(best) }, googleReachable: googleReachable) {
+                return Pick(account: best, model: quick.model, effort: quick.effort)
             }
         }
         return nil

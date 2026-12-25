@@ -223,8 +223,12 @@ func testClaudeCLI() {
     guard let cli = CLIAdapters.adapter(.claude) else { return expect(false, "Claude has a CLI adapter") }
     expect(CLIAdapters.adapter(.ollama) == nil, "this Mac's models have no CLI adapter")
     let claude = Account(id: "cli-claude", provider: .claude, name: "Claude", dir: AccountStore.home + "/cli-claude")
-    expect(cli.newPictures(claude, since: .distantPast, sessions: nil).isEmpty && cli.promptNotes(terminal: true).isEmpty && cli.promptNotes(terminal: false).isEmpty,
-           "Claude finds no pictures of its own and adds no prompt notes")
+    expect(cli.newPictures(claude, since: .distantPast, sessions: nil).isEmpty, "Claude finds no pictures of its own")
+    // A6: the look-only line Solo used to choose by provider (Solo.composeInstruction) is Claude's own prompt note.
+    expect(cli.promptNotes(terminal: true) == "Run commands only to look (ls, grep, rg) when you have a shell; do not change files with them."
+           && cli.promptNotes(terminal: false).isEmpty && CLIPrompt.notes(.claude, terminal: true) == cli.promptNotes(terminal: true)
+           && CLIPrompt.notes(.codex, terminal: true).isEmpty && CLIPrompt.notes(.gemini, terminal: true).isEmpty && CLIPrompt.notes(.ollama, terminal: true).isEmpty,
+           "Claude may look with commands in a look-only turn; the others are told not to run any")
     expect(cli.appServer(["exec", "-"], call: CLICall(prompt: "", images: [], web: false, searchOnly: false, session: nil, run: RunConditions(), model: nil,
                                                     effort: nil, timeout: 60, chatDir: "/tmp", outFile: "/tmp/out", permissions: .init(terminal: true, web: true, chrome: false),
                                                     watched: true, streamed: true, live: false, workspace: { $0 })) == nil,
@@ -436,7 +440,7 @@ func testCodexCLI() {
            && names(cli.newPictures(painter, since: began, sessions: ["thread-c"])).isEmpty
            && names(CLIPictures.new(painter, since: began, sessions: ["thread-b"])) == ["thread-b/deep/other.webp"],
            "Codex pictures: only its threads' folders when known, picture files changed since the call, oldest first: \(names(cli.newPictures(painter, since: began, sessions: ["thread-a"])))")
-    expect(cli.promptNotes(terminal: true).isEmpty && cli.promptNotes(terminal: false).isEmpty, "Codex adds no prompt notes yet (A6)")
+    expect(cli.promptNotes(terminal: true).isEmpty && cli.promptNotes(terminal: false).isEmpty, "Codex adds no prompt notes")
 }
 
 // What Gemini's command line tool (agy) is started with, for one Answerer.ask per combination of the call (web and
@@ -716,7 +720,7 @@ func testGeminiCLI() {
     cli.streamEvent(["event": "result", "result": ["status": "SUCCESS", "response": "x"]], into: &state)
     expect(state.text.isEmpty && !Account.Provider.gemini.traits.streams && Account.Provider.gemini.traits.maxPromptBytes == 180_000
            && cli.promptNotes(terminal: true).isEmpty && cli.promptNotes(terminal: false).isEmpty,
-           "Gemini streams nothing, takes 180,000 prompt bytes and adds no prompt notes yet (A6)")
+           "Gemini streams nothing, takes 180,000 prompt bytes and adds no prompt notes")
     expect(cli.appServer(["-p", "x"], call: CLICall(prompt: "", images: [], web: false, searchOnly: false, session: nil, run: RunConditions(), model: nil,
                                                    effort: nil, timeout: 60, chatDir: "/tmp", outFile: "/tmp/out", permissions: .init(terminal: true, web: true, chrome: false),
                                                    watched: true, streamed: false, live: false, workspace: { $0 })) == nil,

@@ -79,10 +79,27 @@ struct GeminiCLI: CLIAdapter {
     // No stream (ProviderTraits.streams): Answerer starts no parser for Gemini.
     func streamEvent(_ json: [String: Any], into state: inout StreamState) {}
 
-    // Its conversation log names the model; the output only as a fallback.
+    // Its conversation log names the model; its output never does. "": checked, unknown.
     func reportedModel(_ output: String, events: Bool, ran: CLIRan) -> String? {
-        CloudModels.logged(output, provider: .gemini, home: AccountStore.home + "/.gemini/antigravity-cli/brain", since: ran.since, directory: ran.directory)
-            ?? CloudModels.reported(output, provider: .gemini, events: events)
+        Self.logged(output, home: AccountStore.home + "/.gemini/antigravity-cli/brain", since: ran.since, directory: ran.directory)
+            ?? outputModel(output, events: events) ?? ""
+    }
+    func outputModel(_ output: String, events: Bool) -> String? { nil }
+
+    func session(_ output: String) -> String? {
+        CLIAdapters.one(CLIAdapters.events(output).map { event in
+            ["system", "result"].contains(event["type"] as? String ?? "") ? event["session_id"] as? String : GeminiEvents.conversation(event)
+        })
+    }
+
+    // Bind to the conversation this process named, never the newest log: agy starts a new one each call.
+    static func logged(_ output: String, home: String, since: Date, directory: String) -> String? {
+        guard let id = GeminiCLI().session(output) else { return nil }
+        let file = URL(fileURLWithPath: home).appendingPathComponent(id + "/.system_generated/logs/transcript.jsonl")
+        guard let rows = CLILog.rows(file) else { return nil }
+        let replies = rows.filter { $0["type"] as? String == "PLANNER_RESPONSE" }
+        guard let last = replies.last, let model = last["model"] as? String, CloudModels.valid(model) else { return nil }
+        return model
     }
 
     // agy keeps one folder per conversation; its images lie at the top (scratch/ and .system_generated/ are not pictures).
@@ -108,6 +125,25 @@ struct GeminiCLI: CLIAdapter {
 
     func appServer(_ arguments: [String], call: CLICall) -> CodexAppServer.Plan? { nil }
     func promptNotes(terminal: Bool) -> String { "" }
+    var streamsText: Bool { false }
+
+    // agy refuses --effort next to a picked model, whose name already holds its level ("gemini-3.8-flash-low") or which
+    // has none (Orchestrator): the model decides then. Its default model (Gemini 4 Neon) refuses max (2026-11-22).
+    func withModel(_ arguments: [String], model: String) -> [String] { arguments + ["--model", model] }
+    func withEffort(_ arguments: [String], level: String, model: String?) -> [String] {
+        model == nil ? arguments + ["--effort", level] : arguments
+    }
+    func effortLevels(_ account: Account, model: String?) -> [String] { model == nil ? Array(CloudEffort.all.prefix(4)) : [] }
+    var effortOrder: [String] { CloudEffort.all }
+    func takes(effort level: String) -> Bool { CloudEffort.all.contains(level) }
+    var fixedModels: [CloudModels.Choice] { [] }   // agy lists them (CloudModelCatalog)
+    func readsScreen(model: String) -> Bool { false }   // it reads pictures through a tool
+    // Only while Google is reachable (agy opens a browser sign-in when its login cannot renew), with no level.
+    func quickPick(_ models: () -> [String], googleReachable: () -> Bool) -> (model: String?, effort: String?)? {
+        googleReachable() ? (CloudPick.smallModel(models()), nil) : nil
+    }
+    var tokenLog: TokenLog? { TokenLedger.geminiLog }
+    func appUsage(_ json: [String: Any], into usage: inout CLIUsage) {}   // its calls always leave a log
 }
 
 // Gemini (agy) reads web pages only with an allow rule in its own settings; the app adds it (RunConditionsApp.swift:

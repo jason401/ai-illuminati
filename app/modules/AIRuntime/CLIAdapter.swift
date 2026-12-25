@@ -3,10 +3,13 @@ import AIAccounts
 
 // What one provider's command line tool needs to be known for: its program, its arguments and environment, how its
 // output is read, its stream events, the model it says it ran and the pictures it drew. Answerer keeps the rest
-// (cancellation, time limit, the process, steering, progress, running Codex's app-server). Claude (A3) and Codex (A4)
-// are here; Gemini still answers through Answerer's own branch until A5 moves it (docs/MODEL_HUB_PLAN.md M9).
+// (cancellation, time limit, the process, steering, progress, running Codex's app-server). Claude (A3), Codex (A4) and
+// Gemini (A5) are here (docs/MODEL_HUB_PLAN.md M9).
 protocol CLIAdapter {
     var binary: String? { get }
+    /// What the call makes for itself before its arguments and where it runs (Gemini: its pictures copied into a folder its
+    /// prompt names, a folder for its tool rules). Throws Answerer.Failure.
+    func place(_ setup: CLISetup) throws -> CLIPlace
     /// The tool's arguments and standard input for this call, in the order the tool reads them. Throws Answerer.Failure.
     func arguments(_ call: CLICall) throws -> CLIArguments
     /// Set over the account's environment (after RunConditions.environment).
@@ -44,8 +47,29 @@ struct CLICall {
     var live: Bool                   // a process is started (not Answerer.launchForTests)
     /// The linked folders and Mac tools, applied by Answerer in the middle of the arguments. Throws Answerer.Failure.
     var workspace: ([String]) throws -> [String]
+    var place = CLIPlace()
 
     struct Permissions { var terminal: Bool; var web: Bool; var chrome: Bool }
+}
+
+/// What `place` decides from: the call before its arguments.
+struct CLISetup {
+    var images: [URL]
+    var session: NativeSessionCall?
+    var run: RunConditions
+    var chatDirectory: URL
+    var screen: URL?                 // the Mac tools' own folder for this call, when it has them
+    var permissions: CLICall.Permissions
+}
+
+/// The call's own folder and files. Answerer runs it in `directory`, else its own choice (the session's folder, a folder
+/// under the linked ones, the chat folder), and removes `removed` when the call ends.
+struct CLIPlace {
+    var directory: URL? = nil
+    var screenInRun = false          // the Mac tools are set up in the run folder (Gemini finds them as its plugin), not their own
+    var promptNote = ""              // before the prompt (the copied pictures' paths)
+    var arguments: () throws -> [String] = { [] }   // the first of the workspace's arguments, before the folders and Mac tools
+    var removed: [URL] = []
 }
 
 /// The arguments and what Answerer runs with them.
@@ -90,18 +114,19 @@ struct StreamState {
 // Each provider's adapter. Here, not as `Account.Provider.cli`: logic in an extension of AIAccounts' type is against the
 // module rules (AGENTS.md, G4).
 enum CLIAdapters {
-    /// nil: this Mac's models (LocalModel/LocalServer), and Gemini until its adapter comes (A5).
+    /// nil: this Mac's models (LocalModel/LocalServer).
     static func adapter(_ provider: Account.Provider) -> CLIAdapter? {
         switch provider {
         case .claude: return ClaudeCLI()
         case .codex: return CodexCLI()
-        case .gemini, .ollama: return nil
+        case .gemini: return GeminiCLI()
+        case .ollama: return nil
         }
     }
 }
 
 // The pictures an AI's own image tool saved during an answer, for the chat (Pictures.newImages) until ModelHub takes
-// the call (A10). `sessions`: only these Codex threads' folders; nil: every folder changed since `since`.
+// the call (A10). `sessions`: only these Codex threads' / agy conversations' folders; nil: every folder changed since `since`.
 public enum CLIPictures {
     public static func new(_ account: Account, since: Date, sessions: Set<String>?) -> [URL] {
         CLIAdapters.adapter(account.provider)?.newPictures(account, since: since, sessions: sessions) ?? []

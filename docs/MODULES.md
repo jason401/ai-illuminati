@@ -568,9 +568,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
 - `AnswerProgress.session` (2026-12-01): the Codex thread / agy conversation id this call printed (one UUID, else
   none). The chat looks for the image tool's pictures only in that thread's / conversation's folder, so two answers of one
   account at the same time do not take each other's pictures (Pictures.newImages; testChatMarkdown).
-- `CLIPictures.new` (2026-12-25, A4): the pictures an AI's own image tool saved during an answer, found by its CLI adapter
-  (`CodexCLI.newPictures`: generated_images/<thread>/…). The chat's `Pictures.newImages` calls it for Codex, so the CLI's
-  folder layout stays in the runtime; ModelHub's `newPictures` replaces it (A10). Checked by testCodexCLI and testChatMarkdown.
+- `CLIPictures.new` (2026-12-25, A4; Gemini A5): the pictures an AI's own image tool saved during an answer, found by its CLI
+  adapter (`CodexCLI.newPictures`: generated_images/<thread>/…; `GeminiCLI.newPictures`: agy's brain/<conversation>/…). The
+  chat's `Pictures.newImages` calls it for every account, so the CLI's folder layout stays in the runtime; ModelHub's
+  `newPictures` replaces it (A10). Checked by testCodexCLI, testGeminiCLI and testChatMarkdown.
 - `AnswerProgress.agent(AgentProgress)`: Claude subagent activity grouped by each Agent (or Task) call's
   `toolUseID`, including nested calls. Chat consumers can read the `kind` (started, text, tool, finished), launch
   metadata (`description`, `subagentType`, `prompt`), `text` (assistant text, tool input summary, or result preview),

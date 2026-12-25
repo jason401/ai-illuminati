@@ -1,0 +1,747 @@
+== plain
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== web
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== progress
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== search-only
+result: failure failed("Only Claude and Codex search without reading pages.")
+== search-only-no-web
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== search-only-web-rule-off
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"read_url(*)\",\"execute_url(*)\"]}}"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+== web-rule-off
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"read_url(*)\",\"execute_url(*)\"]}}"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+== terminal-rule-off
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"command(*)\",\"unsandboxed(*)\"]}}"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 241 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input\"}]}}"
+== both-rules-off
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"command(*)\",\"unsandboxed(*)\",\"read_url(*)\",\"execute_url(*)\"]}}"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 306 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+== session-new
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT
+group: false
+== session-resume-system-progress
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT
+group: false
+== session-web-rule-off
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"read_url(*)\",\"execute_url(*)\"]}}"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+== images
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-1.png\n\n[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>
+group: false
+file: pictures/image-1.png 70 bytes
+== images-two-progress
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-1.png, $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-2.png\n\n[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>
+group: false
+file: pictures/image-1.png 70 bytes
+file: pictures/image-2.png 3 bytes
+== images-web-rule-off
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-1.png\n\n[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"read_url(*)\",\"execute_url(*)\"]}}"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: pictures/image-1.png 70 bytes
+== images-session
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-1.png\n\n[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT
+group: false
+file: pictures/image-1.png 70 bytes
+== images-folders
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-1.png\n\nSay hi.\nIf native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing.\nReturn ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait.\nThe host reads only linked files and returns data. This does not grant tools or bypass managed policy.\nDo not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request.\nFor text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest.\nIf a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "stateless"
+arg: "--web"
+arg: "false"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT/linked/stateless-<uuid>
+group: false
+file: pictures/image-1.png 70 bytes
+== images-folders-rules-off
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-1.png, $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-2.png\n\nSay hi.\nIf native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing.\nReturn ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait.\nThe host reads only linked files and returns data. This does not grant tools or bypass managed policy.\nDo not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request.\nFor text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest.\nIf a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$ROOT/linked/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"command(*)\",\"unsandboxed(*)\",\"read_url(*)\",\"execute_url(*)\"]}}"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "stateless"
+arg: "--web"
+arg: "false"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT/linked/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 306 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: pictures/image-1.png 70 bytes
+file: pictures/image-2.png 3 bytes
+left: linked/stateless-<uuid>
+== images-screen
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-1.png\n\n[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>"
+arg: "--screen"
+arg: "$TEST_HOME/.ai-illuminati/chat/screen-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/screen-<uuid>
+group: false
+file: pictures/image-1.png 70 bytes
+== images-missing
+result: failure failed("Could not prepare images for Gemini.")
+left: chat/gemini-pictures-<uuid>
+== images-search-only
+result: failure failed("Only Claude and Codex search without reading pages.")
+== before-start
+result: captured
+before-start: called
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== model-effort
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--model"
+arg: "gemini-3-flash"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== effort
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "low"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== think-hard
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "high"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== think-harder-progress
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "xhigh"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== folders
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "Say hi.\nIf native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing.\nReturn ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait.\nThe host reads only linked files and returns data. This does not grant tools or bypass managed policy.\nDo not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request.\nFor text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest.\nIf a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "stateless"
+arg: "--web"
+arg: "true"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT/linked/stateless-<uuid>
+group: false
+== folders-rules-off
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "Say hi.\nIf native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing.\nReturn ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait.\nThe host reads only linked files and returns data. This does not grant tools or bypass managed policy.\nDo not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request.\nFor text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest.\nIf a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$ROOT/linked/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"command(*)\",\"unsandboxed(*)\",\"read_url(*)\",\"execute_url(*)\"]}}"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "stateless"
+arg: "--web"
+arg: "false"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT/linked/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 306 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+left: linked/stateless-<uuid>
+== folders-session-progress
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "Say hi.\nIf native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing.\nReturn ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait.\nThe host reads only linked files and returns data. This does not grant tools or bypass managed policy.\nDo not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request.\nFor text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest.\nIf a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "$ROOT"
+arg: "--web"
+arg: "false"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT
+group: false
+== screen
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "--screen"
+arg: "$TEST_HOME/.ai-illuminati/chat/screen-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/screen-<uuid>
+group: false
+== screen-progress
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "--screen"
+arg: "$TEST_HOME/.ai-illuminati/chat/screen-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/screen-<uuid>
+group: false
+== screen-rules-off
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"read_url(*)\",\"execute_url(*)\"]}}"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat"
+arg: "--screen"
+arg: "$TEST_HOME/.ai-illuminati/chat/stateless-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+== screen-session
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--screen"
+arg: "$ROOT"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT
+group: false
+== screen-folders
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "Say hi.\nIf native workspace read tools are unavailable because of managed policy, request data from the host instead of guessing.\nReturn ONLY JSON {\"workspace_reads\":[{\"path\":\"absolute linked file path\",\"start\":1,\"end\":5,\"images\":false}]} and wait.\nThe host reads only linked files and returns data. This does not grant tools or bypass managed policy.\nDo not request writes or commands through this protocol. Request only needed ranges. After receiving requested data, answer the original task normally; do not return an empty request list. For an explicitly exhaustive file review, request a whole file range together instead of one page per request.\nFor text and code files start/end are line numbers; for PDFs and slides they are pages. If a result has next_offset, it was cut there: request the same range again with \"offset\": next_offset for the rest.\nIf a result has read_failed, that one path was wrong: use its similar paths or list the folder, and request again."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$ROOT/linked"
+arg: "--run-in"
+arg: "stateless"
+arg: "--web"
+arg: "false"
+arg: "--screen"
+arg: "$ROOT/linked/stateless-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $ROOT/linked/stateless-<uuid>
+group: false
+== screen-finish-only
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== prefix
+result: captured
+exec: <cli>
+arg: "--debug"
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== prefix-images-rules-off
+result: captured
+exec: <cli>
+arg: "--debug"
+arg: "-p"
+arg: "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-1.png\n\n[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/stateless-<uuid>"
+arg: "--settings"
+arg: "{\"permissions\":{\"allow\":[\"read_url(example.org)\"],\"deny\":[\"read_url(bad.example)\",\"command(*)\",\"unsandboxed(*)\",\"read_url(*)\",\"execute_url(*)\"]}}"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
+group: false
+file: stateless/.agents/hooks.json 306 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: pictures/image-1.png 70 bytes
+== wrapper-group-environment
+result: captured
+exec: /usr/bin/env
+arg: "-i"
+arg: "<cli>"
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\nSay hi."
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: true
+env+: CLI_ADAPTER_TEST="1"
+== long-at-limit
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\n<prompt 180000 bytes>"
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat
+group: false
+== long-over-limit
+result: failure failed("Gemini input is too large for this CLI. Use a smaller task or Claude/ChatGPT.")
+== long-korean-at-limit
+result: captured
+exec: <cli>
+arg: "-p"
+arg: "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>/image-1.png\n\n[도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.\n\n<prompt 180000 bytes>"
+arg: "--sandbox"
+arg: "--disable-slash-commands"
+arg: "--print-timeout"
+arg: "50s"
+arg: "--output-format"
+arg: "stream-json"
+arg: "--add-dir"
+arg: "$TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>"
+arg: "--effort"
+arg: "medium"
+dir: $TEST_HOME/.ai-illuminati/chat/gemini-pictures-<uuid>
+group: false
+file: pictures/image-1.png 70 bytes
+== long-korean-over-limit
+result: failure failed("Gemini input is too large for this CLI. Use a smaller task or Claude/ChatGPT.")
+== long-over-limit-images
+result: failure failed("Gemini input is too large for this CLI. Use a smaller task or Claude/ChatGPT.")
+== long-folders-over-limit
+result: failure failed("Gemini input is too large for this CLI. Use a smaller task or Claude/ChatGPT.")
+== answer-agy
+result: "from agy"
+report: "model: "
+report: "session: <session>"
+== answer-claude-shape
+result: "old shape"
+report: "model: "
+report: "session: <session>"
+== answer-two-results
+result: "last"
+== answer-error
+result: failure "failed(\"quota reached\")"
+== answer-error-empty
+result: failure "failed(\"CANCELLED\")"
+== answer-empty
+result: failure "failed(\"\")"
+== answer-none
+result: failure "failed(\"agy broke\")"
+== answer-exit-after-result
+result: failure "failed(\"\")"
+== answer-images
+result: "from agy"
+report: "model: "
+report: "session: <session>"
+ran-with: image-1.png
+ran-with: image-2.png

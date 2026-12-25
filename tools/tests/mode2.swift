@@ -1419,7 +1419,7 @@ do {
         guard prompt.contains("[PICTURE REQUEST]") else { return writer }
         makers.append(account.id); makerPrompts.append(prompt)
         if account.provider == .gemini {
-            let conversation = Pictures.geminiBrain.appendingPathComponent("conv-\(makers.count)")
+            let conversation = GeminiCLI.brain.appendingPathComponent("conv-\(makers.count)")
             try? FileManager.default.createDirectory(at: conversation.appendingPathComponent("scratch"), withIntermediateDirectories: true)
             try? png.write(to: conversation.appendingPathComponent("scratch/not-a-picture.png"))
             try? png.write(to: conversation.appendingPathComponent("focus_123.jpg"))
@@ -4886,6 +4886,7 @@ runTest("testIlluminati", testIlluminati)
 runTest("testRunConditions", testRunConditions)
 runTest("testClaudeCLI", testClaudeCLI)
 runTest("testCodexCLI", testCodexCLI)
+runTest("testGeminiCLI", testGeminiCLI)
 runTest("testMacHands", testMacHands)
 runTest("testMacHandsReview", testMacHandsReview)
 runTest("testMacElements", testMacElements)

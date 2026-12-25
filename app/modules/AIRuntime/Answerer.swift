@@ -8,69 +8,6 @@ public enum ToolHome {
     public static var agyInstalled: Bool { FileManager.default.isExecutableFile(atPath: path + "/.local/bin/agy") }
 }
 
-// Asks one AI one prompt through its own command line tool, logged in with the subscription
-// (no API keys). Answers only: every tool is started with file editing and commands turned off,
-// in an empty folder (~/.ai-illuminati/chat).
-// Gemini (agy) reads web pages only with an allow rule in its own settings; the app adds it (RunConditionsApp.swift:
-// `GeminiLinks.allowWeb`, through `RunConditions.beforeStart`). Here only what the AI is told.
-// agy (1.5.13+, maybe earlier) ends its stream-json with {"event":"result","result":{"status","response","error"}},
-// not Claude's {"type":"result"}: unread, every Gemini answer became "Could not respond". Read as Claude's shape.
-enum GeminiEvents {
-    static func result(_ json: [String: Any]) -> [String: Any]? {
-        guard json["event"] as? String == "result", let body = json["result"] as? [String: Any] else { return nil }
-        let ok = body["status"] as? String == "SUCCESS"
-        let text = ok ? body["response"] : (body["error"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? body["status"]
-        return ["type": "result", "is_error": !ok, "result": text as? String ?? "", "session_id": body["conversation_id"] ?? ""]
-    }
-
-    // The conversation this process started: its init line, or the result.
-    static func conversation(_ json: [String: Any]) -> String? {
-        if json["event"] as? String == "init" { return json["conversation_id"] as? String }
-        return result(json)?["session_id"] as? String
-    }
-}
-
-public enum GeminiLinks {
-    public static let toolNote = """
-    [도구 안내] 웹 검색(search_web)과 웹 페이지 읽기(read_url)를 쓸 수 있어요. 터미널 명령과 파일 수정은 \
-    막혀 있으니 시도하지 마세요. 유튜브는 영상 페이지(제목, 채널, 설명란)만 읽을 수 있고 영상 자체는 \
-    볼 수 없어요. 내용을 어디서 얻었는지 밝히세요.
-
-
-    """
-
-    // agy's permission list covers URL reads but has no search action. A workspace hook can deny both.
-    static func restrictedArguments(in directory: URL, terminal: Bool, web: Bool) throws -> [String] {
-        var blocked: [String] = [], deny: [String] = []
-        if !terminal {
-            blocked += ["run_command", "send_command_input"]
-            deny += ["command(*)", "unsandboxed(*)"]
-        }
-        if !web {
-            blocked += ["search_web", "read_url_content", "read_url", "browser_.*", "open_browser_url"]
-            deny += ["read_url(*)", "execute_url(*)"]
-        }
-        let hook: [String: Any] = ["matcher": blocked.joined(separator: "|"), "hooks": [
-            ["type": "command", "command": #"/usr/bin/printf '%s\n' '{"decision":"deny","reason":"This tool is disabled for this AI account."}'"#]
-        ]]
-        let folder = directory.appendingPathComponent(".agents", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let data = try JSONSerialization.data(withJSONObject: ["illuminati-capabilities": ["PreToolUse": [hook]]])
-        try data.write(to: folder.appendingPathComponent("hooks.json"), options: .atomic)
-
-        // Keep the user's permission lists when supplying a session-only override.
-        let settingsURL = URL(fileURLWithPath: AccountStore.home + "/.gemini/antigravity-cli/settings.json")
-        var permissions: [String: Any] = [:]
-        if FileManager.default.fileExists(atPath: settingsURL.path),
-           let settings = try JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as? [String: Any] {
-            permissions = settings["permissions"] as? [String: Any] ?? [:]
-        }
-        permissions["deny"] = (permissions["deny"] as? [String] ?? []) + deny
-        let settings = try JSONSerialization.data(withJSONObject: ["permissions": permissions])
-        return ["--add-dir", directory.path, "--settings", String(decoding: settings, as: UTF8.self)]
-    }
-}
-
 // How one call is started, decided by the caller (chat, project work) and only applied here: what goes before the
 // tool's arguments, a wrapper program, the environment, the process group, and the linked folders. No permission
 // rules live here; whoever builds it (the app: `RunConditions.app` in RunConditionsApp.swift) keeps them.
@@ -127,6 +64,9 @@ public struct RunConditions {
     }
 }
 
+// Asks one AI one prompt through its own command line tool, logged in with the subscription
+// (no API keys). Answers only: every tool is started with file editing and commands turned off,
+// in an empty folder (~/.ai-illuminati/chat).
 public enum Answerer {
     static let chatDir: String = {
         let dir = AccountStore.home + "/.ai-illuminati/chat"
@@ -394,102 +334,57 @@ public enum Answerer {
             if LocalServer.isServer(account) { return LocalServer.ask(account, prompt: prompt, images: images, timeout: wait, cancellation: cancellation, thinking: thinking, progress: progress) }
             return LocalModel.ask(LocalModel.variant(account), prompt: prompt, images: images, timeout: wait, cancellation: cancellation, thinking: thinking, progress: progress)
         }
+        guard let cli = CLIAdapters.adapter(account.provider) else { return .failure(.missingTool) }   // this Mac's models: answered above
         if let most = account.provider.traits.maxPromptBytes, prompt.utf8.count > most { return .failure(.failed("\(account.provider.title) input is too large for this CLI. Use a smaller task or Claude/ChatGPT.")) }
-        // Gemini reads pictures as files (`pictures == .files`): copy them into a folder for this call and name them in the prompt.
-        var geminiPictures: URL?
-        defer { if let geminiPictures { try? FileManager.default.removeItem(at: geminiPictures) } }
-        var pictureNote = ""
-        if !images.isEmpty && account.provider.traits.pictures == .files {
-            let folder = URL(fileURLWithPath: chatDir).appendingPathComponent("gemini-pictures-\(UUID().uuidString)")
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                var paths: [String] = []
-                for (n, url) in images.enumerated() {
-                    let copy = folder.appendingPathComponent("image-\(n + 1).png")
-                    try FileManager.default.copyItem(at: url, to: copy)
-                    paths.append(copy.path)
-                }
-                geminiPictures = folder
-                pictureNote = "[Attached images] Open and look at these image files, in order (Image 1, Image 2, …): " + paths.joined(separator: ", ") + "\n\n"
-            } catch { return .failure(.failed("Could not prepare images for Gemini.")) }
-        }
         let terminalAllowed = AICapabilities.rule(account, .terminal) != .off
         let webAllowed = AICapabilities.rule(account, .web) != .off
+        let permissions = CLICall.Permissions(terminal: terminalAllowed, web: webAllowed, chrome: AICapabilities.rule(account, .chrome) == .on)
+        let chatDirectory = URL(fileURLWithPath: chatDir)
+        let screenDirectory = run.screenTools?.arguments == nil ? nil : chatDirectory.appendingPathComponent("screen-\(UUID().uuidString)")
+        defer { if let screenDirectory { try? FileManager.default.removeItem(at: screenDirectory) } }
+        // What the call makes for itself (Gemini: its pictures as files, its folder of rules), removed when it ends.
+        let place: CLIPlace
+        do {
+            place = try cli.place(CLISetup(images: images, session: session, run: run, chatDirectory: chatDirectory, screen: screenDirectory, permissions: permissions))
+        } catch let failure as Failure { return .failure(failure) } catch { return .failure(.failed(error.localizedDescription)) }
+        defer { for url in place.removed { try? FileManager.default.removeItem(at: url) } }
         let web = web && webAllowed
         let searchOnly = web && run.searchOnly
         if searchOnly && !account.provider.traits.searchOnly { return .failure(.failed("Only Claude and Codex search without reading pages.")) }
         run.beforeStart?()
-        let cli = CLIAdapters.adapter(account.provider)
         // Stream: Claude's JSON events carry the text as it is written, Codex's each finished step.
         let streamed = progress != nil && account.provider.traits.streams
-        let chatDirectory = URL(fileURLWithPath: chatDir)
-        let screenDirectory = run.screenTools?.arguments == nil ? nil : chatDirectory.appendingPathComponent("screen-\(UUID().uuidString)")
-        defer { if let screenDirectory { try? FileManager.default.removeItem(at: screenDirectory) } }
-        // Never put a launch-specific rule in a shared workspace or the user's agy settings.
-        let restrictedGemini = account.provider == .gemini && (!terminalAllowed || !webAllowed)
-        let geminiDirectory = restrictedGemini
-            ? (run.folders?.directory ?? chatDirectory).appendingPathComponent("stateless-\(UUID().uuidString)")
-            : nil
-        defer { if let geminiDirectory, run.folders == nil { try? FileManager.default.removeItem(at: geminiDirectory) } }
-        var executionDirectory = geminiDirectory ?? session?.directory ?? run.folders.map { $0.directory.appendingPathComponent("stateless-\(UUID().uuidString)") } ?? chatDirectory
-        if let geminiPictures, geminiDirectory == nil, session == nil, run.folders == nil { executionDirectory = geminiPictures }
-        // Gemini finds the Mac tools as a plugin of its working folder (WorkspaceInvocation.screenArguments): a folder
-        // of this call, not the chat's own one, so nothing of it stays behind.
-        let geminiScreen = account.provider == .gemini && screenDirectory != nil && geminiDirectory == nil && session == nil && run.folders == nil
-        if geminiScreen, let screenDirectory { executionDirectory = screenDirectory }
+        let executionDirectory = place.directory ?? session?.directory ?? run.folders.map { $0.directory.appendingPathComponent("stateless-\(UUID().uuidString)") } ?? chatDirectory
         let runIn = executionDirectory
         // The linked folders and Mac tools, applied in the middle of the tool's arguments.
         func workspace(_ arguments: [String]) throws -> [String] {
             var arguments = arguments
             do {
-                if let geminiDirectory {
-                    // Register the hook root before linked folders. Keep the previous plain chat root available.
-                    arguments += try GeminiLinks.restrictedArguments(in: geminiDirectory, terminal: terminalAllowed, web: webAllowed)
-                    if run.folders == nil && geminiPictures == nil { arguments += ["--add-dir", chatDirectory.path] }
-                }
-                if let geminiPictures { arguments += ["--add-dir", geminiPictures.path] }
-                if geminiScreen && geminiPictures == nil { arguments += ["--add-dir", chatDirectory.path] }
+                arguments += try place.arguments()
                 if let folders = run.folders { arguments = try folders.arguments(arguments, runIn, web) }
                 if let screenDirectory, let setup = run.screenTools?.arguments {
-                    arguments = try setup(arguments, account.provider == .gemini ? runIn : screenDirectory)
+                    arguments = try setup(arguments, place.screenInRun ? runIn : screenDirectory)
                 }
             } catch { throw Failure.failed("Workspace setup failed: " + error.localizedDescription) }
             return arguments
         }
         let call = CLICall(prompt: prompt, images: images, web: web, searchOnly: searchOnly, session: session, run: run, model: model, effort: effort,
-                           timeout: timeout, chatDir: chatDir, outFile: outFile,
-                           permissions: .init(terminal: terminalAllowed, web: webAllowed, chrome: AICapabilities.rule(account, .chrome) == .on),
-                           watched: progress != nil, streamed: streamed, live: launchForTests == nil, workspace: workspace)
-        let binary: String?
+                           timeout: timeout, chatDir: chatDir, outFile: outFile, permissions: permissions,
+                           watched: progress != nil, streamed: streamed, live: launchForTests == nil, workspace: workspace, place: place)
+        let binary = cli.binary
         var arguments: [String]
-        var inputData: Data?
+        let inputData: Data?
         let channel: SteerChannel?, asks: Bool, unlogged: Bool, askedJSON: Bool
-        if let cli {
-            binary = cli.binary
-            do {
-                let built = try cli.arguments(call)
-                arguments = built.arguments; inputData = built.input; channel = built.channel
-                asks = built.asks; unlogged = built.unlogged; askedJSON = built.askedJSON
-            } catch let failure as Failure { return .failure(failure) } catch { return .failure(.failed(error.localizedDescription)) }
-        } else {
-            switch account.provider {
-            case .gemini:
-                binary = ToolHome.agyInstalled ? ToolHome.path + "/.local/bin/agy" : nil
-                let note = webAllowed ? GeminiLinks.toolNote : "[도구 안내] 웹 검색과 웹 페이지 읽기, 터미널 명령과 파일 수정은 이 실행에서 꺼져 있어요.\n\n"
-                arguments = ["-p", pictureNote + (run.folders == nil ? note : "") + prompt, "--sandbox", "--disable-slash-commands",
-                             "--print-timeout", "\(Int(timeout) - 10)s", "--output-format", "stream-json"]
-            case .claude, .codex, .ollama:
-                return .failure(.missingTool)   // Claude, Codex: their adapters above; this Mac: answered above, without a CLI
-            }
-            arguments = run.prefix + arguments
-            do { arguments = try workspace(arguments) } catch let failure as Failure { return .failure(failure) } catch { return .failure(.failed(error.localizedDescription)) }
-            channel = nil; asks = false; unlogged = false; askedJSON = false
-        }
+        do {
+            let built = try cli.arguments(call)
+            arguments = built.arguments; inputData = built.input; channel = built.channel
+            asks = built.asks; unlogged = built.unlogged; askedJSON = built.askedJSON
+        } catch let failure as Failure { return .failure(failure) } catch { return .failure(.failed(error.localizedDescription)) }
         arguments = CloudModels.apply(arguments, provider: account.provider, model: model)
         arguments = CloudEffort.apply(arguments, provider: account.provider, level: effort, model: model)
         // Codex with progress: app-server instead of exec, so its approval requests reach the caller (CodexAppServer).
         let codexPermission = run.codexApprovalPolicyForRequests == nil ? nil : run.permission
-        let server = cli?.appServer(arguments, call: call)
+        let server = cli.appServer(arguments, call: call)
         if let server { arguments = server.arguments }
         guard let binary = toolForTests ?? binary ?? (launchForTests == nil ? nil : "<cli>") else { return .failure(.missingTool) }
 
@@ -502,7 +397,7 @@ public enum Answerer {
             process.arguments = arguments
         }
         var executionEnvironment = run.environment(account.environment)
-        if let cli { executionEnvironment.merge(cli.environment(call)) { $1 } }
+        executionEnvironment.merge(cli.environment(call)) { $1 }
         process.environment = executionEnvironment
         process.currentDirectoryURL = executionDirectory
         if let launchForTests {
@@ -629,23 +524,11 @@ public enum Answerer {
                 return .failure(.failed(modelNote + reason(String((why.isEmpty ? L("Codex가 답을 끝내지 않고 멈췄어요.", "Codex stopped before it finished the answer.") : why).suffix(300)))))
             }
             text = turn.answer
-        } else if let cli {
+        } else {
             switch cli.result(output: output, outFile: outFile, call: call,
                               end: CLIEnd(arguments: arguments, stderr: stderr, status: process.terminationStatus, steer: steer, askedJSON: askedJSON)) {
             case .text(let answer): text = answer
             case .failed(let message): return .failure(.failed(modelNote + reason(String(message.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300)))))
-            }
-        } else if account.provider == .gemini && arguments.contains("--output-format") {
-            let results = text.split(separator: "\n").compactMap { line -> [String: Any]? in
-                guard let data = String(line).data(using: .utf8), let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-                if json["type"] as? String == "result" { return json }
-                return GeminiEvents.result(json)
-            }
-            if let result = results.last, result["is_error"] as? Bool != true, let answer = result["result"] as? String {
-                text = answer
-            } else {
-                let message = (results.last?["result"] as? String) ?? String(data: stderr, encoding: .utf8) ?? "Session response failed."
-                return .failure(.failed(modelNote + reason(String(message.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300)))))
             }
         }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -655,13 +538,7 @@ public enum Answerer {
         }
         if let progress {
             let events = turn != nil || arguments.contains("--json") || arguments.contains("stream-json")
-            let name: String?
-            if let cli { name = cli.reportedModel(output, events: events, ran: CLIRan(account: account, environment: executionEnvironment, since: began, directory: executionDirectory.path)) }
-            else {
-                name = CloudModels.logged(output, provider: account.provider, home: AccountStore.home + "/.gemini/antigravity-cli/brain",
-                    since: began, directory: executionDirectory.path)
-                    ?? CloudModels.reported(output, provider: account.provider, events: events)
-            }
+            let name = cli.reportedModel(output, events: events, ran: CLIRan(account: account, environment: executionEnvironment, since: began, directory: executionDirectory.path))
             // Empty means checked but unknown; nil on older saved replies remains absent.
             if let name { report(.model(name), to: progress) }
             else if account.provider == .codex || account.provider == .gemini { report(.model(""), to: progress) }

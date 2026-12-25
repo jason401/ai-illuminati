@@ -8,6 +8,7 @@ import AILocalization
 // app-server (CodexTurn) itself.
 struct CodexCLI: CLIAdapter {
     var binary: String? { CodexUsage.binary }
+    func place(_ setup: CLISetup) throws -> CLIPlace { CLIPlace() }
 
     func arguments(_ call: CLICall) throws -> CLIArguments {
         let run = call.run, web = call.web, searchOnly = call.searchOnly, session = call.session, images = call.images, prompt = call.prompt

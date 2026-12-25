@@ -393,13 +393,9 @@ enum Pictures {
 
     // `sessions`: only the folders of these Codex threads / agy conversations, so two answers of one account at the
     // same time do not take each other's pictures. nil (not known): every folder changed since the call started.
+    // Each CLI's adapter knows its image tool's folders (CodexCLI, GeminiCLI); Claude and this Mac's models have none.
     static func newImages(_ account: Account, since: Date, sessions: [String]? = nil) -> [URL] {
-        let ids = sessions.flatMap { $0.isEmpty ? nil : Set($0) }
-        switch account.provider {
-        case .codex: return CLIPictures.new(account, since: since, sessions: ids)
-        case .gemini: return newGeminiImages(since: since, conversations: ids.map { Set($0.map { $0.lowercased() }) })
-        case .claude, .ollama: return []
-        }
+        CLIPictures.new(account, since: since, sessions: sessions.flatMap { $0.isEmpty ? nil : Set($0) })
     }
 
     // Image tool files already taken by an answer: another answer that looks at the same folders does not take them again.
@@ -414,26 +410,6 @@ enum Pictures {
             claimed[url.path] = now
             return true
         }
-    }
-
-    // agy keeps one folder per conversation; its images lie at the top (scratch/ and .system_generated/ are not pictures).
-    static var geminiBrain: URL { URL(fileURLWithPath: AccountStore.home + "/.gemini/antigravity-cli/brain") }
-    static func newGeminiImages(since: Date, conversations: Set<String>? = nil) -> [URL] {
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey, .isDirectoryKey]
-        let after = since.addingTimeInterval(-2), files = FileManager.default
-        func changed(_ url: URL) -> Date? {
-            (try? url.resourceValues(forKeys: Set(keys))).flatMap(\.contentModificationDate).flatMap { $0 >= after ? $0 : nil }
-        }
-        var found: [(URL, Date)] = []
-        for folder in (try? files.contentsOfDirectory(at: geminiBrain, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)) ?? []
-            where conversations.map({ $0.contains(folder.lastPathComponent.lowercased()) }) ?? (changed(folder) != nil) {
-            for url in (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)) ?? []
-                where ["png", "jpg", "jpeg", "webp"].contains(url.pathExtension.lowercased())
-                    && (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
-                if let date = changed(url) { found.append((url, date)) }
-            }
-        }
-        return found.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
     // ```svg … ``` blocks (also ```xml/```html holding an <svg>), or a bare <svg>…</svg>.

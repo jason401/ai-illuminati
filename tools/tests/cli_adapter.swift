@@ -438,3 +438,287 @@ func testCodexCLI() {
            "Codex pictures: only its threads' folders when known, picture files changed since the call, oldest first: \(names(cli.newPictures(painter, since: began, sessions: ["thread-a"])))")
     expect(cli.promptNotes(terminal: true).isEmpty && cli.promptNotes(terminal: false).isEmpty, "Codex adds no prompt notes yet (A6)")
 }
+
+// What Gemini's command line tool (agy) is started with, for one Answerer.ask per combination of the call (web and
+// terminal rules = its folder of rules, pictures copied into a folder its prompt names, sessions, folders, Mac tools,
+// model and thinking, prefix, wrapper, the prompt's byte limit), compared with gemini_cli.golden. Written with Answerer's
+// own Gemini branch before GeminiCLI (A5) took it over. Each launch also writes down the files the call made for itself
+// (its rule hook, the copied pictures) and what of them stays after the call. Then what a fake agy's output becomes
+// (its result event in agy's or Claude's shape, failures) and what the chat is told while it answers (model, conversation).
+// Write a new golden file only on purpose: AI_ILLUMINATI_WRITE_GEMINI_GOLDEN=<path> (then compare the diff by hand).
+func geminiCLICapture() -> String {
+    let home = AccountStore.home
+    let fm = FileManager.default
+    let root = URL(fileURLWithPath: home).appendingPathComponent("cli-adapter-gemini")
+    try? fm.removeItem(at: root)
+    try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+    let picture = root.appendingPathComponent("dot.png"), second = root.appendingPathComponent("second.jpg")
+    try! Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==")!.write(to: picture)
+    try! Data([1, 2, 3]).write(to: second)
+    let missing = root.appendingPathComponent("missing.png")
+    let gemini = Account(id: "cli-gemini", provider: .gemini, name: "Gemini", dir: nil)
+    let noWeb = Account(id: "cli-gemini-noweb", provider: .gemini, name: "Gemini", dir: nil)
+    let noTerminal = Account(id: "cli-gemini-noterminal", provider: .gemini, name: "Gemini", dir: nil)
+    let neither = Account(id: "cli-gemini-neither", provider: .gemini, name: "Gemini", dir: nil)
+    AICapabilities.set(.on, for: gemini, .terminal); AICapabilities.set(.on, for: gemini, .web)
+    AICapabilities.set(.off, for: noWeb, .web); AICapabilities.set(.on, for: noWeb, .terminal)
+    AICapabilities.set(.off, for: noTerminal, .terminal); AICapabilities.set(.on, for: noTerminal, .web)
+    AICapabilities.set(.off, for: neither, .terminal); AICapabilities.set(.off, for: neither, .web)
+    // The user's own agy permission lists are kept beside the call's denials.
+    let agySettings = URL(fileURLWithPath: home + "/.gemini/antigravity-cli/settings.json")
+    try? fm.createDirectory(at: agySettings.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try! #"{"permissions":{"allow":["read_url(example.org)"],"deny":["read_url(bad.example)"]},"other":1}"#.write(to: agySettings, atomically: true, encoding: .utf8)
+    defer { Answerer.launchForTests = nil; Answerer.toolForTests = nil; try? fm.removeItem(at: agySettings) }
+    let sessionID = CLICapture.sessionID
+    let capture = CLICapture(root: root)
+    let chatDir = URL(fileURLWithPath: Answerer.chatDir)
+
+    final class Called { var before = false }
+    struct Case {
+        var name: String
+        var account: Account
+        var web = false
+        var images: [URL] = []
+        var session: (resume: Bool, system: String?)? = nil
+        var progress = false
+        var prompt = "Say hi."
+        var change: (inout RunConditions, Called) -> Void = { _, _ in }
+    }
+    let folder = root.appendingPathComponent("linked")
+    try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    func folders() -> RunConditions.Folders {
+        RunConditions.Folders(directory: folder, arguments: { arguments, run, web in arguments + ["--add-dir", folder.path, "--run-in", run.lastPathComponent.hasPrefix("stateless-") ? "stateless" : run.path, "--web", "\(web)"] },
+                              read: { _, _, _ in ("", []) })
+    }
+    let screen = RunConditions.ScreenTools(arguments: { arguments, dir in arguments + ["--screen", dir.path] }, finish: {})
+    // The prompt's limit is in bytes: 180,000 passes, one more fails; Korean letters count three each.
+    let atLimit = String(repeating: "a", count: 180_000), overLimit = String(repeating: "a", count: 180_001)
+    let koreanAtLimit = String(repeating: "가", count: 60_000), koreanOver = String(repeating: "가", count: 60_001)
+    let nearLimit = String(repeating: "a", count: 179_500)
+    let cases: [Case] = [
+        Case(name: "plain", account: gemini),
+        Case(name: "web", account: gemini, web: true),
+        Case(name: "progress", account: gemini, web: true, progress: true),
+        Case(name: "search-only", account: gemini, web: true) { r, _ in r.searchOnly = true },
+        Case(name: "search-only-no-web", account: gemini) { r, _ in r.searchOnly = true },
+        Case(name: "search-only-web-rule-off", account: noWeb, web: true) { r, _ in r.searchOnly = true },
+        Case(name: "web-rule-off", account: noWeb, web: true),
+        Case(name: "terminal-rule-off", account: noTerminal, web: true),
+        Case(name: "both-rules-off", account: neither, web: true),
+        Case(name: "session-new", account: gemini, session: (false, nil)),
+        Case(name: "session-resume-system-progress", account: gemini, web: true, session: (true, "Be brief."), progress: true),
+        Case(name: "session-web-rule-off", account: noWeb, session: (true, nil)),
+        Case(name: "images", account: gemini, images: [picture]),
+        Case(name: "images-two-progress", account: gemini, images: [picture, second], progress: true),
+        Case(name: "images-web-rule-off", account: noWeb, images: [picture]),
+        Case(name: "images-session", account: gemini, images: [picture], session: (true, nil)),
+        Case(name: "images-folders", account: gemini, images: [picture]) { r, _ in r.folders = folders() },
+        Case(name: "images-folders-rules-off", account: neither, images: [picture, second]) { r, _ in r.folders = folders() },
+        Case(name: "images-screen", account: gemini, images: [picture]) { r, _ in r.screenTools = screen },
+        Case(name: "images-missing", account: gemini, images: [picture, missing]) { r, c in r.beforeStart = { c.before = true } },
+        Case(name: "images-search-only", account: gemini, web: true, images: [picture]) { r, _ in r.searchOnly = true },
+        Case(name: "before-start", account: gemini) { r, c in r.beforeStart = { c.before = true } },
+        Case(name: "model-effort", account: gemini) { r, _ in r = r.picking(model: "gemini-3-flash", effort: "low") },
+        Case(name: "effort", account: gemini) { r, _ in r = r.picking(model: nil, effort: "low") },
+        Case(name: "think-hard", account: gemini) { r, _ in r = r.thinkingHard() },
+        Case(name: "think-harder-progress", account: gemini, progress: true) { r, _ in r = r.thinkingHarder() },
+        Case(name: "folders", account: gemini, web: true) { r, _ in r.folders = folders() },
+        Case(name: "folders-rules-off", account: neither, web: true) { r, _ in r.folders = folders() },
+        Case(name: "folders-session-progress", account: gemini, session: (true, "Be brief."), progress: true) { r, _ in r.folders = folders() },
+        Case(name: "screen", account: gemini) { r, _ in r.screenTools = screen },
+        Case(name: "screen-progress", account: gemini, progress: true) { r, _ in r.screenTools = screen },
+        Case(name: "screen-rules-off", account: noWeb) { r, _ in r.screenTools = screen },
+        Case(name: "screen-session", account: gemini, session: (false, nil)) { r, _ in r.screenTools = screen },
+        Case(name: "screen-folders", account: gemini) { r, _ in r.folders = folders(); r.screenTools = screen },
+        Case(name: "screen-finish-only", account: gemini) { r, _ in r.screenTools = .init(finish: {}) },
+        Case(name: "prefix", account: gemini) { r, _ in r.prefix = ["--debug"] },
+        Case(name: "prefix-images-rules-off", account: neither, images: [picture]) { r, _ in r.prefix = ["--debug"] },
+        Case(name: "wrapper-group-environment", account: gemini) { r, _ in
+            r.wrapper = ["/usr/bin/env", "-i"]; r.processGroup = true
+            r.environment = { var e = $0; e["CLI_ADAPTER_TEST"] = "1"; return e }
+        },
+        Case(name: "long-at-limit", account: gemini, prompt: atLimit),
+        Case(name: "long-over-limit", account: gemini, prompt: overLimit),
+        Case(name: "long-korean-at-limit", account: gemini, images: [picture], prompt: koreanAtLimit),
+        Case(name: "long-korean-over-limit", account: gemini, prompt: koreanOver),
+        Case(name: "long-over-limit-images", account: gemini, images: [picture], prompt: overLimit) { r, c in r.beforeStart = { c.before = true } },
+        Case(name: "long-folders-over-limit", account: gemini, prompt: nearLimit) { r, _ in r.folders = folders() },
+    ]
+    // The long prompts are named by their size, not written out (one pass: searching one long run inside another is slow).
+    let runs = try! NSRegularExpression(pattern: "a{1000,}|가{1000,}")
+    func short(_ text: String) -> String {
+        let ns = text as NSString
+        var out = "", last = 0
+        for match in runs.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            out += ns.substring(with: NSRange(location: last, length: match.range.location - last))
+            out += "<prompt \(ns.substring(with: match.range).utf8.count) bytes>"
+            last = match.range.location + match.range.length
+        }
+        return out + ns.substring(from: last)
+    }
+    func entries(_ dir: URL) -> Set<String> { Set((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []) }
+    // A folder the call made: its files (name and size; the hook's JSON in full).
+    func made(_ dir: URL, _ label: String) -> String {
+        guard let walker = fm.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { return "" }
+        var out = ""
+        for case let url as URL in walker where (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
+            let name = url.path.components(separatedBy: "/" + dir.lastPathComponent + "/").last ?? url.lastPathComponent
+            let data = (try? Data(contentsOf: url)) ?? Data()
+            out += "file: \(label)/\(name) \(data.count) bytes" + (name.hasSuffix(".json") ? " " + CLICapture.line(capture.clean(CLICapture.sorted(String(decoding: data, as: UTF8.self)))) : "") + "\n"
+        }
+        return out
+    }
+    Answerer.toolForTests = "/fixed/agy"
+    var out = ""
+    for c in cases {
+        var run = RunConditions()
+        let called = Called()
+        c.change(&run, called)
+        var launches: [String] = []
+        let before = (chat: entries(chatDir), linked: entries(folder))
+        Answerer.launchForTests = { launch in
+            var text = capture.describe(launch, c.account)
+            // What the call made for itself, while it runs: its working folder (rules, pictures) and every --add-dir of this call.
+            var dirs = [launch.directory.path]
+            for (i, argument) in launch.arguments.enumerated() where argument == "--add-dir" && i + 1 < launch.arguments.count && !dirs.contains(launch.arguments[i + 1]) {
+                dirs.append(launch.arguments[i + 1])
+            }
+            for dir in dirs.map({ URL(fileURLWithPath: $0) }) where dir.lastPathComponent.hasPrefix("gemini-pictures-") || dir.lastPathComponent.hasPrefix("stateless-") {
+                text += made(dir, dir.lastPathComponent.hasPrefix("gemini-pictures-") ? "pictures" : "stateless")
+            }
+            launches.append(text)
+            return .success("captured")
+        }
+        let session = c.session.map { NativeSessionCall(id: sessionID, resume: $0.resume, directory: root, system: $0.system) }
+        let result = Answerer.ask(c.account, prompt: c.prompt, timeout: 60, images: c.images, web: c.web, session: session, run: run,
+                                  progress: c.progress ? { _ in } : nil)
+        out += "== \(c.name)\n"
+        switch result {
+        case .success(let text): out += "result: \(text)\n"
+        case .failure(let failure): out += "result: failure \(failure)\n"
+        }
+        if called.before { out += "before-start: called\n" }
+        for launch in launches { out += short(launch) }
+        // What stays after the call (the chat folder's and the linked folder's new entries).
+        for name in entries(chatDir).subtracting(before.chat).sorted() { out += "left: chat/" + capture.clean(name) + "\n" }
+        for name in entries(folder).subtracting(before.linked).sorted() { out += "left: linked/" + capture.clean(name) + "\n" }
+        for name in entries(chatDir).subtracting(before.chat) { try? fm.removeItem(at: chatDir.appendingPathComponent(name)) }
+        for name in entries(folder).subtracting(before.linked) { try? fm.removeItem(at: folder.appendingPathComponent(name)) }
+    }
+    Answerer.launchForTests = nil; Answerer.toolForTests = nil
+
+    // A fake agy that prints what FAKE_END says and ends with FAKE_EXIT; it writes down where it ran and the pictures there.
+    let fake = root.appendingPathComponent("fake")
+    try! fm.createDirectory(at: fake, withIntermediateDirectories: true)
+    try! #"""
+    import json, os, sys
+    D, args, mode = sys.argv[1], sys.argv[2:], os.environ.get('FAKE_END', 'agy')
+    cid = '11111111-2222-3333-4444-555555555555'
+    seen = sorted(os.listdir('.')) if os.path.basename(os.getcwd()).startswith('gemini-pictures-') else []
+    json.dump({'cwd_pictures': seen}, open(os.path.join(D, 'call.json'), 'w'))
+    def say(o): print(json.dumps(o), flush=True)
+    if mode == 'agy':
+        say({'event': 'init', 'conversation_id': cid}); say({'event': 'message', 'text': 'partial'})
+        say({'event': 'result', 'result': {'status': 'SUCCESS', 'response': '  from agy  ', 'conversation_id': cid}})
+    elif mode == 'claude-shape':
+        say({'type': 'result', 'is_error': False, 'result': 'old shape', 'session_id': cid})
+    elif mode == 'two-results':
+        say({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'first'}})
+        say({'event': 'result', 'result': {'status': 'SUCCESS', 'response': 'last'}})
+    elif mode == 'error':
+        say({'event': 'result', 'result': {'status': 'FAILED', 'error': 'quota reached', 'conversation_id': cid}})
+    elif mode == 'error-empty':
+        say({'event': 'result', 'result': {'status': 'CANCELLED', 'error': ''}})
+    elif mode == 'empty-answer':
+        say({'event': 'result', 'result': {'status': 'SUCCESS', 'response': '   '}})
+    elif mode == 'none':
+        print('not json'); sys.stderr.write('agy broke\n')
+    sys.exit(int(os.environ.get('FAKE_EXIT', '0')))
+    """#.write(to: fake.appendingPathComponent("fake.py"), atomically: true, encoding: .utf8)
+    let script = fake.appendingPathComponent("agy")
+    try! "#!/bin/sh\nexec /usr/bin/python3 -I '\(fake.path)/fake.py' '\(fake.path)' \"$@\"\n".write(to: script, atomically: true, encoding: .utf8)
+    try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    Answerer.toolForTests = script.path
+    for (name, end, exit, images, progress) in [("answer-agy", "agy", 0, [URL](), true), ("answer-claude-shape", "claude-shape", 0, [], true),
+                                                ("answer-two-results", "two-results", 0, [], false), ("answer-error", "error", 0, [], true),
+                                                ("answer-error-empty", "error-empty", 0, [], false), ("answer-empty", "empty-answer", 0, [], false),
+                                                ("answer-none", "none", 1, [], false), ("answer-exit-after-result", "agy", 2, [], false),
+                                                ("answer-images", "agy", 0, [picture, second], true)] {
+        try? fm.removeItem(at: fake.appendingPathComponent("call.json"))
+        var run = RunConditions()
+        run.environment = { var e = $0; e["FAKE_END"] = end; e["FAKE_EXIT"] = "\(exit)"; return e }
+        let before = entries(chatDir)
+        var reports: [String] = []
+        let lock = NSLock()
+        let result = Answerer.ask(gemini, prompt: "Say hi.", timeout: 60, images: images, run: run, progress: progress ? { update in
+            lock.lock(); defer { lock.unlock() }
+            switch update {
+            case .model(let name): reports.append("model: " + name)
+            case .session(let id): reports.append("session: " + id)
+            case .text(let text): reports.append("text: " + text)
+            case .activity(let text): reports.append("activity: " + text)
+            default: reports.append("other")
+            }
+        } : nil)
+        out += "== \(name)\n"
+        switch result {
+        case .success(let text): out += "result: " + CLICapture.line(text) + "\n"
+        case .failure(let failure): out += "result: failure " + CLICapture.line(capture.clean("\(failure)")) + "\n"
+        }
+        for report in reports { out += "report: " + CLICapture.line(capture.clean(report)) + "\n" }
+        if let data = try? Data(contentsOf: fake.appendingPathComponent("call.json")),
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for file in object["cwd_pictures"] as? [String] ?? [] { out += "ran-with: " + file + "\n" }
+        }
+        for name in entries(chatDir).subtracting(before).sorted() { out += "left: chat/" + capture.clean(name) + "\n" }
+    }
+    Answerer.toolForTests = nil
+    try? fm.removeItem(at: root)
+    return out
+}
+
+func testGeminiCLI() {
+    let captured = geminiCLICapture()
+    if let path = ProcessInfo.processInfo.environment["AI_ILLUMINATI_WRITE_GEMINI_GOLDEN"] {
+        try! captured.write(toFile: path, atomically: true, encoding: .utf8)
+        print("wrote \(path)")
+    }
+    let golden = (try? String(contentsOfFile: "tools/tests/gemini_cli.golden", encoding: .utf8)) ?? "(missing)"
+    let mine = captured.components(separatedBy: "\n"), theirs = golden.components(separatedBy: "\n")
+    if mine != theirs {
+        let first = zip(mine, theirs).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(mine.count, theirs.count)
+        expect(false, "Gemini launches differ from gemini_cli.golden at line \(first + 1): got \(mine.indices.contains(first) ? mine[first] : "(end)") / golden \(theirs.indices.contains(first) ? theirs[first] : "(end)")")
+    }
+    // Its image tool's files: brain/<conversation>/<picture> at the top of the folder (not scratch/), pictures only, changed
+    // since the call began (2 s early), oldest first; conversation ids match in any case.
+    guard let cli = CLIAdapters.adapter(.gemini) else { return expect(false, "Gemini has a CLI adapter") }
+    let painter = Account(id: "cli-gemini-painter", provider: .gemini, name: "Gemini", dir: nil)
+    // Folders of this test's own (another test may use the brain folder at the same time).
+    let brain = GeminiCLI.brain, fm = FileManager.default
+    let began = Date()
+    func put(_ path: String, _ age: TimeInterval) {
+        let url = brain.appendingPathComponent(path)
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try! Data([1]).write(to: url)
+        try! fm.setAttributes([.modificationDate: began.addingTimeInterval(-age)], ofItemAtPath: url.path)
+    }
+    put("cli-conv-a/new.png", 0); put("cli-conv-a/older.JPG", 1); put("cli-conv-a/notes.txt", 0); put("cli-conv-a/old.png", 60)
+    put("cli-conv-a/scratch/draft.png", 0); put("cli-conv-b/other.webp", 0)
+    let base = brain.resolvingSymlinksInPath().path + "/"
+    let names = { (urls: [URL]) in urls.map { $0.resolvingSymlinksInPath().path.replacingOccurrences(of: base, with: "") }.filter { $0.hasPrefix("cli-conv-") } }
+    expect(names(cli.newPictures(painter, since: began, sessions: ["CLI-CONV-A"])) == ["cli-conv-a/older.JPG", "cli-conv-a/new.png"]
+           && Set(names(cli.newPictures(painter, since: began, sessions: nil))) == ["cli-conv-a/older.JPG", "cli-conv-a/new.png", "cli-conv-b/other.webp"]
+           && names(cli.newPictures(painter, since: began, sessions: ["cli-conv-c"])).isEmpty
+           && names(CLIPictures.new(painter, since: began, sessions: ["cli-conv-b"])) == ["cli-conv-b/other.webp"],
+           "Gemini pictures: only its conversations' folders when known, top-level picture files changed since the call, oldest first: \(names(cli.newPictures(painter, since: began, sessions: ["cli-conv-a"])))")
+    for name in ["cli-conv-a", "cli-conv-b"] { try? fm.removeItem(at: brain.appendingPathComponent(name)) }
+    var state = StreamState(every: 0) { _ in expect(false, "Gemini reports nothing from a stream") }
+    cli.streamEvent(["event": "result", "result": ["status": "SUCCESS", "response": "x"]], into: &state)
+    expect(state.text.isEmpty && !Account.Provider.gemini.traits.streams && Account.Provider.gemini.traits.maxPromptBytes == 180_000
+           && cli.promptNotes(terminal: true).isEmpty && cli.promptNotes(terminal: false).isEmpty,
+           "Gemini streams nothing, takes 180,000 prompt bytes and adds no prompt notes yet (A6)")
+    expect(cli.appServer(["-p", "x"], call: CLICall(prompt: "", images: [], web: false, searchOnly: false, session: nil, run: RunConditions(), model: nil,
+                                                   effort: nil, timeout: 60, chatDir: "/tmp", outFile: "/tmp/out", permissions: .init(terminal: true, web: true, chrome: false),
+                                                   watched: true, streamed: false, live: false, workspace: { $0 })) == nil,
+           "Gemini runs no server")
+}

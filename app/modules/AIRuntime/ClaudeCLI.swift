@@ -5,6 +5,7 @@ import AIAccounts
 // Answerer.askOnce and StreamParser (A3; tools/tests/claude_cli.golden holds the launches from before the move).
 struct ClaudeCLI: CLIAdapter {
     var binary: String? { ClaudeUsage.binary }
+    func place(_ setup: CLISetup) throws -> CLIPlace { CLIPlace() }
 
     func arguments(_ call: CLICall) throws -> CLIArguments {
         let run = call.run, web = call.web, searchOnly = call.searchOnly, session = call.session, images = call.images, prompt = call.prompt

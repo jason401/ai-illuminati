@@ -36,4 +36,4 @@ tools/tests/phone_access.swift	testPhoneAccess testPhoneServer testPhoneUsage te
 tools/tests/failure_recovery.swift	testFailureRecovery testTodoFailureRecovery
 
 app/modules/AIAssistant/	ALL assistant behavior crosses the runtime, phone server and tool gateway
-tools/tests/cli_adapter.swift	testClaudeCLI testCodexCLI
+tools/tests/cli_adapter.swift	testClaudeCLI testCodexCLI testGeminiCLI

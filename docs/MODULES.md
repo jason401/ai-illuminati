@@ -766,8 +766,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `fixture`, `run`): the Eye tab's Check of an added model on the drawn screen of `mlx_eye/check.json` (the App draws it at
   points); 4 of 5 clicks in their boxes (12 pt margin) mark it verified in AIModels. Scoring is internal (`point`, `hit`).
   Tested in testModelSources.
-- `ModelHub` (A8, 2026-12-25) exposes `pick` for features to request a role, and `choice` and `set` for settings and
-  menus to share its saved selection. `update(accounts:usage:)` lets App startup feed the same account and usage
+- `ModelHub` (A8, 2026-12-25) exposes `pick` for features to request a role (B2 adds `pick(_:_:accounts:usage:probe:)`
+  so chat routing and Settings status pass their own accounts/usage and skip Google's network probe on the main thread),
+  and `choice` and `set` for settings and menus to share its saved selection. `update(accounts:usage:)` lets App startup feed the same account and usage
   snapshots as the menu, including sign-outs, without polling credentials on a pick. CloudResolver and LocalResolver
   stay internal. A fixed selection fails closed. Tested in testModelHub (models_app.swift).
   A9 (2026-12-25) adds the list and capability calls features read instead of the catalogs: `models(for:)` (a cloud

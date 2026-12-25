@@ -4,6 +4,7 @@ import CryptoKit
 import AIAccounts
 import AIChatRecords
 import AILocalization
+import AIModels
 @testable import AIRuntime
 @testable import AIWorkspace
 @testable import AIProjects
@@ -1033,18 +1034,26 @@ func testRoute() {
 
     // Who judges: Claude with Haiku, then ChatGPT's smallest with low effort, then Gemini's smallest while Google answers,
     // each signed in, with usage left and allowed in the chat; offline or none, a large local model that answers.
+    let savedJudgeChoice = ModelHub.choice(.chatJudge)
+    defer { ModelHub.set(.chatJudge, savedJudgeChoice) }
+    ModelHub.set(.chatJudge, .auto(.small))
     let c1 = Account(id: "j-c1", provider: .claude, name: "C1"), c2 = Account(id: "j-c2", provider: .claude, name: "C2")
     let x = Account(id: "j-x", provider: .codex, name: "X"), g = Account(id: "j-g", provider: .gemini, name: "G")
-    let big = Account(id: "j-big", provider: .ollama, name: "Big"), small = Account(id: "j-small", provider: .ollama, name: "Small")
+    let work = Account(id: "j-work", provider: .claude, name: "Claude (학교)", school: true)
+    let big = Account(id: "j-big", provider: .ollama, name: "Big", model: "qwen3:32b")
+    let small = Account(id: "j-small", provider: .ollama, name: "Small", model: "qwen3:8b")
     func usage(_ left: Double, login: Bool = false) -> AIUsage {
         var u = AIUsage(name: "u"); u.needsLogin = login
         u.fiveHour = UsageWindow(usedPercent: 100 - left, resetsAt: nil); return u
     }
     func pick(_ accounts: [Account], usage: [String: AIUsage] = [:], online: Bool = true, allowed: @escaping (Account) -> Bool = { _ in true },
               google: Bool = true, answerer: Account? = nil) -> RouteJudge? {
-        RouteJudge.pick(accounts, usage: usage, online: online, allowed: allowed,
-                        models: { $0.provider == .codex ? ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"] : ["gemini-3-pro", "gemini-3-flash", "gemini-3-flash-lite"] },
-                        googleReachable: { google }, answerer: answerer, tier: { $0.id == "j-big" ? .large : .medium })
+        var ask = ModelAsk(allowed: allowed)
+        ask.answerer = answerer
+        let result = ModelHub.pick(.chatJudge, ask, accounts: accounts, usage: usage, online: online,
+                                   models: { $0.provider == .codex ? ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"] : ["gemini-3-pro", "gemini-3-flash", "gemini-3-flash-lite"] },
+                                   googleReachable: { google })
+        return RouteJudge.from(result, accounts: accounts, answerer: answerer)
     }
     let first = pick([x, g, c1])
     expect(first?.account.id == "j-c1" && first?.model == "haiku" && first?.effort == "low", "Claude Haiku first")
@@ -1053,12 +1062,37 @@ func testRoute() {
     expect(codex?.account.id == "j-x" && codex?.model == "gpt-6-luna" && codex?.effort == "low", "Claude out of usage: ChatGPT's smallest, low effort")
     expect(pick([c1, x, g], usage: ["j-c1": usage(50, login: true), "j-x": usage(0)])?.model == "gemini-3-flash-lite", "then Gemini's smallest")
     expect(pick([g], google: false) == nil && pick([c1, x], allowed: { $0.id != "j-c1" && $0.id != "j-x" }) == nil, "Gemini only while Google answers; the chat's lock")
-    expect(RouteJudge.smallModel(["gpt-6.3-astra", "gpt-6.2-sol"]) == nil && pick([x])?.effort == "low", "no small model listed: the account's own, low effort")
-    expect(RouteJudge.smallModel(["gemini-3-pro", "gemini-3-flash"]) == "gemini-3-flash" && RouteJudge.smallModel(["gpt-6", "gpt-6-mini"]) == "gpt-6-mini",
+    expect(CloudPick.smallModel(["gpt-6.3-astra", "gpt-6.2-sol"]) == nil && pick([x])?.effort == "low", "no small model listed: the account's own, low effort")
+    expect(CloudPick.smallModel(["gemini-3-pro", "gemini-3-flash"]) == "gemini-3-flash" && CloudPick.smallModel(["gpt-6", "gpt-6-mini"]) == "gpt-6-mini",
            "whole parts of the name: \"gemini\" is not \"mini\"")
     expect(pick([c1], online: false, answerer: big)?.account.id == "j-big" && pick([c1], online: false, answerer: small) == nil
            && pick([], answerer: big)?.local == true && pick([c1], online: false, answerer: big) != nil, "offline: only a large local model that answers judges")
     expect(pick([], answerer: c1) == nil && pick([c1], online: true, answerer: big)?.account.id == "j-c1", "a cloud judge comes before the local one")
+    // A8 ModelHub policy excludes school/Enterprise accounts from chat.judge (locked chats fall back to local or rules).
+    expect(pick([work]) == nil && pick([work, x])?.account.id == "j-x"
+           && pick([work, c1], allowed: { $0.isSchool }) == nil && pick([work, c1], allowed: { $0.isSchool || $0.isLocal }, answerer: big)?.account.id == "j-big",
+           "Enterprise accounts excluded from chat.judge; Enterprise chats never leak to personal accounts")
+    // Local recordID mismatch never falls back to a different local answerer.
+    let otherLocal = ModelInfo(ref: .local(recordID: "ollama:other-32b"), title: "Other 32B", shortTitle: "Other 32B",
+                               kind: .local, company: .ollama, tier: .large, abilities: [.streams], personal: true)
+    expect(RouteJudge.from(.picked(otherLocal, note: nil), accounts: [big], answerer: big) == nil,
+           "a picked local model whose recordID does not match the answerer is not substituted")
+    expect(RouteJudge.from(.unavailable("quota"), accounts: [c1], answerer: big) == nil
+           && RouteJudge.from(.none("none"), accounts: [c1], answerer: big) == nil, "unavailable and none produce no judge")
+    // RouteJudge.pick and RouteJudging.status both go through ModelHub.pick(.chatJudge, ...).
+    let statusClaude = RouteJudging.status([c1], usage: [:])
+    let statusGemini = RouteJudging.status([g], usage: [:])
+    let statusWork = RouteJudging.status([work], usage: [:])
+    let statusNone = RouteJudging.status([], usage: [:])
+    expect(statusNone.contains(L("규칙으로", "rules decide")) && statusWork.contains(L("규칙으로", "rules decide")),
+           "RouteJudging.status falls back to rules when no personal cloud judge is available")
+    if ModelHub.online {
+        expect(RouteJudge.pick([c1], usage: [:], allowed: { _ in true })?.model == "haiku"
+               && statusClaude.contains("Haiku") && statusGemini.contains("Google"),
+               "RouteJudge.pick and RouteJudging.status share ModelHub.pick(.chatJudge)")
+    } else {
+        expect(statusClaude.contains(L("규칙으로", "rules decide")), "offline status falls back to rules")
+    }
 
     // A judged message sent again another way is kept, on this Mac only, the newest 1,000.
     let corrections = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("route-corrections-\(UUID().uuidString).jsonl")

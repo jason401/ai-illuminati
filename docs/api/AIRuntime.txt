@@ -735,6 +735,7 @@ ModelHub.models(for:) | static func models(for account: Account) -> [ModelInfo]
 ModelHub.newPictures(_:since:sessions:) | static func newPictures(_ account: Account, since: Date, sessions: Set<String>?) -> [URL]
 ModelHub.online | static var online: Bool { get }
 ModelHub.pick(_:_:) | static func pick(_ role: ModelRole, _ ask: ModelAsk) -> ModelPick
+ModelHub.pick(_:_:accounts:usage:probe:) | static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String : AIUsage], probe: Bool = true) -> ModelPick
 ModelHub.screenSession(_:) | static func screenSession(_ ref: ModelRef) -> (any ScreenModelSession)?
 ModelHub.sessions(_:) | static func sessions(_ account: Account) -> SessionStore?
 ModelHub.set(_:_:) | static func set(_ role: ModelRole, _ choice: ModelChoice)

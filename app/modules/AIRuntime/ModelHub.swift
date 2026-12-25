@@ -20,8 +20,16 @@ public enum ModelHub {
 
     public static func pick(_ role: ModelRole, _ ask: ModelAsk) -> ModelPick {
         let snapshot = lock.withLock { latest }
-        return pick(role, ask, accounts: snapshot.accounts, usage: snapshot.usage, online: CloudPick.online,
-                    models: { CloudModels.choices($0).map(\.id) }, googleReachable: GeminiUsage.googleReachable)
+        return pick(role, ask, accounts: snapshot.accounts, usage: snapshot.usage)
+    }
+
+    /// Picks from explicit accounts and usage readings (a chat's model or Settings status on the main thread).
+    /// `probe`: false skips network reachability checks (e.g. Google for Gemini) so UI code never blocks.
+    public static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage],
+                            probe: Bool = true) -> ModelPick {
+        pick(role, ask, accounts: accounts, usage: usage, online: CloudPick.online,
+             models: { CloudModels.choices($0).map(\.id) },
+             googleReachable: probe ? GeminiUsage.googleReachable : { true })
     }
 
     static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage], online: Bool,

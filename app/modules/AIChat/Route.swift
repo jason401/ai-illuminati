@@ -2,6 +2,7 @@ import Foundation
 import AIAccounts
 import AIChatRecords
 import AILocalization
+import AIModels
 import AISpaces
 import AIRuntime
 import AIWorkspace
@@ -372,32 +373,43 @@ struct RouteJudge {
     let effort: String?
     var local: Bool { account.isLocal }
 
-    // The small-model words and pick are AIRuntime's CloudPick, shared with Eye of Providence.
-    static var smallWords: [String] { CloudPick.smallWords }
-    static func smallModel(_ ids: [String]) -> String? { CloudPick.smallModel(ids) }
-
-    // Who judges, from every connected account (not only the chat's members), each allowed in the chat (its company lock),
-    // signed in and with usage left, of a kind the one with the most left: Claude with Haiku, else ChatGPT with its smallest
-    // model, else Gemini with its smallest, only while Google answers (agy opens a browser sign-in when its login cannot
-    // renew). Offline, or none of them: the local model that answers this message, when it is large (it loads for the answer
-    // anyway; a small or medium one has not been shown to judge better than the expressions). nil: the expressions decide.
-    static func pick(_ accounts: [Account], usage: [String: AIUsage], online: Bool, allowed: (Account) -> Bool,
-                     models: (Account) -> [String], googleReachable: () -> Bool,
-                     answerer: Account?, tier: (Account) -> LocalModel.Tier) -> RouteJudge? {
-        // Provider declaration order is the judge preference order.
-        let cloud = Account.Provider.allCases.filter { $0.traits.kind == .cloud }
-        if online, let best = CloudPick.best(accounts, usage: usage, providers: cloud, allowed: allowed,
-                                             models: models, googleReachable: googleReachable) {
-            return RouteJudge(account: best.account, model: best.model, effort: best.effort)
-        }
-        if let answerer, answerer.isLocal, allowed(answerer), tier(answerer) == .large {
-            return RouteJudge(account: answerer, model: nil, effort: nil)
-        }
-        return nil
+    // Who judges, through ModelHub (.chatJudge): Claude Haiku, then ChatGPT's smallest, then Gemini's smallest while
+    // Google answers; offline or none, the large local model answering this message. nil: the expressions decide.
+    static func pick(_ accounts: [Account], usage: [String: AIUsage], allowed: @escaping (Account) -> Bool,
+                     answerer: Account? = nil, probe: Bool = true) -> RouteJudge? {
+        var ask = ModelAsk(allowed: allowed)
+        ask.answerer = answerer
+        return from(ModelHub.pick(.chatJudge, ask, accounts: accounts, usage: usage, probe: probe),
+                    accounts: accounts, answerer: answerer)
     }
 
-    // Whether this Mac has a network path now (CloudPick.online): an offline Mac goes straight to its local judge.
-    static var online: Bool { CloudPick.online }
+    // Maps ModelHub's outcome to the judge value; .unavailable and .none both fall back to the expressions.
+    static func from(_ pick: ModelPick, accounts: [Account], answerer: Account?) -> RouteJudge? {
+        guard case .picked(let info, _) = pick else { return nil }
+        switch info.ref {
+        case .cloud(let id, let model, let effort):
+            guard let account = accounts.first(where: { $0.id == id }) else { return nil }
+            return RouteJudge(account: account, model: model, effort: effort)
+        case .local:
+            if let answerer, answerer.isLocal, ModelHub.info(answerer).ref == info.ref {
+                return RouteJudge(account: answerer, model: nil, effort: nil)
+            }
+            if let account = accounts.first(where: { $0.isLocal && ModelHub.info($0).ref == info.ref }) {
+                return RouteJudge(account: account, model: nil, effort: nil)
+            }
+            return nil
+        }
+    }
+
+    static func modelTitle(_ id: String, for account: Account) -> String {
+        ModelHub.models(for: account).first {
+            if case .cloud(_, let model, _) = $0.ref { return model == id }
+            return false
+        }?.shortTitle ?? id
+    }
+
+    // Whether this Mac has a network path now (ModelHub.online): an offline Mac goes straight to its local judge.
+    static var online: Bool { ModelHub.online }
 }
 
 // For Settings → Chat (Message sorting): the choice of judging by the rules alone, and the line that says who judges now.
@@ -407,32 +419,30 @@ public enum RouteJudging {
 
     // Without a chat's company lock and without asking Google (the main thread): Gemini is named as "when it answers".
     public static func status(_ accounts: [Account], usage: [String: AIUsage]) -> String {
-        let judge = RouteJudge.pick(accounts, usage: usage, online: RouteJudge.online, allowed: { $0.isCloud },
-                                    models: { CloudModels.choices($0).map(\.id) }, googleReachable: { true }, answerer: nil, tier: { _ in .small })
+        let judge = RouteJudge.pick(accounts, usage: usage, allowed: { $0.isCloud }, probe: false)
         guard let judge else {
             return L("판정할 AI가 없어요 · 규칙으로 정해요(로컬 모델이 답할 땐 16B 이상이면 그 모델이 판정)",
                      "No AI to judge · the rules decide (a local model of 16B or more judges the messages it answers)")
         }
-        let model = judge.model.map { model in CloudModels.choices(judge.account).first { $0.id == model }?.title ?? model } ?? L("기본 모델", "its default model")
+        let model = judge.model.map { RouteJudge.modelTitle($0, for: judge.account) } ?? L("기본 모델", "its default model")
         let who = judge.account.name.hasPrefix(judge.account.provider.title) ? judge.account.name : "\(judge.account.provider.title) (\(judge.account.name))"
         return L("지금 판정: \(who) · \(model)", "Judging now: \(who) · \(model)")
-            + (judge.account.provider == .gemini ? L(" · Google에 연결될 때만", " · only while Google answers") : "")
+            + (judge.account.provider.traits.catalog == .list ? L(" · Google에 연결될 때만", " · only while Google answers") : "")
     }
 }
 
 extension Discussion {
-    // The judge for a message in chat `room` (RouteJudge.pick with this app's accounts); `answerer`: who answers it.
+    // The judge for a message in chat `room` (ModelHub.pick(.chatJudge)); `answerer`: who answers it.
     // Settings' "Rules only": none, and the rules decide.
     func routeJudgeFor(room: UUID, answerer: Account?) -> RouteJudge? {
         if RouteJudging.rulesOnly { return nil }
-        return RouteJudge.pick(model.accounts, usage: model.latestUsage, online: RouteJudge.online,
-                        allowed: { self.permits($0, room: room) && ($0.isCloud || self.model.localEnabled) },
-                        models: { CloudModels.choices($0).map(\.id) }, googleReachable: GeminiUsage.googleReachable,
-                        answerer: answerer, tier: { LocalModel.tier($0) })
+        return RouteJudge.pick(model.accounts, usage: model.latestUsage,
+                               allowed: { self.permits($0, room: room) && ($0.isCloud || self.model.localEnabled) },
+                               answerer: answerer)
     }
 
     func judgeName(_ judge: RouteJudge) -> String {
-        label(judge.account) + (judge.model.map { model in " · " + (CloudModels.choices(judge.account).first { $0.id == model }?.title ?? model) } ?? "")
+        label(judge.account) + (judge.model.map { " · " + RouteJudge.modelTitle($0, for: judge.account) } ?? "")
     }
 
     // The way for one message: the fixed rules, then the judge (tests replace it with `routeJudge`, which gets the prompt),

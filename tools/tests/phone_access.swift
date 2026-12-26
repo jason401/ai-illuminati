@@ -184,6 +184,8 @@ private func testRemoteGoal(_ chat: Discussion, _ room: UUID, _ html: String) {
         const steps = () => $('turns').querySelector('.steps');
         const line = !!steps() && !steps().classList.contains('open') && steps().querySelector('.stext').textContent
           === GOAL_S.steps.replace('{d}', 1).replace('{n}', 3) + ' · Run tests · [2/5] swift';
+        const t = data.turns.find(t => t.plan), both = stepsHtml(Object.assign({}, t, {plan: t.plan.map((s, i) => i ? s : Object.assign({}, s, {status: 'doing'}))}));
+        const last = both.includes(' · Run tests · [2/5] swift</span>');
         steps().querySelector('.shead').click();
         data.turns[data.turns.length - 1].text += ' more';
         draw(data);
@@ -191,7 +193,7 @@ private func testRemoteGoal(_ chat: Discussion, _ room: UUID, _ html: String) {
         bar.click();
         draw(Object.assign({}, gone, {goal: null}));
         const closed = !sheetOpen && $('goalBar').classList.contains('hidden') && steps().querySelector('.stext').textContent.startsWith(GOAL_S.thisTurn + '#1 done');
-        window.webkit.messageHandlers.testPage.postMessage([strip, !!sheet, counted, line, kept, closed]);
+        window.webkit.messageHandlers.testPage.postMessage([strip, !!sheet, counted, line && last, kept, closed]);
         """)
     expect(results == Array(repeating: true, count: 6), "phone goal page: strip, sheet, clocks, steps line, kept unfolded, gone: \(String(describing: results))")
 }

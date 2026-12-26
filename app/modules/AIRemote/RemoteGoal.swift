@@ -123,11 +123,11 @@ enum RemoteGoal {
       goalTick();
     }
     // Above an answer: a Goal turn's line (what it did to the goal) or "Steps 2/5 · the step now"; tapped, the line whole and every
-    // step. The step shown is the first in progress, as the Mac's Steps card (the goal strip, as its card, takes the last).
+    // step. The step shown is the last in progress (an app step such as the review comes last), as the Mac and the goal strip.
     function stepsHtml(t) {
       const plan = t.plan || [];
       if (!t.goalNote && !plan.length) return '';
-      const done = plan.filter(s => s.status === 'done').length, now = plan.find(s => s.status === 'doing') || plan.find(s => s.status === 'blocked');
+      const done = plan.filter(s => s.status === 'done').length, now = plan.findLast(s => s.status === 'doing') || plan.find(s => s.status === 'blocked');
       const head = t.goalNote ? GOAL_S.thisTurn + t.goalNote + (plan.length ? ' ' + GOAL_S.logged.replace('{n}', plan.length) : '')
         : GOAL_S.steps.replace('{d}', done).replace('{n}', plan.length) + (t.live && now ? ' · ' + now.text + (now.status === 'doing' && now.sub ? ' · ' + now.sub : '') : '');
       return '<div class="steps' + (stepsOpen.has(t.key) ? ' open' : '') + '" data-steps="' + esc(t.key || '') + '"><button type="button" class="shead"' +

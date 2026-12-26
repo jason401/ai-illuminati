@@ -4441,7 +4441,7 @@ private struct WorkPlanView: View {
 
     private func content(_ now: Date) -> some View {
         let done = steps.filter { $0.status == .done }.count
-        let current = steps.first { $0.status == .doing } ?? steps.first { $0.status == .blocked }
+        let current = steps.last { $0.status == .doing } ?? steps.first { $0.status == .blocked }
         return DisclosureGroup(isExpanded: $fold.expanded) {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(steps.enumerated()), id: \.offset) { _, step in

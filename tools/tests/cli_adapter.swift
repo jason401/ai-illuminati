@@ -759,6 +759,12 @@ private func testClaudeScreenProcess() {
     print(json.dumps(dict(type='stream_event', event=dict(type='content_block_delta',
           delta=dict(type='text_delta', text='answer')))), flush=True)
     print(json.dumps(dict(type='result', result=pid, session_id=pid, usage=dict(input_tokens=17, output_tokens=2))), flush=True)
+    if msg['message']['content'][0]['text'] == 'check':
+        # Both pipes can close before the wrapper exits. The exit event must still wait for the PID.
+        os.close(1)
+        os.close(2)
+        time.sleep(.70)
+        os._exit(0)
     time.sleep(.70)
     print('trailing diagnostic', file=sys.stderr)
     """#.write(to: script, atomically: true, encoding: .utf8)

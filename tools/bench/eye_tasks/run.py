@@ -4,9 +4,12 @@
   python3 -B tools/bench/eye_tasks/run.py --dry-run
   python3 -B tools/bench/eye_tasks/run.py --inbox /path/to/empty/test/inbox [--task ID] [--lang en]
 
-The receiver must be a separate test instance, never the installed app. It takes request.json
-(id, task, max_steps, goal OR audio path) and atomically returns result.json with the same id
-and optional steps, status, error and timings. It must finish using the audio before replying.
+The receiver is Eye in the app (AIEye EyeBenchInbox), only after the user names the folder:
+`defaults write local.aiilluminati eyeBenchInbox /path/to/empty/test/inbox` (and `defaults delete
+local.aiilluminati eyeBenchInbox` afterwards); this runner never writes the app's settings. Eye answers
+with the model and the account chosen in its own menu, so a run uses that subscription. It takes
+request.json (id, task, max_steps, goal OR audio path) and atomically returns result.json with the
+same id and steps, status, error, heard and timings. It finishes using the audio before replying.
 Point it at the named inbox. Only one request may be outstanding. A timeout stops the run.
 The five settings tasks use a disposable preferences page. Mail, calendar and notes use offline
 test records. These are fixture results, not native app measurements. Finder uses real scratch files.

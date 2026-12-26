@@ -41,6 +41,8 @@ extension EyeRun {
         var settleMS = 0, captureMS = 0, marksMS = 0
         var route = "", routeWhy = ""
         var oneShot = false                           // F4/F8: one control picked on fresh marks; its click ends the goal
+        var sent: (png: Data, note: String)?          // M1: what a cloud step was sent, for the trace
+        var answer: String?                           // M1: the model's line
         func timing(_ original: EyeTiming) -> EyeTiming {
             var row = original
             row.stepID = id
@@ -385,6 +387,7 @@ extension EyeRun {
             fed = .keyframe; cost = nil
             let markNote = look.marks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
             let told = g.tally.told(context: g.context, marks: markNote)
+            look.sent = (png, told)
             say("☁︎ " + L("판단하는 중 · ", "Deciding · ") + title)
             guard live(g) else { return gone }
             if !hearing.isEmpty || userActed(since: look.looked) { return .again }   // nothing paid yet: look again once quiet
@@ -450,6 +453,7 @@ extension EyeRun {
             case .failure(let f): return .end(.failed(L("Eye 서버 오류 · ", "Eye server error · ") + f.message))
             }
         }
+        look.answer = String(a.raw.prefix(2000))
         return await answered(a, fed: fed, cost: cost, &g, &look, eyes: eyes)
     }
 

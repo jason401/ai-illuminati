@@ -137,7 +137,10 @@ import AIModels
     public static let shared = EyeController()
     public typealias State = EyeRun.State
     private lazy var run = EyeRun(host: self, brain: LocalEyeBrain())
-    @Published public internal(set) var state = State.off { didSet { panel?.refresh(); updateEars(); link?.eyeChanged(on: isOn) } }
+    @Published public internal(set) var state = State.off { didSet { panel?.refresh(); updateEars(); link?.eyeChanged(on: isOn); bench.update(on: isOn) } }
+    /// M8: the 40-task runner's folder, watched only while Eye is on and the user named one (EyeBenchInbox).
+    private lazy var bench = EyeBenchInbox(submit: { [weak self] text, voice in self?.submit(text, voice: voice) },
+                                           turn: { [weak self] id in self?.run.turns.turn(id) })
     /// The app around Eye (set at start; nil in tests): accounts and usage, the chat record, chat busy, the models window.
     public var link: (any EyeAppLink<[String: AIUsage], RunConditions>)?
     var record: ((UUID, String?, String) -> UUID?)? { link.map { link in { link.recordEye($0, goal: $1, line: $2) } } }

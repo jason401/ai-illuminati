@@ -33,19 +33,28 @@ func testEyeTrace() {
            && !EyeTrace.allowed(enabled: true, bundle: "com.apple.Safari", secure: true)
            && !EyeTrace.allowed(enabled: true, bundle: nil, secure: false)
            && EyeTrace.allowed(enabled: true, bundle: "com.apple.Safari", secure: false), "trace consent and sensitive apps")
-    let row = EyeTrace(id: UUID(), route: "rule", action: "click", result: "confirmed", display: .zero, marks: [], elapsedMS: 4)
+    let snapshot = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: CGRect(x: 0, y: 0, width: 800, height: 600),
+                                   marks: [EyeMark(number: 7, role: "AXTextField", label: "To", value: "secret@example.com",
+                                                   box: CGRect(x: 1, y: 2, width: 3, height: 4), source: .ax, dateRank: nil)])
+    let row = EyeTrace(id: UUID(), goal: "To에 입력해", route: "cloud", action: "click", result: "confirmed", why: "agent step", mark: 7,
+                       display: .zero, marks: EyeTrace.marks(snapshot), note: "Numbered controls…", answer: #"{"action":"click","mark":7}"#, elapsedMS: 4)
     do {
-        try row.save(in: dir)
-        let file = dir.appendingPathComponent(row.id.uuidString + ".json")
+        try row.save(in: dir, png: Data([0x89, 0x50, 0x4E, 0x47]))
+        let file = dir.appendingPathComponent(row.id.uuidString + ".json"), picture = dir.appendingPathComponent(row.id.uuidString + ".png")
         let data = try Data(contentsOf: file)
-        let decoded = try JSONDecoder().decode(EyeTrace.self, from: data)
-        let attrs = try fm.attributesOfItem(atPath: file.path)
-        expect(decoded.id == row.id && attrs[.posixPermissions] as? Int == 0o600, "private trace only")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(EyeTrace.self, from: data)
+        let attrs = try fm.attributesOfItem(atPath: file.path), pictureAttrs = try fm.attributesOfItem(atPath: picture.path)
+        expect(decoded.id == row.id && decoded.mark == 7 && decoded.marks.first?.label == "To" && decoded.answer == row.answer
+               && attrs[.posixPermissions] as? Int == 0o600 && pictureAttrs[.posixPermissions] as? Int == 0o600, "private trace only")
+        expect(!(String(data: data, encoding: .utf8) ?? "").contains("secret@example.com"), "a field's value is never kept")
         EyeTrace.prune(in: dir, now: Date().addingTimeInterval(6 * 86400))
-        expect(fm.fileExists(atPath: file.path), "six day trace kept")
+        expect(fm.fileExists(atPath: file.path) && fm.fileExists(atPath: picture.path), "six day trace kept")
         EyeTrace.prune(in: dir, now: Date().addingTimeInterval(8 * 86400))
-        expect(!fm.fileExists(atPath: file.path), "expired trace removed")
+        expect(!fm.fileExists(atPath: file.path) && !fm.fileExists(atPath: picture.path), "expired trace and its screen removed")
     } catch { expect(false, "trace round trip: \(error)") }
+    expect(!UserDefaults.app.bool(forKey: EyeTrace.enabledKey), "the trace is off unless the user turns it on")
     let clock = EyeCallTiming(row.id)
     for event in ["launch", "first", "first", "result", "exit"] { clock.event(event) }
     let times = clock.value

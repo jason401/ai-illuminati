@@ -1,5 +1,6 @@
 import Foundation
 import AIModels
+import AIAccounts
 @testable import AIEye
 
 // F5/F8: the lane of a step and the Mac model's multiple choice, with a pretend scorer (no model, no screen).
@@ -138,4 +139,36 @@ func testEyePointerVoice() {
     expect(EyeHints.words(labels: (0..<60).map { "Item \($0)" }, apps: ["Safari"]).last == "Safari"
            && EyeHints.words(labels: (0..<60).map { "Item \($0)" }, apps: ["Safari"]).count == EyeHints.limit, "the apps keep their place")
     print("PASS: Eye pointer owner, own voice through speakers, transcriber hints")
+}
+
+// M8: the runner's request and result files (EyeBenchInbox), with a folder of the test's own.
+func testEyeBenchInbox() {
+    typealias B = EyeBenchInbox
+    let ok = B.request(Data(#"{"id":"a1","task":"browser-01","max_steps":15,"goal":"저장 눌러"}"#.utf8))
+    expect(ok == B.Request(id: "a1", task: "browser-01", maxSteps: 15, goal: "저장 눌러", audio: nil), "a goal request")
+    expect(B.request(Data(#"{"id":"a2","audio":"/tmp/x.aiff"}"#.utf8))?.audio == "/tmp/x.aiff", "an audio request")
+    expect(B.request(Data(#"{"id":"a3","goal":"x","audio":"/tmp/x.aiff"}"#.utf8)) == nil && B.request(Data(#"{"goal":"x"}"#.utf8)) == nil
+           && B.request(Data(#"{"id":"a4","audio":"x.aiff"}"#.utf8)) == nil && B.request(Data("not json".utf8)) == nil,
+           "goal or audio, an id, an absolute audio path")
+    var turn = EyeTurn(id: UUID(), heard: "저장 눌러", voice: false, outcome: .partial("입력 결과를 확인하지 못했어."), started: Date(), changed: Date())
+    turn.understood = [EyeStep("누르기", .done), EyeStep("입력", .cancelled)]
+    turn.ended = turn.started.addingTimeInterval(1.5)
+    let result = B.result(ok!, turn: turn)
+    expect(result["id"] as? String == "a1" && result["status"] as? String == "partial" && result["steps"] as? Int == 1
+           && (result["timings"] as? [String: Int])?["ms"] == 1500 && result["error"] as? String == "입력 결과를 확인하지 못했어.",
+           "a partial turn's result: \(result)")
+    turn.outcome = .done("ok")
+    expect(B.result(ok!, turn: turn)["status"] as? String == "finished" && B.result(ok!, turn: turn)["error"] == nil, "a done turn is finished")
+    let folder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("bench-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: folder) }
+    expect(B.safeFolder(folder.path) != nil && B.safeFolder("relative/path") == nil, "the user's own folder")
+    try? FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: folder.path)
+    expect(B.safeFolder(folder.path) == nil, "a folder others may write is refused")
+    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+    let link = folder.appendingPathComponent("link.json"), real = folder.appendingPathComponent("real.json")
+    FileManager.default.createFile(atPath: real.path, contents: Data("{}".utf8))
+    try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+    expect(B.safeFile(real) && !B.safeFile(link), "a request file that is a link is refused")
+    print("PASS: Eye bench inbox (requests, results, the user's own folder and files)")
 }

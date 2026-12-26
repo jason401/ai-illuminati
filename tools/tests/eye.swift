@@ -33,6 +33,7 @@ import AIModels
 func testEye() {
     testEyeTrace()
     testEyePointerVoice()
+    testEyeBenchInbox()
     expect(EyeRun.actionLimit(-1) == 15 && EyeRun.actionLimit(3) == 3 && EyeRun.actionLimit(100) == 15, "action limit is bounded")
     var motion = EyeMotion()
     motion.note([7], at: 0)

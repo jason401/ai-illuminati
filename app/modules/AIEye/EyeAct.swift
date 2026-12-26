@@ -147,9 +147,14 @@ extension EyeRun {
         var traceResult = "blocked"
         defer {
             timing.write()
-            EyeTrace.record(id: look.id, route: timing.route, action: String(Self.name(action).prefix { $0 != " " }),
-                            result: traceResult, display: eyes.screen, snapshot: look.marks,
-                            front: look.observed.front, elapsedMS: Int(Date().timeIntervalSince(look.looked) * 1000))
+            var mark: Int?
+            if case .mark(let n, _, _, _) = action { mark = n }
+            EyeTrace.record(EyeTrace(id: look.id, goal: String(g.goal.prefix(200)), route: timing.route,
+                                     action: String(Self.name(action).prefix { $0 != " " }), result: traceResult,
+                                     why: look.routeWhy, mark: mark, display: eyes.screen, marks: EyeTrace.marks(look.marks),
+                                     note: look.sent.map { String($0.note.prefix(8000)) }, answer: look.answer,
+                                     elapsedMS: Int(Date().timeIntervalSince(look.looked) * 1000)),
+                            png: look.sent?.png, snapshot: look.marks, front: look.observed.front)
         }
         let scope = g.scope, started = g.started, paused = g.paused, looked = look.looked
         let ms = " · \(timing.decisionMS) ms"

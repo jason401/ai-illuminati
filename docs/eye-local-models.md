@@ -1,16 +1,26 @@
 # Eye local control selection · 2026-12-26
 
-Apple M4, 16 GB unified memory (machine specification from the handoff), macOS 27.2.1 build 26B131, Chrome 159.0.8154.113, Homebrew Python 3.15.2. F9 measures a single choice. The 40-task runner measures end states separately.
+Apple M4, 16 GB unified memory (sysctl), macOS 27.2.1 build 26B131, Chrome 159.0.8154.113, Homebrew Python 3.15.2. F9 measures a single choice. The 40-task runner measures end states separately.
 
-**No model completed a trial in this workspace.** A dash means unmeasured. There is no basis yet for a ranking or a decision on adding LiteRT.
+Measured on this Mac on 2026-12-26 (Claude (개인), main after b33696a), in a throwaway MLX-VLM 0.8.5 environment at
+`~/Library/Caches/eye-bench/venv` (outside the app's folders), the 20 cases rendered by headless Chrome from the practice pages.
 
-| Model | Right /20 | KO /10 | EN /10 | First median ms | Repeat median ms | Peak MLX / RSS | Observed blocker |
+| Model | Right /20 | KO /10 | EN /10 | First median ms | Repeat median ms | Peak MLX / RSS | Notes |
 |---|---:|---:|---:|---:|---:|---:|---|
-| [Qwen3.5 2B MLX 4-bit](https://huggingface.co/mlx-community/Qwen3.5-2B-4bit) | — | — | — | — | — | — | No cached 2B weights. Python lacks huggingface_hub and mlx_vlm. |
-| [Gemma 4 E2B MLX 4-bit](https://huggingface.co/mlx-community/gemma-4-e2b-it-4bit) | — | — | — | — | — | — | No cached E2B weights. Same missing Python packages. |
-| [Skyfall Gemma 4 E2B](https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai) | — | — | — | — | — | — | No cached Core AI .litertlm file, installed Skyfall app or LiteRT-LM / Apple Core AI dispatch libraries in the local source checkout. |
+| [Qwen3.5 2B MLX 4-bit](https://huggingface.co/mlx-community/Qwen3.5-2B-4bit) `674aaa7` | 15 | 7 | 8 | 3224 | 49 | 2.71 GB / 1.30 GB | the app's own Python session (engine.py); wrong: popup en (C for none), repo ko (D for none), rows ko (a for X), search ko (B for A), settings en (E for C); repeats changed 0 |
+| [Gemma 4 E2B MLX 4-bit](https://huggingface.co/mlx-community/gemma-4-e2b-it-4bit) `2387675` | 18 | 9 | 9 | 693 | 27 | 4.30 GB / 1.40 GB | MLX-VLM's Gemma 4 with its own template and cache (not yet the app's engine); wrong: popup en (C for none), repo ko (B for none); repeats changed 0 |
+| [Skyfall Gemma 4 E2B](https://huggingface.co/KamilPyc/gemma-4-E2B-skyfall-coreai) | — | — | — | — | — | — | not run: a LiteRT-LM `.litertlm` model needs the LiteRT-LM runtime and Apple Core AI dispatch libraries, which neither the app nor this harness has; adding LiteRT is not needed while Gemma 4 E2B on MLX already reaches 18/20 |
 
-Chrome aborted with signal 6 at `Target.createTarget` before the first PNG. The request to launch outside the sandbox was denied. The workspace also disallowed a network probe for Hugging Face and PyPI. No model files were downloaded. These are environment limitations. An older generated-action benchmark and Skyfall's own scores use different inputs and do not fill this table.
+"First" is one case's image load, screen-and-labels prefill and scoring; "repeat" scores the same request again on the cached
+screen (the app's same-screen prefix reuse, F7). Model load, rendering and downloads are excluded. Peak MLX and RSS overlap.
+
+What it means for Eye:
+- Gemma 4 E2B meets the plan's local choice bar (18/20) and is about 4.6× faster on a new screen than Qwen3.5 2B; it uses
+  about 1.6 GB more MLX memory at peak. Using it as Eye's model needs mlx_eye's engine to load Gemma 4 (today it loads the
+  Qwen3.5 family); that is a follow-up, and which model Eye uses stays the user's choice in the models window.
+- Qwen3.5 2B (15/20) through the app's own session is what Eye's local lane gets now. EyeChoice acts only on a share of 0.8
+  or more that also survives the shuffled list, so a wrong top pick more often goes on to the cloud than gets clicked.
+- 20 cases are few: one case is 5 points. Treat the gap between the two models as real, the exact scores as rough.
 
 ## Reproduction
 

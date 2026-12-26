@@ -1,15 +1,23 @@
 import AppKit
 import AIAccounts
 
-/// Local diagnostics never authorize a second model call. Only non-editable, non-sensitive
-/// steps are eligible. Store structural marks, not their values or the model's free text.
+/// M1: one step of a goal, kept only when the user turns it on (`defaults write local.aiilluminati eyeTraceEnabled
+/// -bool true`), for the replay command (tools/bench/eye_replay.sh) to send again what the user picks. 0600 files in a
+/// 0700 folder, gone after 7 days, never for sensitive apps or a password field. What it holds: the request, the
+/// controls' roles, names and boxes (never their values), what the model read and answered, the screen it was sent
+/// (<id>.png beside <id>.json), the lane, the action and its result. Recording never calls a model.
 struct EyeTrace: Codable {
-    struct Mark: Codable {
-        let number: Int, role: String, box: CGRect
+    struct Mark: Codable, Equatable {
+        let number: Int, role: String, label: String, box: CGRect
     }
     let id: UUID
+    var at = Date()
+    var goal = ""
     let route: String, action: String, result: String
+    var why = ""
+    var mark: Int?
     let display: CGRect, marks: [Mark]
+    var note: String?, answer: String?
     let elapsedMS: Int
     static let enabledKey = "eyeTraceEnabled"
     static var directory: URL {
@@ -19,40 +27,44 @@ struct EyeTrace: Codable {
         guard enabled, !secure, let bundle, EyeHands.allowedApp(bundle), !MacControl.asksAlways(bundle) else { return false }
         return !["com.apple.mail", "com.apple.MobileSMS", "com.apple.Notes", "com.apple.iCal", "com.apple.reminders"].contains(bundle)
     }
-    @MainActor static func record(id: UUID, route: String, action: String, result: String, display: CGRect,
-                                  snapshot: EyeMarkSnapshot?, front: pid_t?, elapsedMS: Int) {
+    /// The marks as kept: a text field's name is kept, its value never (EyeMark.value is left out).
+    static func marks(_ snapshot: EyeMarkSnapshot?) -> [Mark] {
+        snapshot?.marks.map { Mark(number: $0.number, role: $0.role, label: String($0.label.prefix(60)), box: $0.box) } ?? []
+    }
+    @MainActor static func record(_ row: EyeTrace, png: Data?, snapshot: EyeMarkSnapshot?, front: pid_t?) {
         guard UserDefaults.app.bool(forKey: enabledKey), let app = NSWorkspace.shared.frontmostApplication,
               front == app.processIdentifier, snapshot == nil || snapshot?.appPID == front,
               allowed(enabled: true, bundle: app.bundleIdentifier, secure: MacControl.secureFocus()) else { return }
-        let marks = snapshot?.marks.map { Mark(number: $0.number, role: $0.role, box: $0.box) } ?? []
-        let row = EyeTrace(id: id, route: route, action: action, result: result, display: display,
-                           marks: marks, elapsedMS: elapsedMS)
-        EyeTiming.queue.async { try? row.save(in: directory) }
+        EyeTiming.queue.async { try? row.save(in: directory, png: png) }
     }
     static func prune(in folder: URL, now: Date = Date()) {
         let fm = FileManager.default
         guard (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
               let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
-        for url in files where url.pathExtension == "json" && UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {
+        for url in files where ["json", "png"].contains(url.pathExtension) && UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {
             guard let info = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]),
                   info.isRegularFile == true, info.isSymbolicLink == false, let date = info.contentModificationDate,
                   now.timeIntervalSince(date) >= 7 * 86400 else { continue }
             try? fm.removeItem(at: url)
         }
     }
-    func save(in folder: URL) throws {
+    func save(in folder: URL, png: Data? = nil) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard try folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else { return }
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         Self.prune(in: folder)
-        let path = folder.appendingPathComponent(id.uuidString + ".json").path
-        let data = try JSONEncoder().encode(self)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try Self.write(try encoder.encode(self), to: folder.appendingPathComponent(id.uuidString + ".json").path)
+        if let png { try Self.write(png, to: folder.appendingPathComponent(id.uuidString + ".png").path) }
+    }
+    private static func write(_ data: Data, to path: String) throws {
         let fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do { try handle.write(contentsOf: data); try handle.close() }
-        catch { try? fm.removeItem(atPath: path); throw error }
+        catch { try? FileManager.default.removeItem(atPath: path); throw error }
     }
 }
 

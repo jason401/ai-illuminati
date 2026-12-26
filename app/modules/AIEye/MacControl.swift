@@ -13,11 +13,21 @@ public enum MacControl {
     static let screenNames: Set<String> = ["mac_screenshot", "mac_windows", "mac_ui", "mac_wait"]
     static let inputNames: Set<String> = ["mac_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_run"]
     static let handNames: Set<String> = inputNames.union(["mac_open"])
+    /// Eye's own verbs: run by perform for a session that turned their flag on, never offered in tools().
+    static let eyeVerbs: Set<String> = ["mac_menu", "mac_place_window", "mac_hover"]
+    static func verbOn(_ name: String, _ session: Session) -> Bool {
+        switch name {
+        case "mac_menu": return session.menuPress
+        case "mac_place_window": return session.placeWindow
+        case "mac_hover": return session.richClicks
+        default: return !eyeVerbs.contains(name)
+        }
+    }
     /// Names the bridge waits longer for: hands (a card, the user's input), mac_wait (up to 30 s) and mac_run.
     public static let slowNames: Set<String> = handNames.union(["mac_wait"])
     /// How long the app waits for one call before it gives up and cancels it.
     public static func callWait(_ name: String) -> TimeInterval {
-        name == "mac_run" ? runBudget + 20 : handNames.contains(name) ? approvalWait + 50 : name == "mac_wait" ? 45 : 12
+        name == "mac_run" ? runBudget + 20 : handNames.contains(name) || eyeVerbs.contains(name) ? approvalWait + 50 : name == "mac_wait" ? 45 : 12
     }
 
     /// Any Mac tool for this account: viewing (on), or hands (ask or on). Of the models on this Mac only Illuminati (by its
@@ -31,7 +41,7 @@ public enum MacControl {
     static func allowed(_ name: String, _ account: Account?) -> Bool {
         guard enabled(account), let account else { return false }
         if screenNames.contains(name) { return AICapabilities.rule(account, .screen) == .on }
-        if inputNames.contains(name) { return AICapabilities.rule(account, .input) != .off }
+        if inputNames.contains(name) || eyeVerbs.contains(name) { return AICapabilities.rule(account, .input) != .off }
         return name == "mac_open" && AICapabilities.rule(account, .apps) != .off
     }
 
@@ -88,7 +98,7 @@ public enum MacControl {
 
     @MainActor public static func perform(_ name: String, _ arguments: [String: Any], scope: UUID? = nil) async -> [String: Any] {
         if name == "mac_run" { return await run(arguments, scope: scope) }
-        if handNames.contains(name) { return await hand(name, arguments, session: scope.flatMap(session)) }
+        if handNames.contains(name) || eyeVerbs.contains(name) { return await hand(name, arguments, session: scope.flatMap(session)) }
         // Viewing is "on" only: a name left out of the list is refused when called anyway.
         if let account = scope.flatMap(session)?.account, !allowed(name, account) {
             return failure(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings)."))
@@ -243,6 +253,13 @@ extension MacControl {
         var selectedField: AXUIElement?
         var singlePress = false
         var checkWindows = false
+        // Eye v3 hands (docs/EYE_SKYFALL_PLAN.md), all off for the chat's mac_* tools.
+        var realKeys = false                // H3: real keys / paste in web editors that ignore Unicode events
+        var menuPress = false               // H6: mac_menu
+        var placeWindow = false             // H8: mac_place_window
+        var reuseTabs = false               // H9: mac_open url brings an open tab of the site forward; "known"
+        var richClicks = false              // H10: mac_click modifiers/count, mac_hover
+        var dialogRisk = false              // H14: irreversible dialogs, Return in chat/mail/terminal
         var mapping: Mapping?               // the newest mac_screenshot of this answer
         var allowedApps: Set<String> = []   // bundle IDs allowed on a card in this answer
         var refusedApps: Set<String> = []   // refused or unanswered: not asked again in this answer
@@ -379,6 +396,7 @@ extension MacControl {
 
     @MainActor static func hand(_ name: String, _ arguments: [String: Any], session: Session?) async -> [String: Any] {
         guard let session, !session.stopped else { return failure(L("이 답의 맥 조작이 끝났어요.", "Mac control for this answer has ended.")) }
+        guard verbOn(name, session) else { return failure(L("쓸 수 없는 맥 도구예요.", "This Mac tool is unavailable.")) }
         guard allowed(name, session.account) else { return failure(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings).")) }
         guard AXIsProcessTrusted() else {
             return failure(L("손쉬운 사용 권한이 꺼져 있어요: AI별 설정 ▸ 손쉬운 사용에서 AI Illuminati를 켜 주세요.",
@@ -393,6 +411,8 @@ extension MacControl {
         do {
             switch name {
             case "mac_open": return try await open(arguments, session)
+            case "mac_menu": return try await MacMenus.press(arguments, session)
+            case "mac_place_window": return try await MacWindow.place(arguments, session)
             default: return try await input(name, arguments, session)
             }
         } catch {
@@ -523,6 +543,47 @@ extension MacControl {
         return n
     }
 
+    // H10 · josh's click verbs. "modifiers": ["cmd", "shift"] or "cmd+shift"; "count": 1–3 (3 = triple click).
+    static func clickFlags(_ value: Any?) -> CGEventFlags? {
+        let parts: [String]
+        switch value {
+        case nil: return []
+        case let text as String: parts = text.split(separator: "+").map(String.init)
+        case let list as [String]: parts = list
+        default: return nil
+        }
+        var flags: CGEventFlags = []
+        for part in parts.map({ $0.trimmingCharacters(in: .whitespaces).lowercased() }) where !part.isEmpty {
+            switch part {
+            case "cmd", "command", "⌘": flags.insert(.maskCommand)
+            case "shift", "⇧": flags.insert(.maskShift)
+            case "ctrl", "control", "⌃": flags.insert(.maskControl)
+            case "alt", "option", "opt", "⌥": flags.insert(.maskAlternate)
+            default: return nil
+            }
+        }
+        return flags
+    }
+
+    static func clickExtras(_ arguments: [String: Any]) throws -> (count: Int, flags: CGEventFlags) {
+        guard let flags = clickFlags(arguments["modifiers"]) else {
+            throw HandError(message: L("modifiers는 cmd, shift, option, ctrl 중에서 주세요.", "modifiers are cmd, shift, option or ctrl."))
+        }
+        guard arguments["count"] != nil else { return (arguments["double"] as? Bool == true ? 2 : 1, flags) }
+        guard let value = number(arguments, "count"), let count = Int(exactly: value), (1...3).contains(count) else {
+            throw HandError(message: L("count는 1, 2, 3 중 하나예요.", "count must be 1, 2 or 3."))
+        }
+        return (count, flags)
+    }
+
+    static func clickKind(right: Bool, count: Int, flags: CGEventFlags) -> String {
+        let held = [(CGEventFlags.maskControl, "⌃"), (.maskAlternate, "⌥"), (.maskShift, "⇧"), (.maskCommand, "⌘")]
+            .filter { flags.contains($0.0) }.map(\.1).joined()
+        let kind = right ? L("오른쪽 클릭", "Right-click") : count == 3 ? L("세 번 클릭", "Triple-click")
+            : count == 2 ? L("두 번 클릭", "Double-click") : L("클릭", "Click")
+        return held.isEmpty ? kind : held + "-" + kind
+    }
+
     static func number(_ arguments: [String: Any], _ key: String) -> Double? {
         guard let value = arguments[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
         return value.doubleValue
@@ -602,9 +663,14 @@ extension MacControl {
         let say = session.speaker
         switch name {
         case "mac_click":
-            let right = arguments["button"] as? String == "right", twice = arguments["double"] as? Bool == true
-            let kind = right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("클릭", "Click")
-            if let n = try elementNumber(arguments) { return try await clickElement(n, kind: kind, right: right, twice: twice, session) }
+            let right = arguments["button"] as? String == "right"
+            // H10: modifiers and a triple click only for a session that asked for them; the chat's clicks stay as they were.
+            let (count, flags) = session.richClicks ? try clickExtras(arguments) : (arguments["double"] as? Bool == true ? 2 : 1, [])
+            let twice = count == 2
+            let kind = clickKind(right: right, count: count, flags: flags)
+            if let n = try elementNumber(arguments) {
+                return try await clickElement(n, kind: kind, right: right, twice: twice, count: count, flags: flags, session)
+            }
             guard number(arguments, "x") != nil, number(arguments, "y") != nil else {
                 throw HandError(message: L("element(mac_ui의 #번호)나 x, y를 주세요.", "Give element (a #number from mac_ui) or x and y."))
             }
@@ -612,6 +678,7 @@ extension MacControl {
             let action = kind + " (\(Int(at.x)), \(Int(at.y)))"
             let unverified = arguments["unverified"] as? Bool == true
             let asked = (right ? nil : riskyAt(at))
+                ?? (session.dialogRisk && !right ? riskyDialogAt(at) : nil)
                 ?? (unverified ? L("확인 안 된 좌표 클릭", "Unverified coordinate click") : nil)
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에서 클릭하려고 해요", "\(say) wants to click in \($0)") },
@@ -623,13 +690,25 @@ extension MacControl {
             try await Hands.moveCursor(to: at, session)
             try Hands.shared.check(session)
             if session.singlePress && !unverified {
-                if let note = try eyeClick(at, element: nil, right: right, twice: twice, session) { return done(note) }
+                if let note = try eyeClick(at, element: nil, right: right, twice: twice, count: count, flags: flags, session) { return done(note) }
             } else {
                 try requireUncovered(at, in: session)
                 if let request = session.switchRequest, let hit = EyeHands.target(at),
                    let note = try checkSwitch(hit.element, request: request) { return done(note) }
-                Hands.click(at, right: right, count: twice ? 2 : 1)
+                Hands.click(at, right: right, count: count, flags: flags)
             }
+            session.note(action + " · " + target.name)
+            return done(action + " · " + target.name)
+        case "mac_hover":
+            if let n = try elementNumber(arguments) { return try await hoverElement(n, session) }
+            let at = try point(arguments, "x", "y", session)
+            let action = L("마우스 올리기", "Hover") + " (\(Int(at.x)), \(Int(at.y)))"
+            let target = try await permit(session, capability: .input, action: action,
+                                          verb: { L(subject(say) + " \($0)에서 마우스를 올리려고 해요", "\(say) wants to hover in \($0)") },
+                                          detail: "", typing: false, resolve: { self.target(app(at: at)) })
+            try await Hands.moveCursor(to: at, session)
+            try Hands.shared.check(session)
+            Hands.hover(at)
             session.note(action + " · " + target.name)
             return done(action + " · " + target.name)
         case "mac_drag":
@@ -692,10 +771,13 @@ extension MacControl {
             let normalizedKey = keys.lowercased().trimmingCharacters(in: .whitespaces)
             let isReturn = ["return", "enter"].contains(normalizedKey)
             let returnNeedsCard = session.riskyReturn && isReturn && !isSafeReturnFocusNow()
+            // H14: a key that answers a dialog saying it cannot be undone; Return where it sends (chat, mail, a terminal).
+            let dialogKey = session.dialogRisk && (["return", "enter", "space"].contains(normalizedKey) && riskyDialogNow()
+                || isReturn && returnSendsNow())
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에서 키를 누르려고 해요", "\(say) wants to press keys in \($0)") },
                                           detail: windowDetail(NSWorkspace.shared.frontmostApplication), typing: true,
-                                          risky: riskyKeys(keys) || returnNeedsCard ? normalizedKey : nil,
+                                          risky: riskyKeys(keys) || returnNeedsCard || dialogKey ? normalizedKey : nil,
                                           resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
             try Hands.shared.check(session)
             if session.verifiedInput {
@@ -712,10 +794,19 @@ extension MacControl {
     @MainActor private static func open(_ arguments: [String: Any], _ session: Session) async throws -> [String: Any] {
         let say = session.speaker
         let workspace = NSWorkspace.shared
-        if let address = arguments["url"] as? String, !address.isEmpty {
+        if var address = arguments["url"] as? String, !address.isEmpty {
             // Only web pages: a file or custom scheme could run anything.
-            guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
+            guard var url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
                 throw HandError(message: L("http 또는 https 주소만 열 수 있어요.", "Only http or https addresses can be opened."))
+            }
+            // H9 · josh J9: a path in neither the request nor the screen's words is made up; the site's front page instead.
+            var madeUp: String?
+            if session.reuseTabs, let known = MacWindow.known(arguments["known"]), !MacWindow.isFrontPage(url),
+               !MacWindow.given(url, known: known), let front = MacWindow.frontPage(url) {
+                url = front
+                address = front.absoluteString
+                madeUp = L("아무도 주지 않은 경로라 사이트 첫 페이지를 열었어요. 그 사이트의 검색과 링크로 찾아가세요.",
+                           "Opened the site's front page instead: nobody gave the rest of that address. Find the way from its own search and links.")
             }
             let preferred = (arguments["browser"] as? String).flatMap { EyeHands.browsers.contains($0) ? workspace.urlForApplication(withBundleIdentifier: $0) : nil }
             guard let handler = preferred ?? workspace.urlForApplication(toOpen: url) else { throw HandError(message: L("이 주소를 열 앱이 없어요.", "No app opens this address.")) }
@@ -728,6 +819,15 @@ extension MacControl {
                 Target(app: nil, bundle: bundle, name: name, own: bundle == Bundle.main.bundleIdentifier)
             })
             try Hands.shared.check(session)
+            let extra = madeUp.map { " · " + $0 } ?? ""
+            // H9: an open tab of the site comes forward through the browser's own AX tab strip (no AppleScript needed).
+            if session.reuseTabs, EyeHands.browsers.contains(bundle),
+               let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first(where: { $0.activationPolicy == .regular }),
+               let note = try await MacWindow.bringForward(url, in: running, session) {
+                session.note(action + " · " + target.name)
+                return done(action + " · " + target.name + " · " + note + extra)
+                    .merging(["url": address, "reused": true, "front_page": madeUp != nil]) { $1 }
+            }
             if let preferred {
                 let cfg = NSWorkspace.OpenConfiguration()
                 cfg.activates = true
@@ -737,7 +837,8 @@ extension MacControl {
                 guard workspace.open(url) else { throw HandError(message: L("주소를 열지 못했어요.", "Could not open the address.")) }
             }
             session.note(action + " · " + target.name)
-            return done(action + " · " + target.name)
+            let result = done(action + " · " + target.name + extra)
+            return session.reuseTabs ? result.merging(["url": address, "reused": false, "front_page": madeUp != nil]) { $1 } : result
         }
         guard let wanted = (arguments["app"] as? String)?.trimmingCharacters(in: .whitespaces), !wanted.isEmpty else {
             throw HandError(message: L("app이나 url 중 하나를 주세요.", "Give app or url."))
@@ -932,16 +1033,23 @@ extension MacControl {
         }
     }
 
-    static func click(_ point: CGPoint, right: Bool, count: Int) {
+    /// flags (H10): ⌘/⇧/⌥/⌃ held for the click, on every event of it, so nothing stays held afterwards.
+    static func click(_ point: CGPoint, right: Bool, count: Int, flags: CGEventFlags = []) {
         post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
         let button: CGMouseButton = right ? .right : .left
         for n in 1...count {
             for type in right ? [CGEventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
                 let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
                 event?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+                if !flags.isEmpty { event?.flags = flags }
                 post(event)
             }
         }
+    }
+
+    /// H10: the pointer rests on the point (menus and tooltips that open on hover); nothing is pressed.
+    static func hover(_ point: CGPoint) {
+        post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
     }
 
     static func drag(_ from: CGPoint, _ to: CGPoint, _ session: MacControl.Session) async throws {
@@ -1004,6 +1112,23 @@ extension MacControl {
             session.posting = true
             let pause = session.typeInterval
             if pause > 0 { try await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
+        }
+    }
+
+    /// H3: one real key with the character it makes, so pages that read key codes and those that read text both get it.
+    static func stroke(_ stroke: MacInput.Stroke) {
+        switch stroke {
+        case .returnKey: press(CGKeyCode(kVK_Return), flags: [])
+        case .tab: press(CGKeyCode(kVK_Tab), flags: [])
+        case .unicode(let text): unicode(text)
+        case .key(let code, let flags, let text):
+            let units = Array(text.utf16)
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
+                event?.flags = flags
+                event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                post(event)
+            }
         }
     }
 

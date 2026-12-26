@@ -232,6 +232,113 @@ extension MacControl {
           "\(speaker) wants to do something hard to undo in \(app): \(clip(label))")
     }
 
+    // MARK: H14 · Kamil K17 (Safety.swift:156-274). Off unless Session.dialogRisk.
+
+    /// A dialog that says agreeing cannot be taken back.
+    static let irreversibleWords = ["cannot be undone", "can't be undone", "can not be undone", "cannot undo", "can't undo",
+                                    "permanently", "permanent", "irreversible", "will be lost", "can't be recovered",
+                                    "cannot be recovered", "되돌릴 수 없", "취소할 수 없", "복구할 수 없", "실행 취소할 수 없", "영구"]
+    static func irreversibleDialog(_ text: String?) -> Bool {
+        guard let text else { return false }
+        let plain = text.lowercased().replacingOccurrences(of: "’", with: "'").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return irreversibleWords.contains(where: plain.contains)
+    }
+
+    // A button that backs out (Cancel, Keep, 취소) does not agree; "Don't Save" does: it is the refusal that loses work.
+    static let backsOutExact: Set<String> = ["close", "취소", "닫기", "아니요", "아니오", "뒤로", "뒤로 가기", "저장", "저장하기",
+                                             "도움말", "더 알아보기", "자세히 보기"]
+    static let backsOutFirst: Set<String> = ["cancel", "no", "don't", "dont", "not", "never", "keep", "back", "dismiss", "later",
+                                             "save", "help", "learn", "show"]
+    static let backsOutParts = ["않음", "않기", "나중에", "안 함", "안함", "유지"]
+    static let losesWork: Set<String> = ["don't save", "dont save", "저장 안 함", "저장 안함", "저장안함", "저장하지 않음", "저장하지 않기"]
+    static func agreesToDialog(_ label: String) -> Bool {
+        let key = label.lowercased().replacingOccurrences(of: "’", with: "'").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard key.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
+        if losesWork.contains(key) { return true }
+        if backsOutExact.contains(key) || backsOutParts.contains(where: key.contains) { return false }
+        let first = key.split(whereSeparator: { !$0.isLetter && $0 != "'" }).first.map(String.init) ?? ""
+        return !backsOutFirst.contains(first)
+    }
+
+    /// The button's label when it agrees to a dialog that cannot be undone ("OK", "Continue", "Erase"), else nil.
+    static func riskyDialogButton(_ label: String, dialog: String?) -> String? {
+        irreversibleDialog(dialog) && agreesToDialog(label) ? label : nil
+    }
+
+    // Return sends here: chat and mail apps and terminals (by bundle, and by name for the translated ones).
+    static let sendingApps: Set<String> = ["com.apple.mail", "com.apple.MobileSMS", "com.microsoft.Outlook", "com.tinyspeck.slackmacgap",
+                                           "com.kakao.KakaoTalkMac", "com.hnc.Discord", "com.microsoft.teams2", "com.microsoft.teams",
+                                           "ru.keepcoder.Telegram", "net.whatsapp.WhatsApp", "org.whispersystems.signal-desktop",
+                                           "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
+                                           "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty", "co.zeit.hyper", "com.github.wez.wezterm"]
+    static let sendingNames = ["mail", "outlook", "messages", "slack", "discord", "telegram", "whatsapp", "signal", "teams",
+                               "terminal", "iterm", "warp", "kitty", "alacritty", "ghostty", "wezterm",
+                               "메일", "메시지", "카카오톡", "터미널"]
+    static func returnSends(bundle: String?, name: String?, searchField: Bool) -> Bool {
+        guard !searchField else { return false }
+        if let bundle, sendingApps.contains(bundle) { return true }
+        let lower = name?.lowercased() ?? ""
+        return sendingNames.contains(where: lower.contains)
+    }
+
+    /// The words of the dialog or sheet an element is in, read from its texts (at most 60 nodes); nil outside one.
+    @MainActor static func dialogText(_ element: AXUIElement) -> String? {
+        var node = element
+        for _ in 0..<8 {
+            let role = ax(node, kAXRoleAttribute) as? String ?? "", subrole = ax(node, kAXSubroleAttribute) as? String ?? ""
+            if role == "AXSheet" || ["AXDialog", "AXSystemDialog", "AXStandardAlert"].contains(subrole) {
+                return texts(in: node)
+            }
+            guard let parent = related(node, kAXParentAttribute) else { break }
+            node = parent
+        }
+        return nil
+    }
+
+    @MainActor private static func texts(in root: AXUIElement) -> String {
+        var words: [String] = [], seen = 0
+        func walk(_ node: AXUIElement, _ depth: Int) {
+            guard depth < 6, seen < 60 else { return }
+            seen += 1
+            let values = attributes(node)
+            if ["AXStaticText", "AXTextArea", "AXHeading"].contains(values[kAXRoleAttribute] as? String ?? "") {
+                for key in [kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute] {
+                    if let text = values[key] as? String, !text.isEmpty { words.append(text) }
+                }
+            }
+            for child in values[kAXChildrenAttribute] as? [AXUIElement] ?? [] { walk(child, depth + 1) }
+        }
+        walk(root, 0)
+        if let title = ax(root, kAXTitleAttribute) as? String { words.append(title) }
+        return words.joined(separator: " ")
+    }
+
+    @MainActor static func riskyDialogAt(_ point: CGPoint) -> String? {
+        guard let hit = EyeHands.target(point)?.element, let dialog = dialogText(hit) else { return nil }
+        let label = currentLabels(hit).first ?? ""
+        return riskyDialogButton(label, dialog: dialog)
+    }
+
+    /// A key would answer the front app's dialog or sheet that cannot be undone.
+    @MainActor static func riskyDialogNow() -> Bool {
+        if let focus = EyeHands.target(nil)?.element, irreversibleDialog(dialogText(focus)) { return true }
+        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.4)
+        guard let window = related(root, kAXFocusedWindowAttribute) else { return false }
+        let subrole = ax(window, kAXSubroleAttribute) as? String ?? ""
+        if ["AXDialog", "AXSystemDialog"].contains(subrole), irreversibleDialog(texts(in: window)) { return true }
+        let sheets = (ax(window, kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { ax($0, kAXRoleAttribute) as? String == "AXSheet" }
+        return sheets.contains { irreversibleDialog(texts(in: $0)) }
+    }
+
+    @MainActor static func returnSendsNow() -> Bool {
+        let app = NSWorkspace.shared.frontmostApplication
+        let focus = EyeHands.target(nil)?.element
+        let search = focus.map { ax($0, kAXSubroleAttribute) as? String == "AXSearchField" } ?? false
+        return returnSends(bundle: app?.bundleIdentifier, name: app?.localizedName, searchField: search)
+    }
+
     static let runTools: Set<String> = ["mac_click", "mac_type", "mac_key", "mac_open", "mac_scroll", "mac_drag", "mac_wait"]
     static let runBudget: TimeInterval = 600
 
@@ -579,6 +686,20 @@ extension MacControl {
         return false
     }
 
+    /// The address of the page an element is in (its AXWebArea's AXURL), for H3.
+    static func webURL(_ element: AXUIElement) -> String? {
+        var node = element
+        for _ in 0..<40 {
+            if ax(node, kAXRoleAttribute) as? String == "AXWebArea" {
+                guard let url = ax(node, kAXURLAttribute) else { return nil }
+                return (url as? URL)?.absoluteString ?? url as? String
+            }
+            guard let parent = related(node, kAXParentAttribute), ax(node, kAXRoleAttribute) as? String != "AXWindow" else { return nil }
+            node = parent
+        }
+        return nil
+    }
+
     // H1 · Kamil K9 (fc7ce1a). Decide before sending. Even an AX error can mean
     // the target acted and failed to reply. Never send a second event to find out.
     static func pressOnce(role: String, web: Bool, canPress: Bool, press: () -> Bool, mouse: () throws -> Void) throws {
@@ -590,31 +711,35 @@ extension MacControl {
         }
     }
 
-    @MainActor static func eyeClick(_ point: CGPoint, element: AXUIElement?, right: Bool, twice: Bool,
-                                    _ session: Session) throws -> String? {
+    /// count/flags (H10): a modified or triple click is the mouse's, never AXPress.
+    @MainActor static func eyeClick(_ point: CGPoint, element: AXUIElement?, right: Bool, twice: Bool, count: Int? = nil,
+                                    flags: CGEventFlags = [], _ session: Session) throws -> String? {
+        let clicks = count ?? (twice ? 2 : 1)
         let hit = EyeHands.target(point)?.element
         guard let node = element ?? hit else { throw HandError(message: EyeRecovery.targetChanged) }
         let role = ax(node, kAXRoleAttribute) as? String ?? ""
         let webRow = role == "AXRow" && inWebArea(node)
         var names: CFArray?
         let knownControl = element != nil || pressRoles.contains(uiRoles[role] ?? "") || role == "AXRow"
-        let canPress = knownControl && !right && !twice && !webRow && AXUIElementCopyActionNames(node, &names) == .success
+        let canPress = knownControl && !right && clicks == 1 && flags.isEmpty && !webRow && AXUIElementCopyActionNames(node, &names) == .success
             && (names as? [String])?.contains(kAXPressAction) == true
         try Hands.shared.check(session)
         try requireUncovered(point, in: session, expected: node)
         guard ax(node, kAXEnabledAttribute) as? Bool != false else { throw HandError(message: EyeRecovery.targetChanged) }
         if let note = try checkSwitch(node, request: session.switchRequest) { return note }
-        if session.switchRequest != nil, twice || right { throw HandError(message: EyeRecovery.targetChanged) }
+        if session.switchRequest != nil, clicks > 1 || right || !flags.isEmpty { throw HandError(message: EyeRecovery.targetChanged) }
         try pressOnce(role: role, web: webRow, canPress: canPress, press: {
             AXUIElementPerformAction(node, kAXPressAction as CFString) == .success
         }, mouse: {
             if element != nil && !webRow && !hits(node, at: point) { throw HandError(message: EyeRecovery.targetChanged) }
-            Hands.click(point, right: right, count: twice ? 2 : 1)
+            Hands.click(point, right: right, count: clicks, flags: flags)
         })
         return nil
     }
 
-    @MainActor static func clickElement(_ number: Int, kind: String, right: Bool, twice: Bool, _ session: Session) async throws -> [String: Any] {
+    @MainActor static func clickElement(_ number: Int, kind: String, right: Bool, twice: Bool, count: Int? = nil,
+                                        flags: CGEventFlags = [], _ session: Session) async throws -> [String: Any] {
+        let clicks = count ?? (twice ? 2 : 1)
         let (element, item, app) = try live(number, session)
         let say = session.speaker
         let action = kind + " " + uiLine(number, UIItem(role: item.role, label: item.label))
@@ -622,8 +747,9 @@ extension MacControl {
         let pointRisk: String? = session.singlePress && !right ? frame(element).flatMap {
             riskyAt(CGPoint(x: $0.midX, y: $0.midY))
         } : nil
+        let dialogRisk: String? = session.dialogRisk && !right ? riskyDialogButton(item.label, dialog: dialogText(element)) : nil
         let asked = right ? nil : (riskyAlertButton(item.label, inAlert: alert)
-            ?? currentLabels(element).lazy.compactMap { riskyAlertButton($0, inAlert: alert) }.first ?? pointRisk)
+            ?? currentLabels(element).lazy.compactMap { riskyAlertButton($0, inAlert: alert) }.first ?? pointRisk ?? dialogRisk)
         let target = try await permit(session, capability: .input, action: action,
                                       verb: { L(subject(say) + " \($0)에서 클릭하려고 해요", "\(say) wants to click in \($0)") },
                                       detail: windowDetail(app), typing: false, risky: asked, resolve: { self.target(app) })
@@ -637,13 +763,13 @@ extension MacControl {
             let point = CGPoint(x: box.midX, y: box.midY)
             try await Hands.moveCursor(to: point, session)
             if !right && asked == nil && riskyAt(point) != nil { throw HandError(message: EyeRecovery.targetChanged) }
-            if let note = try eyeClick(point, element: element, right: right, twice: twice, session) { return done(note) }
+            if let note = try eyeClick(point, element: element, right: right, twice: twice, count: clicks, flags: flags, session) { return done(note) }
             session.note(action + " · " + target.name)
             return done(action + " · " + target.name)
         }
         // A button's own action needs no mouse and works behind other windows; anything else gets a real click at its center.
         var names: CFArray?
-        if !right, !twice, pressRoles.contains(item.role), AXUIElementCopyActionNames(element, &names) == .success,
+        if !right, clicks == 1, flags.isEmpty, pressRoles.contains(item.role), AXUIElementCopyActionNames(element, &names) == .success,
            (names as? [String])?.contains(kAXPressAction) == true {
             if session.moveDuration > 0, let box = frame(element) {
                 try await Hands.moveCursor(to: CGPoint(x: box.midX, y: box.midY), session)
@@ -662,7 +788,24 @@ extension MacControl {
         try await Hands.moveCursor(to: point, session)
         if session.checkWindows { try Hands.shared.check(session) }
         try requireUncovered(point, in: session, expected: element)
-        Hands.click(point, right: right, count: twice ? 2 : 1)
+        Hands.click(point, right: right, count: clicks, flags: flags)
+        session.note(action + " · " + target.name)
+        return done(action + " · " + target.name)
+    }
+
+    // H10: the pointer on element #N's center, nothing pressed.
+    @MainActor static func hoverElement(_ number: Int, _ session: Session) async throws -> [String: Any] {
+        let (element, item, app) = try live(number, session)
+        let say = session.speaker
+        let action = L("마우스 올리기", "Hover") + " " + uiLine(number, UIItem(role: item.role, label: item.label))
+        let target = try await permit(session, capability: .input, action: action,
+                                      verb: { L(subject(say) + " \($0)에서 마우스를 올리려고 해요", "\(say) wants to hover in \($0)") },
+                                      detail: windowDetail(app), typing: false, resolve: { self.target(app) })
+        let point = try await center(number, element, app, session)
+        try await Hands.moveCursor(to: point, session)
+        try Hands.shared.check(session)
+        try requireUncovered(point, in: session, expected: element)
+        Hands.hover(point)
         session.note(action + " · " + target.name)
         return done(action + " · " + target.name)
     }

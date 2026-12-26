@@ -445,7 +445,8 @@ enum Answerer {
         defer { try? inputHandle?.close() }
         if steer != nil || server != nil { Self.ignoreBrokenPipe }
         let began = Date()
-        let readers = DispatchGroup()
+        // Screen calls join process termination as well as pipe I/O, even when no result arrives.
+        let readers = warmed?.completion ?? DispatchGroup()
         if let warmed, let inputData {
             Self.ignoreBrokenPipe
             // A large picture may block until startup finishes. Keep both readers and the timeout active.
@@ -453,7 +454,11 @@ enum Answerer {
             DispatchQueue.global().async { warmed.write(inputData); readers.leave() }
         } else {
             process.standardInput = inputPipe ?? inputHandle ?? FileHandle.nullDevice
-            guard (try? process.run()) != nil else { return .failure(.missingTool) }
+            if screen {
+                guard ClaudeSpare.start(process, completion: readers) else { return .failure(.missingTool) }
+            } else {
+                guard (try? process.run()) != nil else { return .failure(.missingTool) }
+            }
         }
         run.screenEvent?("launch")
         if let steer, let inputData {
@@ -538,13 +543,10 @@ enum Answerer {
         if completed != nil {
             // The result owns the answer and usage. Drain trailing diagnostics without keeping the caller waiting.
             finishing = true
-            DispatchQueue.global().async {
-                // Some wrappers close both pipes before they exit.
-                DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak process] in
-                    if let process, process.isRunning { DebateCancellation.end(process) }
-                }
-                readers.wait()
-                process.waitUntilExit()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak process] in
+                if let process, process.isRunning { DebateCancellation.end(process) }
+            }
+            readers.notify(queue: .global()) {
                 if run.processGroup { kill(-process.processIdentifier, SIGKILL) }
                 saveLogs(stdout, stderr)
                 run.screenEvent?("exit")
@@ -553,11 +555,13 @@ enum Answerer {
             while readers.wait(timeout: .now() + 0.1) == .timedOut {
                 if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
             }
-            while process.isRunning {
-                if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
-                Thread.sleep(forTimeInterval: 0.05)
+            if !screen {
+                while process.isRunning {
+                    if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                process.waitUntilExit()
             }
-            process.waitUntilExit()
             if warmed?.writeFailed == true, stdout.isEmpty, cancellation?.isCancelled != true, Date() < deadline {
                 // The spare died between checkout and writing. Never replay an accepted request.
                 var cold = run

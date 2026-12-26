@@ -68,6 +68,7 @@ final class PlainScreenCall: ScreenCloudCall, @unchecked Sendable {
 final class ClaudeSpare {
     let process: Process
     let input = Pipe(), out = Pipe(), err = Pipe()
+    let completion = DispatchGroup()
     let started = Date()
     private let group: Bool
     private(set) var writeFailed = false
@@ -78,7 +79,16 @@ final class ClaudeSpare {
         process.standardInput = input
         process.standardOutput = out
         process.standardError = err
-        guard (try? process.run()) != nil else { return nil }
+        guard Self.start(process, completion: completion) else { return nil }
+    }
+
+    // Register before launch, even for a spare that could die before checkout. The same group
+    // also tracks pipe I/O once a send takes ownership. EOF and process exit can arrive in either order.
+    static func start(_ process: Process, completion: DispatchGroup) -> Bool {
+        completion.enter()
+        process.terminationHandler = { _ in completion.leave() }
+        do { try process.run(); return true }
+        catch { process.terminationHandler = nil; completion.leave(); return false }
     }
 
     var fresh: Bool { process.isRunning && Date().timeIntervalSince(started) < 600 }
@@ -99,9 +109,8 @@ final class ClaudeSpare {
 
     func discard() {
         try? input.fileHandleForWriting.close()
-        DispatchQueue.global().async { [process, group] in
-            RunCancellation.end(process)
-            process.waitUntilExit()
+        DispatchQueue.global().async { [process] in RunCancellation.end(process) }
+        completion.notify(queue: .global()) { [process, group] in
             if group { kill(-process.processIdentifier, SIGKILL) }
         }
     }

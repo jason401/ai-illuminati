@@ -82,7 +82,8 @@ func testModelHub() {
         expect(legacy(accurate) == medium && ref(pick(.eyeStep, accounts, usage)) == medium, "medium pick \(accounts.map(\.id))")
     }
     expect(ref(pick(.chatJudge, [g], google: false)) == nil, "no browser login when Google is unreachable")
-    expect(ref(pick(.chatJudge, [work, x])) == luna && ref(pick(.eyeStep, [work, x])) == terra, "exclude Enterprise")
+    expect(ref(pick(.chatJudge, [work, x])) == cloud(work, "haiku"), "an unlocked judge includes Enterprise")
+    expect(ref(pick(.eyeStep, [work, x])) == terra, "Eye still excludes Enterprise")
     let scored = ModelAsk(score: { $0.ref == terra ? 20 : 10 })
     expect(ref(pick(.eyeStep, [c, x], ask: scored)) == terra, "score first")
     expect(ref(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [EyeCloud.key(c, "sonnet")]))) == terra, "skip failed model")
@@ -175,8 +176,13 @@ func testModelHubList() {
     let hub = ModelHub.candidates(.eyeStep, ask, accounts: all, usage: usage, online: true, choices: choices, local: [])
     expect(hub.first { key($0) == x.id + "|gpt-luna" }?.unusable != nil && !hub.contains { key($0).hasPrefix(x.id + "|gpt-image") },
            "no usage left greys; a model that cannot read the screen is left out")
-    expect(hub.first { key($0) == g.id + "|" }?.unusable != nil && hub.first { key($0) == work.id + "|" }?.personal == false,
+    expect(hub.first { key($0) == g.id + "|" }?.unusable != nil
+           && hub.contains { key($0) == work.id + "|" && !$0.personal && $0.unusable != nil },
            "Gemini and school accounts are one grey row each")
+    let judges = ModelHub.candidates(.chatJudge, ModelListStore.judgeAsk, accounts: [work, c], usage: [:],
+                                     online: true, choices: choices, local: [])
+    expect(judges.contains { key($0) == work.id + "|haiku" && !$0.personal && $0.unusable == nil }
+           && judges.contains { key($0) == c.id + "|haiku" && $0.unusable == nil }, "both accounts are selectable for chat routing")
     expect(ModelHub.candidates(.chatJudge, ModelAsk(allowed: { $0.isCloud }), accounts: [], usage: [:]).isEmpty,
            "an ask that refuses the local AI lists none of this Mac's models (no disk scan for the routing menu)")
     expect(ModelHub.candidates(.chatJudge, ModelAsk(), accounts: [g], usage: [:], online: true, choices: choices, local: []).map(key)

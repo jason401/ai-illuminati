@@ -298,9 +298,8 @@ struct ModelsRolesTab: View {
     }
 }
 
-// Chat routing's row: who judges each project-chat message. Auto (fast or accurate), a personal account's cloud model,
-// or "Local only" (the large local model answering judges; RouteJudge takes no other local model). School and work
-// accounts are grey. The same choice Settings by AI › Message sorting reads ("Judging now").
+// Like Settings' "Judging now", the menu shows cloud choices before any chat's lock applies.
+// "Local only" uses the large local model answering the message.
 struct ModelsJudgeRow: View {
     @ObservedObject var list: ModelListStore
     @ObservedObject var model: AppModel

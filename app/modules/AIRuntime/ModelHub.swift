@@ -36,9 +36,9 @@ public enum ModelHub {
     static func pick(_ role: ModelRole, _ ask: ModelAsk, accounts: [Account], usage: [String: AIUsage], online: Bool,
                      models: (Account) -> [String], googleReachable: () -> Bool, choice picked: ModelChoice? = nil) -> ModelPick {
         if role.engines == [.image] { return LocalResolver.picture(role, ask) }
-        let eye = role == .eyeStep
+        let eye = role.engines == [.eye]
         func allowed(_ account: Account) -> Bool {
-            account.isCloud && !account.isSchool && (!eye || EyeCloud.allowed(account)) && ask.allowed(account)
+            account.isCloud && (!eye || EyeCloud.allowed(account)) && ask.allowed(account)
         }
         let need = needs(role, ask)
         switch picked ?? choice(role) {
@@ -145,7 +145,7 @@ public enum ModelHub {
     }
 
     /// The models a role's menu shows, in the accounts' order, then this Mac's: grey ones too (`unusable` says why). A
-    /// cloud account the role can never use (school or work, or its kind lacks what the role needs) is one grey row
+    /// cloud account the role can never use (school or work for Eye, or missing capabilities) is one grey row
     /// without a model; a model without what it needs is left out. `ask.allowed` false greys the account's models;
     /// `ask.skip` greys the models that failed. A fixed choice no longer listed is not a candidate: the menu shows it
     /// from `choice(role)`.
@@ -168,7 +168,7 @@ public enum ModelHub {
         var rows: [ModelInfo] = []
         if role.kinds.contains(.cloud) {
             for account in accounts where account.isCloud {
-                if account.isSchool {
+                if role.engines == [.eye] && account.isSchool {
                     rows.append(accountRow(account, why: L("학교·회사 계정은 쓰지 않아요", "School and work accounts are not used"))); continue
                 }
                 guard need.isSubset(of: CloudResolver.abilities(account.provider, model: nil)) else {

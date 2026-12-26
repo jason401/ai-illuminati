@@ -49,8 +49,8 @@ struct ModelsCloudTab: View {
         LocalBox(title: ModelListStore.who(account), detail: detail, warn: state == .signedOut || state == .restricted,
                  accessory: canRefresh ? AnyView(refreshButton(account, reading: status.refreshing)) : nil) {
             if account.isSchool {
-                LocalNote(text: L("Eye·채팅 판정 후보에서 회색: 학교·회사(Enterprise) 계정은 쓰지 않아요",
-                                  "Grey in Eye and chat routing: school and work (Enterprise) accounts are not used"), warn: true)
+                LocalNote(text: L("Eye는 이 계정을 쓰지 않아요. 잠금이 없거나 이 조직으로 잠긴 채팅에서는 판정에 쓸 수 있어요.",
+                                  "Eye never uses this account. It can judge messages in unlocked chats and chats locked to this organization."))
             }
             switch state {
             case .signingIn: EmptyView()   // the list was cleared at sign-in; the header says so

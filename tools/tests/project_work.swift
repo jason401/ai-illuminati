@@ -1051,7 +1051,10 @@ func testRoute() {
         var ask = ModelAsk(allowed: allowed)
         ask.answerer = answerer
         let result = ModelHub.pick(.chatJudge, ask, accounts: accounts, usage: usage, online: online,
-                                   models: { $0.provider == .codex ? ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"] : ["gemini-3-pro", "gemini-3-flash", "gemini-3-flash-lite"] },
+                                   models: {
+                                       if $0.provider == .claude { return ["haiku", "sonnet"] }
+                                       return $0.provider == .codex ? ["gpt-6.3-astra", "gpt-6-luna", "gpt-5.6-luna"] : ["gemini-3-pro", "gemini-3-flash", "gemini-3-flash-lite"]
+                                   },
                                    googleReachable: { google })
         return RouteJudge.from(result, accounts: accounts, answerer: answerer)
     }
@@ -1068,10 +1071,24 @@ func testRoute() {
     expect(pick([c1], online: false, answerer: big)?.account.id == "j-big" && pick([c1], online: false, answerer: small) == nil
            && pick([], answerer: big)?.local == true && pick([c1], online: false, answerer: big) != nil, "offline: only a large local model that answers judges")
     expect(pick([], answerer: c1) == nil && pick([c1], online: true, answerer: big)?.account.id == "j-c1", "a cloud judge comes before the local one")
-    // A8 ModelHub policy excludes school/Enterprise accounts from chat.judge (locked chats fall back to local or rules).
-    expect(pick([work]) == nil && pick([work, x])?.account.id == "j-x"
-           && pick([work, c1], allowed: { $0.isSchool }) == nil && pick([work, c1], allowed: { $0.isSchool || $0.isLocal }, answerer: big)?.account.id == "j-big",
-           "Enterprise accounts excluded from chat.judge; Enterprise chats never leak to personal accounts")
+    let otherWork = Account(id: "j-other", provider: .claude, name: "Claude (회사)", school: true)
+    let org = Enterprise.organizations([work])[0]
+    func permits(_ lock: EnterpriseLock?) -> (Account) -> Bool { { Enterprise.permits($0, lock: lock) } }
+    expect(pick([work, c1], allowed: permits(nil))?.account == work
+           && pick([work, c1], usage: [c1.id: usage(80)], allowed: permits(nil))?.account == c1,
+           "unlocked chats rank both work and personal accounts by usage")
+    expect(pick([otherWork, c1, work], allowed: permits(org))?.account == work
+           && pick([otherWork, c1], allowed: permits(org)) == nil
+           && pick([otherWork, c1], allowed: permits(org), answerer: big)?.account == big,
+           "an organization lock allows only its own accounts and an eligible local answerer")
+    expect(pick([work, c1], allowed: permits(Enterprise.personalLock))?.account == c1,
+           "a personal lock excludes work accounts")
+    ModelHub.set(.chatJudge, .fixed(.cloud(accountID: work.id, model: "haiku", effort: "low")))
+    expect(pick([c1, work], allowed: permits(nil))?.account == work && pick([work], allowed: permits(org))?.account == work
+           && pick([c1, work], allowed: permits(Enterprise.personalLock)) == nil
+           && pick([work, otherWork], allowed: permits(Enterprise.organizations([otherWork])[0])) == nil,
+           "a fixed work judge respects the lock without switching accounts")
+    ModelHub.set(.chatJudge, .auto(.small))
     // Local recordID mismatch never falls back to a different local answerer.
     let otherLocal = ModelInfo(ref: .local(recordID: "ollama:other-32b"), title: "Other 32B", shortTitle: "Other 32B",
                                kind: .local, company: .ollama, tier: .large, abilities: [.streams], personal: true)
@@ -1084,14 +1101,15 @@ func testRoute() {
     let statusGemini = RouteJudging.status([g], usage: [:])
     let statusWork = RouteJudging.status([work], usage: [:])
     let statusNone = RouteJudging.status([], usage: [:])
-    expect(statusNone.contains(L("규칙으로", "rules decide")) && statusWork.contains(L("규칙으로", "rules decide")),
-           "RouteJudging.status falls back to rules when no personal cloud judge is available")
+    expect(statusNone.contains(L("규칙으로", "rules decide")), "no cloud judge available")
     if ModelHub.online {
+        expect(statusWork.contains(work.name) && statusWork.contains("Haiku"), "Settings names the unlocked work judge")
         expect(RouteJudge.pick([c1], usage: [:], allowed: { _ in true })?.model == "haiku"
                && statusClaude.contains("Haiku") && statusGemini.contains("Google"),
                "RouteJudge.pick and RouteJudging.status share ModelHub.pick(.chatJudge)")
     } else {
-        expect(statusClaude.contains(L("규칙으로", "rules decide")), "offline status falls back to rules")
+        expect(statusClaude.contains(L("규칙으로", "rules decide")) && statusWork.contains(L("규칙으로", "rules decide")),
+               "offline status falls back to rules")
     }
     // A fixed judge that cannot answer says so instead of the no-judge line (the rules decide all the same).
     ModelHub.set(.chatJudge, .fixed(.cloud(accountID: "route-gone", model: "haiku", effort: "low")))

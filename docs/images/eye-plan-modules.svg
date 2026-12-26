@@ -8,7 +8,7 @@
 <text x="44" y="144" font-weight="600" fill="#b07000">AIEye</text>
 <rect x="44" y="156" width="360" height="76" rx="6" fill="#fff4e0" stroke="#e0a030"/>
 <text x="58" y="182" font-weight="600">P 준비 · M 측정</text>
-<text x="58" y="204">EyeRun → EyeLoop · EyeStep · EyeSettle</text>
+<text x="58" y="204">EyeRun → EyeLoop · EyeAct · EyeSettle</text>
 <text x="58" y="224" font-size="13" fill="#555">EyeTrace(새) · EyeTiming 8구간</text>
 <rect x="420" y="156" width="360" height="76" rx="6" fill="#eaf1ff" stroke="#4a78e0"/>
 <text x="434" y="182" font-weight="600">B 두뇌 · G 실패 장치 (순수 파일)</text>

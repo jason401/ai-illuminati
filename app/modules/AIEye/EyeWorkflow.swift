@@ -4,7 +4,7 @@ import AIAccounts
 import AILocalization
 
 // Eye of Providence custom instructions (W12), post-step verification (W13), and safe short action bundles (W13).
-// All pure rules live here in AIIntegrations so EyeApp stays thin wiring and every invariant is unit-tested.
+// All pure rules live here in AIEye so the loop (EyeLoop, EyeAct) stays thin and every invariant is unit-tested.
 
 public enum EyeInstructions {
     public static let maxLength = 1000

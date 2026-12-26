@@ -72,7 +72,7 @@ git clone https://github.com/PycKamil/skyfall.git kamil && git -C kamil checkout
 
 | 규칙 | 근거 | 이 계획에서 |
 |---|---|---|
-| 파일 1,500줄 상한, 넘으면 검사 실패. 상한을 올리는 건 guard 변경이라 사용자 승인 | `tools/size_limits.txt` | `EyeRun.swift`가 **1,499줄**. P1~P3 전에는 여기에 한 줄도 못 더한다 |
+| 파일 1,500줄 상한, 넘으면 검사 실패. 상한을 올리는 건 guard 변경이라 사용자 승인 | `tools/size_limits.txt` | P 전엔 `EyeRun.swift`가 1,499줄이었다. 지금은 `EyeLoop`·`EyeAct`·`EyeSettle`로 나눠 각 700줄 아래(6절 P 결과) |
 | AIEye는 모델에 **ModelHub로만** 닿는다. `Answerer`·`EyeEngine`·provider 상수(`.claude` 등)를 쓰면 실패 | `tools/model_access.txt`, 테스트 G8 | spare·빠른 반환은 AIRuntime에. Eye는 "Claude냐"를 묻지 않고 `info.kind`/abilities로 판단 |
 | 새 `public` 이름마다 `docs/MODULES.md`에 이유, 그다음 `zsh tools/check_modules.sh snapshot`으로 `docs/api/<Module>.txt` 갱신 | AGENTS.md | ScreenCloudCall, score/yesNo, MacControl 새 함수 |
 | 다른 모듈 타입의 `extension`에 로직 금지, 새 모듈·그래프 변경은 승인 | AGENTS.md | 새 모듈 안 만든다. AIEye·AIRuntime·AIModels 안에서 끝낸다 |
@@ -296,7 +296,7 @@ Kamil은 "모델을 부르기 전에 끝내는 법"과 "확실하게 누르는 �
 | 문서 불일치: `docs/EYE.md`의 Observe/Execute, `EyeWorkflow.swift:7`·`EyeIntent.swift:9` 주석의 "AIIntegrations", `tools/test_map.txt` AIIntegrations 줄의 Eye 테스트 | | P4 |
 | 모듈 점유 상한 25%, AIEye ≈ 11% | `size_limits.txt` | 2만 줄이 돼도 약 21%. 여유는 크지 않다 |
 
-새 파일(모두 AIEye 안): `EyeLoop`·`EyeStep`·`EyeSettle`(P), `EyeTrace`(M1), `EyeMemory`·`EyePlan`·`EyeNotes`·`EyeExpect`(B), `EyeGuards`(G), `EyeKeymap`·`EyeRouter`(F). AIRuntime: `ScreenCloudCall`(B2). 리소스: `app/resources/eye_keymap.json`(F1). 도구: `tools/tests/eye_replay.swift`, `tools/bench/eye_pages/`, `tools/bench/eye_tasks/`.
+새 파일(모두 AIEye 안): `EyeLoop`·`EyeAct`·`EyeSettle`(P), `EyeTrace`(M1), `EyeMemory`·`EyePlan`·`EyeNotes`·`EyeExpect`(B), `EyeGuards`(G), `EyeKeymap`·`EyeRouter`(F). AIRuntime: `ScreenCloudCall`(B2). 리소스: `app/resources/eye_keymap.json`(F1). 도구: `tools/tests/eye_replay.swift`, `tools/bench/eye_pages/`, `tools/bench/eye_tasks/`.
 
 ---
 
@@ -362,11 +362,13 @@ H와 V는 둘 다 `MacElements`를 고친다. 같은 날 다른 AI가 하면 한
 | # | 할 일 | 파일 | 테스트 |
 |---|---|---|---|
 | P1 | `loop()`의 **한 걸음 보기**(feed·marks·keyframe)를 떼어 냄. 같은 클래스의 extension을 같은 모듈 새 파일에(같은 모듈이라 규칙 위반 아님). **저장 프로퍼티는 extension에 못 넣으므로** 클래스 본문에 남긴다. 다른 파일에서 쓰는 `private`은 internal로만 넓힌다(공개 API 안 바뀜) | `EyeRun.swift` → `EyeLoop.swift` | testEye, testEyeCloudCLI, testEyeRecovery 전후 같음 |
-| P2 | **결정 처리**(EyeGoalState 호출·카드·guard)와 **실행·확인**(perform·verifyStep) | → `EyeStep.swift` | 위 |
+| P2 | **결정 처리**(EyeGoalState 호출·카드·guard)와 **실행·확인**(perform·verifyStep) | → `EyeAct.swift` (`EyeStep`은 이미 있는 타입 이름이라 파일 이름을 EyeAct로) | 위 |
 | P3 | 화면 대기·앞 앱 대기·사용자 입력 감시(1305~1499행 함수들; `mouseWatch` 같은 저장 프로퍼티는 본문에) | → `EyeSettle.swift`, `python3 tools/check_modules.py sizes --lower` | check_modules |
 | P4 | `docs/EYE.md`를 지금 흐름으로, 주석의 "AIIntegrations" → AIEye, `test_map.txt` AIIntegrations 줄에서 Eye 테스트 빼기 | docs, 주석, test_map | check_modules G6 |
 
 **완료 기준:** `EyeRun.swift` ≤ 700줄, 테스트 결과 같음, 상한 변경 없음, 새 파일 각각 ≤ 700줄.
+
+**결과 (2026-12-25, P1~P4 끝):** `EyeRun` 621 · `EyeLoop` 512 · `EyeAct` 341 · `EyeSettle` 118줄. `loop()`의 지역 변수는 목표 동안의 `EyeRun.Goal`과 한 번 보기의 `EyeRun.Look` 값으로 묶고, 걸음은 `loop`(대기·보기) → `ruleStep` → `decide`(다음 줄·추측·클라우드·로컬) → `answered`(답 → 행동·끝) → `act`(재확인·카드·실행·확인·묶음 둘째·복구)로 나눴다. 각 함수는 `.again`/`.end`/`.act`로 돌려줘서 원래의 `continue`/`return`과 같다. 공개 API 변경 없음(`private` → internal, `turns`·`status`·`lastVisibleLabels`·`scope`는 `public internal(set)`). `EyeRun`이 상한 예외가 아니라 `sizes --lower`로 낮출 것이 없다(돌리면 다른 채팅이 고치는 파일들의 상한만 내려가서 되돌림). 이제 B·G·H12는 `EyeAct`·`EyeLoop`에 넣는다.
 
 ### M — 측정
 
@@ -402,7 +404,7 @@ H와 V는 둘 다 `MacElements`를 고친다. 같은 날 다른 AI가 하면 한
 | H9 | **open**: 열린 탭 재사용(브라우저 탭 목록 AX), 지어낸 경로면 사이트 첫 페이지 | josh J9 | `EyeHands`, `MacElements` | 같은 사이트 탭으로 이동 |
 | H10 | ⌘/⇧ 클릭 · hover · 세 번 클릭 | josh 동사 | `MacControl` | testMacHands |
 | H11 | **알림 기반 대기**: AXObserver 첫 알림 뒤 80 ms 조용 · 최대 600 ms · 알림 없으면 1.5초, 화면 변화 감지와 같이 씀. 지금의 "120 ms 조용" 대체 | Kamil K11, josh J11 | `EyeSettle`, `MacElements` | 대기 구간 p50 감소(M2) |
-| H12 | **클릭 반응 확인**: 클릭 다음 행동이 무엇이든 실행 전에 확인. 다음이 클릭·드래그면 앞 클릭이 0.6초 안 화면이나 AX를 바꿨는지, 다음이 입력·키(Return 포함)면 AX 포커스가 의도한 칸으로 옮겨졌는지(포커스 이동은 화면에 거의 안 보여서 josh도 픽셀로 안 봄). 아니면 남은 줄 취소 + 모델에 "Not executed". 같은 곳 두 번째 클릭부터는 화면 확인만 예외 | josh J5, 리뷰 | `EyeStep`, `EyeCloudCall.nextLine`, `EyeHands` | testEyeCloudCLI(클릭 실패 → 입력 취소 케이스 포함) |
+| H12 | **클릭 반응 확인**: 클릭 다음 행동이 무엇이든 실행 전에 확인. 다음이 클릭·드래그면 앞 클릭이 0.6초 안 화면이나 AX를 바꿨는지, 다음이 입력·키(Return 포함)면 AX 포커스가 의도한 칸으로 옮겨졌는지(포커스 이동은 화면에 거의 안 보여서 josh도 픽셀로 안 봄). 아니면 남은 줄 취소 + 모델에 "Not executed". 같은 곳 두 번째 클릭부터는 화면 확인만 예외 | josh J5, 리뷰 | `EyeAct`, `EyeCloudCall.nextLine`, `EyeHands` | testEyeCloudCLI(클릭 실패 → 입력 취소 케이스 포함) |
 | H13 | **마우스 소유**: 첫 행동 전엔 사용자가 움직여도 계속 생각, 첫 행동 때 가져옴. 6 pt 이동이 끼어들기 | josh J14 | `EyeHands`, `EyeSettle` | testEye |
 | H14 | **위험 보강 ①**: 대화상자 글에 "되돌릴 수 없·영구·cannot be undone·permanently"가 있으면 동의 버튼도 위험. 채팅·메일·터미널 Return은 물음 | Kamil K17 | `MacElements`(위험 판정) | 위험 규칙 테스트 |
 | H15 | **위험 보강 ②**: 규칙·로컬 경로는 요청에 없는 키를 안 누름. 터미널·코드 편집기에 `sudo`·`rm -rf`·fork bomb·`mkfs`·`dd if=`·`curl/wget … \| sh`는 허락해도 입력 안 함 | Kamil K17 | `MacElements`, `EyeIntent` | 순수 테스트 |
@@ -516,7 +518,7 @@ TODO 보드에 올릴 때는 "할 일"을 제목, "완료 기준"을 Done when, 
 | ID | 할 일 | 모듈 | 선행 | 완료 기준 | v1 |
 |---|---|---|---|---|---|
 | P1 | EyeRun.loop 분할 ① 보기 조각 → EyeLoop.swift | E | — | 테스트 전후 같음, EyeRun 줄 수 감소 | P1 |
-| P2 | 결정 처리·실행 확인 → EyeStep.swift | E | P1 | 위 | P2 |
+| P2 | 결정 처리·실행 확인 → EyeAct.swift | E | P1 | 위 | P2 |
 | P3 | 대기·입력 감시 → EyeSettle.swift, sizes --lower | E | P2 | EyeRun ≤ 700줄, 상한 변경 없음 | P3 |
 | P4 | EYE.md·주석·test_map 정리 | D | — | EYE.md가 지금 흐름, check_modules 통과 | P4 |
 | M1 | EyeTrace 기록(옵트인·0600·7일·민감 앱 제외, defaults 키) | E | P3 | 켜면 걸음 기록, 끄면 없음, 7일 삭제 테스트 | T0.1 |

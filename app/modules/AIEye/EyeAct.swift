@@ -1,0 +1,341 @@
+import AppKit
+import AILocalization
+
+// What a look does with its answer (split out of EyeRun.swift, P2): EyeGoalState turns the model's answer into an
+// action or an end, a named click is checked against the screen, and the action runs through EyeHands' checks and
+// card, is looked at once more (verifyStep) and told back to the model; a refusal goes to EyeRecovery.
+extension EyeRun {
+    /// The model's answer on this look: an action to run, or the goal's end, or look again.
+    @available(macOS 14.0, *)
+    func answered(_ a: EyeAnswer, fed: Fed, cost: EyeFeed?, _ g: inout Goal, _ look: inout Look, eyes: EyeScreen) async -> Next {
+        let gone = Next.end(.stopped(""))
+        let fresh = fed == .keyframe
+        var verified: CGPoint?
+        let label = EyeHands.clickLabel(g.goal)
+        if label != nil, a.action == "click", let crop = lastCrop {
+            verified = await EyeHands.namedPoint(g.goal, png: crop.png, rect: crop.rect)
+            guard live(g) else { return gone }
+        }
+        lastCrop = nil
+        let decision = Int(Date().timeIntervalSince(look.since) * 1000)
+        let timing = EyeTiming(kind: usingCloud ? "cloud" : fresh ? "keyframe" : fed == .changes ? "delta" : "warm",
+                               visionMS: cost?.visionMS ?? 0,
+                               prefillMS: (cost?.prefillMS ?? 0) + a.prefillMS, decodeMS: a.decodeMS,
+                               tokens: cost?.tokens ?? 0, decisionMS: decision)
+        rekeyOnChange = a.needKeyframe
+        let next = g.tally.next(a, screen: eyes.screen, marks: look.marks, asking: g.askingMode, pointing: g.pointingMode,
+                                cloud: usingCloud, limit: host.limit)
+        let proposed: EyeHands.Action
+        switch next {
+        case .act(let first, let then): proposed = first; look.second = then
+        case .point(let rect, let caption, let mark, let shown):
+            timing.write()
+            host.overlay?.showPointer(rect: rect, text: caption, mark: mark)
+            return .end(.shown(shown))
+        case .say(let text):
+            timing.write()
+            host.overlay?.showBubble(text: text, on: eyes.screen)
+            if g.voiceTurn && host.speakAnswers { host.speakAnswer(text) }
+            return .end(.answered(text))
+        case .done(let text):
+            timing.write()
+            // 9/9: a cloud done after an action is looked at once more on the settled screen (twice a goal).
+            if usingCloud, g.tally.check(cloud: true, asking: g.askingMode, pointing: g.pointingMode, limit: host.limit) {
+                dropCall(&g)                 // the done's call may still be writing: stop it before the check's
+                await settle(longer: true)
+                guard live(g) else { return gone }
+                if let why = host.verifyBlocked() { return .end(.failed(L("완료 확인 불가 · ", "Could not check it is done · ") + why)) }
+                say("☁︎ " + L("끝났는지 확인하는 중", "Checking it is done"))
+                var found: Result<EyeReached, EyeFailure>?   // no picture: the done is believed
+                if let png = eyes.png() { found = await host.verifyCloud(png: png, screen: eyes.screen.size, goal: g.goal, done: text) }
+                guard live(g) else { return gone }
+                if g.tally.checked(found) { log(g.tally.note); keySeen = []; return .again }
+            }
+            return .end(.done(text))
+        case .ask(let question): timing.write(); return .end(.asked(question))
+        case .stop(let why): timing.write(); return .end(.failed(why))
+        case .cannot(let raw, let why):
+            timing.write()
+            switch g.recovery.next(.cannot(why), step: raw, before: g.tally.lastRan, isDirect: false, cloud: usingCloud) {
+            case .retry(let note): g.tally.retry(note, forget: false); keySeen = []; return .again
+            case .stop(let end): return .end(.failed(end == EyeRecovery.restless ? end : why))
+            }
+        case .wait(let invalid):
+            timing.write()
+            say(L("기다림", "Waiting") + (invalid ? L(" (해석 실패)", " (invalid answer)") : ""))
+            if !fresh { keySeen = [] }
+            return .again
+        }
+        let global = verified.map { CGPoint(x: eyes.screen.minX + $0.x, y: eyes.screen.minY + $0.y) }
+        if case .mark = proposed {
+            return .act(proposed, summary: Self.name(proposed), timing: timing)
+        } else if let global, let label, EyeHands.matchesLabel(label, at: global) {
+            let action = EyeHands.Action.click(global, right: false, double: false)
+            return .act(action, summary: Self.name(action), timing: timing)
+        } else if !fresh, a.point != nil {
+            // A small model can repeat coordinates from a different picture. Reacquire the full view.
+            timing.write()
+            keySeen = []
+            pendingSince = look.since
+            return .again
+        } else if label != nil {
+            timing.write()
+            return .end(.failed(L("눌러야 할 대상을 확인하지 못했어.", "Could not verify the requested control.")))
+        } else {
+            return .act(proposed, summary: a.raw, timing: timing)
+        }
+    }
+
+    /// Runs one action: the cloud's mark found again, EyeHands' checks and card, the action, its check, a bundle's
+    /// second half, and what the model hears. nil: look again.
+    @available(macOS 14.0, *)
+    func act(_ chosen: EyeHands.Action, summary said: String, timing first: EyeTiming, _ g: inout Goal, _ look: inout Look,
+             eyes: EyeScreen, hands: UUID) async -> EyeOutcome? {
+        let gone = EyeOutcome.stopped("")
+        var action = chosen
+        var summary = said
+        var timing = first
+        let direct = look.direct
+        // 4/9: a cloud answer comes seconds after the look. The marks are read again just before acting and the chosen
+        // one found by its label and role; its new number and box, and the screen from now, are what the checks compare.
+        var looks: [Int]?
+        if usingCloud, direct == nil, case .mark(let n, _, let right, let double) = action, let seenMarks = look.marks, let old = seenMarks.mark(n) {
+            let now = eyes.versions()
+            let latest = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: eyes.png(), limit: host.cloudMarks, unnamed: true)
+            guard live(g) else { return gone }
+            guard let latest, latest.appPID == seenMarks.appPID, let hit = EyeMarks.relocate(old, in: latest) else {
+                timing.write()
+                // No Accessibility access reads no marks either: that ends the goal, as in guardAction (3/9).
+                let why = Self.unsafeStale(action, EyeRecovery.targetChanged) ?? EyeRecovery.targetGone
+                switch g.recovery.next(.guarded(why), step: EyeRecovery.describe(action), before: g.tally.lastRan, isDirect: false, cloud: true) {
+                case .retry(let note): g.tally.retry(note, forget: true); keySeen = []; return nil
+                case .stop(let end): return .failed(end)
+                }
+            }
+            look.marks = latest
+            EyeHands.registerMarks(latest, scope: hands)
+            action = .mark(hit.number, label: hit.label, right: right, double: double)
+            summary = Self.name(action)
+            look.observed = EyeHands.observe(display: eyes.screen)
+            looks = now
+        }
+        defer { timing.write() }
+        let scope = g.scope, started = g.started, paused = g.paused, looked = look.looked
+        let ms = " · \(timing.decisionMS) ms"
+        let name = Self.name(action)
+        if let why = g.tally.begin(action, cloud: usingCloud, limit: host.limit) {
+            guard why == EyeRecovery.repeating else { return .failed(why) }
+            // The same input again: not done twice; the model hears it was done (once, then the goal ends).
+            switch g.recovery.next(.repeated, step: EyeRecovery.describe(action), before: g.tally.lastRan, isDirect: direct != nil, cloud: usingCloud) {
+            case .retry(let note): g.tally.retry(note, forget: false); keySeen = []; return nil
+            case .stop(let end): return .failed(end)
+            }
+        }
+        // A rule step is already on the second line; the model's actions add theirs.
+        let index = direct != nil ? (g.stepOffset + g.step) : (turns.turn(scope)?.understood.count ?? 0)
+        if direct == nil { turns.add(scope, EyeStep(Self.describe(action), .doing)) }
+        say(Self.describe(action))
+        let points: [CGPoint]
+        switch action {
+        case .drag(let p, let q): points = [p, q]
+        case .click(let p, _, _), .unverifiedClick(let p, _, _), .scroll(let p, _): points = [p]
+        case .mark(let n, _, _, _):
+            if let box = look.marks?.mark(n)?.box { points = [CGPoint(x: box.midX, y: box.midY)] } else { points = [] }
+        default: points = []
+        }
+        let local = points.map { CGPoint(x: $0.x - eyes.screen.minX, y: $0.y - eyes.screen.minY) }
+        let versions = looks ?? (direct == nil ? (local.isEmpty ? look.lineSeen ?? shown : shown) : look.before)
+        let stale = EyeRecovery.screenChanged
+        var cardStart: Date?
+        var cardTime: TimeInterval = 0
+        let check: () -> String? = { [weak self] in
+            guard let self, self.scope == scope, self.eyes === eyes, !self.locked,
+                  self.hearing.isEmpty, !self.userActed(since: looked), Date().timeIntervalSince(started) - paused < Self.goalTime else { return stale }
+            // The first keystroke changes the field. Mouse-down highlights the source.
+            // Continue checking AX identity at both points and the drop target's pixels.
+            if EyeHands.isPosting(hands) {
+                if case .type = action { return nil }
+                if case .drag = action, let end = local.last {
+                    return eyes.changed(at: end, since: versions) ? stale : nil
+                }
+            }
+            if !local.isEmpty { return local.contains { eyes.changed(at: $0, since: versions) } ? stale : nil }
+            switch action { case .openApp, .openURL, .quitApp: return nil; default: break }
+            return eyes.share(since: versions) > 0.02 ? stale : nil
+        }
+        if let reason = EyeHands.guardAction(action, scope: hands, seen: look.observed, check: check, card: { [weak self] open in
+            guard let self, self.scope == scope else { return }
+            self.cardOpen = open
+            if open {
+                cardStart = Date()
+                self.log(L("승인 요청", "Approval requested") + " · " + name)
+                self.turns.progress(scope, .card(Self.describe(action)))
+                self.host.refreshPanel()
+            } else if let cardStart { cardTime += Date().timeIntervalSince(cardStart) }
+        }) {
+            if reason == stale && direct != nil {
+                turns.mark(scope, step: index, .cancelled)
+                return .failed(L("화면이 바뀌어 입력을 취소했어.", "Screen changed. Input cancelled."))
+            }
+            let reason = usingCloud ? Self.unsafeStale(action, reason) ?? reason : reason
+            switch g.recovery.next(.guarded(reason), step: EyeRecovery.describe(action), before: g.tally.lastRan, isDirect: direct != nil, cloud: usingCloud) {
+            case .retry(let note):
+                turns.mark(scope, step: index, .cancelled)
+                g.tally.retry(note, forget: usingCloud)
+                keySeen = []
+                return nil
+            case .stop(let end):
+                turns.mark(scope, step: index, reason == stale ? .cancelled : .failed)
+                if end == EyeRecovery.restless { return .failed(reason == stale ? restless : end) }
+                return .failed(EyeStepCheck.failureLine(stepIndex: index, label: Self.describe(action), why: reason))
+            }
+        }
+        let beforeState = EyeStepCheck.capture(screenChanged: false)
+        // 6/9: only before a cloud line with more to come (the local model and rule steps do as before).
+        let lineStart = Date()
+        let coming = !g.tally.queue.isEmpty || g.cloudCall?.more == true   // 7/9: lines still coming count too
+        let lineFrom = usingCloud && direct == nil && coming ? eyes.versions() : nil
+        let focusBefore = lineFrom != nil ? EyeStepCheck.focusFrame() : nil
+        if !g.acted { g.acted = true; timing.ttfaMS = Int(Date().timeIntervalSince(started) * 1000) }
+        if usingCloud, direct == nil, let call = g.cloudCall, call.firstActionMS == nil {
+            call.firstActionMS = Int(Date().timeIntervalSince(call.started) * 1000); timing.callTTFAMS = call.firstActionMS
+        }
+        let firstNote = timing.ttfaMS.map { L(" · 첫 행동 \($0) ms", " · first action \($0) ms") } ?? ""
+        let result = await EyeHands.perform(action, scope: hands)
+        guard self.scope == scope else { return gone }
+        timing.approvalMS = Int(cardTime * 1000)
+        timing.executed = result.done
+        g.settleMore = usingCloud && result.done
+        if result.done { timing.executionMS = Int(Date().timeIntervalSince(look.since) * 1000) - timing.approvalMS }
+        turns.mark(scope, step: index, result.done ? .done : .failed)
+        // W13: verify expected post-step signal (app/title/focus/value/screen) within 1.5 s.
+        var stepVerificationNote = ""
+        var lineUnconfirmed = false
+        if result.done {
+            let verified = await verifyStep(action, before: beforeState, sinceVersions: looks ?? look.before, eyes: eyes)
+            if case .unconfirmed = verified {
+                stepVerificationNote = L(" (확인 못 함)", " (unconfirmed)")
+                look.marks = nil
+            }
+        }
+        // Wait for the UI to settle before another decision.
+        lastChange = Date()
+        log(result.message + stepVerificationNote + ms + firstNote)
+        say(result.message + stepVerificationNote + firstNote)
+        if result.done {
+            recent = (String(g.goal.prefix(160)), name, Date())
+            lastDoneSummaries.append(summary)
+            // W13: if this action was the first half of a validated same-target bundle (click/mark+type or cmd+l/cmd+f+type),
+            // re-observe fresh AX focus and run full guardAction + perform on sub-step 2 without weakening any safety check.
+            // The second half only after the first was confirmed and the user took nothing over meanwhile; it counts
+            // as an action of its own.
+            if let second = look.second, stepVerificationNote.isEmpty, !userActed(since: looked), g.tally.beginSecond() {
+                // The first half is recorded as done before the model hears why the second was not.
+                func secondFailed(_ failure: EyeRecovery.Failure) -> EyeRecovery.Verdict {
+                    g.tally.did(action, summary: summary, message: result.message, ran: true, checked: stepVerificationNote)
+                    let verdict = g.recovery.next(failure, step: EyeRecovery.describe(second), before: g.tally.lastRan, isDirect: false, cloud: true)
+                    if case .retry(let note) = verdict { g.tally.retry(note, forget: true) }
+                    return verdict
+                }
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard live(g) else { return gone }
+                let secondLooked = Date()
+                let secondIdx = turns.turn(scope)?.understood.count ?? (index + 1)
+                turns.add(scope, EyeStep(Self.describe(second), .doing))
+                let freshObs = EyeHands.observe(display: eyes.screen)
+                let beforeSecond = eyes.versions()
+                let beforeSecondState = EyeStepCheck.capture(screenChanged: false)
+                var card2Start: Date?
+                var card2Time: TimeInterval = 0
+                let secondCheck: () -> String? = { [weak self] in
+                    guard let self, self.scope == scope, self.eyes === eyes, !self.locked,
+                          self.hearing.isEmpty, !self.userActed(since: secondLooked),
+                          Date().timeIntervalSince(started) - paused < Self.goalTime else { return stale }
+                    if EyeHands.isPosting(hands) { return nil }
+                    return eyes.share(since: beforeSecond) > 0.02 ? stale : nil
+                }
+                if let why2 = EyeHands.guardAction(second, scope: hands, seen: freshObs, check: secondCheck, card: { [weak self] open in
+                    guard let self, self.scope == scope else { return }
+                    self.cardOpen = open
+                    if open {
+                        card2Start = Date()
+                        self.log(L("승인 요청", "Approval requested") + " · " + Self.name(second))
+                        self.turns.progress(scope, .card(Self.describe(second)))
+                        self.host.refreshPanel()
+                    } else if let card2Start { card2Time += Date().timeIntervalSince(card2Start) }
+                }) {
+                    // Cloud: the first half stays done; nothing was typed yet, so the model looks again (3/9).
+                    if usingCloud, case .retry = secondFailed(.guarded(Self.unsafeStale(second, why2) ?? why2)) {
+                        turns.mark(scope, step: secondIdx, .cancelled); keySeen = []; return nil
+                    }
+                    turns.mark(scope, step: secondIdx, .failed)
+                    return .failed(EyeStepCheck.failureLine(stepIndex: secondIdx, label: Self.describe(second), why: why2))
+                }
+                let res2 = await EyeHands.perform(second, scope: hands)
+                guard self.scope == scope else { return gone }
+                timing.approvalMS += Int(card2Time * 1000)
+                turns.mark(scope, step: secondIdx, res2.done ? .done : .failed)
+                if !res2.done {
+                    if usingCloud, case .retry = secondFailed(.notDone(res2.message, partial: EyeRecovery.midway(second, res2.message))) { keySeen = []; return nil }
+                    return .failed(EyeStepCheck.failureLine(stepIndex: secondIdx, label: Self.describe(second), why: res2.message))
+                }
+                let verified2 = await verifyStep(second, before: beforeSecondState, sinceVersions: beforeSecond, eyes: eyes)
+                lastDoneSummaries.append(Self.name(second))
+                if case .unconfirmed = verified2 { g.tally.didSecond(second, checked: L(" (확인 못 함)", " (unconfirmed)")); lineUnconfirmed = true } else { g.tally.didSecond(second) }
+            }
+            if direct != nil {
+                g.step += 1
+                if g.step >= g.ruled && !g.modelled && appendedClauses.isEmpty { return .done(result.message) }
+                if case .openApp(let app) = action { await waitForFront(app) }
+                g.tally.didRule(action, summary: summary, message: result.message, checked: stepVerificationNote)
+                return nil
+            }
+            if EyeHands.clickLabel(g.goal) != nil && appendedClauses.isEmpty { return .done(result.message) }
+        }
+        // 6/9: more lines of this call wait; the next look first compares the screen with what this one expected.
+        if result.done, let lineFrom, !g.tally.queue.isEmpty || g.cloudCall?.more == true {
+            let marks = look.marks
+            let box = { () -> CGRect? in if case .mark(let n, _, _, _) = action { return marks?.mark(n)?.box }; return nil }()
+            g.lineCheck = EyeLineCheck(versions: lineFrom, at: lineStart, unconfirmed: lineUnconfirmed || !stepVerificationNote.isEmpty,
+                                       expected: EyeLineCheck.expected(points: local, box: box, focus: [focusBefore, EyeStepCheck.focusFrame()], screen: eyes.screen))
+        }
+        // The model hears what happened; a refusal by the user or Esc ends the goal.
+        g.tally.did(action, summary: summary, message: result.message, ran: result.done, checked: stepVerificationNote)
+        if !result.done {
+            switch g.recovery.next(.notDone(result.message, partial: EyeRecovery.midway(action, result.message)), step: EyeRecovery.describe(action), before: g.tally.lastRan,
+                                   isDirect: direct != nil, cloud: usingCloud) {
+            case .retry(let note): g.tally.retry(note, forget: usingCloud); keySeen = []; return nil
+            case .stop(let end):
+                if end == EyeRecovery.restless { return .failed(result.message == stale ? restless : end) }
+                return .failed(EyeStepCheck.failureLine(stepIndex: index, label: Self.describe(action), why: result.message))
+            }
+        }
+        return nil
+    }
+
+    /// guardAction says "target changed" also when Accessibility access went away or typing would go into a password
+    /// field: those are no target change to look at again, so their own (final) reason.
+    @MainActor static func unsafeStale(_ action: EyeHands.Action, _ why: String) -> String? {
+        guard why == EyeRecovery.targetChanged else { return nil }
+        if !AXIsProcessTrusted() { return L("손쉬운 사용 권한과 앞의 앱을 확인하세요.", "Check Accessibility access and the front app.") }
+        switch action {
+        case .type, .key:
+            if MacControl.secureFocus() { return L("비밀번호 칸에는 입력할 수 없어요.", "Password fields cannot be typed into.") }
+        default: break
+        }
+        return nil
+    }
+
+    /// W13: polls up to 1.5 s after a step for the expected signal (front app, window title, AX focus/value, or screen).
+    @available(macOS 14.0, *)
+    func verifyStep(_ action: EyeHands.Action, before: EyeStepState, sinceVersions: [Int], eyes: EyeScreen) async -> EyeStepOutcome {
+        let deadline = Date().addingTimeInterval(EyeStepCheck.timeout)
+        while Date() < deadline && !Task.isCancelled {
+            let after = EyeStepCheck.capture(screenChanged: eyes.needsUpdate(since: sinceVersions))
+            let outcome = EyeStepCheck.verify(action: action, before: before, after: after)
+            if case .verified = outcome { return outcome }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let final = EyeStepCheck.capture(screenChanged: eyes.needsUpdate(since: sinceVersions))
+        return EyeStepCheck.verify(action: action, before: before, after: final)
+    }}

@@ -1,0 +1,118 @@
+import AppKit
+import AIAccounts
+import AILocalization
+
+// EyeRun's waits (split out of EyeRun.swift, P3): the user's own input pauses a goal, the screen settles before the
+// next look, an opened app comes to the front; and what runs while the user still speaks (early clause, speculation).
+extension EyeRun {
+    // MARK: The user's mouse
+
+    /// Whether the user took over since `looked`: any input for the local model's quarter-second steps; for a cloud step
+    /// (seconds of waiting, paid) a click, a key or a scroll only (B2).
+    func userActed(since looked: Date) -> Bool { (usingCloud ? lastUserPress : lastUserInput) > looked }
+    func watchInput() {
+        guard mouseWatch.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [.keyDown, .flagsChanged, .otherMouseDown, .mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseDragged, .rightMouseDragged, .scrollWheel]
+        let seen: (NSEvent, Bool) -> Void = { [weak self] event, local in
+            guard let c = self, !EyeHands.isOwn(event) else { return }
+            // A click in the app's approval window belongs to the card. Other apps' input still invalidates the action.
+            if c.cardOpen && (local || event.type == .mouseMoved) { return }
+            if local, c.host.isSubmitting(event) { c.lastUserInput = .distantPast; c.lastUserPress = .distantPast; return }
+            c.lastUserInput = Date()
+            if event.type != .mouseMoved { c.lastUserPress = c.lastUserInput }
+        }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { seen($0, false) }) { mouseWatch.append(global) }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { seen($0, true); return $0 }) { mouseWatch.append(local) }
+    }
+    func stopWatchingInput() { mouseWatch.forEach(NSEvent.removeMonitor); mouseWatch = [] }
+
+    // Until the mouse has been still for 2 s; returns how long it waited (not counted in the goal's time).
+    func waitForQuiet() async -> TimeInterval {
+        let start = Date()
+        var told = false
+        while !hearing.isEmpty || Date().timeIntervalSince(lastUserInput) < EyeHands.resumeAfter {
+            if Task.isCancelled { break }
+            if !told { say(L("일시정지 · 입력이 끝나면 이어서 해요", "Paused · waiting for input to stop")); told = true }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        return Date().timeIntervalSince(start)
+    }
+
+    /// The front window's control names as the transcriber's hints and hearing correction's words, also between goals.
+    func refreshHints() {
+        guard #available(macOS 14.0, *), isOn, let eyes else { return }
+        Task { [weak self] in
+            guard let snap = await EyeMarks.collect(display: eyes.screen), let self, self.isOn else { return }
+            self.lastVisibleLabels = snap.marks.map(\.label)
+            self.host.setContextWords(self.lastVisibleLabels)
+        }
+    }
+
+    // W7: mid-speech early execution of positive, reversible connecting clauses ("사파리 열고 ...") ONLY when card-free
+    // (never triggers an approval card mid-speech for sensitive apps) and the user did not type in the last 2 seconds.
+    public func handleEarlyClause(turnID: UUID, text: String) {
+        activeVoiceTurnID = turnID
+        guard #available(macOS 14.0, *), state == .idle, !locked, earlyTask == nil, let eyes,
+              AICapabilities.rule(EyeHands.account, .apps) == .on,
+              Date().timeIntervalSince(lastUserInput) >= 2.0 else { return }
+        guard let intent = EyeSpeech.earlyAction(clause: text, isApp: { EyeApps.shared.knows($0) }) else { return }
+        if let prev = earlyDone, prev.turnID == turnID, prev.intents.contains(intent) { return }
+        guard case .act(let act) = EyeHands.plan(intent, display: eyes.screen) else { return }
+        // Never trigger a mid-speech approval card: skip sensitive/blocked apps or non-card-free actions.
+        guard EyeHands.isCardFreeEarly(act) else { return }
+        let label = Self.describe(intent)
+        earlyTask = Task { [weak self] in
+            defer { Task { @MainActor in self?.earlyTask = nil } }
+            guard let self, self.state == .idle else { return }
+            let earlyScope = EyeHands.begin(room: self.room, speed: self.host.speed, stop: {}, note: { _ in })
+            defer { EyeHands.finish(earlyScope) }
+            let obs = EyeHands.observe(display: eyes.screen)
+            guard EyeHands.guardAction(act, scope: earlyScope, seen: obs, check: { nil }, card: { _ in }) == nil else { return }
+            let res = await EyeHands.perform(act, scope: earlyScope)
+            guard res.done else { return }
+            if var prev = self.earlyDone, prev.turnID == turnID {
+                prev.intents.append(intent); prev.labels.append(label); prev.at = Date(); self.earlyDone = prev
+            } else {
+                self.earlyDone = (turnID, [intent], [label], Date())
+            }
+            if case .openApp(let app) = act { await self.waitForFront(app); self.triggerVision(priority: .appChange) }
+        }
+    }
+
+    // W7: speculative decide on clean checkpoint C (restore_after=true, never executes) when speech pauses briefly.
+    public func startSpeculativeDecide(turnID: UUID, text: String) {
+        activeVoiceTurnID = turnID
+        guard #available(macOS 14.0, *), !usingCloud, state == .idle, hasCleanCheckpoint, !branchDirty, !locked, let eyes else { return }
+        let clauses = EyeIntents.parse(text, isApp: { EyeApps.shared.knows($0) })
+        guard clauses.contains(where: { if case .model = $0.intent { return true }; return false }) else { return }
+        specTask?.cancel()
+        specTask = Task { [weak self] in
+            guard let self, self.state == .idle, self.hasCleanCheckpoint, !self.branchDirty else { return }
+            let snap = await EyeMarks.collect(display: eyes.screen, goal: text, png: eyes.png())
+            guard !Task.isCancelled, self.state == .idle else { return }
+            let markNote = snap.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
+            let ans = await Task.detached { [brain = self.brain] in
+                brain.decide(goal: text, note: markNote, maxTokens: 64, fromCheckpoint: "clean", restoreAfter: true)
+            }.value
+            guard !Task.isCancelled, self.state == .idle, case .success(let value) = ans else { return }
+            self.speculative = (turnID, text, value, snap, Date())
+        }
+    }
+
+    // After opening an app the next step waits for it in front (at most 3 s), then for its window to be drawn.
+    func waitForFront(_ app: String) async {
+        let until = Date().addingTimeInterval(3)
+        while Date() < until, !Task.isCancelled, !EyeHands.isFront(app) { try? await Task.sleep(nanoseconds: 100_000_000) }
+        let drawn = Date().addingTimeInterval(1.5)
+        while Date() < drawn, !Task.isCancelled, Date().timeIntervalSince(lastChange) < 0.3 { try? await Task.sleep(nanoseconds: 50_000_000) }
+    }
+
+    // Briefly settle (at most one capture interval): an action's result is shown once, not half-drawn. After a cloud
+    // action (4/9) up to 1.5 s more while the screen still changes: its next answer takes seconds and should see the end.
+    func settle(longer: Bool = false) async {
+        let until = Date().addingTimeInterval(longer ? 1.75 : 0.25)
+        while Date() < until, Date().timeIntervalSince(lastChange) < 0.12, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+    }
+}

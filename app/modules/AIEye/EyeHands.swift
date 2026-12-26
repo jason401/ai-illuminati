@@ -119,7 +119,10 @@ public enum EyeHands {
             if edge { return .act(.key(up ? "home" : "end")) }
             return locate(up ? "scrollup" : "scrolldown", compact: up ? "scrollup" : "scrolldown", display: display).map { .act($0) } ?? .look
         case .click(let label):
-            return locate("click " + label, compact: "", display: display).map { .act($0) } ?? .look
+            if let action = locate("click " + label, compact: "", display: display) { return .act(action) }
+            guard !label.isEmpty, label != "__pointed__", !label.hasSuffix(" in the popup"),
+                  allowedApp(front?.bundleIdentifier), AXIsProcessTrusted() else { return .look }
+            return .act(.mark(MacOCRClick.unresolved, label: label, right: false, double: false))
         case .model(let text):   // "drag A to B" with two unique labels
             return locate(text, compact: "", display: display).map { .act($0) } ?? .look
         default: return .look
@@ -150,7 +153,8 @@ public enum EyeHands {
         }
         let drag = words.lowercased().hasPrefix("drag ") ? words.lowercased().dropFirst(5).components(separatedBy: " to ") : []
         let click = clickLabel(words)
-        guard click != nil || drag.count == 2, let snapshot = MacControl.readWindow(app), snapshot.complete else { return nil }
+        guard click != nil || drag.count == 2, !MacWebAX.shared.growing(app.processIdentifier),
+              let snapshot = MacControl.readWindow(app, eyeCache: true), snapshot.complete else { return nil }
         func unique(_ label: String) -> CGPoint? {
             let hits = zip(snapshot.items, snapshot.elements).filter { item, _ in
                 !item.state.contains("disabled") && (MacControl.pressRoles.contains(item.role)
@@ -158,7 +162,7 @@ public enum EyeHands {
             }
             guard !label.isEmpty, hits.count == 1, let element = hits.first?.1, let box = MacControl.frame(element) else { return nil }
             let center = CGPoint(x: box.midX, y: box.midY)
-            guard display.contains(center), MacControl.hits(element, at: center) else { return nil }
+            guard display.contains(center), MacControl.stillNamed(element, label), MacControl.hits(element, at: center) else { return nil }
             return center
         }
         if let click, !words.lowercased().hasSuffix(" in the popup"), let center = unique(click) { return .click(center, right: false, double: false) }
@@ -187,11 +191,12 @@ public enum EyeHands {
 
     @MainActor public static func matchesLabel(_ label: String, at point: CGPoint) -> Bool {
         guard let app = NSWorkspace.shared.frontmostApplication, allowedApp(app.bundleIdentifier),
-              let snapshot = MacControl.readWindow(app), snapshot.complete else { return false }
+              !MacWebAX.shared.growing(app.processIdentifier),
+              let snapshot = MacControl.readWindow(app, eyeCache: true), snapshot.complete else { return false }
         let matches = zip(snapshot.items, snapshot.elements).filter { item, _ in
             item.label.lowercased() == label && !item.state.contains("disabled") && MacControl.pressRoles.contains(item.role)
         }
-        return matches.count == 1 && MacControl.hits(matches[0].1, at: point)
+        return matches.count == 1 && MacControl.stillNamed(matches[0].1, label) && MacControl.hits(matches[0].1, at: point)
     }
 
     // Keys a small model may press: moving, editing, closing a menu, tab switching, and common shortcuts (W9).
@@ -266,12 +271,15 @@ public enum EyeHands {
     }
 
     @MainActor public static func observe(display: CGRect) -> Observation {
-        Observation(front: NSWorkspace.shared.frontmostApplication?.processIdentifier, field: target(nil), display: display)
+        let front = NSWorkspace.shared.frontmostApplication
+        if let front { MacWebAX.shared.prepare(front, scopes: MacControl.webScopes) }
+        return Observation(front: front?.processIdentifier, field: target(nil), display: display)
     }
 
     // The point is known only after inference. Pin it before asking permission, then test again at dispatch.
     @MainActor public static func guardAction(_ action: Action, scope: UUID, seen: Observation,
                                               check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String? {
+        MacControl.session(scope)?.pendingText = nil
         let stale = EyeRecovery.targetChanged
         let covered = L("AI Illuminati 창이 대상을 가리고 있어요.", "An AI Illuminati window covers the target.")
         let point: CGPoint?
@@ -301,9 +309,19 @@ public enum EyeHands {
                 return NSWorkspace.shared.frontmostApplication?.processIdentifier == front ? nil : stale
             }
             return session.recheck?()
-        case .mark(let number, _, _, _):
-            guard let session = MacControl.session(scope), let front = seen.front, AXIsProcessTrusted(),
-                  let snapshot = session.eyeMarks, let m = snapshot.mark(number) else { return stale }
+        case .mark(let number, let label, _, _):
+            guard let session = MacControl.session(scope), let front = seen.front, AXIsProcessTrusted() else { return stale }
+            let mark = session.eyeMarks?.mark(number)
+            if number == MacOCRClick.unresolved || mark?.source == .ocr {
+                guard number == MacOCRClick.unresolved || session.eyeMarks?.appPID == front,
+                      let request = MacOCRClick.pin(number: number, label: mark?.label ?? label, seen: seen,
+                                                    original: mark?.box) else { return stale }
+                session.pendingText = request
+                session.eyeCard = card
+                session.recheck = { check() ?? (request.current() ? nil : stale) }
+                return session.recheck?()
+            }
+            guard let snapshot = session.eyeMarks, let m = mark else { return stale }
             guard snapshot.appPID == front, snapshot.appPID != ProcessInfo.processInfo.processIdentifier else { return stale }
             if let el = m.element {
                 var pid: pid_t = 0
@@ -370,6 +388,10 @@ public enum EyeHands {
                              stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID {
         let scope = UUID()
         let session = MacControl.Session(account: account, room: room, speaker: "Eye of Providence", stop: stop, note: note)
+        session.webAccessibility = true
+        session.verifiedInput = true
+        session.singlePress = true
+        session.checkWindows = true
         session.riskyReturn = true
         session.reaskSensitive = true
         session.infiniteUserPause = true
@@ -399,11 +421,32 @@ public enum EyeHands {
     @MainActor public static func isPosting(_ scope: UUID) -> Bool { MacControl.session(scope)?.posting == true }
 
     @MainActor public static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?) { MacControl.session(scope)?.recheck = check }
-    public static func finish(_ scope: UUID) { MacControl.end(scope) }
+    public static func finish(_ scope: UUID) {
+        MacControl.end(scope)
+        Task { @MainActor in MacWebAX.shared.release(scope) }
+    }
 
     /// Runs one action; the message says what happened or why not (for the HUD and the model's next turn).
     @MainActor public static func perform(_ action: Action, scope: UUID) async -> (done: Bool, message: String) {
         let result: [String: Any]
+        if let session = MacControl.session(scope) {
+            if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, session.webAccessibility {
+                await MacWebAX.shared.wait(pid)
+                guard !Task.isCancelled, !session.stopped else { return (false, EyeRecovery.targetChanged) }
+            }
+            switch action { case .type: break; default: session.selectedField = nil }
+            session.switchRequest = nil
+            // A model-selected mark carries only a label. Read the single active user turn,
+            // never the model's claim about the desired state or a previous completed turn.
+            switch action {
+            case .click, .unverifiedClick, .mark:
+                let open = EyeController.shared.turns.open
+                if open.count == 1, let turn = open.first {
+                    session.switchRequest = MacControl.SwitchRequest.parse(turn.corrected ?? turn.heard)
+                }
+            default: break
+            }
+        }
         switch action {
         case .click(let point, let right, let double):
             var arguments: [String: Any] = ["x": Double(point.x), "y": Double(point.y)]
@@ -416,12 +459,16 @@ public enum EyeHands {
             if double { arguments["double"] = true }
             result = await MacControl.perform("mac_click", arguments, scope: scope)
         case .mark(let number, _, let right, let double):
+            if let session = MacControl.session(scope), let request = session.pendingText, request.number == number {
+                session.pendingText = nil
+                return await MacOCRClick.perform(request, right: right, double: double, scope: scope)
+            }
             if let session = MacControl.session(scope), session.ui.elements[number] != nil {
                 var arguments: [String: Any] = ["element": number]
                 if right { arguments["button"] = "right" }
                 if double { arguments["double"] = true }
                 result = await MacControl.perform("mac_click", arguments, scope: scope)
-            } else if let m = MacControl.session(scope)?.eyeMarks?.mark(number) {
+            } else if let m = MacControl.session(scope)?.eyeMarks?.mark(number), m.source != .ocr {
                 var arguments: [String: Any] = ["x": Double(m.box.midX), "y": Double(m.box.midY), "unverified": true]
                 if right { arguments["button"] = "right" }
                 if double { arguments["double"] = true }

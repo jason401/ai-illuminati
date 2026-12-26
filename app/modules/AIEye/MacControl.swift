@@ -235,6 +235,13 @@ extension MacControl {
         let stop: () -> Void
         let note: (String) -> Void
         // Main actor only.
+        var pendingText: MacOCRClick.Request?
+        var webAccessibility = false
+        var switchRequest: SwitchRequest?
+        var verifiedInput = false
+        var selectedField: AXUIElement?
+        var singlePress = false
+        var checkWindows = false
         var mapping: Mapping?               // the newest mac_screenshot of this answer
         var allowedApps: Set<String> = []   // bundle IDs allowed on a card in this answer
         var refusedApps: Set<String> = []   // refused or unanswered: not asked again in this answer
@@ -292,6 +299,10 @@ extension MacControl {
         Task { @MainActor in session.stopped = true; Hands.shared.release(session) }
     }
     static func session(_ scope: UUID) -> Session? { sessionLock.withLock { sessions[scope] } }
+
+    static var webScopes: Set<UUID> {
+        sessionLock.withLock { Set(sessions.compactMap { $0.value.webAccessibility ? $0.key : nil }) }
+    }
 
     // MARK: Pure rules (tested)
 
@@ -419,6 +430,73 @@ extension MacControl {
         return NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
     }
 
+    // H4 · Kamil K10. Public AX doesn't always expose a window number. In that case
+    // require one unambiguous match by owner and frame, including same-app overlaps.
+    struct WindowRef: Equatable {
+        let pid: pid_t
+        let id: CGWindowID
+        let rect: CGRect
+
+        func fits(_ bounds: CGRect) -> Bool {
+            abs(rect.minX - bounds.minX) <= 1 && abs(rect.minY - bounds.minY) <= 1
+                && abs(rect.maxX - bounds.maxX) <= 1 && abs(rect.maxY - bounds.maxY) <= 1
+        }
+    }
+
+    static func matchingWindow(_ windows: [WindowRef], pid: pid_t, frame: CGRect, id: CGWindowID?) -> WindowRef? {
+        let matches = windows.filter { $0.pid == pid && $0.fits(frame) && (id == nil || $0.id == id) }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
+    static func uncovered(_ point: CGPoint, windows: [WindowRef], pid: pid_t, frame: CGRect, id: CGWindowID?) -> Bool {
+        guard let first = windows.first(where: { $0.rect.contains(point) }) else { return false }
+        return first == matchingWindow(windows, pid: pid, frame: frame, id: id)
+    }
+
+    @MainActor static func visibleWindows() -> [WindowRef] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        let own = ProcessInfo.processInfo.processIdentifier
+        let passthrough = Set(NSApp.windows.filter(\.ignoresMouseEvents).map(\.windowNumber))
+        return list.compactMap { w in
+            guard (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let id = w[kCGWindowNumber as String] as? CGWindowID,
+                  let bounds = w[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  !rect.isEmpty, !(pid == own && passthrough.contains(Int(id))) else { return nil }
+            // The Dock keeps a transparent layer-20 surface over the entire display.
+            if w[kCGWindowLayer as String] as? Int == 20, NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock",
+               NSScreen.screens.contains(where: { $0.frame.size == rect.size }) { return nil }
+            return WindowRef(pid: pid, id: id, rect: rect)
+        }
+    }
+
+    static func ax(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+
+    static func related(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let value = ax(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    static func containingWindow(_ element: AXUIElement) -> AXUIElement? {
+        if let window = related(element, kAXWindowAttribute) { return window }
+        return ax(element, kAXRoleAttribute) as? String == "AXWindow" ? element : nil
+    }
+
+    @MainActor static func requireUncovered(_ point: CGPoint, in session: Session, expected: AXUIElement? = nil) throws {
+        guard session.checkWindows else { return }
+        guard let hit = EyeHands.target(point), hit.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let window = containingWindow(hit.element), let bounds = frame(window),
+              expected.map({ element in containingWindow(element).map { CFEqual($0, window) } == true }) ?? true,
+              uncovered(point, windows: visibleWindows(), pid: hit.pid, frame: bounds,
+                        id: ax(window, "AXWindowNumber") as? CGWindowID) else {
+            throw HandError(message: L("다른 창이 가리거나 대상 창을 확인할 수 없어요.", "The target window is covered or could not be verified."))
+        }
+    }
+
     // A password field has the focus: AX says so, or macOS turned on secure input.
     static func secureFocus() -> Bool {
         if IsSecureEventInputEnabled() { return true }
@@ -543,7 +621,14 @@ extension MacControl {
             }
             try await Hands.moveCursor(to: at, session)
             try Hands.shared.check(session)
-            Hands.click(at, right: right, count: twice ? 2 : 1)
+            if session.singlePress && !unverified {
+                if let note = try eyeClick(at, element: nil, right: right, twice: twice, session) { return done(note) }
+            } else {
+                try requireUncovered(at, in: session)
+                if let request = session.switchRequest, let hit = EyeHands.target(at),
+                   let note = try checkSwitch(hit.element, request: request) { return done(note) }
+                Hands.click(at, right: right, count: twice ? 2 : 1)
+            }
             session.note(action + " · " + target.name)
             return done(action + " · " + target.name)
         case "mac_drag":
@@ -564,6 +649,8 @@ extension MacControl {
                                         resolve: { self.target(app(at: to)) })
             let apps = target.bundle == drop.bundle ? target.name : target.name + " → " + drop.name
             try Hands.shared.check(session)
+            try requireUncovered(from, in: session)
+            try requireUncovered(to, in: session)
             try await Hands.drag(from, to, session)
             session.note(action + " · " + apps)
             return done(action + " · " + apps)
@@ -577,6 +664,7 @@ extension MacControl {
                                           verb: { L(subject(say) + " \($0)에서 스크롤하려고 해요", "\(say) wants to scroll in \($0)") },
                                           detail: "", typing: false, resolve: { self.target(app(at: at)) })
             try Hands.shared.check(session)
+            try requireUncovered(at, in: session)
             Hands.scroll(at, direction: direction, amount: amount)
             session.note(action + " · " + target.name)
             return done(action + " · " + target.name)
@@ -591,7 +679,8 @@ extension MacControl {
             let target = try await permit(session, capability: .input, action: action,
                                           verb: { L(subject(say) + " \($0)에 글자를 입력하려고 해요", "\(say) wants to type in \($0)") },
                                           detail: "", typing: true, resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
-            try await Hands.type(text, session)
+            if session.verifiedInput { try await MacInput.type(text, session) }
+            else { try await Hands.type(text, session) }
             session.note(action + " · " + target.name)
             return done(action + " · " + target.name)
         case "mac_key":
@@ -608,6 +697,9 @@ extension MacControl {
                                           risky: riskyKeys(keys) || returnNeedsCard ? normalizedKey : nil,
                                           resolve: { self.target(NSWorkspace.shared.frontmostApplication) })
             try Hands.shared.check(session)
+            if session.verifiedInput {
+                session.selectedField = normalizedKey == "cmd+a" ? EyeHands.target(nil)?.element : nil
+            }
             Hands.press(combo.key, flags: combo.flags)
             session.note(action + " · " + target.name)
             return done(action + " · " + target.name)
@@ -882,6 +974,16 @@ extension MacControl {
         post(event)
     }
 
+    static func unicode(_ text: String) {
+        let units = Array(text.utf16)
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+            event?.flags = []
+            event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            post(event)
+        }
+    }
+
     // Character by character, checking Stop, the user's input and the target between them.
     static func type(_ text: String, _ session: MacControl.Session) async throws {
         let wanted = NSWorkspace.shared.frontmostApplication?.processIdentifier
@@ -896,13 +998,7 @@ extension MacControl {
             case "\n", "\r\n": press(CGKeyCode(kVK_Return), flags: [])
             case "\t": press(CGKeyCode(kVK_Tab), flags: [])
             default:
-                let units = Array(String(character).utf16)
-                for down in [true, false] {
-                    let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-                    event?.flags = []
-                    event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-                    post(event)
-                }
+                unicode(String(character))
             }
             session.posting = true
             let pause = session.typeInterval

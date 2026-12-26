@@ -1,0 +1,148 @@
+import AppKit
+import ApplicationServices
+import AILocalization
+
+// H2 · Kamil K8. Keep the full field local. Neither the text nor the selection goes to logs/cards.
+enum MacInput {
+    struct Field: Equatable {
+        var value: String?
+        var selection: NSRange?
+
+        var replaceable: Bool {
+            guard let value else { return false }
+            return value.isEmpty || selection == NSRange(location: 0, length: value.utf16.count)
+        }
+        func replacing(with text: String) -> String? {
+            guard let value, let selection, let range = Range(selection, in: value) else { return nil }
+            return value.replacingCharacters(in: range, with: text)
+        }
+    }
+
+    // Keep graphemes intact within the event's UTF-16 budget. Only an oversized
+    // grapheme (e.g. many combining marks) needs splitting at scalar boundaries.
+    static func chunks(_ text: String) -> [String] {
+        var chunks: [String] = [], current = ""
+        for character in text {
+            let part = String(character)
+            if !current.isEmpty && current.utf16.count + part.utf16.count > 20 {
+                chunks.append(current)
+                current = ""
+            }
+            for scalar in part.unicodeScalars {
+                if current.utf16.count + scalar.utf16.count > 20 {
+                    chunks.append(current)
+                    current = ""
+                }
+                current.unicodeScalars.append(scalar)
+            }
+        }
+        if !current.isEmpty { chunks.append(current) }
+        return chunks
+    }
+
+    enum Write { case selected, value }
+    @MainActor static func insert(_ text: String, secure: Bool, read: () -> Field,
+                                  write: (Write) throws -> Bool, pause: () async throws -> Void,
+                                  keys: (Field, [String]) async throws -> Void) async throws {
+        guard !secure else { throw MacControl.HandError(message: L("비밀번호 칸에는 입력할 수 없어요.", "Cannot type into a password field.")) }
+        let before = read()
+        let changed = MacControl.HandError(message: L("입력 결과를 확인할 수 없어요. 다시 시도하지 말고 입력칸을 확인하세요.", "Could not verify the edit. Do not retry."))
+        func confirmed(_ method: Write, expected: String?) async throws -> Bool {
+            let accepted = try write(method)
+            // A timeout can arrive even after a successful edit. Check before any fallback.
+            for _ in 0..<4 {
+                try await pause()
+                let now = read()
+                if let expected, now.value == expected, accepted || now.value != before.value { return true }
+                if now.value != before.value {
+                    if expected == nil, let value = now.value, value.contains(text) { return true }
+                    throw changed
+                }
+            }
+            guard !accepted || before.value != nil else { throw changed }
+            return false
+        }
+        if try await confirmed(.selected, expected: before.replacing(with: text)) { return }
+        guard read() == before else { throw changed }
+        if before.replaceable, try await confirmed(.value, expected: text) { return }
+        guard read() == before else { throw changed }
+        try await keys(before, chunks(text))
+    }
+
+    static func field(_ element: AXUIElement) -> Field {
+        var range: NSRange?
+        if let ref = MacControl.ax(element, kAXSelectedTextRangeAttribute), CFGetTypeID(ref) == AXValueGetTypeID() {
+            var raw = CFRange()
+            if AXValueGetValue(ref as! AXValue, .cfRange, &raw), raw.location >= 0, raw.length >= 0,
+               raw.location < Int.max - raw.length { range = NSRange(location: raw.location, length: raw.length) }
+        }
+        return Field(value: MacControl.ax(element, kAXValueAttribute) as? String, selection: range)
+    }
+
+    static func setRange(_ range: NSRange, on element: AXUIElement) -> Bool {
+        var raw = CFRange(location: range.location, length: range.length)
+        guard let value = AXValueCreate(.cfRange, &raw) else { return false }
+        return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) == .success
+    }
+
+    @MainActor static func type(_ text: String, _ session: MacControl.Session) async throws {
+        let stale = MacControl.HandError(message: EyeRecovery.targetChanged)
+        guard let focus = EyeHands.target(nil), focus.enabled != false else { throw stale }
+        let element = focus.element
+        func check() throws {
+            try Task.checkCancellation()
+            try Hands.shared.check(session)
+            guard !MacControl.secureFocus(), focus.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                  focus.matches(EyeHands.target(nil)) else { throw stale }
+        }
+        try check()
+        let role = MacControl.ax(element, kAXRoleAttribute) as? String ?? ""
+        let subrole = MacControl.ax(element, kAXSubroleAttribute) as? String
+        guard role != "AXSecureTextField", subrole != "AXSecureTextField" else { throw stale }
+        let explicit = session.selectedField.map { CFEqual($0, element) } == true
+        session.selectedField = nil
+        defer { session.posting = false }
+        // Web focus can select the original contents without a select-all action.
+        if !explicit && MacControl.inWebArea(element), let range = field(element).selection, range.length > 0 {
+            try check()
+            let caret = NSRange(location: NSMaxRange(range), length: 0)
+            session.posting = true
+            guard setRange(caret, on: element), field(element).selection == caret else { throw stale }
+        }
+        try await insert(text, secure: MacControl.secureFocus(), read: { field(element) }, write: { method in
+            try check()
+            let key = method == .selected ? kAXSelectedTextAttribute : kAXValueAttribute
+            var writable: DarwinBoolean = false
+            guard AXUIElementIsAttributeSettable(element, key as CFString, &writable) == .success, writable.boolValue else { return false }
+            session.posting = true
+            return AXUIElementSetAttributeValue(element, key as CFString, text as CFString) == .success
+        }, pause: {
+            try await Task.sleep(nanoseconds: 40_000_000)
+            try check()
+        }, keys: { old, chunks in
+            // Don't turn typing into an unapproved click on a focused button.
+            guard ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role),
+                  let box = MacControl.frame(element), !box.isEmpty else { throw stale }
+            let point = CGPoint(x: box.midX, y: box.midY)
+            try check()
+            try MacControl.requireUncovered(point, in: session, expected: element)
+            guard MacControl.hits(element, at: point), field(element) == old else { throw stale }
+            session.posting = true
+            Hands.click(point, right: false, count: 1)
+            try await Task.sleep(nanoseconds: 40_000_000)
+            try check()
+            let afterClick = field(element)
+            guard afterClick.value == old.value,
+                  old.selection != nil || (afterClick.selection?.length ?? 0) == 0 else { throw stale }
+            if let range = old.selection, range != afterClick.selection {
+                guard setRange(range, on: element), field(element).selection == range else { throw stale }
+            }
+            for chunk in chunks {
+                try await Hands.shared.waitForQuiet(session)
+                try check()
+                Hands.unicode(chunk)
+                try await Task.sleep(nanoseconds: 8_000_000)
+            }
+        })
+    }
+}

@@ -327,8 +327,9 @@ extension MacControl {
 
     /// The app's front window, in reading order: elements that are on it, at most `limit` (the rest counted). A slow or hung
     /// app (each element may wait 0.5 s) stops the walk after 3 seconds with what it has.
-    @MainActor static func readWindow(_ app: NSRunningApplication, limit: Int = 250) -> UISnapshot? {
+    @MainActor static func readWindow(_ app: NSRunningApplication, limit: Int = 250, eyeCache: Bool = false) -> UISnapshot? {
         guard let window = window(app) else { return nil }
+        if eyeCache, let cached = MacWebAX.shared.cached(app.processIdentifier, window: window, limit: limit) { return cached }
         let top = attributes(window)
         let bounds = frame(top)
         let title = (top[kAXTitleAttribute] as? String).map(clip) ?? ""
@@ -361,7 +362,9 @@ extension MacControl {
             }
         }
         walk(window, top, depth: 0, parent: nil)
-        return UISnapshot(place: place, items: items, elements: elements, more: more, complete: complete && more == 0)
+        let snapshot = UISnapshot(place: place, items: items, elements: elements, more: more, complete: complete && more == 0)
+        if eyeCache { MacWebAX.shared.store(snapshot, pid: app.processIdentifier, window: window, limit: limit) }
+        return snapshot
     }
 
     @MainActor static func record(_ snapshot: UISnapshot, _ memory: UIMemory, full: Bool) -> String {
@@ -451,6 +454,13 @@ extension MacControl {
         return (element, item, NSRunningApplication(processIdentifier: pid))
     }
 
+    static func stillNamed(_ element: AXUIElement, _ label: String) -> Bool {
+        let values = attributes(element)
+        guard values[kAXEnabledAttribute] as? Bool != false else { return false }
+        return [kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue", kAXHelpAttribute]
+            .compactMap { values[$0] as? String }.contains { clip($0).lowercased() == label }
+    }
+
     // What the element says now (the list may be older than the screen), for card ④.
     @MainActor private static func currentLabels(_ element: AXUIElement) -> [String] {
         let values = attributes(element)
@@ -488,12 +498,131 @@ extension MacControl {
         return point
     }
 
+    // H7 · Kamil K7. Only a request for a specific state is idempotent.
+    struct SwitchRequest: Equatable {
+        let label: String
+        let on: Bool
+
+        static func parse(_ words: String) -> SwitchRequest? {
+            let phrase = words.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: ".!")))
+            guard !phrase.contains("?"), EyeIntents.split(phrase).count == 1 else { return nil }
+            func request(_ name: String, _ on: Bool) -> SwitchRequest? {
+                let bare = name.hasPrefix("the ") ? String(name.dropFirst(4)) : name
+                var key = EyeApps.compact(bare)
+                if key.hasSuffix("를") || key.hasSuffix("을") { key.removeLast() }
+                return key.isEmpty ? nil : SwitchRequest(label: key, on: on)
+            }
+            for (word, on) in [("on", true), ("off", false)] {
+                for verb in ["turn ", "switch "] where phrase.hasPrefix(verb) {
+                    let rest = String(phrase.dropFirst(verb.count))
+                    if rest.hasPrefix(word + " ") { return request(String(rest.dropFirst(word.count + 1)), on) }
+                    if rest.hasSuffix(" " + word) { return request(String(rest.dropLast(word.count + 1)), on) }
+                }
+            }
+            for (lead, on) in [("enable ", true), ("disable ", false)] where phrase.hasPrefix(lead) {
+                return request(String(phrase.dropFirst(lead.count)), on)
+            }
+            let key = EyeApps.compact(phrase)
+            for (verb, on) in [("켜", true), ("꺼", false), ("켜기", true), ("끄기", false)] {
+                for tail in ["주세요", "줘", ""] where key.hasSuffix(verb + tail) {
+                    return request(String(key.dropLast(verb.count + tail.count)), on)
+                }
+            }
+            return nil
+        }
+
+        enum Decision { case already, press, unknown }
+        func decision(_ value: Any?) -> Decision {
+            let current: Bool
+            switch (value as? NSNumber)?.stringValue ?? (value as? String)?.lowercased() {
+            case "1", "true", "on": current = true
+            case "0", "false", "off": current = false
+            default: return .unknown    // mixed and missing states must never toggle
+            }
+            return current == on ? .already : .press
+        }
+    }
+
+    @MainActor static func checkSwitch(_ element: AXUIElement, request: SwitchRequest?) throws -> String? {
+        guard let request else { return nil }
+        var current = element
+        for _ in 0..<5 {
+            let role = ax(current, kAXRoleAttribute) as? String ?? ""
+            let subrole = ax(current, kAXSubroleAttribute) as? String ?? ""
+            if ["AXSwitch", "AXToggle", "AXCheckBox"].contains(role) || ["AXSwitch", "AXToggle"].contains(subrole) {
+                let labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].compactMap { ax(current, $0) as? String }
+                guard labels.contains(where: { EyeApps.compact($0) == request.label }) else {
+                    throw HandError(message: EyeRecovery.targetChanged)
+                }
+                switch request.decision(ax(current, kAXValueAttribute)) {
+                case .already: return request.on ? L("이미 켜져 있어요.", "Already on.") : L("이미 꺼져 있어요.", "Already off.")
+                case .press: return nil
+                case .unknown: throw HandError(message: L("스위치 상태를 확인할 수 없어요.", "Cannot verify switch state."))
+                }
+            }
+            guard let parent = related(current, kAXParentAttribute) else { break }
+            current = parent
+        }
+        return nil
+    }
+
+    static func inWebArea(_ element: AXUIElement) -> Bool {
+        var node = element
+        for _ in 0..<40 {
+            guard let parent = related(node, kAXParentAttribute) else { break }
+            let role = ax(parent, kAXRoleAttribute) as? String
+            if role == "AXWebArea" { return true }
+            if role == "AXWindow" { break }
+            node = parent
+        }
+        return false
+    }
+
+    // H1 · Kamil K9 (fc7ce1a). Decide before sending. Even an AX error can mean
+    // the target acted and failed to reply. Never send a second event to find out.
+    static func pressOnce(role: String, web: Bool, canPress: Bool, press: () -> Bool, mouse: () throws -> Void) throws {
+        if canPress && !(role == "AXRow" && web) {
+            guard press() else { throw HandError(message: L("누르기 결과를 확인할 수 없어요. 다시 시도하지 말고 화면을 확인하세요.",
+                                                           "Could not confirm the press. Do not retry.")) }
+        } else {
+            try mouse()
+        }
+    }
+
+    @MainActor static func eyeClick(_ point: CGPoint, element: AXUIElement?, right: Bool, twice: Bool,
+                                    _ session: Session) throws -> String? {
+        let hit = EyeHands.target(point)?.element
+        guard let node = element ?? hit else { throw HandError(message: EyeRecovery.targetChanged) }
+        let role = ax(node, kAXRoleAttribute) as? String ?? ""
+        let webRow = role == "AXRow" && inWebArea(node)
+        var names: CFArray?
+        let knownControl = element != nil || pressRoles.contains(uiRoles[role] ?? "") || role == "AXRow"
+        let canPress = knownControl && !right && !twice && !webRow && AXUIElementCopyActionNames(node, &names) == .success
+            && (names as? [String])?.contains(kAXPressAction) == true
+        try Hands.shared.check(session)
+        try requireUncovered(point, in: session, expected: node)
+        guard ax(node, kAXEnabledAttribute) as? Bool != false else { throw HandError(message: EyeRecovery.targetChanged) }
+        if let note = try checkSwitch(node, request: session.switchRequest) { return note }
+        if session.switchRequest != nil, twice || right { throw HandError(message: EyeRecovery.targetChanged) }
+        try pressOnce(role: role, web: webRow, canPress: canPress, press: {
+            AXUIElementPerformAction(node, kAXPressAction as CFString) == .success
+        }, mouse: {
+            if element != nil && !webRow && !hits(node, at: point) { throw HandError(message: EyeRecovery.targetChanged) }
+            Hands.click(point, right: right, count: twice ? 2 : 1)
+        })
+        return nil
+    }
+
     @MainActor static func clickElement(_ number: Int, kind: String, right: Bool, twice: Bool, _ session: Session) async throws -> [String: Any] {
         let (element, item, app) = try live(number, session)
         let say = session.speaker
         let action = kind + " " + uiLine(number, UIItem(role: item.role, label: item.label))
         let alert = isInAlert(element)
-        let asked = right ? nil : (riskyAlertButton(item.label, inAlert: alert) ?? currentLabels(element).lazy.compactMap { riskyAlertButton($0, inAlert: alert) }.first)
+        let pointRisk: String? = session.singlePress && !right ? frame(element).flatMap {
+            riskyAt(CGPoint(x: $0.midX, y: $0.midY))
+        } : nil
+        let asked = right ? nil : (riskyAlertButton(item.label, inAlert: alert)
+            ?? currentLabels(element).lazy.compactMap { riskyAlertButton($0, inAlert: alert) }.first ?? pointRisk)
         let target = try await permit(session, capability: .input, action: action,
                                       verb: { L(subject(say) + " \($0)에서 클릭하려고 해요", "\(say) wants to click in \($0)") },
                                       detail: windowDetail(app), typing: false, risky: asked, resolve: { self.target(app) })
@@ -502,12 +631,26 @@ extension MacControl {
         if !right, asked == nil, currentLabels(element).contains(where: { riskyAlertButton($0, inAlert: alert) != nil }) {
             throw HandError(message: L("#\(number) 요소가 바뀌었어요. mac_ui로 다시 보세요.", "#\(number) has changed. Look again with mac_ui."))
         }
+        if session.singlePress {
+            guard let box = frame(element) else { throw HandError(message: EyeRecovery.targetChanged) }
+            let point = CGPoint(x: box.midX, y: box.midY)
+            try await Hands.moveCursor(to: point, session)
+            if !right && asked == nil && riskyAt(point) != nil { throw HandError(message: EyeRecovery.targetChanged) }
+            if let note = try eyeClick(point, element: element, right: right, twice: twice, session) { return done(note) }
+            session.note(action + " · " + target.name)
+            return done(action + " · " + target.name)
+        }
         // A button's own action needs no mouse and works behind other windows; anything else gets a real click at its center.
         var names: CFArray?
         if !right, !twice, pressRoles.contains(item.role), AXUIElementCopyActionNames(element, &names) == .success,
            (names as? [String])?.contains(kAXPressAction) == true {
             if session.moveDuration > 0, let box = frame(element) {
                 try await Hands.moveCursor(to: CGPoint(x: box.midX, y: box.midY), session)
+            }
+            if session.checkWindows {
+                try Hands.shared.check(session)
+                guard let box = frame(element) else { throw HandError(message: EyeRecovery.targetChanged) }
+                try requireUncovered(CGPoint(x: box.midX, y: box.midY), in: session, expected: element)
             }
             if AXUIElementPerformAction(element, kAXPressAction as CFString) == .success {
                 session.note(action + " · " + target.name)
@@ -516,6 +659,8 @@ extension MacControl {
         }
         let point = try await center(number, element, app, session)
         try await Hands.moveCursor(to: point, session)
+        if session.checkWindows { try Hands.shared.check(session) }
+        try requireUncovered(point, in: session, expected: element)
         Hands.click(point, right: right, count: twice ? 2 : 1)
         session.note(action + " · " + target.name)
         return done(action + " · " + target.name)

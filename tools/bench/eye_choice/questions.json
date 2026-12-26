@@ -1,0 +1,22 @@
+[
+  {"page":"article","lang":"en","request":"Jump to the section about university land.","target":"a[href='#stanford-land']"},
+  {"page":"article","lang":"ko","request":"스탠퍼드의 운동 관련 항목을 열어.","target":"a[href='#athletics']"},
+  {"page":"chat","lang":"en","request":"Open the conversation with Mina who mentioned slides.","target":"[data-name='Mina Lee']"},
+  {"page":"chat","lang":"ko","request":"빌드가 성공했다고 한 그룹 대화를 열어.","target":"[data-name='Team Eye']"},
+  {"page":"date","lang":"ko","request":"돌아오는 날짜를 고르는 버튼을 눌러.","target":"#return"},
+  {"page":"date","lang":"en","request":"Focus the destination airport field.","target":"#to"},
+  {"page":"form","lang":"en","request":"Focus the family name field.","target":"#last"},
+  {"page":"form","lang":"ko","request":"전화번호를 입력할 칸을 선택해.","target":"#phone"},
+  {"page":"mail","lang":"en","request":"Open the December invoice rather than the receipt.","target":"[data-id=m2]"},
+  {"page":"mail","lang":"ko","request":"논문 초안 관련 답장을 열어.","target":"[data-id=m3]"},
+  {"page":"popup","lang":"ko","request":"쿠키를 거부하는 버튼을 눌러.","target":"#reject"},
+  {"page":"popup","lang":"en","request":"Open a detailed cookie preferences editor.","target":null},
+  {"page":"repo","lang":"en","request":"Open the menu with the clone options.","target":"#codeBtn"},
+  {"page":"repo","lang":"ko","request":"이 저장소에 별표를 추가해.","target":null},
+  {"page":"rows","lang":"ko","request":"청구서 1042번의 삭제 버튼을 눌러.","target":"[data-id='1042'] .del"},
+  {"page":"rows","lang":"en","request":"Star invoice number 1034.","target":"[data-id='1034'] .star"},
+  {"page":"search","lang":"ko","request":"검색어를 입력할 칸을 선택해.","target":"#q"},
+  {"page":"search","lang":"en","request":"Run the search using the button.","target":"#go"},
+  {"page":"settings","lang":"en","request":"Go to the pane for changing alert volume.","target":"[data-pane=sound]"},
+  {"page":"settings","lang":"ko","request":"현재 변경사항을 취소하고 원래 설정으로 되돌려.","target":"#revert"}
+]

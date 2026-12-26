@@ -1,5 +1,6 @@
 """Eye of Providence's engine without MLX (app/resources/mlx_eye): the answer grammar, mRoPE positions of appended
 pieces, the session's turns with a fake model, and the HTTP server. The real model is checked by tools/eye_bench.py."""
+import math
 import base64, json, os, pathlib, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
 
 ROOT = pathlib.Path(__file__).parents[2]
@@ -19,6 +20,7 @@ class FakeBackend:
 
     def __init__(self, script):
         self.script, self.fed, self.closed = script, [], []
+        self.calls = []
         self.reset()
 
     def reset(self):
@@ -26,11 +28,13 @@ class FakeBackend:
         self.fed = []
 
     def checkpoint(self):
-        return {"length": self.length, "at": self.at, "fed_len": len(self.fed)}
+        return {"length": self.length, "at": self.at, "fed": list(self.fed)}
 
     def restore(self, cp):
         self.length, self.at = cp["length"], cp["at"]
-        self.fed = self.fed[:cp["fed_len"]]
+        self.fed = list(cp["fed"])
+
+    fork = restore
 
     def image(self, png, budget, size=None):
         w, h = size or (budget, budget * 2 // 3)
@@ -39,6 +43,7 @@ class FakeBackend:
     def feed(self, parts):
         n = sum(len(p) if isinstance(p, str) else p["tokens"] + 2 for p in parts)
         self.length += n
+        self.calls.append((self.length - n, parts))
         self.fed.append(parts)
         return {"vision_ms": 1, "prefill_ms": 2, "new_tokens": n, "_logits": None}
 
@@ -46,6 +51,14 @@ class FakeBackend:
         self.at = len(grammar.START)
         self.feed([text])
         return self.at, {"prefill_ms": 3}
+
+    def encode(self, text):
+        return list(map(ord, text))
+
+    def log_probs(self, at, tokens):
+        # A, B and the rest have masses 1, 2 and 1. Each next step halves A and B.
+        return [math.log((2 if t == ord("B") else 1) / 4) - (at - len(grammar.START)) * math.log(2)
+                for t in tokens]
 
     def top(self, at, k):
         want = self.script[at] if at < len(self.script) else None
@@ -157,6 +170,36 @@ class Positions(unittest.TestCase):
         self.assertEqual(nxt, t0 + 1)                                       # time moves on; text continues after it
 
 
+class ScoringMath(unittest.TestCase):
+    def test_full_vocabulary_normalization_and_gather(self):
+        # Third logit belongs to no candidate. Normalizing only over choices is wrong.
+        class Vector(list):
+            def astype(self, dtype):
+                return self
+
+            def __getitem__(self, index):
+                if isinstance(index, list):
+                    return Vector(list.__getitem__(self, i) for i in index)
+                return list.__getitem__(self, index)
+
+            def __sub__(self, value):
+                return Vector(v - value for v in self)
+
+            def tolist(self):
+                return list(self)
+
+        class MX:
+            float32 = float
+            array = list
+            logsumexp = staticmethod(lambda values: math.log(sum(math.exp(x) for x in values)))
+
+        b = object.__new__(engine.MLXBackend)
+        b.mx = MX()
+        scores = b.log_probs(Vector([0, math.log(2), math.log(5)]), [1, 0, 1])
+        for got, p in zip(scores, [.25, .125, .25]):
+            self.assertAlmostEqual(got, math.log(p))
+
+
 class SessionTurns(unittest.TestCase):
     def session(self, answer, **kw):
         backend = FakeBackend(answer)
@@ -250,6 +293,30 @@ class SessionTurns(unittest.TestCase):
         s.restore("clean")
         self.assertEqual(s.length, updated_clean)
 
+    def test_score_branches_and_reuses_screen(self):
+        b, s = self.session("")
+        s.keyframe(PNG, [1000, 500], instructions="Fixed", save_checkpoint="base")
+        base = s.length
+        s.delta([(PNG, [0, 0, 64, 32])])
+        live = b.checkpoint()
+        result = s.score("Which?", ["B", "AB", "AAA", "AB", "A"], "base")
+        for got, p in zip(result["scores"], [.5, .25*.25, .25*.125*.0625, .25*.25, .25]):
+            self.assertAlmostEqual(got, math.log(p))
+        self.assertEqual(b.checkpoint(), live)
+        self.assertEqual(b.calls[-1][0], base)
+        s.score("다음?", ["A", "B"])
+        self.assertEqual(b.calls[-1][0], live["length"])
+        self.assertEqual(len(b.calls), 4)  # keyframe, change, two suffixes
+        self.assertTrue(b.calls[-1][1][0].startswith("다음?<|im_end|>"))
+        self.assertEqual(b.checkpoint(), live)
+        self.assertFalse(b.closed)
+        b.step = lambda token: 1 / 0
+        with self.assertRaises(ZeroDivisionError):
+            s.score("Again?", ["yes"], "base")
+        self.assertEqual(b.checkpoint(), live)
+        s.restore("base")
+        self.assertEqual(s.length, base)
+
     def test_custom_instructions_in_keyframe_system_prompt(self):
         backend, s = self.session('{"action": "wait"}')
         s.keyframe(PNG, [1000, 600], instructions="Keep answers concise.")
@@ -304,12 +371,30 @@ class Server(unittest.TestCase):
     def call(self, path, body=None, token=True):
         req = urllib.request.Request("http://127.0.0.1:%d%s" % (self.port, path), data=None if body is None else json.dumps(body).encode())
         if token:
-            req.add_header("X-Eye-Token", open(self.token_file).read())
+            req.add_header("X-Eye-Token", pathlib.Path(self.token_file).read_text())
         try:
             with urllib.request.urlopen(req, timeout=5) as r:
                 return r.status, json.load(r)
         except urllib.error.HTTPError as e:
             return e.code, json.load(e)
+
+    def test_score(self):
+        path = "/eye/score"
+        body = {"question": "Pick", "candidates": ["B", "A", "B"]}
+        self.assertEqual(self.call(path, body, token=False)[0], 403)
+        self.assertEqual(self.call(path, body)[0], 409)
+        for bad in ({"question": ""}, {"candidates": "AB"}, {"candidates": []}, {"candidates": [1]},
+                    {"candidates": [""]}, {"from_checkpoint": []}):
+            self.assertEqual(self.call(path, dict(body, **bad))[0], 400)
+        self.call("/eye/keyframe", {"image": base64.b64encode(PNG).decode(), "screen": [800, 600], "save_checkpoint": "c"})
+        self.assertEqual(self.call(path, dict(body, from_checkpoint="absent"))[0], 409)
+        for request in [body, dict(body, from_checkpoint="c")]:
+            code, reply = self.call(path, request)
+            self.assertEqual(code, 200)
+            self.assertEqual(set(reply), {"scores", "prefill_ms", "total_ms"})
+            self.assertEqual(reply["scores"], [math.log(.5), math.log(.25), math.log(.5)])
+            self.assertEqual(reply["prefill_ms"], 3)
+            self.assertGreaterEqual(reply["total_ms"], 0)
 
     def test_protocol(self):
         self.assertEqual(self.call("/v1/models", token=False)[1]["data"][0]["kind"], "eye")

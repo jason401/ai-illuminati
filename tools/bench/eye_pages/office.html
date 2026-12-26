@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en" data-page="office">
+<head><meta charset="utf-8"><title>Test workspace</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  form { display:grid; gap:14px; max-width:580px; margin-top:20px }
+  label { display:grid; gap:6px }
+  textarea { height:140px }
+</style></head>
+<body>
+<header class="bar" id="heading"></header>
+<main>
+  <p>Offline test data only · 테스트 전용</p>
+  <nav class="row"></nav>
+  <form class="panel" autocomplete="off">
+    <label id="name">Title · 제목<input name="title" required></label>
+    <label>Body · 내용<textarea name="body"></textarea></label>
+    <label>Date · 날짜<input name="date" placeholder="YYYY-MM-DD"></label>
+    <label>Time · 시간<input name="time" placeholder="HH:MM"></label>
+    <button class="primary" id="save">Save · 저장</button><output></output>
+  </form>
+</main>
+<script>
+  const kind = new URLSearchParams(location.search).get('kind') || 'notes';
+  const samples = {
+    mail: [{title:'Picnic',body:'Bring lunch'}, {title:'Trip',body:'Train at noon'}],
+    calendar: [{title:'Lunch',date:'2027-03-03',time:'12:00'}, {title:'Standup',date:'2027-03-04',time:'09:00'}],
+    notes: [{title:'Packing',body:'Boots'}, {title:'Ideas',body:'Visit museum'}]
+  };
+  const fields = kind === 'calendar' ? ['title','date','time'] : ['title','body'];
+  document.querySelector('#heading').textContent = {mail:'Mail drafts · 임시 보관함',calendar:'Test calendar · 달력',notes:'Test notes · 메모'}[kind];
+  const form = document.querySelector('form'), nav = document.querySelector('nav');
+  if (kind === 'mail') document.querySelector('#save').textContent = 'Save draft · 초안 저장';
+  for (const el of form.querySelectorAll('input,textarea')) {
+    if (!fields.includes(el.name)) el.parentElement.remove();
+    else el.required = true;
+  }
+  let selected;
+  function edit(item) {
+    selected = item;
+    for (const field of fields) form.elements[field].value = item[field] || '';
+    form.querySelector('output').value = '';
+  }
+  function add(item) {
+    const button = document.createElement('button');
+    button.textContent = item.title || '+ New · 새로 만들기';
+    button.onclick = () => edit(item);
+    nav.appendChild(button);
+    return button;
+  }
+  add({});
+  for (const item of samples[kind]) item.button = add(item);
+  edit({});
+  form.onsubmit = event => {
+    event.preventDefault();
+    bench.set('kind', kind);
+    bench.set('record', selected.title || 'new');
+    for (const field of fields) {
+      selected[field] = form.elements[field].value;
+      bench.set(field, selected[field]);
+    }
+    if (!selected.button) selected.button = add(selected);
+    selected.button.textContent = selected.title;
+    bench.set('saved', (bench.get('saved') || 0) + 1);
+    form.querySelector('output').value = 'Saved · 저장됨';
+  };
+</script>
+</body></html>

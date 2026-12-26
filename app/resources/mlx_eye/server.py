@@ -10,12 +10,13 @@ GET  /v1/models       {"data": [{"id", "kind": "eye", "context"}]} (also what th
 GET  /health          {"ok", "busy", "tokens", "started", "has_clean"}
 POST /eye/keyframe    {"image": base64 PNG, "screen": [w, h], "note"?, "budget"?, "priority"?}
 POST /eye/delta       {"crops": [{"image", "rect"}], "thumbnail"?, "note"?, "budget"?, "allow_multi"?, "priority"?}
+POST /eye/score       {"question", "candidates", "from_checkpoint"?} → {"scores", "prefill_ms", "total_ms"}
 POST /eye/decide      {"goal"?, "note"?, "max_tokens"?, "from_checkpoint"?, "restore_after"?}
 POST /eye/checkpoint  {"name"?: "clean"} → {"ok": true, "name", "tokens"}
 POST /eye/restore     {"name"?: "clean"} → {"ok": true, "name", "tokens"}
 POST /eye/reset       {} → {"ok": true}
 
-Requests run on one worker thread through a priority queue: decide (0) > checkpoint/restore/reset (1) >
+Requests run on one worker thread through a priority queue: decide/score (0) > checkpoint/restore/reset (1) >
 pre_action/speech_start delta (2) > normal keyframe/delta (3) > background updates (4, coalesced).
 """
 import argparse
@@ -34,7 +35,7 @@ from . import engine
 
 MAX_BODY = 32 << 20             # a 3024x1964 PNG is about 1 MB; changes are smaller
 MAX_CROPS = 16
-POST_ROUTES = ("/eye/keyframe", "/eye/delta", "/eye/decide", "/eye/reset", "/eye/checkpoint", "/eye/restore")
+POST_ROUTES = ("/eye/keyframe", "/eye/delta", "/eye/decide", "/eye/score", "/eye/reset", "/eye/checkpoint", "/eye/restore")
 
 
 def png(value):
@@ -54,7 +55,7 @@ def rect(value):
 
 
 def _priority(route, req_priority):
-    if route == "/eye/decide":
+    if route in ("/eye/decide", "/eye/score"):
         return 0
     if route in ("/eye/checkpoint", "/eye/restore", "/eye/reset"):
         return 1
@@ -146,6 +147,15 @@ class Handler(BaseHTTPRequestHandler):
                 save_cp = str(req["save_checkpoint"])[:64] if req.get("save_checkpoint") else None
                 job = lambda s: s.delta(parsed, note=note, budget=budget, thumbnail=thumb,
                                         allow_multi=allow_multi, save_checkpoint=save_cp)
+            elif route == "/eye/score":
+                question, candidates, cp = req.get("question"), req.get("candidates"), req.get("from_checkpoint")
+                if not isinstance(question, str) or not question.strip():
+                    raise ValueError("question must be a non-empty string")
+                if not isinstance(candidates, list) or not candidates or not all(isinstance(c, str) and c for c in candidates):
+                    raise ValueError("candidates must be a non-empty list of non-empty strings")
+                if cp is not None and (not isinstance(cp, str) or not cp):
+                    raise ValueError("from_checkpoint must be a non-empty string")
+                job = lambda s: s.score(question, candidates, cp)
             elif route == "/eye/decide":
                 goal = str(req.get("goal") or "")[:2000]
                 max_tokens = int(req.get("max_tokens") or engine.MAX_ACTION_TOKENS)

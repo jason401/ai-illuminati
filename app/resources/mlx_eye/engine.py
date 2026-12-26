@@ -232,6 +232,39 @@ class Session:
             self.checkpoint(save_checkpoint)
         return dict(t, pictures=numbers, tokens=self.length, need_keyframe=self.length > self.max_context - 2000)
 
+    def score(self, question, candidates, from_checkpoint=None):
+        """Branch off the prefilled screen. Only the backend changes during scoring."""
+        if not self.started:
+            raise ValueError("send a keyframe first")
+        if from_checkpoint is not None and from_checkpoint not in self._checkpoints:
+            raise ValueError("no checkpoint named %s" % from_checkpoint)
+        start = time.perf_counter()
+        b = self.backend
+        live = b.checkpoint()
+        try:
+            b.fork(live if from_checkpoint is None else self._checkpoints[from_checkpoint]["backend"])
+            suffix = question + "<|im_end|>\n<|im_start|>assistant\n" + THINK_OFF
+            choices = [b.encode(c) for c in candidates]
+            if not choices or not all(choices):
+                raise ValueError("candidates must have tokens")
+            if self.length + len(b.encode(suffix)) + max(map(len, choices)) > self.max_context:
+                raise ValueError("question and choices exceed context")
+            logits, timing = b.prompt(suffix)
+            # All single-token IDs share one full-vocabulary normalization and one GPU read.
+            scores = b.log_probs(logits, [ids[0] for ids in choices])
+            branch = b.checkpoint() if any(len(ids) > 1 for ids in choices) else None
+            for i, ids in enumerate(choices):
+                if len(ids) > 1:
+                    b.restore(branch)
+                    for previous, target in zip(ids, ids[1:]):
+                        scores[i] += b.log_probs(b.step(previous), [target])[0]
+            if not all(map(math.isfinite, scores)):
+                raise ValueError("non-finite candidate score")
+        finally:
+            b.restore(live)
+        return {"scores": scores, "prefill_ms": timing["prefill_ms"],
+                "total_ms": int((time.perf_counter() - start) * 1000)}
+
     def decide(self, goal=None, note="", max_tokens=MAX_ACTION_TOKENS, from_checkpoint=None, restore_after=False):
         """One answer for the goal; the turn is closed and the next one opened in the same pass."""
         if from_checkpoint:
@@ -338,6 +371,15 @@ class MLXBackend:
         self.length = cp["length"]
         self.last = cp["last"]
 
+    def fork(self, cp):
+        self.restore(cp)
+        # A shorter checkpoint can share KV storage with a later live delta. Drop
+        # spare capacity so the next append allocates instead of overwriting it.
+        for c in self.cache:
+            if getattr(c, "keys", None) is not None and hasattr(c, "offset"):
+                c.keys = c.keys[..., :c.offset, :]
+                c.values = c.values[..., :c.offset, :]
+
     def image(self, png, budget, size=None):
         """A picture scaled so its longer side is at most `budget` pixels, both sides multiples of 32 (or to `size`)."""
         import io
@@ -420,6 +462,14 @@ class MLXBackend:
         ids = list(tail) + self.tokenizer.encode(text, add_special_tokens=False)
         embeds = self.model.language_model.model.embed_tokens(self.mx.array([ids], dtype=self.mx.int32))
         self._run(ids, [], embeds)
+
+    def encode(self, text):
+        return self.tokenizer.encode(text, add_special_tokens=False)
+
+    def log_probs(self, logits, tokens):
+        mx = self.mx
+        values = logits.astype(mx.float32)
+        return (values[mx.array(tokens)] - mx.logsumexp(values)).tolist()
 
     def top(self, logits, k):
         mx = self.mx

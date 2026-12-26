@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" font-family="-apple-system, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif" font-size="15">
+<rect width="1200" height="560" fill="#f7f8fa"/>
+<text x="24" y="34" font-size="20" font-weight="600" fill="#222">순서 (단계 1·2·3·5가 끝날 때마다 40과제로 다시 판정)</text>
+<g fill="none" stroke="#999" stroke-width="2">
+<path d="M180 240 H210"/><path d="M360 240 H380"/><path d="M380 96 V384"/><path d="M380 96 H400"/><path d="M380 168 H400"/><path d="M380 240 H400"/><path d="M380 312 H400"/><path d="M380 384 H400"/>
+<path d="M700 96 H730 V240"/><path d="M700 168 H730"/><path d="M700 240 H760"/><path d="M700 312 H730"/><path d="M700 384 H730 V240"/>
+<path d="M960 240 H990"/>
+</g>
+<rect x="24" y="196" width="156" height="88" rx="8" fill="#fff4e0" stroke="#e0a030" stroke-width="2"/>
+<text x="102" y="228" text-anchor="middle" font-weight="600">P 준비</text>
+<text x="102" y="252" text-anchor="middle">EyeRun 분할</text>
+<text x="102" y="272" text-anchor="middle" fill="#666" font-size="13">문서 정리</text>
+<rect x="210" y="196" width="150" height="88" rx="8" fill="#fff4e0" stroke="#e0a030" stroke-width="2"/>
+<text x="285" y="228" text-anchor="middle" font-weight="600">0 측정</text>
+<text x="285" y="252" text-anchor="middle">trace · replay</text>
+<text x="285" y="272" text-anchor="middle" fill="#666" font-size="13">40과제 · josh 대조</text>
+<rect x="400" y="72" width="300" height="48" rx="8" fill="#eaf1ff" stroke="#4a78e0"/>
+<text x="414" y="102">1a 속도 (Eye: marks · 한도 · 12행동)</text>
+<rect x="400" y="144" width="300" height="48" rx="8" fill="#eaf1ff" stroke="#4a78e0"/>
+<text x="414" y="174">1b 속도 (Runtime: result · spare)</text>
+<rect x="400" y="216" width="300" height="48" rx="8" fill="#eaf1ff" stroke="#4a78e0"/>
+<text x="414" y="246">2 기억 (EyeMemory · 문맥 A/B)</text>
+<rect x="400" y="288" width="300" height="48" rx="8" fill="#eaf1ff" stroke="#4a78e0"/>
+<text x="414" y="318">3 행동 (menu · expect · done shows)</text>
+<rect x="400" y="360" width="300" height="48" rx="8" fill="#eaf1ff" stroke="#4a78e0"/>
+<text x="414" y="390">4 화면 (창 crop · 웹 AX)</text>
+<rect x="760" y="196" width="200" height="88" rx="8" fill="#fdecec" stroke="#d94848" stroke-width="2"/>
+<text x="860" y="228" text-anchor="middle" font-weight="600">5 실패 처리</text>
+<text x="860" y="252" text-anchor="middle">EyeGuards (순수)</text>
+<text x="860" y="272" text-anchor="middle" fill="#666" font-size="13">deadEnd · coversAll</text>
+<rect x="990" y="196" width="186" height="88" rx="8" fill="#fff" stroke="#555" stroke-width="2"/>
+<text x="1083" y="228" text-anchor="middle" font-weight="600">7 품질 루프</text>
+<text x="1083" y="252" text-anchor="middle">실패 → 재생 과제</text>
+<text x="1083" y="272" text-anchor="middle" fill="#666" font-size="13">(계속)</text>
+<rect x="400" y="430" width="560" height="44" rx="8" fill="#e8f6ec" stroke="#2f9e5a"/>
+<text x="414" y="458">6 규칙·로컬 (병렬): EyeKeymap · score/yesNo · mlx_eye · 개조 Gemma</text>
+<text x="24" y="508" font-weight="600">파일이 겹치지 않아 동시에 가능한 줄기</text>
+<text x="24" y="534">A AIRuntime(1b·6-3)   B AIEye 순수(2·5, P 뒤)   C MacControl(웹 AX·글자별 키·스위치, 바로)   D tools(40과제·everyday, 바로)</text>
+</svg>

@@ -2002,7 +2002,7 @@ changed beyond what a line expected drops the rest and `cancelCloud` stops the C
 first action after the call began). testEyeStreaming checks the first action runs while the fake CLI still writes and that
 a call stopped while it writes leaves no process.
 
-### AIEye (`app/modules/AIEye/`: EyeController, EyePanel, EyeOverlay, EyeModelMenu, EyeRun, EyeBrain, EyeTurn, EyeHands, EyeHearing, EyeVoice, EyeScreen, EyeMarks, EyeIntent, EyeApps, EyeWorkflow, EyeGoalState, EyeRecovery, EyeTiming, EyeToolText, EyeAnswerMap, EyeCloudCall, EyePrompt, EyeBench, EyeAppLink, EyeCheck, MacControl, MacElements), C4 (2026-12-26)
+### AIEye (`app/modules/AIEye/`: EyeController, EyePanel, EyeOverlay, EyeModelMenu, EyeRun, EyeLoop, EyeAct, EyeSettle, EyeBrain, EyeTurn, EyeHands, EyeHearing, EyeVoice, EyeScreen, EyeMarks, EyeIntent, EyeApps, EyeWorkflow, EyeGoalState, EyeRecovery, EyeTiming, EyeToolText, EyeAnswerMap, EyeCloudCall, EyePrompt, EyeBench, EyeAppLink, EyeCheck, MacControl, MacElements, MacInput, MacMenus, MacWebAX, MacOCRClick), C4 (2026-12-26)
 Eye's core and Mac control in one module (docs/THREE_PART_PLAN.md C4). Moved with `git mv` and no content change from
 AIIntegrations (the Eye files, MacControl and MacElements, which use each other) and from AIRuntime (`EyeCheck`). Eye gets
 its models only through AIRuntime's `ModelHub` (`screenSession`, `stream`, `ask`, `pick`); it imports no AIWorkspace,
@@ -2041,6 +2041,19 @@ C4 public names: the same ones AIIntegrations and AIRuntime opened before (`docs
 instead of `EyeEngine.Failure`, because the check now runs on `ModelHub.screenSession(eye:<repo>)` instead of calling
 `EyeEngine` (isOn, start, profile, keyframe, checkpoint, decide, stop); its scoring reads `ScreenAnswer`. The App's models
 window reads only `message` of the failure, as before.
+
+EyeRun split (2026-12-25, Eye plan v2 P1-P3, no behavior change, no public name): `EyeRun.swift` keeps turns, start and
+stop and the stored state; `EyeLoop.swift` the goal loop (`EyeRun.Goal` per goal, `EyeRun.Look` per look, `loop`,
+`ruleStep`, `decide`), the local model's feed and vision; `EyeAct.swift` the answer to an action (`answered`) and running
+it (`act`: relocate, guardAction and card, perform, verifyStep, a bundle's second half, recovery); `EyeSettle.swift` the
+user's input watch, settling and waiting for an opened app, early clauses and speculation. The members they share went
+from `private` to internal; `turns`, `status`, `lastVisibleLabels` and `scope` are `public internal(set)` (read as before).
+Hands and eyes, first batch (same day, H1 H2 H4 H5 H7 V1 V2 V6, all internal): `MacInput` (typing checked by
+AXSelectedText/AXValue), `MacMenus` (the front app's menu bar as a short list), `MacWebAX` (Chrome/Electron accessibility on,
+restored on finish; a per-app list cache), `MacOCRClick` (a label read on the working window when Accessibility has none).
+Each is a `MacControl.Session` switch that is off by default and that only `EyeHands.begin` turns on, so the chat's `mac_*`
+tools behave as before. A named rule click neither finds goes to the model as before (`EyeRun.handToModel`). Tested in
+testMacHands, testMacElements, testEye.
 
 | Promise | Users | Module test (`eye_contract.swift`) | User tests |
 |---|---|---|---|

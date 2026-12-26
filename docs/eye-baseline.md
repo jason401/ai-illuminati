@@ -24,10 +24,16 @@ mkdir -m 700 /tmp/eye-inbox /tmp/eye-results && defaults write local.aiilluminat
 # 4. All 40 tasks, twice, per model (Korean requests; --lang en for English):
 python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox > /tmp/eye-results/haiku-1.json
 python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox > /tmp/eye-results/haiku-2.json
-#    then Sonnet and Terra in Eye's menu, the same two commands each.
+#    then Sonnet and Terra in Eye's menu, the same two commands each (sonnet-1.json …: the file name is the model).
 # 5. Afterwards:
 defaults delete local.aiilluminati eyeBenchInbox
+# 6. The table below, with main's report tool (from the main checkout; --labels for the causes read from traces):
+python3 -B tools/bench/eye_tasks/report.py table /tmp/eye-results/*.json [--labels /tmp/eye-results/causes.json]
 ```
+
+The runner stops at the first runner error (the previous Eye action may still be running); that file then has fewer
+than 40 measured tasks, which the table lists under "Still missing". Each file counts as one run, so run it again whole.
+`report.py diff before.json after.json` lists the tasks whose result changed, e.g. the baseline against `main`.
 
 Optional during the runs: `defaults write local.aiilluminati eyeTraceEnabled -bool true` keeps each step (request,
 controls, the prompt, the answer and the screen sent, 0600, gone after 7 days, never for mail, messages, notes, calendar
@@ -37,7 +43,10 @@ or a password field) for `tools/bench/eye_replay.py --trace`. Turn it off with `
 ## M10: how a failed run is classified
 
 Each failed run gets one cause, the first that applies, from its result JSON (`status`, `error`, `steps`), the
-judge's reasons and `~/Library/Logs/AI Illuminati/eye.jsonl` (lane, step times):
+judge's reasons and `~/Library/Logs/AI Illuminati/eye.jsonl` (lane, step times). `report.py` applies the rules a
+result row alone shows (false done, blocked, slow, repeats by the step limit) and marks the rest `unclassified`; a
+person's reading of the trace goes into `causes.json` as `{"haiku-1|browser-03-ginzton": "wrong_target"}`. Runner
+errors (a missing page, a busy inbox) are listed apart and never counted:
 
 | Cause | Sign |
 |---|---|
@@ -49,7 +58,7 @@ judge's reasons and `~/Library/Logs/AI Illuminati/eye.jsonl` (lane, step times):
 | Blocked | a card, a sign-in or a dialog the task did not expect |
 | Slow | the task's time limit (`timeout`) with steps still going |
 
-Report per model: right / 80, the cause counts, false-done rate, and from eye.jsonl the p50 of decision, settle,
+Report per model: right / 80, the cause counts, false done over the runs Eye called finished, and from eye.jsonl the p50 of decision, settle,
 capture, marks, the call's launch/first/result/exit and execution (M2 fields), and for the 7 voice tasks speech end →
 first action (`speechMS`).
 

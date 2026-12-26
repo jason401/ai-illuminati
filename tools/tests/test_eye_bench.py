@@ -176,6 +176,48 @@ def inbox():
             expect((root / "result.json").is_file(), "stale response untouched")
 
 
+def report():
+    """M10 table from made-up result files: causes by rule and by a person's label, what is not counted, what is missing."""
+    tool = load("bench_report", TASKS / "report.py")
+    row = lambda i, ok, status, kind="browser", why=(), ms=1000, steps=2: {
+        "id": i, "kind": kind, "pass": ok, "status": status, "why": list(why), "elapsed_ms": ms, "steps": steps}
+    files = {
+        "haiku-1": {"results": [row("a", True, "finished"), row("b", False, "finished"), row("c", False, "blocked"),
+                                row("d", False, "error", why=["Eye did not reply"]), row("e", False, "failed", kind="voice"),
+                                row("f", False, "failed", why=["step limit exceeded"]),
+                                row("g", False, "error", why=["missing practice page"]), {"id": "h", "kind": "browser", "pass": None}]},
+        "haiku-2": {"label": "haiku", "results": [row("a", True, "unverified", ms=3000), row("b", True, "finished")]},
+        "sonnet-1": {"dry_run": True, "results": [row("a", None, "dry-run")]},
+    }
+    with tempfile.TemporaryDirectory() as work:
+        paths = []
+        for name, data in files.items():
+            paths.append(Path(work) / f"{name}.json")
+            paths[-1].write_text(json.dumps(data))
+        out = tool.table(tool.runs(paths, {"haiku-1|e": "input_lost"}))
+        h = out["models"].get("haiku", {})
+        expect(list(out["models"]) == ["haiku"] and h["runs"] == 2, f"one model from label and file name, dry run left out: {out['models']}")
+        expect(h["right"] == 3 and h["measured"] == 8 and h["broken"] == 1, f"runner errors and unreached tasks not measured: {h}")
+        expect(h["causes"]["false_done"] == 1 and h["causes"]["blocked"] == 1 and h["causes"]["slow"] == 1
+               and h["causes"]["repeats"] == 1 and h["causes"]["input_lost"] == 1 and h["causes"]["unclassified"] == 0,
+               f"causes by rule and label: {h['causes']}")
+        expect(h["false_done"] == 1 and h["claimed"] == 3 and h["kinds"]["voice"] == [0, 1], f"false done over claimed: {h}")
+        expect("sonnet: 0 of 2 runs" in out["missing"] and "terra: 0 of 2 runs" in out["missing"]
+               and "haiku (haiku-2): 2 of 40 tasks measured" in out["missing"], f"what the baseline lacks: {out['missing']}")
+        expect("Dry runs (not counted): sonnet-1" in out["markdown"] and "missing practice page" in out["markdown"],
+               "the markdown lists what it did not count")
+        before, after = tool.runs(paths[:2])
+        expect(tool.diff(before, after) == {"worse": [], "better": ["b"]}, "diff by task")
+        labels = Path(work) / "labels.json"
+        labels.write_text(json.dumps({"haiku-1|e": "typo"}))
+        bad = subprocess.run([sys.executable, "-B", str(TASKS / "report.py"), "table", str(paths[0]), "--labels", str(labels)],
+                             capture_output=True, text=True, timeout=30)
+        expect(bad.returncode == 2 and "unknown causes in labels: typo" in bad.stderr, f"labels must be known causes: {bad.stderr}")
+        good = subprocess.run([sys.executable, "-B", str(TASKS / "report.py"), "table", *map(str, paths)],
+                              capture_output=True, text=True, timeout=30)
+        expect(good.returncode == 0 and good.stdout.startswith("| Model |"), f"the table from the command line: {good.stderr}")
+
+
 def solve_finder(task_id, root):
     """What a person would do in Finder, done with file calls (the judge cannot tell)."""
     r = Path(root)
@@ -335,6 +377,7 @@ page_files()
 all_tasks = task_list()
 added_tasks(all_tasks)
 inbox()
+report()
 choice_set()
 model_metrics()
 finder(all_tasks)
@@ -344,4 +387,4 @@ replay()
 chrome(all_tasks)
 if FAILS:
     sys.exit(f"FAIL: {len(FAILS)} eye bench checks")
-print("PASS: eye bench (page titles, checks, 40 tasks, offline office, voice, inbox, Finder and settings judges, command lines)")
+print("PASS: eye bench (page titles, checks, 40 tasks, offline office, voice, inbox, baseline report, Finder and settings judges, command lines)")

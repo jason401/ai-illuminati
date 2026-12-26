@@ -2,7 +2,9 @@
 """Run Eye's tasks against a test receiver. JSON on stdout, no persistent run directory.
 
   python3 -B tools/bench/eye_tasks/run.py --dry-run
-  python3 -B tools/bench/eye_tasks/run.py --inbox /path/to/empty/test/inbox [--task ID] [--lang en]
+  python3 -B tools/bench/eye_tasks/run.py --inbox /path/to/empty/test/inbox [--task ID] [--lang en] [--label haiku]
+
+report.py builds the baseline table from these result files.
 
 The receiver is Eye in the app (AIEye EyeBenchInbox), only after the user names the folder:
 `defaults write local.aiilluminati eyeBenchInbox /path/to/empty/test/inbox` (and `defaults delete
@@ -136,8 +138,8 @@ def run(args, tasks, steps):
             except Exception as e:
                 row.update({"pass": False, "status": "error", "why": [str(e)]})
                 break  # the previous Eye action may still be running
-    return {"dry_run": args.dry_run, "requested": len(tasks), "passed": sum(r["pass"] is True for r in rows),
-            "results": rows}
+    return {"dry_run": args.dry_run, "label": args.label, "requested": len(tasks),
+            "passed": sum(r["pass"] is True for r in rows), "results": rows}
 
 
 def main():
@@ -149,6 +151,7 @@ def main():
     parser.add_argument("--lang", choices=["ko", "en"], default="ko")
     parser.add_argument("--voice", default="Yuna")
     parser.add_argument("--timeout", type=float, default=180)
+    parser.add_argument("--label", help="the model picked in Eye's menu, for report.py (Eye is not told)")
     args = parser.parse_args()
     if args.inbox and (args.inbox.is_symlink() or not args.inbox.is_dir() or any(args.inbox.iterdir())):
         parser.error("use an empty dedicated inbox directory")

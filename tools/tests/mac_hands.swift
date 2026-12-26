@@ -41,6 +41,81 @@ func testMacHands() {
     let account = Account(id: "mac-hands-\(UUID())", provider: .claude, name: "Claude (개인)")
     let first = MacControl.Session(account: account, room: UUID(), speaker: "Claude (개인)")
     let second = MacControl.Session(account: account, room: UUID(), speaker: "ChatGPT (학교)")
+    let eyeScope = EyeHands.begin(room: nil, stop: {}, note: { _ in })
+    let eye = MacControl.session(eyeScope)
+    expect(eye?.webAccessibility == true && eye?.singlePress == true && eye?.verifiedInput == true
+           && eye?.checkWindows == true && MacControl.webScopes.contains(eyeScope), "Eye opts in only for the lifetime of its session")
+    EyeHands.finish(eyeScope)
+    expect(!MacControl.webScopes.contains(eyeScope), "Eye stops preparing web AX immediately at finish")
+    expect(!first.webAccessibility, "V1 off for chat")
+    expect(!first.verifiedInput, "H2 off for chat")
+    var inputTestDone = false
+    Task { @MainActor in
+        defer { inputTestDone = true }
+        typealias Field = MacInput.Field
+        func fake(_ initial: Field, secure: Bool = false, success: MacInput.Write? = nil,
+                  changed: String? = nil) async -> [String] {
+            var value = initial, events: [String] = [], tick = 0
+            do {
+                try await MacInput.insert("abc", secure: secure, read: { value }, write: { method in
+                    events.append(method == .selected ? "selected" : "value")
+                    return method == success
+                }, pause: {
+                    tick += 1
+                    if tick == 4 { value.value = changed ?? initial.value }
+                    if tick == 5 && success == .value { value.value = "abc" }
+                }, keys: { _, chunks in events.append("keys " + chunks.joined()) })
+            } catch { events.append("stop") }
+            return events + [String(tick)]
+        }
+        let partial = Field(value: "가😀나", selection: NSRange(location: 1, length: 2))
+        let full = Field(value: "가😀나", selection: NSRange(location: 0, length: 4))
+        let selected = await fake(partial, success: .selected, changed: "가abc나")
+        let whole = await fake(full, success: .value)
+        let empty = await fake(Field(value: "", selection: nil), success: .value)
+        let keys = await fake(partial)
+        let secret = await fake(full, secure: true)
+        let mutation = await fake(partial, changed: "other")
+        expect(selected == ["selected", "4"], "H2 verifies delayed selection replacement, UTF-16 range")
+        expect(whole == ["selected", "value", "5"] && empty == whole, "H2 whole writes only with empty or full selection")
+        expect(keys == ["selected", "keys abc", "4"] && secret == ["stop", "0"] && mutation == ["selected", "stop", "4"],
+               "H2 no whole write on partial selection, no password input or replay over a changed field")
+        let mixed = String(repeating: "가", count: 19) + "😀" + String(repeating: "x", count: 22)
+        let family = "👨‍👩‍👧‍👦"
+        expect(MacInput.chunks(String(repeating: "가", count: 18) + family).last == family, "H2 preserve joined emoji")
+        let split = MacInput.chunks(mixed)
+        expect(split.joined() == mixed && split.map { $0.utf16.count } == [19, 20, 4], "H2 safe Unicode events")
+    }
+    let inputDeadline = Date().addingTimeInterval(5)
+    while !inputTestDone && Date() < inputDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    expect(inputTestDone, "H2 fake field finished")
+    expect(!first.singlePress, "H1 off for chat")
+    func events(_ role: String, web: Bool, pressable: Bool = true, reply: Bool = true) -> [String] {
+        var events: [String] = []
+        do {
+            try MacControl.pressOnce(role: role, web: web, canPress: pressable,
+                                     press: { events.append("AX"); return reply }, mouse: { events.append("mouse") })
+        } catch let error as MacControl.HandError {
+            expect(EyeRecovery.isFinal(error.message), "H1 lost press reply also stops cloud recovery")
+            events.append("error")
+        } catch { events.append("unexpected") }
+        return events
+    }
+    expect(events("AXRow", web: true) == ["mouse"] && events("AXRow", web: false) == ["AX"], "H1 web row uses only the mouse")
+    expect(events("AXButton", web: true, reply: false) == ["AX", "error"] && events("AXLink", web: true) == ["AX"],
+           "H1 even a lost AX reply never retries via mouse")
+    expect(events("AXButton", web: false, pressable: false) == ["mouse"], "H1 mouse once without press capability")
+    expect(!first.checkWindows, "H4 off for chat")
+    let rect = CGRect(x: 0, y: 0, width: 500, height: 500), point = CGPoint(x: 50, y: 50)
+    let back = MacControl.WindowRef(pid: 1, id: 1, rect: rect)
+    let front = MacControl.WindowRef(pid: 1, id: 2, rect: rect.offsetBy(dx: 30, dy: 0))
+    let other = MacControl.WindowRef(pid: 2, id: 3, rect: rect)
+    let twin = MacControl.WindowRef(pid: 1, id: 4, rect: rect)
+    func clear(_ windows: [MacControl.WindowRef], _ id: CGWindowID? = nil) -> Bool {
+        MacControl.uncovered(point, windows: windows, pid: 1, frame: rect, id: id)
+    }
+    expect(clear([back]) && !clear([]) && !clear([other, back]) && !clear([front, back]), "H4 reject missing or covered AX window")
+    expect(!clear([back, twin]) && clear([back, twin], 1) && !clear([twin, back], 1), "H4 identical frames require exact front window ID")
     let lock = MacControl.InputLock()
     expect(lock.claim(first) == nil && lock.claim(first) == nil, "the first answer takes the lock and keeps it")
     expect(lock.claim(second) === first, "another answer is told who holds the screen")

@@ -7,6 +7,60 @@ import AIAccounts
 // what an element line shows (never a password), card ④ for actions hard to undo (one card when the app's card is due too),
 // mac_run's steps, OCR lines and the waits. Reading real windows and clicking need Accessibility: checked by hand.
 func testMacElements() {
+    // V6 uses window pixels, including a Retina window on a display left of the primary.
+    let ocrBox = CGRect(x: 40, y: 20, width: 120, height: 40)
+    func choose(_ lines: [String]) -> MacOCRClick.Match {
+        MacOCRClick.choose("열기", lines: lines.map { ($0, ocrBox) }, pixels: CGSize(width: 800, height: 400),
+                           window: CGRect(x: -400, y: 100, width: 400, height: 200))
+    }
+    expect(choose(["다시 열기"]) == .none && choose([" 열기 ", "닫기"]) == .one(CGPoint(x: -350, y: 120)),
+           "V6 exact line in native pixels maps to global screen points")
+    expect(choose(["열기", "열기"]) == .several(2) && choose([]) == .none, "V6 no first-match click for duplicates or missing text")
+    // V1 and V2. Simulated AX setting and monotonic time, no running app needed.
+    expect(WebAXSetting.attribute(bundle: "com.google.Chrome", electron: false) == "AXEnhancedUserInterface"
+           && WebAXSetting.attribute(bundle: "app", electron: true) == "AXManualAccessibility"
+           && WebAXSetting.attribute(bundle: "app", electron: false) == nil, "V1 choose the web AX flag")
+    var setting = WebAXSetting(attribute: "AXManualAccessibility")
+    var writes: [Bool] = []
+    func write(_ flag: Bool) -> Bool { writes.append(flag); return true }
+    setting.enable(previous: true, set: write)
+    setting.restore(set: write)
+    setting.enable(previous: false, set: { _ in false })
+    setting.restore(set: write)
+    expect(writes.isEmpty, "V1 leave existing and failed states alone")
+    setting.enable(previous: false, set: write)
+    setting.enable(previous: false, set: write)
+    setting.restore(set: write)
+    setting.restore(set: write)
+    expect(writes == [true, false], "V1 enable and restore exactly once")
+    var cache = AXListCache<String>()
+    cache.save("quiet", for: 2, at: 0)
+    cache.save("one", for: 1, at: 0)
+    cache.invalidate(1, at: 0.5)
+    let evicted = cache.load(1, at: 1), retained = cache.load(2, at: 1.99), expired = cache.load(2, at: 2)
+    expect(evicted == nil && retained == "quiet" && expired == nil, "V2 invalidate per app and expire silent data at 2s")
+    cache.save("active", for: 1, at: 1)
+    let warm = cache.load(1, at: 10.99), cold = cache.load(1, at: 11)
+    expect(warm == "active" && cold == nil, "V2 active TTL 10s, reads do not extend it")
+    typealias Request = MacControl.SwitchRequest
+    let enable = Request.parse("야간 모드를 켜 줘"), disable = Request.parse("turn Night Shift off")
+    expect(enable == Request(label: "야간모드", on: true) && disable == Request(label: "nightshift", on: false),
+           "H7 explicit switch requests in Korean and English")
+    expect(enable?.decision(1) == .already && enable?.decision(0) == .press && disable?.decision("off") == .already
+           && disable?.decision("on") == .press && enable?.decision(2) == .unknown && disable?.decision(nil) == .unknown,
+           "H7 press only for a different known state")
+    expect(Request.parse("click Night Shift") == nil && Request.parse("don't turn it on") == nil, "H7 ordinary clicks are unchanged")
+    // H5. Fake menu nodes only, including a fourth level that must never be read.
+    let menu = MacMenus.list([0], withinBudget: { true }) { n -> MacMenus.Item<Int>? in
+        if n == 0 { return .init(title: "File", children: Array(1...65)) }
+        if n == 1 { return .init(title: "Recent", children: [100]) }
+        return .init(title: "Item \(n)", children: n == 100 ? [101] : [], key: "a", modifiers: 3, mark: "x")
+    }
+    expect(menu.count == 62 && menu[2] == "    ✓ Item 100 ⌥⇧⌘A" && menu.last == "  ✓ Item 60 ⌥⇧⌘A",
+           "H5 depth three, 60 items per menu, marks and modifiers")
+    expect(MacMenus.list([0], withinBudget: { false }, read: { _ in fatalError("past budget") }).isEmpty,
+           "H5 budget checked before every read")
+    expect(MacMenus.Item<Int>(title: "Help", key: "h", modifiers: 12).line == "Help ⌃H", "H5 no implicit command when suppressed")
     typealias Item = MacControl.UIItem
     // Numbers: the same element keeps its number; a new one gets the next; two of the same name are told apart by order.
     var numbers: [String: Int] = [:], next = 1

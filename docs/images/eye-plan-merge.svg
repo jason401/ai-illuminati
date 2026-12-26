@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" font-family="-apple-system, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif" font-size="14">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0L10 5L0 10z" fill="#777"/></marker></defs>
+<rect width="1200" height="800" fill="#f7f8fa"/>
+<text x="24" y="38" font-size="22" font-weight="600" fill="#222">최종 목표: 두 Skyfall의 장점 + 우리 장점을 한 앱에</text>
+<text x="24" y="62" font-size="14" fill="#666">위 세 칸에서 초록 줄만 골라 아래 한 칸으로 모은다. 회색 줄은 따라 하지 않을 약점.</text>
+
+<rect x="24" y="84" width="370" height="330" rx="12" fill="#eaf1ff" stroke="#4a78e0" stroke-width="2"/>
+<text x="40" y="114" font-size="17" font-weight="600">josh Skyfall</text>
+<text x="378" y="114" text-anchor="end" font-size="13" fill="#3a5fb0">클라우드 두뇌 · Claude</text>
+<g fill="#1f6b3a"><text x="40" y="146">✓ 작업 기록 · remember 메모 · 앱 노트</text>
+<text x="40" y="172">✓ 답 하나에 행동 12개, 결과 볼 곳에서 끊기</text>
+<text x="40" y="198">✓ 클릭 뒤 0.6초 안 반응 없으면 나머지 취소</text>
+<text x="40" y="224">✓ 헛클릭 · 맴돌기 · 확인 없이 12개 막기</text>
+<text x="40" y="250">✓ 메뉴 · 탭 재사용 열기 · 창 배치 도구</text>
+<text x="40" y="276">✓ 작업 창만 크게 잘라 보기</text>
+<text x="40" y="302">✓ 재생 시험 · 실제 과제 48개 · 연습 페이지</text></g>
+<g fill="#888"><text x="40" y="338">✗ Claude만 · 확인 기능 다수가 유료 키(Jev)</text>
+<text x="40" y="362">✗ 영어 위주 · 번호표 없이 그림 좌표만</text>
+<text x="40" y="386">✗ 걸음 · 비용 상한 없음</text></g>
+
+<rect x="415" y="84" width="370" height="330" rx="12" fill="#e6f6ec" stroke="#2f9e5a" stroke-width="2"/>
+<text x="431" y="114" font-size="17" font-weight="600">Kamil Skyfall</text>
+<text x="769" y="114" text-anchor="end" font-size="13" fill="#2f7a4a">빠른 손 · 이 Mac 모델</text>
+<g fill="#1f6b3a"><text x="431" y="146">✓ 규칙 · 앱 사전 · 단축키 표로 즉시 처리</text>
+<text x="431" y="172">✓ 화면 글자 목록에서 객관식 고르기(0.3초)</text>
+<text x="431" y="198">✓ AX로 직접 누르기 · 닫힌 메뉴 · 스위치 상태</text>
+<text x="431" y="224">✓ 글자 넣은 뒤 정말 들어갔는지 확인</text>
+<text x="431" y="250">✓ 웹 · Electron 글자 목록 켜기, 목록 캐시</text>
+<text x="431" y="276">✓ 말 끝나기 전 미리 판단(2.4 → 0.34초)</text>
+<text x="431" y="302">✓ 테스트 1,062개 · 가짜 앱 52과제</text></g>
+<g fill="#888"><text x="431" y="338">✗ 작은 모델, 한 번에 한 요소만</text>
+<text x="431" y="362">✗ 한국어는 열기 · 멈춤 · 위험 단어 정도</text>
+<text x="431" y="386">✗ 클라우드 없음 · macOS 27 · 3.2 GB 모델</text></g>
+
+<rect x="806" y="84" width="370" height="330" rx="12" fill="#fdecec" stroke="#d04545" stroke-width="2"/>
+<text x="822" y="114" font-size="17" font-weight="600">우리 Eye (지금)</text>
+<text x="1160" y="114" text-anchor="end" font-size="13" fill="#a03535">이미 더 나은 것</text>
+<g fill="#1f6b3a"><text x="822" y="146">✓ Claude + ChatGPT 두 구독, 자동 순서</text>
+<text x="822" y="172">✓ 한국어 음성 · 한국어 규칙</text>
+<text x="822" y="198">✓ 누르기 직전 대상 다시 확인 · 위험 카드</text>
+<text x="822" y="224">✓ 화면 번호표 + 그림 둘 다 보냄</text>
+<text x="822" y="250">✓ 채팅 AI도 같은 손(mac_*) 사용</text>
+<text x="822" y="276">✓ iPhone에서 원격 · 이 Mac 모델(MLX)</text></g>
+<g fill="#888"><text x="822" y="312">✗ 걸음마다 새 CLI · 기억은 한 줄</text>
+<text x="822" y="336">✗ 답당 행동 4개 · 목표당 호출 8번</text>
+<text x="822" y="360">✗ 반응 확인 · 맴돌기 막기 약함</text>
+<text x="822" y="384">✗ 재생 시험 · 과제 묶음 없음</text></g>
+
+<g stroke="#777" stroke-width="2" fill="none" marker-end="url(#a)">
+<path d="M209 414V470H420V488"/><path d="M600 414V488"/><path d="M991 414V470H780V488"/>
+</g>
+
+<rect x="24" y="492" width="1152" height="200" rx="14" fill="#fff" stroke="#222" stroke-width="2.5"/>
+<text x="40" y="524" font-size="19" font-weight="600">목표 Eye</text>
+<text x="1160" y="524" text-anchor="end" font-size="13" fill="#666">유료 API 없음 · 구독과 이 Mac만</text>
+<rect x="40" y="540" width="270" height="96" rx="10" fill="#e6f6ec" stroke="#2f9e5a"/>
+<text x="56" y="566" font-weight="600">① 빠른 길 (Kamil)</text>
+<text x="56" y="590" font-size="13" fill="#444">규칙 · 앱 사전 · 객관식</text>
+<text x="56" y="612" font-size="13" fill="#444">쉬운 명령은 1초 안, 쿼터 0</text>
+<rect x="322" y="540" width="270" height="96" rx="10" fill="#eaf1ff" stroke="#4a78e0"/>
+<text x="338" y="566" font-weight="600">② 클라우드 두뇌 (josh)</text>
+<text x="338" y="590" font-size="13" fill="#444">기록 · 메모 · 12행동 · 확인 문장</text>
+<text x="338" y="612" font-size="13" fill="#444">유료 키 기능은 AX · OCR로 대신</text>
+<rect x="604" y="540" width="270" height="96" rx="10" fill="#f3eefc" stroke="#8a5cd0"/>
+<text x="620" y="566" font-weight="600">③ 공용 손 · 눈 (둘 다)</text>
+<text x="620" y="590" font-size="13" fill="#444">AX 먼저 · 반응 확인 · 입력 확인</text>
+<text x="620" y="612" font-size="13" fill="#444">Eye와 채팅 AI가 같이 좋아짐</text>
+<rect x="886" y="540" width="274" height="96" rx="10" fill="#fff4e0" stroke="#e0a030"/>
+<text x="902" y="566" font-weight="600">④ 시험 루프 (둘 다)</text>
+<text x="902" y="590" font-size="13" fill="#444">재생 · 연습 페이지 · 40과제</text>
+<text x="902" y="612" font-size="13" fill="#444">모든 변경을 숫자로 판정</text>
+<rect x="40" y="648" width="1120" height="32" rx="8" fill="#fdecec" stroke="#d04545"/>
+<text x="600" y="669" text-anchor="middle" font-size="14">바탕: 우리 안전(직전 재확인 · 위험 카드 · 민감 앱) + 두 회사 구독 + 한국어 — 이건 바꾸지 않고 그대로 둔다</text>
+
+<text x="24" y="726" font-size="15" font-weight="600" fill="#222">다 됐다고 판정하는 숫자</text>
+<text x="24" y="752" font-size="13" fill="#444">40과제 성공: Haiku ≥ 75%, Sonnet · Terra ≥ 80% · 같은 과제에서 josh 앱(구독 모드) 이상 · 같은 문장에서 Kamil 앱 이상 · 클라우드 한 걸음 p50 ≤ 3.5초</text>
+<text x="24" y="776" font-size="13" fill="#444">일상 명령 40문장 중 빠른 길로 끝 ≥ 70%, 말 끝 → 행동 p50 ≤ 0.5초 · 거짓 완료 ≤ 3% · 맴돌다 끝 ≤ 5% · 엉뚱한 대상 클릭 0 · 부탁 안 한 보내기 · 삭제 0</text>
+</svg>

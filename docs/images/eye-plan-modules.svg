@@ -1,47 +1,51 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" font-family="-apple-system, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif" font-size="15">
-<rect width="1200" height="700" fill="#f7f8fa"/>
-<text x="24" y="34" font-size="20" font-weight="600" fill="#222">Eye 개선: 단계가 들어갈 자리 (모듈 기준, e11f21f)</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" font-family="-apple-system, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif" font-size="14">
+<rect width="1200" height="720" fill="#f7f8fa"/>
+<text x="24" y="34" font-size="20" font-weight="600" fill="#222">줄기가 들어갈 자리 (모듈 기준, 846be79) — 새 모듈 없음</text>
 <rect x="24" y="52" width="1152" height="52" rx="8" fill="#fff" stroke="#bbb"/>
 <text x="44" y="84" font-weight="600">App</text>
-<text x="110" y="84" fill="#555">설정 토글(T0.1) · 앱 노트 보기/지우기(T2.6) · 채팅 mac_* 노출(T3.12)   ← UI 채팅이 끝난 뒤</text>
-<rect x="24" y="118" width="1152" height="330" rx="10" fill="#fff" stroke="#e0a030" stroke-width="2"/>
+<text x="110" y="84" fill="#555">기록 토글(M1) · 앱 노트 보기/지우기(B11) · 채팅 mac_*에 menu·창 배치(B21) · 바깥 에이전트 연결 화면(S2, 결정 뒤)</text>
+<rect x="24" y="118" width="1152" height="352" rx="10" fill="#fff" stroke="#e0a030" stroke-width="2"/>
 <text x="44" y="144" font-weight="600" fill="#b07000">AIEye</text>
-<rect x="44" y="156" width="360" height="74" rx="6" fill="#fff4e0" stroke="#e0a030"/>
-<text x="58" y="182" font-weight="600">P 준비</text>
-<text x="58" y="206">EyeRun 1,499줄 → EyeLoop · Step · Settle</text>
-<rect x="420" y="156" width="360" height="74" rx="6" fill="#eaf1ff" stroke="#4a78e0"/>
-<text x="434" y="182" font-weight="600">2 기억 · 5 실패 처리 (순수 파일)</text>
-<text x="434" y="206">EyeMemory · EyeGuards · EyePlan</text>
-<rect x="796" y="156" width="360" height="74" rx="6" fill="#eaf1ff" stroke="#4a78e0"/>
-<text x="810" y="182" font-weight="600">3 행동 어휘</text>
-<text x="810" y="206">EyePrompt · EyeAnswerMap · EyeExpect(새)</text>
-<rect x="44" y="244" width="360" height="74" rx="6" fill="#fff4e0" stroke="#e0a030"/>
-<text x="58" y="270" font-weight="600">0 측정</text>
-<text x="58" y="294">EyeTrace(새) · EyeTiming 8구간</text>
-<rect x="420" y="244" width="360" height="74" rx="6" fill="#eaf1ff" stroke="#4a78e0"/>
-<text x="434" y="270" font-weight="600">1a 속도 · 4 화면</text>
-<text x="434" y="294">EyeMarks 병렬·캐시 · EyeScreen crop</text>
-<rect x="796" y="244" width="360" height="74" rx="6" fill="#e8f6ec" stroke="#2f9e5a"/>
-<text x="810" y="270" font-weight="600">6 규칙</text>
-<text x="810" y="294">EyeIntent + EyeKeymap(새) · keymap json</text>
-<rect x="44" y="332" width="1112" height="96" rx="6" fill="#fdecec" stroke="#d94848"/>
-<text x="58" y="358" font-weight="600">MacControl · MacElements  (App ToolHub의 채팅 mac_* 도구와 공용)</text>
-<text x="58" y="384">menu AXPress · hover · ⌘/⇧ 클릭 · 세 번 클릭 · 글자별 키 입력 · place_window · Chrome/Electron 웹 AX · 스위치 상태</text>
-<text x="58" y="410" fill="#a33">→ Eye와 채팅 AI 둘 다 좋아짐. 새 동작은 기본 꺼짐으로 넣고 Eye에서 먼저 켠다</text>
-<line x1="600" y1="448" x2="600" y2="478" stroke="#888" stroke-width="3"/>
-<text x="612" y="469" fill="#666">ModelHub로만 (tools/model_access.txt, 테스트 G8)</text>
-<rect x="24" y="482" width="1152" height="104" rx="10" fill="#fff" stroke="#4a78e0" stroke-width="2"/>
-<text x="44" y="508" font-weight="600" fill="#2c55b8">AIRuntime</text>
-<rect x="44" y="518" width="610" height="56" rx="6" fill="#eaf1ff" stroke="#4a78e0"/>
-<text x="58" y="542" font-weight="600">1b 속도 · 2 세션 (클라우드)</text>
-<text x="58" y="564">ScreenCloudCall(새): warm · result 즉시 반환 · spare · cancel</text>
-<rect x="670" y="518" width="486" height="56" rx="6" fill="#e8f6ec" stroke="#2f9e5a"/>
-<text x="684" y="542" font-weight="600">6 로컬</text>
-<text x="684" y="564">ScreenModelSession + score · yesNo (객관식)</text>
-<rect x="24" y="600" width="566" height="80" rx="8" fill="#fff" stroke="#2f9e5a"/>
-<text x="44" y="630" font-weight="600">AIModels · app/resources/mlx_eye</text>
-<text x="44" y="656">Screen* 값 타입 + 후보 토큰 확률 계산(생성 안 함)</text>
-<rect x="610" y="600" width="566" height="80" rx="8" fill="#fff" stroke="#e0a030"/>
-<text x="630" y="630" font-weight="600">tools/</text>
-<text x="630" y="656">eye_replay.swift(mode2) · 40과제 · fake_claude 확장</text>
+<rect x="44" y="156" width="360" height="76" rx="6" fill="#fff4e0" stroke="#e0a030"/>
+<text x="58" y="182" font-weight="600">P 준비 · M 측정</text>
+<text x="58" y="204">EyeRun → EyeLoop · EyeStep · EyeSettle</text>
+<text x="58" y="224" font-size="13" fill="#555">EyeTrace(새) · EyeTiming 8구간</text>
+<rect x="420" y="156" width="360" height="76" rx="6" fill="#eaf1ff" stroke="#4a78e0"/>
+<text x="434" y="182" font-weight="600">B 두뇌 · G 실패 장치 (순수 파일)</text>
+<text x="434" y="204">EyeMemory · EyeGuards · EyePlan · EyeNotes</text>
+<text x="434" y="224" font-size="13" fill="#555">EyeExpect(새) · EyePrompt · EyeAnswerMap</text>
+<rect x="796" y="156" width="360" height="76" rx="6" fill="#e6f6ec" stroke="#2f9e5a"/>
+<text x="810" y="182" font-weight="600">F 빠른 길</text>
+<text x="810" y="204">EyeIntent · EyeKeymap(새) · EyeApps 사전</text>
+<text x="810" y="224" font-size="13" fill="#555">EyeRouter(새): 규칙 → 로컬 → 클라우드</text>
+<rect x="44" y="246" width="540" height="64" rx="6" fill="#f3eefc" stroke="#8a5cd0"/>
+<text x="58" y="272" font-weight="600">V 눈</text>
+<text x="58" y="294" font-size="13">EyeScreen crop · EyeMarks 우선순위·다음 묶음 · EyeVoice 힌트</text>
+<rect x="600" y="246" width="556" height="64" rx="6" fill="#fff" stroke="#999"/>
+<text x="614" y="272" font-weight="600">S 목소리</text>
+<text x="614" y="294" font-size="13">EyeVoice · EyeHearing: 스피커 echo 판정 · 말하는 중 미리 판단 연결</text>
+<rect x="44" y="324" width="1112" height="128" rx="6" fill="#fdecec" stroke="#d94848"/>
+<text x="58" y="350" font-weight="600">H 손 · V 눈의 바탕: MacControl · MacElements  (App ToolHub의 채팅 mac_* 도구와 공용)</text>
+<text x="58" y="376" font-size="13">AX 먼저 + 웹 목록 행은 마우스 1번 · 입력 확인(AXSelectedText → AXValue → 키) · 덮인 창 거부 · 알림 기반 대기</text>
+<text x="58" y="398" font-size="13">닫힌 메뉴 AXPress · 스위치 상태 · 창 배치 · 탭 재사용 · 웹/Electron AX 켜기 · AX 목록 캐시(AXObserver) · OCR 글자 클릭</text>
+<text x="58" y="420" font-size="13">위험: 대화상자 글 · 요청에 없는 키 · 터미널/편집기 셸 금지 목록</text>
+<text x="58" y="442" font-size="13" fill="#a33">→ Eye와 채팅 AI 둘 다 좋아짐. 새 동작은 기본 꺼짐으로 넣고 Eye에서 먼저 켠다. testMacHands · testMacElements</text>
+<line x1="600" y1="470" x2="600" y2="498" stroke="#888" stroke-width="3"/>
+<text x="612" y="490" fill="#666">ModelHub로만 (tools/model_access.txt, 테스트 G8)</text>
+<rect x="24" y="502" width="1152" height="96" rx="10" fill="#fff" stroke="#4a78e0" stroke-width="2"/>
+<text x="44" y="526" font-weight="600" fill="#2c55b8">AIRuntime</text>
+<rect x="44" y="534" width="610" height="54" rx="6" fill="#eaf1ff" stroke="#4a78e0"/>
+<text x="58" y="556" font-weight="600">B 클라우드 호출</text>
+<text x="58" y="578" font-size="13">ScreenCloudCall(새): warm · send · cancel · result 즉시 반환 · spare</text>
+<rect x="670" y="534" width="486" height="54" rx="6" fill="#e6f6ec" stroke="#2f9e5a"/>
+<text x="684" y="556" font-weight="600">F 로컬</text>
+<text x="684" y="578" font-size="13">ScreenModelSession + score · yesNo (객관식)</text>
+<rect x="24" y="612" width="566" height="84" rx="8" fill="#fff" stroke="#2f9e5a"/>
+<text x="44" y="640" font-weight="600">AIModels · app/resources</text>
+<text x="44" y="664" font-size="13">Screen* 값(AIModels) · mlx_eye 후보 토큰 확률(생성 안 함)</text>
+<text x="44" y="684" font-size="13">app/resources/eye_keymap.json (단축키 표, 한/영 설명)</text>
+<rect x="610" y="612" width="566" height="84" rx="8" fill="#fff" stroke="#e0a030"/>
+<text x="630" y="640" font-weight="600">tools/</text>
+<text x="630" y="664" font-size="13">tests/eye_replay.swift(mode2) · bench/eye_pages(연습 페이지)</text>
+<text x="630" y="684" font-size="13">bench/eye_tasks(40과제) · 일상 40문장 · fake_claude 확장</text>
 </svg>

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" font-family="-apple-system, 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif" font-size="15">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#777"/></marker></defs>
+<rect width="1200" height="700" fill="#f7f8fa"/>
+<text x="24" y="36" font-size="21" font-weight="600" fill="#222">목표 Eye: 요청 하나가 지나가는 길</text>
+<text x="24" y="60" font-size="14" fill="#666">쉬운 건 빠른 길에서 끝내고, 어려운 것만 클라우드로. 안전 검사는 실행 전에, 손·기록은 셋이 같이 쓴다.</text>
+
+<rect x="24" y="96" width="150" height="70" rx="10" fill="#fff" stroke="#999"/>
+<text x="99" y="126" text-anchor="middle" font-weight="600">요청</text>
+<text x="99" y="148" text-anchor="middle" font-size="13" fill="#555">말 · 글 · 채팅 AI</text>
+
+<rect x="214" y="96" width="170" height="70" rx="10" fill="#fff4e0" stroke="#e0a030" stroke-width="2"/>
+<text x="299" y="126" text-anchor="middle" font-weight="600">갈래 고르기</text>
+<text x="299" y="148" text-anchor="middle" font-size="13" fill="#555">EyeRouter</text>
+<path d="M174 131H210" stroke="#777" stroke-width="2" marker-end="url(#a)"/>
+
+<g stroke="#777" stroke-width="2" fill="none" marker-end="url(#a)">
+<path d="M384 118H430V112H446"/><path d="M384 131H430V222H446"/><path d="M384 144H418V332H446"/>
+</g>
+
+<rect x="450" y="84" width="330" height="62" rx="10" fill="#e6f6ec" stroke="#2f9e5a" stroke-width="2"/>
+<text x="466" y="110" font-weight="600">① 규칙 · 앱 사전</text><text x="766" y="110" text-anchor="end" font-size="13" fill="#2f7a4a">p95 ≤ 0.3 s</text>
+<text x="466" y="132" font-size="13" fill="#444">"새 탭", "와이파이 꺼", 메뉴 명령 · Kamil 방식</text>
+
+<rect x="450" y="192" width="330" height="62" rx="10" fill="#e6f6ec" stroke="#2f9e5a" stroke-width="2"/>
+<text x="466" y="218" font-weight="600">② 이 Mac 모델 객관식</text><text x="766" y="218" text-anchor="end" font-size="13" fill="#2f7a4a">p95 ≤ 1.5 s</text>
+<text x="466" y="240" font-size="13" fill="#444">화면 글자 목록에서 하나 고르기 · Kamil 방식</text>
+
+<rect x="450" y="300" width="330" height="62" rx="10" fill="#eaf1ff" stroke="#4a78e0" stroke-width="2"/>
+<text x="466" y="326" font-weight="600">③ 클라우드 에이전트</text><text x="766" y="326" text-anchor="end" font-size="13" fill="#3a5fb0">걸음 p50 ≤ 3.5 s</text>
+<text x="466" y="348" font-size="13" fill="#444">기록 · 여러 행동 · 확인 문장 · josh 방식</text>
+
+<g stroke="#bbb" stroke-width="1.5" stroke-dasharray="5 4" fill="none" marker-end="url(#a)">
+<path d="M615 146V188"/><path d="M615 254V296"/>
+</g>
+<text x="626" y="172" font-size="12" fill="#888">못 풀면 다음 칸으로</text><text x="626" y="280" font-size="12" fill="#888">못 풀면 다음 칸으로</text>
+
+<g stroke="#777" stroke-width="2" fill="none">
+<path d="M780 115H830"/><path d="M780 223H830"/><path d="M780 331H830"/><path d="M830 115V331"/>
+</g>
+<path d="M830 132H846" stroke="#777" stroke-width="2" marker-end="url(#a)"/>
+
+<rect x="850" y="84" width="326" height="104" rx="10" fill="#fdecec" stroke="#d04545" stroke-width="2"/>
+<text x="866" y="110" font-weight="600">① 실행 전 안전 검사 (우리 + Kamil)</text>
+<text x="866" y="134" font-size="13" fill="#444">누르기 직전 대상 다시 확인 · 위험 카드 · 민감 앱</text>
+<text x="866" y="156" font-size="13" fill="#444">대화상자 "되돌릴 수 없음" · 요청에 없는 키</text>
+<text x="866" y="178" font-size="13" fill="#444">셸 금지 목록 · 비밀번호는 기록 안 함</text>
+<path d="M1013 188V208" stroke="#777" stroke-width="2" marker-end="url(#a)"/>
+
+<rect x="850" y="212" width="326" height="160" rx="10" fill="#fff" stroke="#555" stroke-width="2"/>
+<text x="866" y="238" font-weight="600">② 공용 손 (MacControl)</text>
+<text x="866" y="264" font-size="13" fill="#444">1. AX로 한 번 누르기 · 닫힌 메뉴 · 스위치 (Kamil)</text>
+<text x="866" y="286" font-size="13" fill="#444">2. 웹 목록 행만 마우스 한 번, 둘 다는 안 함</text>
+<text x="866" y="308" font-size="13" fill="#444">3. 반응 없으면 남은 행동 취소, 다시 안 누름 (josh)</text>
+<text x="866" y="330" font-size="13" fill="#444">4. 입력 전 포커스 확인 · 입력 뒤 값 확인 (둘 다)</text>
+<text x="866" y="356" font-size="12" fill="#888">Eye와 채팅 AI의 mac_* 도구가 같이 씀</text>
+
+<rect x="450" y="420" width="726" height="96" rx="10" fill="#fff" stroke="#999" stroke-width="2"/>
+<text x="466" y="448" font-weight="600">결과를 보고 다음 걸음 (실패 막는 장치)</text>
+<text x="466" y="474" font-size="13" fill="#444">행동 → 결과 기록 · 헛클릭 막기 · 같은 길 맴돌기 막기 · 완료 확인 문장 · 계획 체크리스트 · 말로 끼어들기</text>
+<text x="466" y="496" font-size="13" fill="#444">마지막 행동이 아무것도 안 바꿨으면 "다 했다" 거부 · 로그인·2FA는 넘겼다가 조건 보이면 재개</text>
+<path d="M1013 372V416" stroke="#777" stroke-width="2" marker-end="url(#a)"/>
+<path d="M450 468H320V350H446" stroke="#777" stroke-width="2" fill="none" stroke-dasharray="6 4" marker-end="url(#a)"/>
+<text x="250" y="420" font-size="12" fill="#888">안 끝났으면</text><text x="250" y="436" font-size="12" fill="#888">다시 ③으로</text>
+
+<rect x="24" y="560" width="1152" height="112" rx="10" fill="#fff4e0" stroke="#e0a030" stroke-width="2"/>
+<text x="40" y="588" font-weight="600">시험 루프 (모든 변경을 숫자로 판정)</text>
+<text x="40" y="614" font-size="13" fill="#444">걸음 기록(옵트인) → 같은 걸음 다시 보내 채점(josh 재생) → 연습 페이지(josh · Kamil) → 실제 40과제 → josh · Kamil 앱과 같은 과제로 대조</text>
+<text x="40" y="638" font-size="13" fill="#444">실사용 실패는 먼저 재생 과제로 만든 뒤 고친다. 자동 테스트엔 합성 기록·가짜 CLI만, 실계정 과제는 따로 부르는 명령으로.</text>
+<text x="40" y="660" font-size="12" fill="#888">녹색 = 이 Mac에서 끝남(구독 쿼터 0) · 파랑 = 구독 쿼터 사용 · 빨강 = 우리 앱이 이미 더 나은 부분</text>
+</svg>

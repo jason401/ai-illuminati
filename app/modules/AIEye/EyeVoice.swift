@@ -249,6 +249,7 @@ public enum EyeSpeech {
     public let echo: Bool
     /// W6: whether on-device TTS is currently speaking and whether Voice Processing AEC is active on this audio device.
     public private(set) var isSpeaking = false
+    private var echoGuard = EyeEcho()
     public private(set) var aecActive = false
     private(set) var listening = false
 
@@ -463,6 +464,7 @@ public enum EyeSpeech {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         stopSpeaking()
+        echoGuard.said(trimmed)
         ttsID += 1
         let myID = ttsID
         isSpeaking = true
@@ -522,6 +524,8 @@ public enum EyeSpeech {
     }
 
     private func take(_ text: String, final: Bool) {
+        // S1: through speakers, Eye's own answer heard back is no request.
+        if echoGuard.isEcho(text, speaking: isSpeaking, headphones: EyeEcho.headphones()) { return }
         switch EyeSpeech.bargeInAction(speaking: isSpeaking, aecActive: aecActive, text: text) {
         case .dropWhileSpeaking:
             return

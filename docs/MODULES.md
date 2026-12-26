@@ -2046,6 +2046,11 @@ Eye actions and results (v3): EyeIntent.answer lets the existing intent reader r
 EyeOutcome.unverified, partial and waitingForUser let clients distinguish missing evidence, partial progress
 and a user handoff from a successful goal. The App bundles eye_keymap.json for the Eye module only.
 
+Eye rules and lanes (v3, F3-F5/F8): EyeIntent.siteSearch, toggle and again let the App's tests and panel read a site's
+own search, a switch of the Mac (Wi-Fi) and "once more" as rules. EyeHands.Action.setting and media are the Mac's own
+switch and media keys (no window to pin; their perform reads Wi-Fi back). EyeBrain.score is the multiple choice the
+router's local lane asks the Mac's model (a default says unsupported, so other brains need nothing).
+
 Eye step measurements (v3): `ModelHub.screenCall` keeps file lifetime, CLI event timing and ephemeral
 request checks in AIRuntime. AIEye needs the launch, first text, result and exit offsets for its own log.
 No account, permission or provider decisions move across the boundary.

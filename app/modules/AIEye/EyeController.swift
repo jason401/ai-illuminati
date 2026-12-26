@@ -120,6 +120,10 @@ import AIModels
         return session.restore(name).mapError { EyeFailure($0.message) }
     }
     nonisolated func reset() { session?.reset() }
+    nonisolated func score(_ candidates: [String], question: String) -> Result<ScreenScores, ScreenFailure> {
+        guard let session else { return .failure(ScreenFailure(L("Eye 모델을 찾을 수 없어요.", "Could not find the Eye model."))) }
+        return session.score(candidates, question: question, fromCheckpoint: nil)
+    }
 }
 
 // Which model decides Eye's steps (Settings › Eye and the panel's menu) is the eye.step role's ModelChoice in models.json:

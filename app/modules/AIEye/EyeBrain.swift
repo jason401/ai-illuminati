@@ -1,4 +1,6 @@
 import AppKit
+import AIModels
+import AILocalization
 
 /// The local model's screen memory and next action. Startup and shutdown are serialized by the App.
 /// Frame and decision calls block, so EyeRun makes them off the main actor.
@@ -16,6 +18,15 @@ public protocol EyeBrain: Sendable {
     func checkpoint(_ name: String) -> Result<Int, EyeFailure>
     func restore(_ name: String) -> Result<Int, EyeFailure>
     func reset()
+    /// F8: multiple choice on the screen (the log-probability of each candidate answer), nothing generated.
+    func score(_ candidates: [String], question: String) -> Result<ScreenScores, ScreenFailure>
+}
+
+extension EyeBrain {
+    /// A brain without multiple choice says so; the router then asks the next lane.
+    public func score(_ candidates: [String], question: String) -> Result<ScreenScores, ScreenFailure> {
+        .failure(ScreenFailure(L("이 Eye 엔진은 후보 점수를 아직 못 매겨요.", "This Eye engine cannot score candidates yet."), unsupported: true))
+    }
 }
 
 public struct EyeProfile: Sendable {

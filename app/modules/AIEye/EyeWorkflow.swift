@@ -100,6 +100,9 @@ public enum EyeStepCheck {
         case .quitApp:
             if appChanged { return .verified(signal: "app") }
             return .unconfirmed
+        // Their perform reads the switch back (Wi-Fi) or posts the key the system takes (no window shows it).
+        case .setting: return .verified(signal: "switch")
+        case .media: return .verified(signal: "key")
         case .openURL:
             if appChanged { return .verified(signal: "app") }
             if titleChanged { return .verified(signal: "title") }

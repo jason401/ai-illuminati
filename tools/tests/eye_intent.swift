@@ -61,6 +61,8 @@ let eyeIntentApps: Set<String> = ["사파리", "safari", "크롬", "chrome", "�
                                   "finder", "visual studio code", "슬랙", "노션", "카톡", "시스템 설정", "textedit"]
 
 func testEyeIntent() {
+    testEyeRouter()
+    testEyeRules()
     expect(eyeIntentTable.count == 120, "the table has 120 sentences, has \(eyeIntentTable.count)")
     var right = 0, wrongRule = 0
     let isApp: (String) -> Bool = { eyeIntentApps.contains($0.lowercased()) }
@@ -126,9 +128,9 @@ let eyeEverydayTable: [(said: String, lane: String, want: String, app: String?)]
     ("미리 알림에 우유 추가", "local", "model", "com.apple.reminders"), ("remind me to buy milk", "local", "model", "com.apple.reminders"),
     ("캘린더에 내일 3시 회의 잡아줘", "cloud", "model", "com.apple.iCal"), ("find the latest email about the staging server", "cloud", "model", "com.apple.mail"),
     ("엄마한테 문자 보내줘", "cloud", "model", "com.apple.MobileSMS"), ("노래 틀어줘", "local", "model", "com.apple.Music"),
-    ("이 메일에 답장해줘", "cloud", "model", "com.apple.mail"), ("유튜브에서 고양이 영상 찾아줘", "rule-later", "search:고양이 영상", "com.apple.Safari"),
+    ("이 메일에 답장해줘", "cloud", "model", "com.apple.mail"), ("유튜브에서 고양이 영상 찾아줘", "rule", "search:고양이 영상@youtube", "com.apple.Safari"),
     // switches and quick answers (F3)
-    ("와이파이 꺼", "rule-later", "switch:wifi:off", nil), ("볼륨 낮춰", "rule-later", "key:volume-down", nil),
+    ("와이파이 꺼", "rule", "switch:wifi:off", nil), ("볼륨 낮춰", "rule", "key:volume-down", nil),
     ("17 곱하기 3은?", "rule", "answer:51", nil), ("what time is it", "rule", "answer:time", nil),
     // what the rules already do
     ("사파리 열고 apple.com 들어가", "rule", "open:사파리 | url:https://apple.com", nil), ("전체 선택하고 복사해", "rule", "key:cmd+a | key:cmd+c", nil),

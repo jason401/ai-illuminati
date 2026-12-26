@@ -7,7 +7,7 @@ struct EyeTiming: Encodable {
     let visionMS, prefillMS, decodeMS, tokens, decisionMS: Int
     var stepID = UUID()
     var settleMS = 0, captureMS = 0, marksMS = 0
-    var route = ""
+    var route = "", routeWhy = ""
     var executionMS: Int?
     var approvalMS = 0
     var ttfaMS, callTTFAMS: Int?                 // 7/9: the goal's first action after its request; a cloud call's after its start

@@ -56,6 +56,7 @@ import AILocalization
     var keySeen: [Int] = []             // tile versions at the last keyframe
     var shown: [Int] = []               // tile versions of what the model has seen
     var hasCleanCheckpoint = false      // W11: clean screen-only memory C exists on the server
+    var choiceUnsupported = false       // F8: the engine answered once that it has no multiple choice
     var branchDirty = false             // W11: a goal branch is active; pause background updates until C restores
     var cleanShown: [Int] = []          // tile versions stored inside clean checkpoint C
     var visionTask: Task<Void, Never>?  // W11: always-on background vision loop (<= 0.2 Hz + events)
@@ -79,7 +80,7 @@ import AILocalization
     static func name(_ action: EyeHands.Action) -> String { EyeGoalState.name(action) }
 
     public func instructionsChanged() { rekeyOnChange = true }
-    public func speechStarted() { triggerVision(priority: .speechStart) }
+    public func speechStarted() { refreshHints(); triggerVision(priority: .speechStart) }
     public func cancelSpeculation(discard: Bool) {
         specTask?.cancel(); specTask = nil
         if discard { speculative = nil }
@@ -226,7 +227,11 @@ import AILocalization
         let appToken = ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.isOn else { return }
-                self.refreshHints()
+                // V8: the hints 300 ms after the switch, when the new window has drawn its controls.
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    self?.refreshHints()
+                }
                 guard self.state == .idle, !self.branchDirty else { return }
                 self.triggerVision(priority: .appChange)
             }
@@ -453,6 +458,9 @@ import AILocalization
             return L("\(label) 열기", "Open \(label)")
         case .url(let address): return L("열기 ", "Open ") + (URL(string: address)?.host ?? address)
         case .search(let words): return L("검색 ", "Search ") + "\"" + words + "\""
+        case .siteSearch(let words, let site): return L("\(site)에서 검색 ", "Search \(site) for ") + "\"" + words + "\""
+        case .toggle(let name, let on): return EyeSystem.title(name) + (on ? L(" 켜기", " on") : L(" 끄기", " off"))
+        case .again: return L("한 번 더", "Once more")
         case .type(let text): return L("입력", "Type") + " \"" + String(text.prefix(24)) + "\""
         case .key(let keys): return L("키 ", "Key ") + keys
         case .closeWindow: return L("창 닫기", "Close window")
@@ -474,7 +482,13 @@ import AILocalization
     }
 
     private func run(_ goal: String, turn scope: UUID, context: String, voiceTurnID: UUID? = nil) {
-        let initialClauses = EyeIntents.parse(goal, isApp: { EyeApps.shared.knows($0) })
+        var initialClauses = EyeIntents.parse(goal, isApp: { EyeApps.shared.knows($0) })
+        // F3: "한 번 더" repeats the last request the rules did alone, within a minute; else the model reads it.
+        if initialClauses.count == 1, case .again = initialClauses[0].intent {
+            initialClauses = lastRule.flatMap { Date().timeIntervalSince($0.at) < 60 ? $0.clauses : nil } ?? [(goal, .model(goal))]
+        } else if Self.repeatable(initialClauses) {
+            lastRule = (initialClauses, Date())
+        }
         if let only = initialClauses.first, initialClauses.count == 1 {
             switch only.intent {
             case .answer(let value):
@@ -590,8 +604,7 @@ import AILocalization
         hands = nil
         host.overlay?.hideCursor()
         cardOpen = false
-        ownsPointer = false
-        pointerTravel = 0
+        pointer.release()
         self.scope = nil
         lastCrop = nil
         host.stopWatchingEscape()
@@ -618,6 +631,8 @@ import AILocalization
         case .key(let keys): return L("키 ", "Key ") + keys
         case .quitApp(let bundle):
             return L("끄기", "Quit") + (bundle.map { " " + EyeApps.shared.name(for: $0) } ?? "")
+        case .setting(let name, let on): return EyeSystem.title(name) + (on ? L(" 켜기", " on") : L(" 끄기", " off"))
+        case .media(let key): return EyeSystem.title(key)
         }
     }
 
@@ -625,8 +640,17 @@ import AILocalization
 
     // The user's own mouse pauses a goal; Eye's own events carry MacControl's marker and do not count.
     var mouseWatch: [Any] = []
-    var pointerTravel: CGFloat = 0
-    var ownsPointer = false
+    var lastRule: (clauses: [(text: String, intent: EyeIntent)], at: Date)?
+    /// A request the rules do alone and that may run twice: no quitting, closing, typing or answering.
+    nonisolated static func repeatable(_ clauses: [(text: String, intent: EyeIntent)]) -> Bool {
+        !clauses.isEmpty && clauses.allSatisfy {
+            switch $0.intent {
+            case .key, .scroll, .newTab, .back, .forward, .reload, .open, .switchTo, .url, .search, .siteSearch: return true
+            default: return false
+            }
+        }
+    }
+    var pointer = EyePointer()
     var lastUserInput = Date.distantPast
     var lastUserPress = Date.distantPast      // the same without plain mouse moves
 }

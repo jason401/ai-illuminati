@@ -61,7 +61,7 @@ enum EyeInputSafety {
             }
             if command == "cmd+v", MacControl.asksAlways(bundle) { return true }
         case .type(let text) where MacControl.asksAlways(bundle):
-            let pattern = #"(?i)(?:^|[\s;&|()])(?:[^\s;|&]*/)?(?:sudo|rm|rmdir|mkfs|diskutil|dd|chmod|chown|shutdown|reboot|osascript|eval|exec|bash|sh|zsh|curl|wget)(?:\s|$)|[>|;&\x60]|\$\("#
+            let pattern = #"(?i)(?:^|[\s;&|()])(?:[^\s;|&]*/)?(?:sudo|rm|rmdir|mkfs(?:\.\w+)?|diskutil|dd|chmod|chown|shutdown|reboot|osascript|eval|exec|bash|sh|zsh|curl|wget)(?:\s|$)|[>|;&\x60]|\$\("#
             return text.range(of: pattern, options: .regularExpression) != nil
         default: break
         }

@@ -12,6 +12,9 @@ public enum EyeIntent: Equatable {
     case quit(String?)              // nil: the front app
     case url(String)                // https://…
     case search(String)
+    case siteSearch(String, site: String) // F4: "유튜브에서 고양이 영상 찾아줘": that site's own search
+    case toggle(String, on: Bool)   // F3: a switch of the Mac ("wifi"), not a window's
+    case again                      // F3: "한 번 더": the last rule request, within a minute
     case answer(String)
     case newTab, back, forward, reload
     case type(String)
@@ -35,6 +38,9 @@ public enum EyeIntent: Equatable {
         case .quit(let s): return "quit" + (s.map { ":" + $0.lowercased() } ?? "")
         case .url(let s): return "url:" + s
         case .search(let s): return "search:" + s
+        case .siteSearch(let s, let site): return "search:" + s + "@" + site
+        case .toggle(let name, let on): return "switch:" + name + (on ? ":on" : ":off")
+        case .again: return "again"
         case .answer(let s): return "answer:" + s
         case .newTab: return "newtab"
         case .back: return "back"
@@ -192,6 +198,8 @@ public enum EyeIntents {
             || lower.hasPrefix("no ") || c.hasPrefix("안열") || c.hasPrefix("안켜") { return .declined(original) }
 
         if let entry = EyeKeymap.lookup(c) { return .key(entry.key) }
+        if let toggle = toggle(c, lower: lower) { return toggle }
+        if ["더", "더해", "다시해", "또", "또해", "again", "onceagain", "oncemore", "doitagain"].contains(c) { return .again }
         if let answer = EyeKeymap.answer(original) { return .answer(answer) }
         // Where something is, and questions: guidance and answers, never a press.
         for tail in ["어디있어", "어딨어", "어디야", "어디에있어", "어디있지", "어디지", "어디", "보여"] where c.hasSuffix(tail) && c.count > tail.count {
@@ -226,16 +234,16 @@ public enum EyeIntents {
         // Search: "날씨 검색해", "search for cats", "애플 찾아와".
         if let what = searchWords(original) {
             if what.lowercased().hasSuffix("버튼") { return .locate(label(what)) }
-            return .search(what)
+            return site(what) ?? .search(what)
         }
         for verb in searchVerbs where c.hasSuffix(verb) && c.count > verb.count {
             let what = stripParticle(stripTail(original, words: searchVerbs), ["를", "을", "에서", "로", "으로"])
             if what.lowercased().hasSuffix("버튼") { return .locate(label(what)) }
-            return what.isEmpty ? .model(original) : .search(what)
+            return what.isEmpty ? .model(original) : site(what) ?? .search(what)
         }
         for lead in ["search for ", "search ", "google ", "look up "] where lower.hasPrefix(lead) {
             let what = String(original.dropFirst(lead.count)).trimmingCharacters(in: .whitespaces)
-            return what.isEmpty ? .model(original) : .search(what)
+            return what.isEmpty ? .model(original) : site(what) ?? .search(what)
         }
 
         // Quit or close an app: "사파리 꺼", "quit Safari".
@@ -278,7 +286,61 @@ public enum EyeIntents {
         return original.hasSuffix("?") ? .ask(original) : .model(original)
     }
 
+    /// F3: the Mac's own switches the rules turn without a window; others ("블루투스 꺼") the model finds on screen,
+    /// where pressing a switch first reads its state (MacControl.checkSwitch).
+    static let switches: [String: String] = ["와이파이": "wifi", "wifi": "wifi", "wi-fi": "wifi", "무선랜": "wifi"]
+    static func toggle(_ c: String, lower: String) -> EyeIntent? {
+        for (verb, on) in [("켜", true), ("꺼", false), ("켜기", true), ("끄기", false), ("on", true), ("off", false)] where c.hasSuffix(verb) {
+            var name = String(c.dropLast(verb.count))
+            if name.hasPrefix("turn") { name.removeFirst(4) }
+            for particle in ["를", "을", "좀"] where name.hasSuffix(particle) { name.removeLast(particle.count) }
+            if let key = switches[name] { return .toggle(key, on: on) }
+        }
+        for (lead, on) in [("turn on ", true), ("turn off ", false), ("enable ", true), ("disable ", false)] where lower.hasPrefix(lead) {
+            if let key = switches[String(lower.dropFirst(lead.count)).trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))] {
+                return .toggle(key, on: on)
+            }
+        }
+        return nil
+    }
+    /// F4: a search on a named site ("유튜브에서 고양이 영상", "cats on youtube"): that site's search page.
+    static let sites: [String: String] = ["유튜브": "youtube", "youtube": "youtube", "네이버": "naver", "naver": "naver",
+                                          "위키백과": "wikipedia", "위키피디아": "wikipedia", "wikipedia": "wikipedia",
+                                          "아마존": "amazon", "amazon": "amazon", "깃허브": "github", "github": "github"]
+    static func site(_ what: String) -> EyeIntent? {
+        let words = what.split(separator: " ").map(String.init)
+        guard words.count >= 2 else { return nil }
+        for suffix in ["에서", "에"] where words[0].hasSuffix(suffix) {
+            if let site = sites[String(words[0].dropLast(suffix.count)).lowercased()] {
+                return .siteSearch(words.dropFirst().joined(separator: " "), site: site)
+            }
+        }
+        if words.count >= 3, ["on", "in"].contains(words[words.count - 2].lowercased()), let site = sites[words[words.count - 1].lowercased()] {
+            return .siteSearch(words.dropLast(2).joined(separator: " "), site: site)
+        }
+        return nil
+    }
+    /// The search page of a site for `what`.
+    static func searchURL(_ what: String, site: String) -> String? {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#")
+        guard let q = what.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        switch site {
+        case "youtube": return "https://www.youtube.com/results?search_query=" + q
+        case "naver": return "https://search.naver.com/search.naver?query=" + q
+        case "wikipedia": return "https://\(what.unicodeScalars.contains { $0.value >= 0xAC00 && $0.value <= 0xD7A3 } ? "ko" : "en").wikipedia.org/w/index.php?search=" + q
+        case "amazon": return "https://www.amazon.com/s?k=" + q
+        case "github": return "https://github.com/search?q=" + q
+        default: return nil
+        }
+    }
+
     static let keys: [String: String] = [
+        "볼륨낮춰": "volume-down", "볼륨내려": "volume-down", "소리줄여": "volume-down", "소리낮춰": "volume-down", "소리작게": "volume-down",
+        "volumedown": "volume-down", "turndownthevolume": "volume-down", "turnthevolumedown": "volume-down",
+        "볼륨올려": "volume-up", "볼륨높여": "volume-up", "소리키워": "volume-up", "소리올려": "volume-up", "소리크게": "volume-up",
+        "volumeup": "volume-up", "turnupthevolume": "volume-up", "turnthevolumeup": "volume-up",
+        "음소거": "mute", "음소거해": "mute", "소리꺼": "mute", "mute": "mute",
         "엔터": "return", "엔터쳐": "return", "엔터눌러": "return", "리턴": "return", "리턴눌러": "return", "enter": "return", "pressenter": "return",
         "return": "return", "pressreturn": "return",
         "탭키": "tab", "탭키눌러": "tab", "presstab": "tab", "tabkey": "tab",

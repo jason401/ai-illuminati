@@ -223,6 +223,8 @@ struct EyeGoalState {
         case .type: return "type"
         case .key(let keys): return "key " + keys
         case .quitApp: return "quit_app"
+        case .setting(let name, let on): return "switch " + name + (on ? " on" : " off")
+        case .media(let key): return "key " + key
         }
     }
 }

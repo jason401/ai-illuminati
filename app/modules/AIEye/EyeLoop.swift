@@ -39,7 +39,8 @@ extension EyeRun {
     struct Look {
         let id = UUID()
         var settleMS = 0, captureMS = 0, marksMS = 0
-        var route = ""
+        var route = "", routeWhy = ""
+        var oneShot = false                           // F4/F8: one control picked on fresh marks; its click ends the goal
         func timing(_ original: EyeTiming) -> EyeTiming {
             var row = original
             row.stepID = id
@@ -47,6 +48,7 @@ extension EyeRun {
             row.captureMS = captureMS
             row.marksMS = marksMS
             row.route = route.isEmpty ? original.kind : route
+            row.routeWhy = routeWhy
             return row
         }
         let looked: Date
@@ -131,7 +133,7 @@ extension EyeRun {
             if g.step < g.ruled, let end = await ruleStep(&g, &look, eyes: eyes, hands: hands) { return end }
             let next: Next
             if let direct = look.direct {
-                look.route = "rule"
+                look.route = EyeRoute.rule.rawValue; look.routeWhy = "rule intent"
                 next = .act(direct, summary: Self.name(direct),
                             timing: EyeTiming(kind: "direct", visionMS: 0, prefillMS: 0, decodeMS: 0, tokens: 0,
                                               decisionMS: Int(Date().timeIntervalSince(look.since) * 1000)))
@@ -203,6 +205,20 @@ extension EyeRun {
                 }
             }
         }
+        // F4: a search where the front window has one search field of its own: typed there, then Return.
+        else if case .search(let words) = g.steps[g.step].intent,
+                let snap = await EyeMarks.collect(display: eyes.screen, goal: g.steps[g.step].text, png: eyes.png()),
+                let field = EyeRouter.searchField(snap.marks) {
+            look.marks = snap
+            EyeHands.registerMarks(snap, scope: hands)
+            look.direct = .mark(field.number, label: field.label, right: false, double: false)
+            look.second = .type(words)
+            g.steps.insert((g.steps[g.step].text, .key("return")), at: g.step + 1)
+            g.ruled += 1
+            var listed = turns.turn(g.scope)?.understood ?? []
+            listed.insert(EyeStep(Self.describe(EyeIntent.key("return"))), at: min(listed.count, index + 1))
+            turns.understood(g.scope, listed)
+        }
         if look.direct == nil && g.step < g.ruled {
             switch EyeHands.plan(g.steps[g.step].intent, display: eyes.screen) {
             case .act(let a): look.direct = a
@@ -212,6 +228,16 @@ extension EyeRun {
             }
         }
         return nil
+    }
+
+    /// F5: a clause that is one control to press: a named click the rules could not place, or a short request
+    /// the Mac's model routes (its `click` lane) before picking the control.
+    nonisolated static func oneControl(_ intent: EyeIntent) -> Bool {
+        switch intent {
+        case .click(let label): return label != "__pointed__"
+        case .model(let text): return text.split(separator: " ").count <= 8 && EyeIntents.split(text).count == 1
+        default: return false
+        }
     }
 
     /// A rule step the rules could not place (no unique label, nor its text read on screen): the model does it and
@@ -260,6 +286,53 @@ extension EyeRun {
         } else {
             specHit = nil
         }
+        var collected: EyeMarkSnapshot?
+        if line == nil, specHit == nil {
+            let rest = g.steps.indices.contains(g.step) ? Array(g.steps[g.step...]) : []
+            var facts = EyeRouter.Facts()
+            facts.oneControl = !g.askingMode && !g.pointingMode && rest.count == 1 && Self.oneControl(rest[0].intent)
+            facts.localChoice = !choiceUnsupported && brain.isOn
+            facts.cloud = usingCloud
+            facts.acted = g.tally.lastRan != nil
+            facts.risky = MacControl.risky(g.goal) != nil
+            let (route, why) = EyeRouter.route(facts)
+            look.route = route.rawValue; look.routeWhy = why
+            if facts.oneControl {
+                collected = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: eyes.png(), limit: host.cloudMarks, unnamed: true)
+                guard live(g) else { return gone }
+            }
+            if facts.oneControl, case .model(let said) = rest[0].intent, let marks = collected, let hit = EyeRouter.onlyLabel(said, marks: marks.marks) {
+                look.marks = marks
+                EyeHands.registerMarks(marks, scope: hands)
+                look.route = EyeRoute.rule.rawValue; look.routeWhy = "one label"; look.oneShot = true
+                let action = EyeHands.Action.mark(hit.number, label: hit.label, right: false, double: false)
+                return .act(action, summary: Self.name(action),
+                            timing: EyeTiming(kind: "direct", visionMS: 0, prefillMS: 0, decodeMS: 0, tokens: 0,
+                                              decisionMS: Int(Date().timeIntervalSince(look.since) * 1000)))
+            }
+            if route == .local, let marks = collected {
+                let request = g.goal, app = NSWorkspace.shared.frontmostApplication?.localizedName
+                say(L("이 Mac 모델이 고르는 중", "This Mac's model is choosing"))
+                let verdict = await Task.detached { [brain] in
+                    EyeChoice.decide(request, app: app, marks: marks, score: { brain.score($0, question: $1) })
+                }.value
+                guard live(g) else { return gone }
+                switch verdict {
+                case .pick(let mark, let share):
+                    look.marks = marks
+                    EyeHands.registerMarks(marks, scope: hands)
+                    look.routeWhy = why + String(format: " %.2f", share); look.oneShot = true
+                    let action = EyeHands.Action.mark(mark.number, label: mark.label, right: false, double: false)
+                    return .act(action, summary: Self.name(action),
+                                timing: EyeTiming(kind: "choice", visionMS: 0, prefillMS: 0, decodeMS: 0, tokens: 0,
+                                                  decisionMS: Int(Date().timeIntervalSince(look.since) * 1000)))
+                case .pass(let reason):
+                    if reason == "no multiple choice" { choiceUnsupported = true }
+                    look.route = (usingCloud ? EyeRoute.cloud : .localAgent).rawValue
+                    look.routeWhy = "local deferred: " + reason
+                }
+            }
+        }
         let a: EyeAnswer
         let fed: Fed
         let cost: EyeFeed?
@@ -290,13 +363,15 @@ extension EyeRun {
             guard let png = eyes.png() else { return .end(.failed(L("화면을 아직 못 받았어.", "No screen yet."))) }
             let collecting = Date()
             look.captureMS = Int(collecting.timeIntervalSince(capture) * 1000)
-            look.marks = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: png, limit: host.cloudMarks, unnamed: true)
+            if let collected { look.marks = collected } else {
+                look.marks = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: png, limit: host.cloudMarks, unnamed: true)
+            }
             look.marksMS = Int(Date().timeIntervalSince(collecting) * 1000)
             guard live(g) else { return gone }
             if let marks = look.marks {
                 EyeHands.registerMarks(marks, scope: hands)
                 lastVisibleLabels = marks.marks.map(\.label)
-                host.setContextWords(lastVisibleLabels)
+                host.setContextWords(EyeHints.words(labels: lastVisibleLabels, apps: EyeHints.apps()))
             }
             // Offline now, or the account ran out: the local model takes over (rule steps never needed either).
             // A model the user picked stops here instead (cloudUnavailable): nothing else is called.
@@ -354,7 +429,7 @@ extension EyeRun {
                 if let marks = look.marks {
                     EyeHands.registerMarks(marks, scope: hands)
                     lastVisibleLabels = marks.marks.map(\.label)
-                    host.setContextWords(lastVisibleLabels)
+                    host.setContextWords(EyeHints.words(labels: lastVisibleLabels, apps: EyeHints.apps()))
                 }
             }
             let markNote = look.marks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""

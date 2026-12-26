@@ -4,6 +4,24 @@ import AILocalization
 
 // EyeRun's waits (split out of EyeRun.swift, P3): the user's own input pauses a goal, the screen settles before the
 // next look, an opened app comes to the front; and what runs while the user still speaks (early clause, speculation).
+/// H13: whose the pointer is (josh J14). Eye takes it at its first action of a goal and gives it back at the end.
+struct EyePointer {
+    static let travel: CGFloat = 6
+    private(set) var owned = false
+    private var moved: CGFloat = 0
+    /// One user event (`move` for a plain mouse move): whether it counts as the user's input.
+    mutating func user(move: CGVector?) -> Bool {
+        guard let move else { return true }
+        guard owned else { return false }
+        moved += hypot(move.dx, move.dy)
+        guard moved >= Self.travel else { return false }
+        moved = 0
+        return true
+    }
+    mutating func take() { owned = true; moved = 0 }
+    mutating func release() { owned = false; moved = 0 }
+}
+
 extension EyeRun {
     // MARK: The user's mouse
 
@@ -18,12 +36,12 @@ extension EyeRun {
             // A click in the app's approval window belongs to the card. Other apps' input still invalidates the action.
             if c.cardOpen && (local || event.type == .mouseMoved) { return }
             if local, c.host.isSubmitting(event) { c.lastUserInput = .distantPast; c.lastUserPress = .distantPast; return }
+            // H13: before Eye's first action the mouse is the user's and moving it pauses nothing; from it on, a move
+            // of 6 pt is the user taking over. A press, a key or a scroll always is.
+            let move = event.type == .mouseMoved ? CGVector(dx: event.deltaX, dy: event.deltaY) : nil
+            guard c.pointer.user(move: move) else { return }
             c.lastUserInput = Date()
-            if event.type != .mouseMoved { c.lastUserPress = c.lastUserInput }
-            else if c.ownsPointer {
-                c.pointerTravel += hypot(event.deltaX, event.deltaY)
-                if c.pointerTravel >= 6 { c.lastUserPress = c.lastUserInput; c.pointerTravel = 0 }
-            }
+            if move == nil || c.pointer.owned { c.lastUserPress = c.lastUserInput }
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { seen($0, false) }) { mouseWatch.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { seen($0, true); return $0 }) { mouseWatch.append(local) }
@@ -48,7 +66,7 @@ extension EyeRun {
         Task { [weak self] in
             guard let snap = await EyeMarks.collect(display: eyes.screen), let self, self.isOn else { return }
             self.lastVisibleLabels = snap.marks.map(\.label)
-            self.host.setContextWords(self.lastVisibleLabels)
+            self.host.setContextWords(EyeHints.words(labels: self.lastVisibleLabels, apps: EyeHints.apps()))
         }
     }
 

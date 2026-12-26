@@ -45,6 +45,8 @@ public enum EyeHands {
         case type(String)
         case key(String)
         case quitApp(String?)          // bundle ID; nil: the front app. Always a card (⌘Q is one of MacControl's risky keys).
+        case setting(String, on: Bool) // F3: a switch of the Mac itself ("wifi"), read back after it is set
+        case media(String)             // F3: a media key: "volume-up", "volume-down", "mute"
     }
 
     /// Registers a numbered mark snapshot on the session so `.mark(N, ...)` resolves live AX elements and runs AXPress
@@ -81,9 +83,14 @@ public enum EyeHands {
             var query = CharacterSet.urlQueryAllowed
             query.remove(charactersIn: "&+=?#")
             return .act(.openURL("https://www.google.com/search?q=" + (words.addingPercentEncoding(withAllowedCharacters: query) ?? words)))
+        case .siteSearch(let words, let site):
+            return EyeIntents.searchURL(words, site: site).map { .act(.openURL($0)) } ?? .look
+        case .toggle(let name, let on): return EyeSystem.switches.contains(name) ? .act(.setting(name, on: on)) : .look
+        case .again: return .look
         case .type(let text): return .act(.type(text))
         case .answer: return .look
         case .key(let keys):
+            if EyeSystem.media.contains(keys) { return .act(.media(keys)) }
             if EyeKeymap.entries.contains(where: { $0.key == keys }) { return nil }
             return allowedKey(keys) ? .act(.key(keys)) : .refuse(L("그 키는 아직 못 눌러: ", "That key is not allowed yet: ") + keys)
         case .closeWindow: return .act(.key("cmd+w"))
@@ -298,6 +305,8 @@ public enum EyeHands {
         let point: CGPoint?
         var destination: CGPoint?
         switch action {
+        case .setting, .media:
+            return check()
         case .quitApp(let bundle):
             guard let session = MacControl.session(scope), AXIsProcessTrusted(), seen.front != nil else { return stale }
             let running = bundle.map { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }
@@ -524,6 +533,10 @@ public enum EyeHands {
             guard allowedKey(keys), EyeKeymap.supported(keys.lowercased().replacingOccurrences(of: " ", with: ""),
                                                          bundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "") else { return (false, L("허용하지 않은 키예요: ", "That key is not allowed: ") + keys) }
             result = await MacControl.perform("mac_key", ["keys": keys.lowercased().replacingOccurrences(of: " ", with: "")], scope: scope)
+        case .setting(let name, let on):
+            return EyeSystem.set(name, on: on)
+        case .media(let key):
+            return EyeSystem.press(key)
         case .quitApp(let bundle):
             // To the front first (through the apps rule), then ⌘Q there: MacControl asks with a card for it every time.
             if let bundle, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != bundle {

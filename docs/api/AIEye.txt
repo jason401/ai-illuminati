@@ -54,6 +54,7 @@ EyeBrain.keyframe(png:screen:budget:priority:instructions:saveCheckpoint:) | fun
 EyeBrain.profile | var profile: EyeProfile { get }
 EyeBrain.reset() | func reset()
 EyeBrain.restore(_:) | func restore(_ name: String) -> Result<Int, EyeFailure>
+EyeBrain.score(_:question:) | func score(_ candidates: [String], question: String) -> Result<ScreenScores, ScreenFailure>
 EyeBrain.start(progress:completion:) | @MainActor func start(progress: @escaping @MainActor (String) -> Void, completion: @escaping @MainActor (String?) -> Void)
 EyeBrain.starting | @MainActor var starting: Bool { get }
 EyeBrain.stop() | @MainActor func stop()
@@ -137,10 +138,12 @@ EyeHands.Action.click(_:right:double:) | case click(CGPoint, right: Bool, double
 EyeHands.Action.drag(_:to:) | case drag(CGPoint, to: CGPoint)
 EyeHands.Action.key(_:) | case key(String)
 EyeHands.Action.mark(_:label:right:double:) | case mark(Int, label: String, right: Bool, double: Bool)
+EyeHands.Action.media(_:) | case media(String)
 EyeHands.Action.openApp(_:) | case openApp(String)
 EyeHands.Action.openURL(_:) | case openURL(String)
 EyeHands.Action.quitApp(_:) | case quitApp(String?)
 EyeHands.Action.scroll(_:up:) | case scroll(CGPoint, up: Bool)
+EyeHands.Action.setting(_:on:) | case setting(String, on: Bool)
 EyeHands.Action.type(_:) | case type(String)
 EyeHands.Action.unverifiedClick(_:right:double:) | case unverifiedClick(CGPoint, right: Bool, double: Bool)
 EyeHands.Observation | struct Observation
@@ -186,6 +189,7 @@ EyeInstructions.preferredBrowser(in:) | static func preferredBrowser(in instruct
 EyeInstructions.promptSuffix(for:) | static func promptSuffix(for instructions: String) -> String
 EyeInstructions.text | static var text: String { get set }
 EyeIntent | enum EyeIntent
+EyeIntent.again | case again
 EyeIntent.answer(_:) | case answer(String)
 EyeIntent.ask(_:) | case ask(String)
 EyeIntent.back | case back
@@ -205,9 +209,11 @@ EyeIntent.quit(_:) | case quit(String?)
 EyeIntent.reload | case reload
 EyeIntent.scroll(up:edge:) | case scroll(up: Bool, edge: Bool)
 EyeIntent.search(_:) | case search(String)
+EyeIntent.siteSearch(_:site:) | case siteSearch(String, site: String)
 EyeIntent.stop | case stop
 EyeIntent.styleOverlay(_:) | case styleOverlay(String)
 EyeIntent.switchTo(_:) | case switchTo(String)
+EyeIntent.toggle(_:on:) | case toggle(String, on: Bool)
 EyeIntent.type(_:) | case type(String)
 EyeIntent.url(_:) | case url(String)
 EyeIntents | enum EyeIntents

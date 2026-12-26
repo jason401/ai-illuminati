@@ -123,7 +123,8 @@ extension EyeRun {
         // 4/9: a cloud answer comes seconds after the look. The marks are read again just before acting and the chosen
         // one found by its label and role; its new number and box, and the screen from now, are what the checks compare.
         var looks: [Int]?
-        if usingCloud, direct == nil, case .mark(let n, _, let right, let double) = action, let seenMarks = look.marks, let old = seenMarks.mark(n) {
+        if usingCloud, direct == nil, !look.oneShot,
+           case .mark(let n, _, let right, let double) = action, let seenMarks = look.marks, let old = seenMarks.mark(n) {
             let now = eyes.versions()
             let latest = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: eyes.png(), limit: host.cloudMarks, unnamed: true)
             guard live(g) else { return gone }
@@ -233,8 +234,7 @@ extension EyeRun {
             call.firstActionMS = Int(Date().timeIntervalSince(call.started) * 1000); timing.callTTFAMS = call.firstActionMS
         }
         let firstNote = timing.ttfaMS.map { L(" · 첫 행동 \($0) ms", " · first action \($0) ms") } ?? ""
-        ownsPointer = true
-        pointerTravel = 0
+        pointer.take()
         let result = await EyeHands.perform(action, scope: hands)
         guard self.scope == scope else { return gone }
         if !result.done, direct != nil, result.message == MacOCRClick.noMatch, case .mark(MacOCRClick.unresolved, _, _, _) = action {
@@ -266,7 +266,7 @@ extension EyeRun {
                 dropCall(&g)
                 g.tally.drop()
                 turns.mark(scope, step: index, .cancelled)
-                if direct != nil || look.second != nil || EyeHands.clickLabel(g.goal) != nil {
+                if direct != nil || look.second != nil || EyeHands.clickLabel(g.goal) != nil || look.oneShot {
                     let why = L("실행 후 반응을 확인하지 못해 다음 행동을 취소했어.", "No confirmed response. Cancelled the next actions.")
                     return g.step > 0 ? .partial(why) : .unverified(why)
                 }
@@ -352,7 +352,7 @@ extension EyeRun {
                 g.tally.didRule(action, summary: summary, message: result.message, checked: stepVerificationNote)
                 return nil
             }
-            if EyeHands.clickLabel(g.goal) != nil && appendedClauses.isEmpty { return .done(result.message) }
+            if (EyeHands.clickLabel(g.goal) != nil || look.oneShot) && appendedClauses.isEmpty { return .done(result.message) }
         }
         // 6/9: more lines of this call wait; the next look first compares the screen with what this one expected.
         if result.done, let lineFrom, !g.tally.queue.isEmpty || g.cloudCall?.more == true {

@@ -32,6 +32,7 @@ import AIModels
 
 func testEye() {
     testEyeTrace()
+    testEyePointerVoice()
     expect(EyeRun.actionLimit(-1) == 15 && EyeRun.actionLimit(3) == 3 && EyeRun.actionLimit(100) == 15, "action limit is bounded")
     var motion = EyeMotion()
     motion.note([7], at: 0)
@@ -68,7 +69,7 @@ func testEye() {
     let row = EyeTiming(kind: "delta", visionMS: 3, prefillMS: 7, decodeMS: 5, tokens: 100, decisionMS: 17)
     let data = (try? JSONEncoder().encode(row)) ?? Data()
     let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    expect(Set(fields?.keys.map { $0 } ?? []) == Set(["kind","visionMS","prefillMS","decodeMS","tokens","decisionMS","approvalMS","executed","stepID","settleMS","captureMS","marksMS","route"]), "timing has no content")
+    expect(Set(fields?.keys.map { $0 } ?? []) == Set(["kind","visionMS","prefillMS","decodeMS","tokens","decisionMS","approvalMS","executed","stepID","settleMS","captureMS","marksMS","route","routeWhy"]), "timing has no content")
 
     // Tiles: 16-point squares; a rectangle covers the tiles it touches, cut to the screen.
     var tiles = EyeTiles(width: 100, height: 40)

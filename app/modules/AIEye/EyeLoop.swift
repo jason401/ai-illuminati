@@ -75,6 +75,7 @@ extension EyeRun {
         var g = Goal(scope: scope, gen: gen, stepOffset: stepOffset, voiceTurnID: voiceTurnID,
                      voiceTurn: turns.turn(scope)?.voice == true, started: started, context: context,
                      steps: initialSteps, ruled: ruled, goal: goal, modelled: ruled < initialSteps.count)
+        EyeHands.setGoal(hands, goalText)
         while live(g) {
             if Date().timeIntervalSince(g.started) - g.paused > Self.goalTime { return .failed(L("시간이 다 됐어 (3분).", "Out of time (3 min).")) }
             g.paused += await waitForQuiet()
@@ -90,6 +91,7 @@ extension EyeRun {
             let looked = Date()
             await settle(longer: g.settleMore)
             g.settleMore = false
+            await EyeHands.webReady()
             guard live(g) else { return gone }
             if !hearing.isEmpty || lastUserInput > looked { continue }
             let before = eyes.versions()

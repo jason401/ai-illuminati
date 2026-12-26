@@ -238,6 +238,7 @@ extension MacControl {
         var pendingText: MacOCRClick.Request?
         var webAccessibility = false
         var switchRequest: SwitchRequest?
+        var goalWords: String?              // Eye: the request its goal runs, for H7's switch state
         var verifiedInput = false
         var selectedField: AXUIElement?
         var singlePress = false

@@ -42,14 +42,14 @@ enum MacInput {
 
     enum Write { case selected, value }
     @MainActor static func insert(_ text: String, secure: Bool, read: () -> Field,
-                                  write: (Write) throws -> Bool, pause: () async throws -> Void,
+                                  write: (Write) throws -> Bool?, pause: () async throws -> Void,
                                   keys: (Field, [String]) async throws -> Void) async throws {
         guard !secure else { throw MacControl.HandError(message: L("비밀번호 칸에는 입력할 수 없어요.", "Cannot type into a password field.")) }
         let before = read()
         let changed = MacControl.HandError(message: L("입력 결과를 확인할 수 없어요. 다시 시도하지 말고 입력칸을 확인하세요.", "Could not verify the edit. Do not retry."))
         func confirmed(_ method: Write, expected: String?) async throws -> Bool {
-            let accepted = try write(method)
-            // A timeout can arrive even after a successful edit. Check before any fallback.
+            // nil: the field does not take it, nothing was sent. A timeout can arrive even after a successful edit.
+            guard let accepted = try write(method) else { return false }
             for _ in 0..<4 {
                 try await pause()
                 let now = read()
@@ -59,7 +59,8 @@ enum MacInput {
                     throw changed
                 }
             }
-            guard !accepted || before.value != nil else { throw changed }
+            // Sent, but the field cannot be read back: it may have taken it, so never type over it.
+            guard before.value != nil else { throw changed }
             return false
         }
         if try await confirmed(.selected, expected: before.replacing(with: text)) { return }
@@ -113,7 +114,7 @@ enum MacInput {
             try check()
             let key = method == .selected ? kAXSelectedTextAttribute : kAXValueAttribute
             var writable: DarwinBoolean = false
-            guard AXUIElementIsAttributeSettable(element, key as CFString, &writable) == .success, writable.boolValue else { return false }
+            guard AXUIElementIsAttributeSettable(element, key as CFString, &writable) == .success, writable.boolValue else { return nil }
             session.posting = true
             return AXUIElementSetAttributeValue(element, key as CFString, text as CFString) == .success
         }, pause: {
@@ -121,21 +122,24 @@ enum MacInput {
             try check()
         }, keys: { old, chunks in
             // Don't turn typing into an unapproved click on a focused button.
-            guard ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role),
-                  let box = MacControl.frame(element), !box.isEmpty else { throw stale }
-            let point = CGPoint(x: box.midX, y: box.midY)
-            try check()
-            try MacControl.requireUncovered(point, in: session, expected: element)
-            guard MacControl.hits(element, at: point), field(element) == old else { throw stale }
-            session.posting = true
-            Hands.click(point, right: false, count: 1)
-            try await Task.sleep(nanoseconds: 40_000_000)
-            try check()
-            let afterClick = field(element)
-            guard afterClick.value == old.value,
-                  old.selection != nil || (afterClick.selection?.length ?? 0) == 0 else { throw stale }
-            if let range = old.selection, range != afterClick.selection {
-                guard setRange(range, on: element), field(element).selection == range else { throw stale }
+            guard ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"].contains(role) else { throw stale }
+            // A click moves the caret: only when the selection can be put back afterwards. An unreadable selection
+            // types where the focused field's caret already is, as the plain typing did.
+            if let range = old.selection {
+                guard let box = MacControl.frame(element), !box.isEmpty else { throw stale }
+                let point = CGPoint(x: box.midX, y: box.midY)
+                try check()
+                try MacControl.requireUncovered(point, in: session, expected: element)
+                guard MacControl.hits(element, at: point), field(element) == old else { throw stale }
+                session.posting = true
+                Hands.click(point, right: false, count: 1)
+                try await Task.sleep(nanoseconds: 40_000_000)
+                try check()
+                let afterClick = field(element)
+                guard afterClick.value == old.value else { throw stale }
+                if range != afterClick.selection {
+                    guard setRange(range, on: element), field(element).selection == range else { throw stale }
+                }
             }
             for chunk in chunks {
                 try await Hands.shared.waitForQuiet(session)

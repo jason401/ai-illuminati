@@ -6,6 +6,7 @@ import AILocalization
 // the unresolved label across the synchronous plan → asynchronous perform boundary.
 enum MacOCRClick {
     static let unresolved = 0
+    static let fresh: TimeInterval = 1.5
     static var noMatch: String { L("일치하는 글자가 없어요.", "No matching text found.") }
     enum Match: Equatable { case none, one(CGPoint), several(Int) }
 
@@ -103,8 +104,12 @@ enum MacOCRClick {
                   (try? MacControl.requireUncovered(point, in: session, expected: request.window)) != nil else { return stale }
             let action: EyeHands.Action = needsOCR ? .unverifiedClick(point, right: right, double: double)
                                                     : .click(point, right: right, double: double)
+            // Text read off pixels has no element to pin: the screen checks see only a large change, so a point read
+            // more than `fresh` seconds before the click (an approval card waited) is stale and is read again.
+            let read = Date()
+            let check = needsOCR ? { recheck() ?? (Date().timeIntervalSince(read) > fresh ? EyeRecovery.targetChanged : nil) } : recheck
             // Keep the original window check and pin the newly resolved AX hit through the approval card.
-            if let reason = EyeHands.guardAction(action, scope: scope, seen: request.seen, check: recheck, card: card) {
+            if let reason = EyeHands.guardAction(action, scope: scope, seen: request.seen, check: check, card: card) {
                 return (false, reason)
             }
             return await EyeHands.perform(action, scope: scope)

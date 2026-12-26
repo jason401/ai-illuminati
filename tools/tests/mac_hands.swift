@@ -76,10 +76,12 @@ func testMacHands() {
         let keys = await fake(partial)
         let secret = await fake(full, secure: true)
         let mutation = await fake(partial, changed: "other")
+        let unreadable = await fake(Field(value: nil, selection: nil))
         expect(selected == ["selected", "4"], "H2 verifies delayed selection replacement, UTF-16 range")
         expect(whole == ["selected", "value", "5"] && empty == whole, "H2 whole writes only with empty or full selection")
         expect(keys == ["selected", "keys abc", "4"] && secret == ["stop", "0"] && mutation == ["selected", "stop", "4"],
                "H2 no whole write on partial selection, no password input or replay over a changed field")
+        expect(unreadable == ["selected", "stop", "4"], "H2 a sent write the field cannot read back is never typed again")
         let mixed = String(repeating: "가", count: 19) + "😀" + String(repeating: "x", count: 22)
         let family = "👨‍👩‍👧‍👦"
         expect(MacInput.chunks(String(repeating: "가", count: 18) + family).last == family, "H2 preserve joined emoji")

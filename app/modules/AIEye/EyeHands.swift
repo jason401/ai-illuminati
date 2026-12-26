@@ -418,6 +418,16 @@ public enum EyeHands {
     }
 
     /// AX identity, secure focus, the destination and user takeover remain guarded throughout input.
+    /// The request a goal runs (H7 reads a switch's wanted state from it).
+    @MainActor static func setGoal(_ scope: UUID, _ words: String) { MacControl.session(scope)?.goalWords = words }
+
+    /// V1: a page whose web Accessibility was just turned on grows for up to 3 s; marks read before that miss controls.
+    @MainActor static func webReady() async {
+        guard let front = NSWorkspace.shared.frontmostApplication else { return }
+        MacWebAX.shared.prepare(front, scopes: MacControl.webScopes)
+        await MacWebAX.shared.wait(front.processIdentifier)
+    }
+
     @MainActor public static func isPosting(_ scope: UUID) -> Bool { MacControl.session(scope)?.posting == true }
 
     @MainActor public static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?) { MacControl.session(scope)?.recheck = check }
@@ -436,14 +446,10 @@ public enum EyeHands {
             }
             switch action { case .type: break; default: session.selectedField = nil }
             session.switchRequest = nil
-            // A model-selected mark carries only a label. Read the single active user turn,
-            // never the model's claim about the desired state or a previous completed turn.
+            // A model-selected mark carries only a label. Read the request the goal runs (EyeRun sets it; after
+            // a question and its answer still the first request), never the model's claim about the desired state.
             switch action {
-            case .click, .unverifiedClick, .mark:
-                let open = EyeController.shared.turns.open
-                if open.count == 1, let turn = open.first {
-                    session.switchRequest = MacControl.SwitchRequest.parse(turn.corrected ?? turn.heard)
-                }
+            case .click, .unverifiedClick, .mark: session.switchRequest = session.goalWords.flatMap(MacControl.SwitchRequest.parse)
             default: break
             }
         }

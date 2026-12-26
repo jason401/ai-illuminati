@@ -745,6 +745,7 @@ ModelHub.refreshModels(_:force:) | static func refreshModels(_ account: Account,
 ModelHub.refreshPeer(done:) | static func refreshPeer(done: @escaping () -> Void)
 ModelHub.remove(_:) | static func remove(_ ref: ModelRef) -> String?
 ModelHub.screenCall(_:prompt:images:run:timeout:cancel:event:onText:) | static func screenCall(_ ref: ModelRef, prompt: String, images: [Data], run: RunConditions, timeout: TimeInterval, cancel: RunCancellation, event: @escaping (String) -> Void, onText: ((String) -> Void)?) throws -> Result<String, ModelFailure>
+ModelHub.screenCaller(_:run:) | static func screenCaller(_ ref: ModelRef, run: RunConditions) -> any ScreenCloudCall
 ModelHub.screenEngineReady | static var screenEngineReady: Bool { get }
 ModelHub.screenIsOn | static var screenIsOn: Bool { get }
 ModelHub.screenModel | static var screenModel: ModelRef { get set }
@@ -882,6 +883,11 @@ RunConditions.thinkingHarder(_:) | func thinkingHarder(_ on: Bool = true) -> Run
 RunConditions.usageKind | var usageKind: String?
 RunConditions.wrapper | var wrapper: [String]?
 RunProgress | typealias RunProgress = AnswerProgress
+ScreenCloudCall | protocol ScreenCloudCall : AnyObject, Sendable
+ScreenCloudCall.cancel() | func cancel()
+ScreenCloudCall.ref | var ref: ModelRef { get }
+ScreenCloudCall.send(prompt:images:timeout:cancel:event:onText:) | func send(prompt: String, images: [Data], timeout: TimeInterval, cancel: RunCancellation, event: @escaping (String) -> Void, onText: ((String) -> Void)?) throws -> Result<String, ModelFailure>
+ScreenCloudCall.warm() | func warm()
 ScreenModelSession | protocol ScreenModelSession : Sendable
 ScreenModelSession.checkpoint(_:) | func checkpoint(_ name: String) -> Result<Int, ScreenFailure>
 ScreenModelSession.decide(goal:note:maxTokens:fromCheckpoint:restoreAfter:) | func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<ScreenAnswer, ScreenFailure>

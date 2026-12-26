@@ -137,7 +137,7 @@ import AIModels
     public static let shared = EyeController()
     public typealias State = EyeRun.State
     private lazy var run = EyeRun(host: self, brain: LocalEyeBrain())
-    @Published public internal(set) var state = State.off { didSet { panel?.refresh(); updateEars(); link?.eyeChanged(on: isOn); bench.update(on: isOn) } }
+    @Published public internal(set) var state = State.off { didSet { panel?.refresh(); updateEars(); link?.eyeChanged(on: isOn); bench.update(on: isOn); if !isOn { dropCaller() } } }
     /// M8: the 40-task runner's folder, watched only while Eye is on and the user named one (EyeBenchInbox).
     private lazy var bench = EyeBenchInbox(submit: { [weak self] text, voice in self?.submit(text, voice: voice) },
                                            turn: { [weak self] id in self?.run.turns.turn(id) })
@@ -294,7 +294,7 @@ import AIModels
     var lagSummary: String { run.lagSummary }
     func refreshPanel() { panel?.refresh() }
     /// The app's menu item and Settings' Open Panel button (the panel itself stays inside: its delegates are AppKit's).
-    public func showPanel(focus: Bool) { EyePanel.shared.show(focus: focus) }
+    public func showPanel(focus: Bool) { EyePanel.shared.show(focus: focus); warmCloud() }
     public func hidePanel() { EyePanel.shared.hide() }
     func placePanel() { panel?.place() }
     func isSubmitting(_ event: NSEvent) -> Bool { panel?.isSubmitting(event) == true }
@@ -605,14 +605,14 @@ import AIModels
     /// One stateless cloud call with the screen (0600 PNG in a 0700 folder, removed when done) through ModelHub.
     /// `onText` given: streams Claude's reply as written (`ModelHub.stream`), else reads the whole reply (`ModelHub.ask`).
     nonisolated static func sendCloud(_ ref: ModelRef, accountTitle: String, png: Data, prompt: String, run: RunConditions,
-                                      cancel: RunCancellation, wait: TimeInterval,
+                                      cancel: RunCancellation, wait: TimeInterval, caller: (any ScreenCloudCall)? = nil,
                                       onText: ((String) -> Void)?, stepID: UUID = UUID()) -> Result<String, EyeFailure> {
         let result: Result<String, ModelFailure>
         let clock = EyeCallTiming(stepID)
         defer { EyeTiming.append(clock.value) }
         do {
-            result = try ModelHub.screenCall(ref, prompt: prompt, images: [EyePrompt.shrunk(png)], run: run,
-                                              timeout: wait, cancel: cancel, event: clock.event, onText: onText)
+            result = try (caller ?? ModelHub.screenCaller(ref, run: run)).send(prompt: prompt, images: [EyePrompt.shrunk(png)],
+                                                                               timeout: wait, cancel: cancel, event: clock.event, onText: onText)
         } catch { return .failure(EyeFailure(L("화면을 보낼 준비를 못 했어요.", "Could not prepare the screen to send."))) }
         switch result {
         // Fable on a subscription answers this as its reply: a failure, so the App greys the model out.
@@ -657,13 +657,13 @@ import AIModels
         cloudCancel = token
         let run = Self.cloudRun(pick.account, base: link?.eyeRun(pick.account) ?? RunConditions())
         let instr = EyeInstructions.promptSuffix(for: instructions), sink = out!
-        let ref = pick.ref, accountTitle = pick.account.provider.title
+        let ref = pick.ref, accountTitle = pick.account.provider.title, caller = cloudCaller(pick, run: run)
         let ended: @MainActor @Sendable () -> Void = { [weak self] in if self?.cloudCancel === token { self?.cloudCancel = nil } }
         Task.detached {
             let feed = EyePrompt.LineFeed(screen: screen) { sink.yield(.lines($0)) }
             let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen, instructions: instr)
             let answer = Self.sendCloud(ref, accountTitle: accountTitle, png: png, prompt: prompt, run: run,
-                                        cancel: token, wait: EyePrompt.timeout, onText: feed.read, stepID: stepID).map(feed.whole)
+                                        cancel: token, wait: EyePrompt.timeout, caller: caller, onText: feed.read, stepID: stepID).map(feed.whole)
             sink.yield(.end(token.isCancelled ? nil : answer))
             sink.finish()
             await ended()
@@ -677,11 +677,11 @@ import AIModels
         let token = RunCancellation()
         cloudCancel = token
         let run = Self.cloudRun(pick.account, base: link?.eyeRun(pick.account) ?? RunConditions())
-        let ref = pick.ref, accountTitle = pick.account.provider.title
+        let ref = pick.ref, accountTitle = pick.account.provider.title, caller = cloudCaller(pick, run: run)
         let found = await Task.detached {
             let prompt = EyePrompt.checkPrompt(goal: goal, done: done, screen: screen)
             return Self.sendCloud(ref, accountTitle: accountTitle, png: png, prompt: prompt, run: run,
-                                  cancel: token, wait: EyePrompt.checkTimeout, onText: nil).flatMap { text in
+                                  cancel: token, wait: EyePrompt.checkTimeout, caller: caller, onText: nil).flatMap { text in
                 EyePrompt.reached(text).map { .success($0) }
                     ?? .failure(EyeFailure(L("확인 답을 읽지 못했어요.", "Could not read the check's answer.")))
             }
@@ -693,6 +693,26 @@ import AIModels
     func cancelCloud() {
         cloudCancel?.cancel(); cloudCancel = nil
     }
+    /// B2/B3: one caller per picked model and run conditions (its spare process, if it keeps one), replaced when either
+    /// changes and dropped when Eye turns off.
+    private var caller: (key: String, call: any ScreenCloudCall)?
+    func cloudCaller(_ pick: CloudStep, run: RunConditions) -> any ScreenCloudCall {
+        let key = "\(pick.ref)|\(run.prefix)"
+        if let caller, caller.key == key { return caller.call }
+        caller?.call.cancel()
+        let made = ModelHub.screenCaller(pick.ref, run: run)
+        caller = (key, made)
+        return made
+    }
+    /// B3: the panel opened or the user began to speak: the cloud model a step would ask now gets its next process ready.
+    /// Nothing is sent; only a model the user agreed to send the screen to (cloudPick checks consent and the rule).
+    func warmCloud() {
+        guard isOn, let pick = cloudPick() else { return }
+        let run = Self.cloudRun(pick.account, base: link?.eyeRun(pick.account) ?? RunConditions())
+        let call = cloudCaller(pick, run: run)
+        Task.detached { call.warm() }
+    }
+    func dropCaller() { caller?.call.cancel(); caller = nil }
     /// 9/9: the step's model must check its own done; the account lost the screen since the step (its rule turned off,
     /// removed) or the user moved to the local model: why no check may run, so the done is not believed.
     func verifyBlocked() -> String? {
@@ -789,7 +809,7 @@ import AIModels
                 me.hearing = text
                 me.panel?.refresh()
                 // W11: on the first volatile words, update clean screen memory so vision finishes while the user speaks.
-                if startedSpeaking { me.run.speechStarted() }
+                if startedSpeaking { me.run.speechStarted(); me.warmCloud() }
             }
             voice.clause = { [weak voice] turnID, clauseText in
                 guard let voice, EyeController.shared.ears === voice else { return }

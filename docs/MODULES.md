@@ -2056,7 +2056,10 @@ request checks in AIRuntime. AIEye needs the launch, first text, result and exit
 No account, permission or provider decisions move across the boundary.
 Eye's cloud caller (v3, B2): `ScreenCloudCall` (`warm`, `send`, `cancel`, `ref`) and `ModelHub.screenCaller(_:run:)` let
 Eye keep one caller per picked model so a provider that can start its next process ahead (Claude's spare, B3) does so
-inside AIRuntime; Eye never names a provider (G8). Every other model's caller is `screenCall` as before.
+inside AIRuntime. Eye never names a provider (G8). Every other model's caller is `screenCall` as before.
+Claude screen calls return at the first stream-json result. The exit callback can follow the return while AIRuntime
+drains the pipes and reaps the process. A spare waits up to ten minutes for one message. Its launch must match the
+current account environment, working directory, wrapper and arguments.
 
 EyeRun split (2026-12-25, Eye plan v2 P1-P3, no behavior change, no public name): `EyeRun.swift` keeps turns, start and
 stop and the stored state; `EyeLoop.swift` the goal loop (`EyeRun.Goal` per goal, `EyeRun.Look` per look, `loop`,

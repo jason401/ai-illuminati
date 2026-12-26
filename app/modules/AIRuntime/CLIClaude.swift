@@ -43,8 +43,8 @@ struct ClaudeCLI: CLIAdapter {
         }
         let channel = steering ?? (asks && call.live ? SteerChannel() : nil)
         var inputData: Data?
-        if !images.isEmpty || steering != nil || asks {
-            arguments.remove(at: 1)
+        if !images.isEmpty || steering != nil || asks || run.prepareScreen != nil {
+            arguments.remove(at: (run.screenEphemeral || run.prepareScreen != nil) ? run.prefix.count + 1 : 1)
             arguments += ["--input-format", "stream-json"] + (steering != nil ? ["--replay-user-messages"] : [])
             if session == nil && !arguments.contains("--output-format") { arguments += ["--output-format", "stream-json", "--verbose"] }
             do {

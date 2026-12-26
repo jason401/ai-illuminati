@@ -32,6 +32,10 @@ public struct RunConditions {
     // The assistant's isolated search (ModelHub.webSearch): with web, search only. Claude gets WebSearch alone (no WebFetch,
     // no Chrome, no CLAUDE.md), Codex the cached index (web_search="cached", no live pages) and no shell; others refuse.
     public var searchOnly = false
+    var screenEphemeral = false
+    var prepareScreen: ((Process) -> Void)?
+    var screenTool: String?
+    var takeScreenSpare: (() -> ClaudeSpare?)?
     var screenEvent: ((String) -> Void)?
     var textOnly = false                           // `stream`: the progress wanted is the reply's text alone, every piece at once; no Chrome
     public struct ScreenTools {
@@ -381,27 +385,39 @@ enum Answerer {
         let codexPermission = run.codexApprovalPolicyForRequests == nil ? nil : run.permission
         let server = cli.appServer(arguments, call: call)
         if let server { arguments = server.arguments }
-        guard let binary = toolForTests ?? binary ?? (launchForTests == nil ? nil : "<cli>") else { return .failure(.missingTool) }
+        guard let binary = (run.prepareScreen == nil ? toolForTests : run.screenTool) ?? binary ?? (launchForTests == nil ? nil : "<cli>") else { return .failure(.missingTool) }
 
-        let process = Process()
+        let configured = Process()
         if let wrapper = run.wrapper, let program = wrapper.first {
-            process.executableURL = URL(fileURLWithPath: program)
-            process.arguments = Array(wrapper.dropFirst()) + [binary] + arguments
+            configured.executableURL = URL(fileURLWithPath: program)
+            configured.arguments = Array(wrapper.dropFirst()) + [binary] + arguments
         } else {
-            process.executableURL = URL(fileURLWithPath: binary)
-            process.arguments = arguments
+            configured.executableURL = URL(fileURLWithPath: binary)
+            configured.arguments = arguments
         }
         var executionEnvironment = run.environment(account.environment)
         executionEnvironment.merge(cli.environment(call)) { $1 }
-        process.environment = executionEnvironment
-        process.currentDirectoryURL = executionDirectory
+        configured.environment = executionEnvironment
+        configured.currentDirectoryURL = executionDirectory
+        if let prepare = run.prepareScreen {
+            if launchForTests == nil { prepare(configured) }
+            return .success("")
+        }
         if let launchForTests {
-            return launchForTests(Launch(executable: process.executableURL!.path, arguments: process.arguments ?? [], environment: executionEnvironment,
+            return launchForTests(Launch(executable: configured.executableURL!.path, arguments: configured.arguments ?? [], environment: executionEnvironment,
                                          directory: executionDirectory, processGroup: run.processGroup, cli: binary, input: inputData))
         }
-        let out = Pipe(), err = Pipe()
-        process.standardOutput = out
-        process.standardError = err
+        let screen = run.screenEphemeral && session == nil && unlogged && channel == nil &&
+            account.provider.traits.toolRules == .flags && arguments.contains("stream-json")
+        let early = screen ? ClaudeScreenResult() : nil
+        var warmed: ClaudeSpare?
+        if let spare = run.takeScreenSpare?() {
+            if screen && spare.matches(configured, group: run.processGroup) { warmed = spare }
+            else { spare.discard() }
+        }
+        let process = warmed?.process ?? configured
+        let out = warmed?.out ?? Pipe(), err = warmed?.err ?? Pipe()
+        if warmed == nil { process.standardOutput = out; process.standardError = err }
         let inputFile = chatDir + "/input-\(UUID().uuidString).jsonl"
         defer { try? FileManager.default.removeItem(atPath: inputFile) }
         // The user's own MCP servers (Workspace writes them to a 0600 claude-mcp-<id>.json: they may hold tokens) are
@@ -418,7 +434,7 @@ enum Answerer {
         let steer = server != nil ? nil : inputPipe.map { SteerLink(channel: channel!, input: $0.fileHandleForWriting) }
         if asks { steer?.permission = run.permission }
         defer { if let steer { steer.closeInput(); steer.channel.detach() } }
-        if let inputData, steer == nil, server == nil {
+        if let inputData, steer == nil, server == nil, warmed == nil {
             do {
                 guard FileManager.default.createFile(atPath: inputFile, contents: inputData, attributes: [.posixPermissions: 0o600]) else {
                     return .failure(.failed("Could not prepare private image input."))
@@ -428,9 +444,17 @@ enum Answerer {
         }
         defer { try? inputHandle?.close() }
         if steer != nil || server != nil { Self.ignoreBrokenPipe }
-        process.standardInput = inputPipe ?? inputHandle ?? FileHandle.nullDevice
         let began = Date()
-        guard (try? process.run()) != nil else { return .failure(.missingTool) }
+        let readers = DispatchGroup()
+        if let warmed, let inputData {
+            Self.ignoreBrokenPipe
+            // A large picture may block until startup finishes. Keep both readers and the timeout active.
+            readers.enter()
+            DispatchQueue.global().async { warmed.write(inputData); readers.leave() }
+        } else {
+            process.standardInput = inputPipe ?? inputHandle ?? FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return .failure(.missingTool) }
+        }
         run.screenEvent?("launch")
         if let steer, let inputData {
             steer.end = { [weak process] in if let process { DebateCancellation.end(process) } }
@@ -441,9 +465,10 @@ enum Answerer {
         // Read both pipes while it runs (a full pipe would stop the tool).
         var stdout = Data(), stderr = Data(), raw = Data()
         let stdoutLock = NSLock()
-        let parser = streamed ? StreamParser(provider: account.provider, every: run.textOnly ? 0 : 0.08, report: progress!) : nil
+        let parser = streamed || screen ? StreamParser(provider: account.provider, every: run.textOnly ? 0 : 0.08, report: progress ?? { _ in }) : nil
+        if screen { parser?.stopAtResult = true }
         if let steer { parser?.observe = steer.saw }
-        else if let event = run.screenEvent, run.textOnly {
+        else if let event = run.screenEvent, run.textOnly || screen {
             parser?.observe = { json in
                 if json["type"] as? String == "result" { event("result") }
             }
@@ -460,11 +485,11 @@ enum Answerer {
         turn?.start()
         // app-server is stopped by the loop below, after turn/interrupt; Stop would end it at once.
         if turn == nil { cancellation?.attach(process) }
+        var finishing = false
         defer {
             cancellation?.detach(process)
-            if run.processGroup { kill(-process.processIdentifier, SIGKILL) }
+            if !finishing && run.processGroup { kill(-process.processIdentifier, SIGKILL) }
         }
-        let readers = DispatchGroup()
         readers.enter()
         DispatchQueue.global().async {
             // Read as it arrives (not only at the end) so a streaming reply can be shown while it is written.
@@ -474,7 +499,10 @@ enum Answerer {
                 if chunk.isEmpty { break }
                 if let turn { raw.append(chunk); turn.feed(chunk); continue }
                 stdoutLock.lock(); stdout.append(chunk); stdoutLock.unlock()
-                parser?.feed(chunk)
+                if let parser, !parser.finished {
+                    parser.feed(chunk)
+                    if parser.finished { early?.finish(stdout.dropLast(parser.trailingBytes)) }
+                }
             }
             readers.leave()
         }
@@ -491,30 +519,65 @@ enum Answerer {
             if let ended = turn?.endedAt, Date().timeIntervalSince(ended) > 3 { DebateCancellation.end(process) }
             return false
         }
-        while readers.wait(timeout: .now() + 0.1) == .timedOut {
-            if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
-        }
-        while process.isRunning {
-            if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        process.waitUntilExit()
-        run.screenEvent?("exit")
-
-        if run.folders != nil && run.screenTools == nil {
-            for (name, data) in [("last-call.jsonl", turn == nil ? stdout : raw), ("last-error.log", stderr)] {
-                let file = executionDirectory.appendingPathComponent(name)
-                try? data.write(to: file, options: .atomic)
-                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        func saveLogs(_ output: Data, _ errors: Data) {
+            if run.folders != nil && run.screenTools == nil {
+                for (name, data) in [("last-call.jsonl", output), ("last-error.log", errors)] {
+                    let file = executionDirectory.appendingPathComponent(name)
+                    try? data.write(to: file, options: .atomic)
+                    try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+                }
             }
         }
+        if let early {
+            readers.notify(queue: .global()) { early.ready.signal() }
+            while early.ready.wait(timeout: .now() + 0.1) == .timedOut {
+                if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
+            }
+        }
+        let completed = early?.output
+        if completed != nil {
+            // The result owns the answer and usage. Drain trailing diagnostics without keeping the caller waiting.
+            finishing = true
+            DispatchQueue.global().async {
+                // Some wrappers close both pipes before they exit.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 5) { [weak process] in
+                    if let process, process.isRunning { DebateCancellation.end(process) }
+                }
+                readers.wait()
+                process.waitUntilExit()
+                if run.processGroup { kill(-process.processIdentifier, SIGKILL) }
+                saveLogs(stdout, stderr)
+                run.screenEvent?("exit")
+            }
+        } else {
+            while readers.wait(timeout: .now() + 0.1) == .timedOut {
+                if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
+            }
+            while process.isRunning {
+                if stopped() { return .failure(cancellation?.isCancelled == true ? .failed("Cancelled") : .timedOut) }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            process.waitUntilExit()
+            if warmed?.writeFailed == true, stdout.isEmpty, cancellation?.isCancelled != true, Date() < deadline {
+                // The spare died between checkout and writing. Never replay an accepted request.
+                var cold = run
+                cold.takeScreenSpare = nil
+                cold.screenEvent = { if $0 != "launch" { run.screenEvent?($0) } }
+                return askOnce(account, prompt: prompt, timeout: deadline.timeIntervalSinceNow, cancellation: cancellation,
+                               images: images, web: web, run: cold, model: model, effort: effort, progress: progress)
+            }
+            run.screenEvent?("exit")
+            saveLogs(turn == nil ? stdout : raw, stderr)
+        }
+        let status: Int32 = finishing ? 0 : process.terminationStatus
+        let errors = finishing ? Data() : stderr
         // A picked model the account cannot use fails here: say which one, so Settings is the obvious fix.
         let modelNote = model.map { L("모델 \($0) · ", "Model \($0) · ") } ?? ""
         // Killed (by the system, out of memory, by hand): it says nothing itself, so the reason is the signal.
-        let killed = process.terminationReason == .uncaughtSignal
-            ? L("CLI가 답하는 도중에 종료됐어요 (신호 \(process.terminationStatus)).", "The CLI was stopped while it answered (signal \(process.terminationStatus)).") : ""
+        let killed = !finishing && process.terminationReason == .uncaughtSignal
+            ? L("CLI가 답하는 도중에 종료됐어요 (신호 \(status)).", "The CLI was stopped while it answered (signal \(status)).") : ""
         func reason(_ text: String) -> String { killed.isEmpty ? text : text.isEmpty ? killed : killed + " " + text }
-        var text = String(data: stdout, encoding: .utf8) ?? ""
+        var text = String(data: completed ?? stdout, encoding: .utf8) ?? ""
         let output = text
         if let session { session.observe(text) }
         if unlogged { TokenLedger.recordApp(account, output: output, model: model, kind: run.usageKind, folder: executionDirectory.path) }
@@ -522,20 +585,20 @@ enum Answerer {
         if let turn {
             // Only a completed turn is an answer: a server that ends without turn/completed leaves a message half way.
             if !turn.succeeded {
-                let why = turn.failure ?? (String(data: stderr, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let why = turn.failure ?? (String(data: errors, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 return .failure(.failed(modelNote + reason(String((why.isEmpty ? L("Codex가 답을 끝내지 않고 멈췄어요.", "Codex stopped before it finished the answer.") : why).suffix(300)))))
             }
             text = turn.answer
         } else {
             switch cli.result(output: output, outFile: outFile, call: call,
-                              end: CLIEnd(arguments: arguments, stderr: stderr, status: process.terminationStatus, steer: steer, askedJSON: askedJSON)) {
+                              end: CLIEnd(arguments: arguments, stderr: errors, status: status, steer: steer, askedJSON: askedJSON)) {
             case .text(let answer): text = answer
             case .failed(let message): return .failure(.failed(modelNote + reason(String(message.trimmingCharacters(in: .whitespacesAndNewlines).suffix(300)))))
             }
         }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard process.terminationStatus == 0 || steer?.cutOff == true || turn?.succeeded == true, !text.isEmpty else {
-            let why = (String(data: stderr, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard status == 0 || steer?.cutOff == true || turn?.succeeded == true, !text.isEmpty else {
+            let why = (String(data: errors, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(.failed(modelNote + reason(String(why.suffix(300)))))
         }
         if let progress {
@@ -605,6 +668,9 @@ final class StreamParser {
     private let cli: CLIAdapter?
     private var pending = Data()
     private var state: StreamState
+    var stopAtResult = false
+    private(set) var finished = false
+    var trailingBytes: Int { pending.count }
     var observe: (([String: Any]) -> Void)?   // every event, before it is read for progress (steering)
 
     init(provider: Account.Provider, every: TimeInterval = 0.08, report: @escaping (AnswerProgress) -> Void) {
@@ -617,7 +683,10 @@ final class StreamParser {
         while let newline = pending.firstIndex(of: 0x0A) {
             let line = pending[pending.startIndex..<newline]
             pending.removeSubrange(pending.startIndex...newline)
-            if let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any] { observe?(json); handle(json) }
+            if let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
+                observe?(json); handle(json)
+                if stopAtResult && json["type"] as? String == "result" { finished = true; return }
+            }
         }
     }
 

@@ -1,5 +1,6 @@
 import Foundation
 import AIAccounts
+import AIModels
 @testable import AIRuntime
 
 // What a launch is written down as, the same for every provider's golden file: test paths and ids made per call
@@ -208,6 +209,7 @@ func claudeCLICapture() -> String {
 }
 
 func testClaudeCLI() {
+    testClaudeScreenProcess()
     let captured = claudeCLICapture()
     if let path = ProcessInfo.processInfo.environment["AI_ILLUMINATI_WRITE_CLI_GOLDEN"] {
         try! captured.write(toFile: path, atomically: true, encoding: .utf8)
@@ -725,4 +727,143 @@ func testGeminiCLI() {
                                                    effort: nil, timeout: 60, chatDir: "/tmp", outFile: "/tmp/out", permissions: .init(terminal: true, web: true, chrome: false),
                                                    watched: true, streamed: false, live: false, workspace: { $0 })) == nil,
            "Gemini runs no server")
+}
+
+// B1/B3. The fake marks readiness before reading, requires exactly one line and EOF, then outlives its result.
+private func testClaudeScreenProcess() {
+    let fm = FileManager.default
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("screen-cli-" + UUID().uuidString)
+    try! fm.createDirectory(at: root, withIntermediateDirectories: true)
+    let script = root.appendingPathComponent("claude")
+    try! #"""
+    #!/usr/bin/python3 -I
+    import json, os, sys, time
+    from pathlib import Path
+    root, pid = Path(__file__).parent, str(os.getpid())
+    time.sleep(.35)
+    if (root / 'close-input').exists():
+        (root / 'close-input').unlink()
+        os.close(0)
+        (root / ('ready-' + pid)).touch()
+        time.sleep(1)
+        sys.exit(1)
+    (root / ('ready-' + pid)).touch()
+    line = sys.stdin.readline()
+    if not line: sys.exit()
+    assert not sys.stdin.read()
+    msg = json.loads(line)
+    assert msg['type'] == 'user'
+    with (root / ('sent-' + pid)).open('w') as f:
+        json.dump(dict(args=sys.argv[1:], config=os.environ['CLAUDE_CONFIG_DIR'], guard=os.environ['EYE_GUARD'],
+                       isolated=os.path.samefile('.', root.parent / '.ai-illuminati' / 'chat'), blocks=msg['message']['content']), f)
+    print(json.dumps(dict(type='stream_event', event=dict(type='content_block_delta',
+          delta=dict(type='text_delta', text='answer')))), flush=True)
+    print(json.dumps(dict(type='result', result=pid, session_id=pid, usage=dict(input_tokens=17, output_tokens=2))), flush=True)
+    time.sleep(.70)
+    print('trailing diagnostic', file=sys.stderr)
+    """#.write(to: script, atomically: true, encoding: .utf8)
+    try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+    var account = Account(id: UUID().uuidString, provider: .claude, name: "Personal", dir: root.path + "/one")
+    let ref = ModelRef.cloud(accountID: account.id, model: "haiku", effort: "low")
+    ModelHub.update(accounts: [account], usage: [:])
+    let saved = Answerer.toolForTests
+    Answerer.toolForTests = script.path
+    defer {
+        Answerer.toolForTests = saved
+        ModelHub.update(accounts: [], usage: [:])
+        try? fm.removeItem(at: root)
+    }
+    var run = RunConditions()
+    run.environment = { base in
+        var env = base
+        env["AI_ILLUMINATI_PROJECT_PROCESS"] = nil
+        env["EYE_GUARD"] = "isolated"
+        return env
+    }
+    let caller = ModelHub.screenCaller(ref, run: run)
+    defer { caller.cancel() }
+    let images = [Data([1, 2]), Data(repeating: 3, count: 180000), Data([4])]
+    func ready() -> Set<String> {
+        Set(((try? fm.contentsOfDirectory(atPath: root.path)) ?? []).filter { $0.hasPrefix("ready-") }.map { String($0.dropFirst(6)) })
+    }
+    func wait(_ check: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(5)
+        while !check() && Date() < end { Thread.sleep(forTimeInterval: 0.01) }
+        return check()
+    }
+    func sent(_ pid: String) -> [String: Any] {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("sent-" + pid)),
+              let log = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return log
+    }
+    func measure(_ label: String, _ call: (any ScreenCloudCall)?, whole: Bool = false) -> (pid: String, first: Int) {
+        let start = ProcessInfo.processInfo.systemUptime, lock = NSLock()
+        var events: [String] = [], times: [String: Int] = [:], text = ""
+        func ms() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
+        func event(_ name: String) { lock.withLock { events.append(name); times[name] = ms() } }
+        let result: Result<String, ModelFailure>
+        if let call {
+            result = try! call.send(prompt: label, images: images, timeout: 6, cancel: RunCancellation(), event: event,
+                                    onText: whole ? nil : { text = $0 })
+        } else {
+            result = try! ModelHub.screenCall(ref, prompt: label, images: images, run: run, timeout: 6,
+                                              cancel: RunCancellation(), event: event) { text = $0 }
+        }
+        let returned = ms(), pid = (try? result.get()) ?? ""
+        expect(lock.withLock { events == ["launch", "first", "result"] } && text == (whole ? "" : "answer") && !pid.isEmpty,
+               "screen \(label) returns the result before exit: \(result)")
+        expect(wait { lock.withLock { times["exit"] != nil } }, "screen \(label) reaped")
+        let offsets = lock.withLock { times }, first = offsets["first"] ?? -1, exit = offsets["exit"] ?? -1
+        print("Eye fake \(label) ms first=\(first) result=\(offsets["result"] ?? -1) return=\(returned) exit=\(exit)")
+        expect(exit - returned > 350 && Int32(pid).map { kill($0, 0) != 0 } == true, "screen \(label) skipped tail, child gone")
+        let log = sent(pid), blocks = log["blocks"] as? [[String: Any]] ?? []
+        let pictures = blocks.compactMap { ($0["source"] as? [String: String])?["data"] }
+        expect(blocks.first?["text"] as? String == label && pictures == images.map { $0.base64EncodedString() },
+               "screen \(label) sent this prompt and the three images in order")
+        expect(log["config"] as? String == account.dir && log["guard"] as? String == "isolated" &&
+               log["isolated"] as? Bool == true, "screen \(label) isolation")
+        return (pid, first)
+    }
+    let cold = measure("cold", nil)
+    for _ in 0..<5 { caller.warm() }
+    expect(wait { ready().count >= 2 }, "screen spare ready before input")
+    let idle = ready().subtracting([cold.pid])
+    let warm = measure("warm", caller)
+    expect(idle == [warm.pid] && warm.first + 150 < cold.first, "one spare consumed, startup skipped")
+    let args = sent(warm.pid)["args"] as? [String] ?? []
+    expect(args == sent(cold.pid)["args"] as? [String] && args.contains("haiku") && args.contains("low") &&
+           args.contains("--no-session-persistence") && args.contains("--no-chrome"), "cold and spare use identical flags")
+    expect(wait { ready().count >= 3 }, "screen send replenished the spare")
+    let checkSpare = ready().subtracting([cold.pid, warm.pid])
+    let check = measure("check", caller, whole: true)
+    expect(checkSpare == [check.pid], "a whole-answer check can consume the prepared stream")
+    expect(wait { ready().count >= 4 }, "check replenished the spare")
+    let stale = ready().subtracting([cold.pid, warm.pid, check.pid])
+    account.dir = root.path + "/two"
+    ModelHub.update(accounts: [account], usage: [:])
+    let moved = measure("moved", caller)
+    expect(stale.count == 1 && !stale.contains(moved.pid) && stale.allSatisfy { sent($0).isEmpty }, "changed folder goes cold")
+    expect(wait { ready().count >= 6 }, "new account spare ready")
+    let beforeBreak = ready()
+    try! Data().write(to: root.appendingPathComponent("close-input"))
+    _ = measure("refill", caller)
+    expect(wait { ready().count > beforeBreak.count }, "spare started with closed stdin")
+    let broken = ready().subtracting(beforeBreak)
+    let recovered = measure("recovered", caller)
+    expect(!broken.contains(recovered.pid) && broken.allSatisfy { sent($0).isEmpty }, "broken input falls back cold")
+    expect(wait { ready().count >= 9 }, "spare ready to cancel")
+    let pids = ready().compactMap { Int32($0) }
+    caller.cancel()
+    expect(wait { pids.allSatisfy { kill($0, 0) != 0 } }, "cancel reaps unused spares")
+    let ledger = (try? String(contentsOf: TokenLedger.appFile, encoding: .utf8)) ?? ""
+    let rows = ledger.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+        .filter { $0["account"] as? String == account.id }
+    expect(rows.count == 6 && rows.allSatisfy { $0["kind"] as? String == "eye" }, "one eye usage per result, none for idle processes")
+
+    // The same adapter and unlogged flags outside an ephemeral screen call still wait for the exit status.
+    let ordinary = try! ModelHub.withTemporaryImage(images[0]) { url in
+        Answerer.stream(account, prompt: "ordinary", timeout: 6, images: [url], run: run) { _ in }
+    }
+    let ordinaryPID = (try? ordinary.get()).flatMap { Int32($0) }
+    expect(ordinaryPID.map { kill($0, 0) != 0 } == true, "a non-ephemeral stream waits for process exit")
 }

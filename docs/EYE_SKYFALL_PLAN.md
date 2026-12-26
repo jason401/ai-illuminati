@@ -55,10 +55,10 @@ git clone https://github.com/PycKamil/skyfall.git kamil && git -C kamil checkout
 |---|---|---|
 | 파일 1,500줄 상한, 넘으면 검사 실패. 상한을 올리는 건 guard 변경이라 사용자 승인 | `tools/size_limits.txt` | `EyeRun.swift`가 **1,499줄**. P1~P3 전에는 여기에 한 줄도 못 더한다 |
 | AIEye는 모델에 **ModelHub로만** 닿는다. `Answerer`·`EyeEngine`·provider 상수(`.claude` 등)를 쓰면 실패 | `tools/model_access.txt`, 테스트 G8 | 상주·spare·빠른 반환은 AIRuntime에 만든다. Eye는 "Claude냐"를 묻지 않고 `info.kind`/abilities로 판단 |
-| 새 `public` 이름마다 `docs/MODULES.md`에 이유 | AGENTS.md | ScreenCloudCall, score/yesNo, MacControl 새 함수 |
+| 새 `public` 이름마다 `docs/MODULES.md`에 이유, 그다음 `zsh tools/check_modules.sh snapshot`으로 `docs/api/<Module>.txt` 갱신(S1 검사) | AGENTS.md, `tools/check_modules.sh` | ScreenCloudCall, score/yesNo, MacControl 새 함수 |
 | 다른 모듈 타입의 `extension`에 로직 금지, 새 모듈·그래프 변경은 승인 | AGENTS.md | 새 모듈 안 만든다. AIEye·AIRuntime·AIModels 안에서 끝낸다 |
 | 테스트·미리보기는 실제 앱 데이터와 격리(`mktemp -d`, `AI_ILLUMINATI_TEST_HOME`) | AGENTS.md | EyeTrace·40과제 실행기·replay 전부 임시 홈 |
-| 빠른 테스트: `zsh tools/tests/run_mode2.sh --affected <paths>`, 커밋 전 전체 `test` | AGENTS.md | 걸리는 테스트: testEye, testEyeCloudCLI, testEyeRecovery, testEyeIntent, testMacHands, testMacElements, testClaudeCLI(golden) |
+| 빠른 테스트: `zsh tools/tests/run_mode2.sh --affected <paths>`, 커밋 전 전체 `test`. **자동 테스트(--affected·전체)에는 합성 기록과 fake CLI만.** 실제 화면 기록·구독 CLI를 쓰는 replay·40과제는 별도 이름의 명시적 명령으로만 | AGENTS.md(테스트 격리) | 걸리는 테스트: testEye, testEyeCloudCLI, testEyeRecovery, testEyeIntent, testMacHands, testMacElements, testClaudeCLI(golden) |
 | TODO는 약 30분 단위. 시간·시도 횟수로 멈추는 조건은 넣지 않는다. 시작한 TODO는 commit·push까지 | 사용자 규칙(todo-authoring) | 7절 표가 그 단위다 |
 | UI 채팅과 충돌 | 2026-12-26 기준 다른 채팅이 Eye UI를 고치는 중 | `EyePanel`·`EyeOverlay`·`EyeModelMenu`·App 설정 화면을 건드리는 TODO(T0.1의 토글, T2.6)는 그 작업이 끝난 뒤 |
 
@@ -147,7 +147,7 @@ git clone https://github.com/PycKamil/skyfall.git kamil && git -C kamil checkout
 | 사실 | 근거 | 계획에 주는 뜻 |
 |---|---|---|
 | Eye 전체가 `app/modules/AIEye`(27파일, 9,488줄). 옛 `app/macos/EyeApp.swift`(2,248줄)는 없고 `EyeController`(902)·`EyeRun`(1,499)·`EyePanel`(406)·`EyeOverlay`(348)·`EyeModelMenu`(282) 등으로 나뉨 | C4~C5b (6b53d81, 14dea86, fd197ac) | 옛 계획의 파일 경로는 전부 틀림. 이 문서의 경로가 기준 |
-| `EyeRun.swift` 1,499줄, 그중 `loop()` 한 함수가 726~1321행(약 600줄) | `EyeRun.swift:726` | 단계 2·3·5의 거의 모든 변경이 `loop()`에 닿는다. 먼저 나눈다(P) |
+| `EyeRun.swift` 1,499줄, 그중 `loop()` 한 함수가 726~1304행(약 580줄). 1305행부터 `unsafeStale`·`verifyStep`, 1336행 근처에 `mouseWatch` 등 저장 프로퍼티. `private` 멤버 75개 | `EyeRun.swift:726` | 단계 2·3·5의 거의 모든 변경이 `loop()`에 닿는다. 먼저 나눈다(P) |
 | **MacControl(957)·MacElements(642)가 AIEye 안**. App `ToolHub`·`RunConditionsApp`이 채팅 AI의 `mac_*` 도구로 같은 코드를 씀 | `app/macos/ToolHub.swift`의 `import AIEye` | menu·글자별 키·웹 AX를 여기 넣으면 Eye와 채팅이 같이 좋아짐. `testMacHands`·`testMacElements`가 같이 걸림 |
 | Eye의 모델 호출은 `EyeController.sendCloud`(`EyeController.swift:600`) → `ModelHub.stream/ask` | | 클라우드 개선의 연결점은 이 함수 하나 |
 | `ModelHub.stream`은 "No web and no session"(`ModelHubRun.swift:91`), `ModelRequest.ephemeral`(`:7`)은 기록 안 남기는 호출 | | 세션 기억(2-3 (d))을 쓰려면 ModelHub에 새 공개 API, ephemeral·keepsRecord 규칙과 충돌 확인 |
@@ -217,7 +217,7 @@ P 준비 ─ 0 측정 ─┬─ 1a 속도(Eye)     ─┐
 
 | 줄기 | TODO | 시작 조건 |
 |---|---|---|
-| A AIRuntime | T1b.1 → T1b.2 → T1b.3, T6.3 → T6.4 | 바로 |
+| A AIRuntime | T6.3 → T6.4는 바로. T1b.1 → T1b.2 → T1b.3은 기준선(T0.8) 뒤 |
 | B AIEye 순수 | T2.1 → T2.7, T5.2 → T5.3 | P3 뒤 |
 | C MacControl/MacElements | T4.2, T5.4, T3.11 | 바로 |
 | D tools | T0.5 → T0.7, T0.10 | 바로 |
@@ -234,9 +234,9 @@ P 준비 ─ 0 측정 ─┬─ 1a 속도(Eye)     ─┐
 
 | # | 할 일 | 파일 | 테스트 |
 |---|---|---|---|
-| P-1 | `loop()`의 **한 걸음 보기**(feed·marks·keyframe)를 떼어 냄. 같은 클래스의 extension을 같은 모듈 새 파일에(같은 모듈 타입이라 규칙 위반 아님) | `EyeRun.swift` → `EyeLoop.swift` | testEye, testEyeCloudCLI, testEyeRecovery 전후 같음 |
+| P-1 | `loop()`의 **한 걸음 보기**(feed·marks·keyframe)를 떼어 냄. 같은 클래스의 extension을 같은 모듈 새 파일에(같은 모듈 타입이라 규칙 위반 아님). **저장 프로퍼티는 extension에 못 넣으므로** `EyeRun.swift` 클래스 본문에 남긴다. 다른 파일에서 쓰는 `private` 멤버는 `private` → internal(`public` 아님)로만 넓힌다. 같은 모듈 안이라 공개 API(docs/api)는 안 바뀜 | `EyeRun.swift` → `EyeLoop.swift` | testEye, testEyeCloudCLI, testEyeRecovery 전후 같음 |
 | P-2 | **결정 처리**(EyeGoalState 호출·카드·guard)와 **실행·확인**(perform·verifyStep) | → `EyeStep.swift` | 위 |
-| P-3 | 화면 대기·앞 앱 대기·사용자 입력 감시(1333~1499행) | → `EyeSettle.swift`, `python3 tools/check_modules.py sizes --lower` | check_modules |
+| P-3 | 화면 대기·앞 앱 대기·사용자 입력 감시(1305~1499행의 함수들. `mouseWatch`·`lastUserInput`·`lastUserPress` 같은 저장 프로퍼티는 클래스 본문에 남김) | → `EyeSettle.swift`, `python3 tools/check_modules.py sizes --lower` | check_modules |
 | P-4 | `docs/EYE.md` 현재 흐름으로, 주석의 "AIIntegrations" → AIEye, `test_map.txt`에서 Eye 테스트를 AIEye 줄로 | docs, 주석, test_map | check_modules G6 |
 
 **완료 기준:** `EyeRun.swift` ≤ 700줄, 테스트 결과 같음, 상한 변경 없음, 새 파일 각각 ≤ 700줄.
@@ -247,8 +247,8 @@ P 준비 ─ 0 측정 ─┬─ 1a 속도(Eye)     ─┐
 | # | 할 일 | 파일 | 비고 |
 |---|---|---|---|
 | 0-1 | **EyeTrace**: 걸음마다 화면 PNG·marks·보낸 프롬프트·받은 답·실행한 행동·결과를 남김. `EyeTiming`의 "숫자만" 원칙은 그대로 두고 별도 파일 | 새 `AIEye/EyeTrace.swift`, 기록 지점은 P의 세 조각 | 옵트인(기본 꺼짐), 0600, 7일 자동 삭제, 민감 앱 기록 안 함. 설정 토글은 App(UI 채팅 뒤), 그 전엔 `defaults` 키 |
-| 0-2 | **걸음 시간 8구간**: 캡처 / marks / settle / 호출 시작 / 첫 token / `result` / 프로세스 끝 / 실행 | `EyeTiming.swift`, `EyeCloudCall`(이미 `callTTFAMS`) | 첫 token·`result` 시각은 Runtime이 알려 줘야 함 → 지금은 `onText` 첫 호출로 근사, 정확한 값은 T1b.1 뒤 |
-| 0-3 | **eye-replay**: EyeTrace 걸음을 프롬프트·모델·좌표 방식만 바꿔 다시 보내고 첫 행동이 정답과 맞는지·시간을 채점 | 새 `tools/tests/eye_replay.swift`(mode2 `replay` 모드) | **앱의 `EyePrompt`·`EyeAnswerMap`을 그대로 부르는 Swift**여야 한다. Python으로 프롬프트를 다시 쓰면 앱과 어긋남. 모델은 실제 CLI(임시 홈) 또는 fake_claude. 정답은 성공 회차 행동 또는 수동 라벨 |
+| 0-2 | **걸음 시간 8구간**: 캡처 / marks / settle / 호출 시작 / 첫 token / `result` / 프로세스 끝 / 실행 | `EyeTiming.swift`, `EyeCloudCall`(이미 `callTTFAMS`) | 첫 token·`result` 시각은 Runtime이 알려 줘야 함 → ModelHub에 **반환 동작은 그대로 둔 채** 시각만 넘기는 계측(예: 끝난 호출의 타이밍 값)을 먼저 넣는다. 그래서 기준선(T0.8)은 지금 동작으로 잰다. 최적화(T1b.1)는 그 뒤 |
+| 0-3 | **eye-replay**: EyeTrace 걸음을 프롬프트·모델·좌표 방식만 바꿔 다시 보내고 첫 행동이 정답과 맞는지·시간을 채점 | 새 `tools/tests/eye_replay.swift`(mode2 `replay` 모드) | **앱의 `EyePrompt`·`EyeAnswerMap`을 그대로 부르는 Swift**여야 한다. Python으로 프롬프트를 다시 쓰면 앱과 어긋남. 정답은 성공 회차 행동 또는 수동 라벨. **두 모드를 분리:** (1) 자동 테스트 모드는 저장소에 넣은 합성 기록(가짜 화면) + fake_claude만, `--affected`·전체 test에서 돈다 (2) 실제 모드는 EyeTrace 기록 + 실제 구독 CLI(임시 홈, 계정은 명시 인자)이고 `.ai-illuminati.json`의 별도 명령으로만 실행, 자동 테스트에 넣지 않는다. 실제 기록은 저장소에 커밋하지 않는다 |
 | 0-4 | **40과제** + 끝 상태 판정: 브라우저 15 · Finder 5 · 시스템 설정 5 · 메일/캘린더/메모 8(테스트 데이터) · 한국어 음성 7. 판정은 AX 값·파일·URL·설정값 스크립트, 안 되면 전후 그림을 다른 회사 모델이 채점 | `tools/bench/eye_tasks/` | 테스트 계정·임시 홈만. 아래 "기존 6과제"를 브라우저 쪽 출발점으로 |
 | 0-5 | 40과제 실행기(임시 홈 하네스) | 위 | 실기 E2E 하네스 재사용 |
 | 0-6 | 기준선: Haiku·Sonnet·Terra × 2회. 실패 원인 분류: 오독 / 잘못된 대상 / 반복 / 거짓 완료 / 느림 / 막힘 | 보고서 `docs/eye-baseline.md` | |
@@ -273,7 +273,7 @@ P 준비 ─ 0 측정 ─┬─ 1a 속도(Eye)     ─┐
 
 | # | 할 일 | 파일 | 주의 |
 |---|---|---|---|
-| 1b-1 | `ephemeral` 1회 호출일 때 `result` 이벤트에서 바로 반환, 프로세스는 뒤에서 끝남(−0.8 s) | `Answerer.swift`, `CLIClaude.swift` | 채팅 경로는 그대로. `claude_cli.golden` 비교 |
+| 1b-1 | (기준선 T0.8 뒤) `ephemeral` 1회 호출일 때 `result` 이벤트에서 바로 반환, 프로세스는 뒤에서 끝남(−0.8 s) | `Answerer.swift`, `CLIClaude.swift` | 채팅 경로는 그대로. `claude_cli.golden` 비교 |
 | 1b-2 | **ScreenCloudCall** 공개 프로토콜: `warm()`, `send(prompt, images, onLines)`, `cancel()`. Claude는 spare+빠른 반환, 그 외는 지금 `ask/stream`으로 감쌈. `EyeController.sendCloud`를 이걸로 | 새 `AIRuntime/ScreenCloudCall.swift`, `EyeController.swift`, `docs/MODULES.md` 이유 | G8: Eye에 provider 상수가 생기면 안 됨 |
 | 1b-3 | **spare**: 목표 시작 때와 호출 하나를 쓸 때마다 다음 `claude`를 미리 띄움(−0.5 s). 계정·모델·effort·run 조건이 다르거나 죽었으면 버리고 cold. Eye가 꺼지면 정리 | 위 | 계정별 설정 폴더 격리(ToolHome)·usage kind `eye` 집계가 맞는지가 가장 큰 확인 항목 |
 | 1b-4 | Haiku thinking(약 200 tokens) 끄기 측정, 재생 A/B로 정확도 영향 | `CLIClaude` 인자, eye-replay | |
@@ -363,10 +363,10 @@ LiteRT를 앱에 넣는 건 새 바이너리·라이선스·엔진 관리가 생
 
 ### 단계 7 — 품질 루프 (계속)
 
-- 프롬프트·행동을 바꿀 때마다 eye-replay 회귀. 기준선보다 떨어지면 합치지 않는다.
+- 프롬프트·행동을 바꿀 때마다 eye-replay 회귀: 합성 기록 모드는 자동 테스트로, 실제 기록 모드는 명시적 명령으로. 기준선보다 떨어지면 합치지 않는다.
 - 주 1회 40과제, 결과를 `docs/eye-baseline.md`에 한 줄씩.
 - 실사용 실패는 **재생 과제로 추가한 뒤** 고치고, 순수 파일 주석에 날짜와 사례를 남긴다(josh 방식).
-- replay를 커밋 hook에 넣는 건 guard 변경(`.githooks`)이라 승인 필요. 그 전에는 `test_map.txt`에만 추가해 AIEye 변경 때 `--affected`가 고르게 한다.
+- replay를 커밋 hook에 넣는 건 guard 변경(`.githooks`)이라 승인 필요. 그 전에는 `test_map.txt`에만 추가해 AIEye 변경 때 `--affected`가 **합성 기록 모드**를 고르게 한다(실제 계정 모드는 절대 자동으로 돌지 않음).
 
 josh와 Gemma의 "검증된 수준"은 기능을 한 번 들여와서 생긴 게 아니라 이 루프를 몇 달 돌린 결과다. 그래서 이 단계는 끝나지 않는다.
 
@@ -384,21 +384,21 @@ TODO 보드에 올릴 때는 이 줄의 "할 일"을 제목으로, "완료 기�
 | P3 | 대기·입력 감시 → EyeSettle.swift, sizes --lower | E | P2 | EyeRun ≤ 700줄, 상한 변경 없음 |
 | P4 | EYE.md·주석·test_map 정리 | D | — | EYE.md가 현재 코드 흐름, check_modules 통과 |
 | T0.1 | EyeTrace 기록(옵트인·0600·7일·민감 앱 제외, defaults 키) | E | P3 | 켜면 걸음 기록, 끄면 없음, 7일 삭제 테스트 |
-| T0.2 | EyeTiming 8구간 | E | P3 | eye.jsonl에 8개 숫자 필드 |
-| T0.3 | eye-replay ①: mode2 replay 모드, 기록 재전송·첫 행동 채점 | T | T0.1 | 기록 1개로 점수·시간 출력 |
-| T0.4 | eye-replay ②: 프롬프트/모델/좌표 변형, 결과 표 | T | T0.3 | 두 변형 비교표 |
+| T0.2 | EyeTiming 8구간 + ModelHub 시각 계측(반환 동작 그대로) | E·R | P3 | eye.jsonl에 8개 숫자 필드, golden 같음 |
+| T0.3 | eye-replay ①: mode2 replay 모드(합성 기록+fake_claude), 기록 재전송·첫 행동 채점 | T | T0.1 | 합성 기록으로 점수·시간 출력, 자동 테스트에 실제 계정 없음 |
+| T0.4 | eye-replay ②: 실제 기록 모드(별도 명령, 임시 홈), 프롬프트/모델/좌표 변형, 결과 표 | T | T0.3 | 두 변형 비교표, 명령이 `.ai-illuminati.json`에 따로 |
 | T0.5 | 40과제 정의 + 판정(브라우저·Finder·설정) | T | — | 25과제 정의와 판정 스크립트 |
 | T0.6 | 40과제 판정(메일·캘린더·메모 테스트 데이터, 한국어 음성) | T | T0.5 | 나머지 15과제 |
-| T0.7 | 40과제 실행기(임시 홈) | T | T0.5 | 한 명령으로 전부 실행·결과 JSON |
-| T0.8 | 기준선 + 실패 분류 보고서 | D | T0.2, T0.7 | `docs/eye-baseline.md` |
+| T0.7 | 40과제 실행기(임시 홈, 별도 명령) | T | T0.5, T0.6 | 한 명령으로 전부 실행·결과 JSON |
+| T0.8 | 기준선 + 실패 분류 보고서(지금 동작으로) | D | T0.2, T0.6, T0.7 | `docs/eye-baseline.md` |
 | T0.9 | josh 대조 측정 | D | T0.5 | 대조표 |
 | T0.10 | everyday 40문장 | T | — | testEyeIntent에 표 추가 |
 | T1a.1 | 3.7 s 분해 결과로 가장 큰 구간 줄이기 | E | T0.8 | 해당 구간 p50 감소 수치 |
 | T1a.2 | marks 병렬·AX 캐시 | E | T1a.1 | marks 구간 감소, testEye |
 | T1a.3 | 8회 한도 → 무진전 3걸음/180 s/행동 40 | E | T2.1 | 순수 테스트, 한도로 끊기는 과제 0 |
 | T1a.4 | 답당 12행동 + 확인 행동 뒤 끊기 | E | P3 | testEyeCloudCLI |
-| T1b.1 | result 즉시 반환(ephemeral 1회 호출만) | R | — | golden 같음, 종료 대기 제거 측정 |
-| T1b.2 | ScreenCloudCall 프로토콜 + 1회용 구현, sendCloud 연결 | R·E | T1b.1 | G8 통과, MODULES.md 이유, testEye |
+| T1b.1 | result 즉시 반환(ephemeral 1회 호출만) | R | T0.8 | golden 같음, 종료 대기 제거 측정 |
+| T1b.2 | ScreenCloudCall 프로토콜 + 1회용 구현, sendCloud 연결 | R·E | T1b.1 | G8 통과, MODULES.md 이유, `check_modules.sh snapshot`, testEye |
 | T1b.3 | spare(warm), ToolHome 격리·usage 확인 | R | T1b.2 | 시작 overhead 감소, 격리 테스트 |
 | T1b.4 | thinking 끄기 A/B | R | T0.4 | 정확도·시간 표 |
 | T1b.5 | Codex app-server 줄 단위 검토 | R | T1b.2 | 가능/불가 결론과 근거 |
@@ -435,14 +435,14 @@ TODO 보드에 올릴 때는 이 줄의 "할 일"을 제목으로, "완료 기�
 | T5.7 | 출력 복구·사이트 오류 반복 멈춤 | E | — | 순수, testEyeRecovery |
 | T6.1 | EyeKeymap + 메뉴 명령·거절 | E | T0.10 | testEyeIntent |
 | T6.2 | 스위치·정정·즉답 규칙 | E | T6.1 | testEyeIntent |
-| T6.3 | ScreenModelSession.score/yesNo + AIModels 값 | R·M | — | 계약 테스트, MODULES.md |
+| T6.3 | ScreenModelSession.score/yesNo + AIModels 값 | R·M | — | 계약 테스트, MODULES.md 이유, `check_modules.sh snapshot` |
 | T6.4 | mlx_eye 후보 점수 | T(resources) | T6.3 | Python 테스트 |
 | T6.5 | 로컬 객관식 판단 + router | E | T6.4 | 20문제 재채점 |
 | T6.6 | 개조 Gemma vs Qwen 2B 객관식(앱 밖) | T | T6.4 | 비교표 |
 | T6.7 | 로컬 yes/no → EyeExpect | E | T6.3, T3.8 | fake 테스트 |
 | T7.1 | replay를 test_map에(hook은 승인 후) | T | T0.4 | `--affected`가 replay 선택 |
 
-64개. 마일스톤 판정: 단계 1·2·3·5 끝마다 40과제.
+62개. 마일스톤 판정: 단계 1·2·3·5 끝마다 40과제.
 
 ---
 

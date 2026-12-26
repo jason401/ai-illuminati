@@ -35,5 +35,5 @@
 <rect x="400" y="430" width="560" height="44" rx="8" fill="#e8f6ec" stroke="#2f9e5a"/>
 <text x="414" y="458">6 규칙·로컬 (병렬): EyeKeymap · score/yesNo · mlx_eye · 개조 Gemma</text>
 <text x="24" y="508" font-weight="600">파일이 겹치지 않아 동시에 가능한 줄기</text>
-<text x="24" y="534">A AIRuntime(1b·6-3)   B AIEye 순수(2·5, P 뒤)   C MacControl(웹 AX·글자별 키·스위치, 바로)   D tools(40과제·everyday, 바로)</text>
+<text x="24" y="534">A AIRuntime(6-3 바로, 1b는 기준선 뒤)  B AIEye 순수(2·5, P 뒤)  C MacControl(웹 AX·글자별 키·스위치, 바로)  D tools(40과제·everyday)</text>
 </svg>

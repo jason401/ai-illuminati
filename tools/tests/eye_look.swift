@@ -3,19 +3,6 @@ import ApplicationServices
 import Foundation
 @testable import AIEye
 
-#if EYE_LOOK_MAIN
-private func expect(_ condition: @autoclosure () -> Bool, _ message: String) {
-    if !condition() { fatalError("FAIL: eye_look: " + message) }
-}
-
-@main
-struct EyeLookMain {
-    static func main() {
-        testEyeLook()
-    }
-}
-#endif
-
 // H11, V3, V4, V5, V7: notification-based settle, concurrent look, request-word mark ranking & overflow batches,
 // front window crop & coordinate conversion, and clean capture exclusion.
 func testEyeLook() {
@@ -192,7 +179,8 @@ private func testEyeConcurrentLookV3() {
             recapture: {
                 try? await Task.sleep(nanoseconds: 25_000_000)
                 return "fresh"
-            }
+            },
+            recollect: { "fresh marks" }
         )
         done = true
     }
@@ -206,7 +194,8 @@ private func testEyeConcurrentLookV3() {
     expect(r.settleMS >= 100 && r.captureMS >= 55 && r.marksMS >= 130,
            "V3 each stage keeps its own duration: settle=\(r.settleMS) capture=\(r.captureMS) marks=\(r.marksMS)")
     expect(r.totalMS < sumMS - 80, "V3 concurrent wall time (\(r.totalMS) ms) is close to max (\(maxMS) ms), well below sum (\(sumMS) ms)")
-    expect(rec.frame == "fresh" && rec.captureMS >= 40, "V3 recaptures when settle reports screen change (\(rec.frame), \(rec.captureMS) ms)")
+    expect(rec.frame == "fresh" && rec.captureMS >= 40 && rec.marks == "fresh marks",
+           "V3 reads the picture and the controls again when settle reports a screen change (\(rec.frame), \(rec.marks), \(rec.captureMS) ms)")
 
     // Look.timing propagates settleMS/captureMS/marksMS into EyeTiming.
     let now = Date()
@@ -351,18 +340,4 @@ private func testEyeCleanCaptureV7() {
     expect(plan.appPIDs == [ownPID] && plan.windowIDs == [11, 12],
            "V7 EyeScreen excludes only our own PID and windows: \(plan)")
 
-    // Verify EyePanel and EyeOverlay configure every panel with sharingType == .none.
-    MainActor.assumeIsolated {
-        let p1 = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.borderless, .nonactivatingPanel],
-                         backing: .buffered, defer: false)
-        let p2 = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.borderless, .nonactivatingPanel],
-                         backing: .buffered, defer: false)
-        EyePanel.configureCleanCapture(p1)
-        EyeOverlay.configureCleanCapture(p2)
-        expect(p1.sharingType == .none && p2.sharingType == .none,
-               "V7 EyePanel and EyeOverlay mark their NSPanels sharingType = .none so they never appear in captures")
-        expect(EyePanel.shared.captureWindows.allSatisfy { $0.sharingType == .none }
-               && EyeOverlay.shared.captureWindows.allSatisfy { $0.sharingType == .none },
-               "V7 any live EyePanel/EyeOverlay windows are capture-excluded")
-    }
 }

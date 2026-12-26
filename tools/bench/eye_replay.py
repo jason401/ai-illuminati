@@ -56,7 +56,14 @@ def swift_prompt():
     the bench never drifts from what Eye sends."""
     src = open(os.path.join(ROOT, "app/modules/AIEye/EyePrompt.swift"), encoding="utf-8").read()
     most = int(re.search(r"static let most = (\d+)", src).group(1))
-    body = re.search(r'static func prompt\(goal: String, note: String, screen: CGSize[^{]*\{\s*"""\n(.*?)\n\s*"""', src, re.S).group(1)
+    found = re.search(r'static func prompt\(goal: String, note: String, screen: CGSize[^{]*\{(.*?)"""\n(.*?)\n\s*"""', src, re.S)
+    if not found:
+        sys.exit("EyePrompt.prompt changed shape; update swift_prompt()")
+    head, body = found.group(1), found.group(2)
+    # The practice cases are whole screens: the whole-screen sentence (V5 sends a crop only for a smaller front window).
+    whole = re.search(r'"(The attached picture is the whole screen now[^"]*)"', head)
+    if whole:
+        body = body.replace(r"\(viewSentence)", whole.group(1))
     lines = [l.strip() for l in body.split("\n")]
     text = ""
     for line in lines:

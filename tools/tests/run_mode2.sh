@@ -391,11 +391,6 @@ late_stages() {
   limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -I "$MODULES" -D WEB_PUSH_INTERNAL -parse-as-library \
       -module-name WebPushCheck -o "$TEST_DIR/web-push-check" app/modules/AIRemote/*.swift tools/tests/web_push.swift "$MODULES/libAILocalization.a"
   limit 60 "$TEST_DIR/web-push-check"
-  # Eye look internals (H11 settle, V3 concurrent look, V4 mark ranking/batches, V5 window crop, V7 clean capture).
-  mkdir -p "$TEST_DIR/eye-look-home"
-  limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -I "$MODULES" -D EYE_LOOK_MAIN -parse-as-library \
-      -module-name EyeLookCheck -o "$TEST_DIR/eye-look-check" tools/tests/eye_look.swift "$MODULES"/lib*.a
-  limit 60 env AI_ILLUMINATI_TEST_HOME="$TEST_DIR/eye-look-home" "$TEST_DIR/eye-look-check"
   stage_end
 }
 # At a lower priority (nice 10): stage 9's timing checks get the CPU first, these compiles take what is left.

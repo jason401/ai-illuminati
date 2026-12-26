@@ -87,7 +87,8 @@ extension EyeRun {
         settle: @escaping () async -> Bool,
         capture: @escaping () async -> Frame,
         collectMarks: @escaping () async -> Marks,
-        recapture: (() async -> Frame)? = nil
+        recapture: (() async -> Frame)? = nil,
+        recollect: (() async -> Marks)? = nil
     ) async -> ConcurrentLookResult<Frame, Marks> {
         let started = ProcessInfo.processInfo.systemUptime
         async let settleRes: (changed: Bool, ms: Int) = {
@@ -106,15 +107,21 @@ extension EyeRun {
             return (marks, Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded()))
         }()
         let (s, c, m) = await (settleRes, captureRes, marksRes)
-        var frame = c.frame
-        var captureMS = c.ms
+        var frame = c.frame, marks = m.marks
+        var captureMS = c.ms, marksMS = m.ms
+        // The screen moved while settling: the picture and the controls read during it may be half-drawn; read both again.
         if s.changed, let recapture {
             let t0 = ProcessInfo.processInfo.systemUptime
             frame = await recapture()
             captureMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
         }
+        if s.changed, let recollect {
+            let t0 = ProcessInfo.processInfo.systemUptime
+            marks = await recollect()
+            marksMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+        }
         let totalMS = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
-        return ConcurrentLookResult(frame: frame, marks: m.marks, settleMS: s.ms, captureMS: captureMS, marksMS: m.ms, totalMS: totalMS)
+        return ConcurrentLookResult(frame: frame, marks: marks, settleMS: s.ms, captureMS: captureMS, marksMS: marksMS, totalMS: totalMS)
     }
 
     /// What a look ends in: look again, end the goal with this result, or run this action.
@@ -181,7 +188,8 @@ extension EyeRun {
                     },
                     capture: { (eyes.versions(), eyes.png()) },
                     collectMarks: { await EyeMarks.collectRawAX(display: screenBounds) },
-                    recapture: { (eyes.versions(), eyes.png()) }
+                    recapture: { (eyes.versions(), eyes.png()) },
+                    recollect: { await EyeMarks.collectRawAX(display: screenBounds) }
                 )
             }
             guard live(g) else { return gone }

@@ -82,9 +82,11 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw MacControl.HandError(message: L("선택한 화면을 찾을 수 없어요.", "The selected display is unavailable."))
         }
-        let ownPID = ProcessInfo.processInfo.processIdentifier
-        let own = content.applications.filter { $0.processID == ownPID }
-        let ownWindows = content.windows.filter { $0.owningApplication?.processID == ownPID }
+        // V7: what to leave out comes from one pure plan (tested): this app, else each of its windows.
+        let plan = Self.exclusionPlan(appPIDs: content.applications.map(\.processID),
+                                      windows: content.windows.compactMap { w in w.owningApplication.map { (w.windowID, $0.processID) } })
+        let own = content.applications.filter { plan.appPIDs.contains($0.processID) }
+        let ownWindows = content.windows.filter { plan.windowIDs.contains($0.windowID) }
         // Prefer excluding our whole application (also covers future panels/overlays); fall back to own windows if macOS omits an LSUIElement app.
         let filter = own.isEmpty
             ? SCContentFilter(display: display, excludingWindows: ownWindows)

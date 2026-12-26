@@ -413,6 +413,12 @@ public enum EyeHands {
         session.webAccessibility = true
         session.verifiedInput = true
         session.singlePress = true
+        session.realKeys = true
+        session.menuPress = true
+        session.placeWindow = true
+        session.reuseTabs = true
+        session.richClicks = true
+        session.dialogRisk = true
         session.checkWindows = true
         session.riskyReturn = true
         session.reaskSensitive = true
@@ -460,6 +466,11 @@ public enum EyeHands {
 
     /// Runs one action; the message says what happened or why not (for the HUD and the model's next turn).
     @MainActor public static func perform(_ action: Action, scope: UUID) async -> (done: Bool, message: String) {
+        await perform(action, scope: scope, known: nil)
+    }
+    /// `known`: for an address a model wrote, the texts its path may come from (the request, the screen's words);
+    /// a path in none of them opens the site's front page (H9). Nil for the rules' own addresses.
+    @MainActor static func perform(_ action: Action, scope: UUID, known: [String]?) async -> (done: Bool, message: String) {
         let result: [String: Any]
         if let session = MacControl.session(scope) {
             if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, session.webAccessibility {
@@ -517,6 +528,7 @@ public enum EyeHands {
             result = await MacControl.perform("mac_open", ["app": bundle], scope: scope)
         case .openURL(let address):
             var args: [String: Any] = ["url": address]
+            if let known { args["known"] = known }
             if let browser = EyeInstructions.preferredBrowser(in: EyeInstructions.text) { args["browser"] = browser }
             result = await MacControl.perform("mac_open", args, scope: scope)
         case .drag(let from, let to):

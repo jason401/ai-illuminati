@@ -240,7 +240,9 @@ extension EyeRun {
         }
         let firstNote = timing.ttfaMS.map { L(" · 첫 행동 \($0) ms", " · first action \($0) ms") } ?? ""
         pointer.take()
-        let result = await EyeHands.perform(action, scope: hands)
+        var known: [String]?
+        if direct == nil, case .openURL = action { known = [goalText, g.goal, g.context] + (look.marks?.marks.map(\.label) ?? []) }
+        let result = await EyeHands.perform(action, scope: hands, known: known)
         guard self.scope == scope else { return gone }
         if !result.done, direct != nil, result.message == MacOCRClick.noMatch, case .mark(MacOCRClick.unresolved, _, _, _) = action {
             handToModel(&g); return nil

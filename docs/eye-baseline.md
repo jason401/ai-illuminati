@@ -28,12 +28,13 @@ python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox > /tmp/eye-result
 # 5. Afterwards:
 defaults delete local.aiilluminati eyeBenchInbox
 # 6. The table below, with main's report tool (from the main checkout; --labels for the causes read from traces):
-python3 -B tools/bench/eye_tasks/report.py table /tmp/eye-results/*.json [--labels /tmp/eye-results/causes.json]
+python3 -B tools/bench/eye_tasks/report.py table /tmp/eye-results/*.json [--labels /tmp/eye-causes.json]
 ```
 
 The runner stops at the first runner error (the previous Eye action may still be running); that file then has fewer
 than 40 measured tasks, which the table lists under "Still missing". Each file counts as one run, so run it again whole.
-`report.py diff before.json after.json` lists the tasks whose result changed, e.g. the baseline against `main`.
+`report.py diff before.json after.json` lists the tasks whose result changed, e.g. the baseline against `main`, and
+the tasks measured in only one of them (then the comparison is incomplete and it exits 1).
 
 Optional during the runs: `defaults write local.aiilluminati eyeTraceEnabled -bool true` keeps each step (request,
 controls, the prompt, the answer and the screen sent, 0600, gone after 7 days, never for mail, messages, notes, calendar
@@ -45,8 +46,9 @@ or a password field) for `tools/bench/eye_replay.py --trace`. Turn it off with `
 Each failed run gets one cause, the first that applies, from its result JSON (`status`, `error`, `steps`), the
 judge's reasons and `~/Library/Logs/AI Illuminati/eye.jsonl` (lane, step times). `report.py` applies the rules a
 result row alone shows (false done, blocked, slow, repeats by the step limit) and marks the rest `unclassified`; a
-person's reading of the trace goes into `causes.json` as `{"haiku-1|browser-03-ginzton": "wrong_target"}`. Runner
-errors (a missing page, a busy inbox) are listed apart and never counted:
+person's reading of the trace goes into `/tmp/eye-causes.json` (outside the results folder) as
+`{"haiku-1|browser-03-ginzton": "wrong_target"}`. Runner errors (a missing page, a busy inbox) are listed apart and
+never counted, with or without a label:
 
 | Cause | Sign |
 |---|---|

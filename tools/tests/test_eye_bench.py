@@ -194,10 +194,11 @@ def report():
         for name, data in files.items():
             paths.append(Path(work) / f"{name}.json")
             paths[-1].write_text(json.dumps(data))
-        out = tool.table(tool.runs(paths, {"haiku-1|e": "input_lost"}))
+        out = tool.table(tool.runs(paths, {"haiku-1|e": "input_lost", "haiku-1|g": "wrong_target"}))
         h = out["models"].get("haiku", {})
         expect(list(out["models"]) == ["haiku"] and h["runs"] == 2, f"one model from label and file name, dry run left out: {out['models']}")
-        expect(h["right"] == 3 and h["measured"] == 8 and h["broken"] == 1, f"runner errors and unreached tasks not measured: {h}")
+        expect(h["right"] == 3 and h["measured"] == 8 and h["broken"] == 1 and h["causes"]["wrong_target"] == 0,
+               f"runner errors (even labelled) and unreached tasks not measured: {h}")
         expect(h["causes"]["false_done"] == 1 and h["causes"]["blocked"] == 1 and h["causes"]["slow"] == 1
                and h["causes"]["repeats"] == 1 and h["causes"]["input_lost"] == 1 and h["causes"]["unclassified"] == 0,
                f"causes by rule and label: {h['causes']}")
@@ -206,16 +207,26 @@ def report():
                and "haiku (haiku-2): 2 of 40 tasks measured" in out["missing"], f"what the baseline lacks: {out['missing']}")
         expect("Dry runs (not counted): sonnet-1" in out["markdown"] and "missing practice page" in out["markdown"],
                "the markdown lists what it did not count")
-        before, after = tool.runs(paths[:2])
-        expect(tool.diff(before, after) == {"worse": [], "better": ["b"]}, "diff by task")
+        before, after, dry = tool.runs(paths)
+        expect(tool.diff(before, after) == {"worse": [], "better": ["b"], "only_before": ["c", "d", "e", "f"], "only_after": []},
+               f"diff by task, and what only one run measured: {tool.diff(before, after)}")
+        flagged = subprocess.run([sys.executable, "-B", str(TASKS / "report.py"), "diff", str(paths[1]), str(paths[2])],
+                                 capture_output=True, text=True, timeout=30)
+        expect(flagged.returncode == 1 and "not measured after: a" in flagged.stdout, f"a dry run after is an incomplete diff: {flagged.stdout}")
         labels = Path(work) / "labels.json"
         labels.write_text(json.dumps({"haiku-1|e": "typo"}))
         bad = subprocess.run([sys.executable, "-B", str(TASKS / "report.py"), "table", str(paths[0]), "--labels", str(labels)],
                              capture_output=True, text=True, timeout=30)
         expect(bad.returncode == 2 and "unknown causes in labels: typo" in bad.stderr, f"labels must be known causes: {bad.stderr}")
-        good = subprocess.run([sys.executable, "-B", str(TASKS / "report.py"), "table", *map(str, paths)],
+        labels.write_text(json.dumps({"haiku-1|e": "misread"}))
+        good = subprocess.run([sys.executable, "-B", str(TASKS / "report.py"), "table", *map(str, paths), str(labels), "--labels", str(labels)],
                               capture_output=True, text=True, timeout=30)
-        expect(good.returncode == 0 and good.stdout.startswith("| Model |"), f"the table from the command line: {good.stderr}")
+        expect(good.returncode == 0 and good.stdout.startswith("| Model |") and "| misread | 1 |" in good.stdout,
+               f"the table from the command line, the labels file among the results skipped: {good.stdout}{good.stderr}")
+        stray = Path(work) / "notes.json"
+        stray.write_text("{}")
+        odd = subprocess.run([sys.executable, "-B", str(TASKS / "report.py"), "table", str(stray)], capture_output=True, text=True, timeout=30)
+        expect(odd.returncode == 2 and "not a run.py result file" in odd.stderr, f"other JSON is refused: {odd.stderr}")
 
 
 def solve_finder(task_id, root):

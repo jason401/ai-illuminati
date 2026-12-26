@@ -12,7 +12,8 @@ result row (false done, blocked, slow, repeats), else "unclassified" until a per
 from there). Not measured: dry runs, tasks after the runner stopped, and runner errors (listed apart, never counted).
 The baseline is Haiku, Sonnet and Terra, two runs of all 40 tasks each; what is still missing is listed.
 
-`diff` lists the tasks whose result changed between two runs (exit 1 when one got worse).
+`diff` lists the tasks whose result changed between two runs and those measured in only one (exit 1 when a task got
+worse or the comparison is incomplete).
 """
 import argparse
 import json
@@ -52,6 +53,8 @@ def runs(paths, labels=None):
     out = []
     for path in paths:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+            raise ValueError(f"not a run.py result file: {path}")
         stem = Path(path).stem
         run = {"label": label(data, path), "stem": stem, "path": str(path), "dry": bool(data.get("dry_run")),
                "rows": [], "broken": []}
@@ -60,10 +63,10 @@ def runs(paths, labels=None):
                 continue
             row = dict(row)
             if row["pass"] is False:
-                row["cause"] = labels.get(f"{stem}|{row['id']}") or cause(row)
-                if row["cause"] is None:
+                if cause(row) is None:  # the runner broke: no label makes it Eye's
                     run["broken"].append(row)
                     continue
+                row["cause"] = labels.get(f"{stem}|{row['id']}") or cause(row)
             run["rows"].append(row)
         out.append(run)
     return out
@@ -143,7 +146,8 @@ def diff(before, after):
     a, b = results(before), results(after)
     changed = {t: (a[t], b[t]) for t in sorted(set(a) & set(b)) if a[t] != b[t]}
     return {"worse": [t for t, (x, y) in changed.items() if x and not y],
-            "better": [t for t, (x, y) in changed.items() if y and not x]}
+            "better": [t for t, (x, y) in changed.items() if y and not x],
+            "only_before": sorted(set(a) - set(b)), "only_after": sorted(set(b) - set(a))}
 
 
 def main(argv=None):
@@ -151,7 +155,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="cmd", required=True)
     tb = sub.add_parser("table")
     tb.add_argument("results", nargs="+")
-    tb.add_argument("--labels", type=Path)
+    tb.add_argument("--labels", type=Path, help="kept outside the results (a labels file given as a result is skipped)")
     df = sub.add_parser("diff")
     df.add_argument("before")
     df.add_argument("after")
@@ -161,12 +165,21 @@ def main(argv=None):
         bad = sorted({str(v) for v in labels.values()} - set(CAUSES))
         if bad:
             ap.error("unknown causes in labels: " + ", ".join(bad))
-        print(table(runs(a.results, labels))["markdown"], end="")
+        paths = [p for p in a.results if not (a.labels and Path(p).resolve() == a.labels.resolve())]
+        try:
+            print(table(runs(paths, labels))["markdown"], end="")
+        except ValueError as e:
+            ap.error(str(e))
         return 0
-    before, after = runs([a.before, a.after])
+    try:
+        before, after = runs([a.before, a.after])
+    except ValueError as e:
+        ap.error(str(e))
     out = diff(before, after)
-    print("\n".join([f"worse: {t}" for t in out["worse"]] + [f"better: {t}" for t in out["better"]]) or "no task changed")
-    return 1 if out["worse"] else 0
+    lines = ([f"worse: {t}" for t in out["worse"]] + [f"better: {t}" for t in out["better"]]
+             + [f"not measured after: {t}" for t in out["only_before"]] + [f"not measured before: {t}" for t in out["only_after"]])
+    print("\n".join(lines) or "no task changed")
+    return 1 if out["worse"] or out["only_before"] or out["only_after"] else 0
 
 
 if __name__ == "__main__":

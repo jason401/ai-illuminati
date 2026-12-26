@@ -150,7 +150,14 @@ enum MacInput {
                     guard setRange(range, on: element), field(element).selection == range else { throw stale }
                 }
             }
-            switch MacInput.keys(text, real: real, secretOnBoard: real && Board.holdsSecret()) {
+            var how = MacInput.keys(text, real: real)
+            if how == .paste {
+                try await Hands.shared.waitForQuiet(session)
+                try check()
+                // Right before the board is saved, after the wait: a password copied meanwhile counts too.
+                how = MacInput.keys(text, real: real, secretOnBoard: Board.holdsSecret())
+            }
+            switch how {
             case .unicode:
                 for chunk in chunks {
                     try await Hands.shared.waitForQuiet(session)
@@ -167,8 +174,6 @@ enum MacInput {
                     try await Task.sleep(nanoseconds: UInt64(max(0.008, session.typeInterval) * 1_000_000_000))
                 }
             case .paste:
-                try await Hands.shared.waitForQuiet(session)
-                try check()
                 session.posting = true
                 try paste(text, board: .general, press: {
                     try check()

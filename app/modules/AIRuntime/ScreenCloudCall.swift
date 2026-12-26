@@ -145,30 +145,38 @@ final class ClaudeScreenCall: ScreenCloudCall, @unchecked Sendable {
     }
 
     private func prepare(tool: String?) {
-        defer { lock.withLock { preparing = false } }
+        let next = makeSpare(tool: tool)
+        // A send can check out the spare immediately. Its refill must see the slot as available.
+        lock.lock()
+        preparing = false
+        let keep = !cancelled
+        if keep { spare = next }
+        lock.unlock()
+        guard let next else { return }
+        if !keep { next.discard(); return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 600) { [weak self, weak next] in
+            guard let self, let next else { return }
+            self.lock.lock()
+            let idle = self.spare === next
+            if idle { self.spare = nil }
+            self.lock.unlock()
+            if idle { next.discard() }
+        }
+    }
+
+    private func makeSpare(tool: String?) -> ClaudeSpare? {
         guard !lock.withLock({ cancelled }), case .cloud(let id, let model, let effort) = ref,
-              let account = ModelHub.account(id), account.provider.traits.toolRules == .flags, !account.isSchool else { return }
+              let account = ModelHub.account(id), account.provider.traits.toolRules == .flags, !account.isSchool else { return nil }
         var conditions = run.tagged("eye").picking(model: model, effort: effort)
         // Take the ordinary launch path up to process.run(), with no screen data and no usage record.
+        var next: ClaudeSpare?
         conditions.prepareScreen = { [weak self] process in
-            guard let self, !self.lock.withLock({ self.cancelled }),
-                  let next = ClaudeSpare(process, group: self.run.processGroup) else { return }
-            self.lock.lock()
-            let keep = !self.cancelled
-            if keep { self.spare = next }
-            self.lock.unlock()
-            if !keep { next.discard(); return }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 600) { [weak self, weak next] in
-                guard let self, let next else { return }
-                self.lock.lock()
-                let idle = self.spare === next
-                if idle { self.spare = nil }
-                self.lock.unlock()
-                if idle { next.discard() }
-            }
+            guard let self, !self.lock.withLock({ self.cancelled }) else { return }
+            next = ClaudeSpare(process, group: self.run.processGroup)
         }
         conditions.screenTool = tool
         _ = Answerer.stream(account, prompt: "", run: conditions) { _ in }
+        return next
     }
 
     func send(prompt: String, images: [Data], timeout: TimeInterval, cancel: RunCancellation,

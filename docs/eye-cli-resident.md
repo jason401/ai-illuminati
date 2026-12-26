@@ -145,3 +145,9 @@ spare는 입력을 보내기 전에 준비를 확인했다. `exit`는 AIRuntime�
 `terminationHandler`와 파이프 입출력이 모두 끝나면 `exit`를 보내도록 바꿨다. 확인 호출은 이제 가짜 CLI가
 `result` 직후 stdout·stderr를 먼저 닫고 700 ms 뒤에 종료한다. 재실행에서 `result`는 8 ms, 반환은 10 ms,
 `exit`는 715 ms였고 이때 PID가 사라진 것도 확인했다. 같은 실행에서 첫 text는 cold 510 ms, spare 2 ms였다.
+
+`cfbfa55`의 실행 코드와 테스트로 `test-only-claude-cli`를 돌리면 `screen refill reaped`에서 실패했다(exit 133).
+이때 교체 프로세스는 시작됐고 두 자식 PID가 모두 사라진 뒤에도 `exit`가 오지 않았다. 그래서 화면 호출은
+파이프를 다 읽은 뒤 별도 스레드에서 `waitUntilExit()`를 호출하지 않고 위의 종료 통지를 사용한다.
+별개로 spare를 꺼낼 수 있게 하는 순간과 준비 중 표시를 지우는 순간을 같은 잠금 안에 넣었다.
+테스트는 이제 이전 PID를 살려 둔 상태에서 다음 프로세스가 시작되는지 먼저 확인하고, 이어서 종료 통지와 PID 회수를 확인한다.

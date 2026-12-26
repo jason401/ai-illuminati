@@ -759,13 +759,19 @@ private func testClaudeScreenProcess() {
     print(json.dumps(dict(type='stream_event', event=dict(type='content_block_delta',
           delta=dict(type='text_delta', text='answer')))), flush=True)
     print(json.dumps(dict(type='result', result=pid, session_id=pid, usage=dict(input_tokens=17, output_tokens=2))), flush=True)
-    if msg['message']['content'][0]['text'] == 'check':
+    label = msg['message']['content'][0]['text']
+    if label == 'check':
         # Both pipes can close before the wrapper exits. The exit event must still wait for the PID.
         os.close(1)
         os.close(2)
         time.sleep(.70)
         os._exit(0)
     time.sleep(.70)
+    if label == 'refill':
+        # Hold this process open until the test observes the replacement starting.
+        deadline = time.monotonic() + 4
+        while not (root / 'release-refill').exists() and time.monotonic() < deadline:
+            time.sleep(.01)
     print('trailing diagnostic', file=sys.stderr)
     """#.write(to: script, atomically: true, encoding: .utf8)
     try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
@@ -818,6 +824,13 @@ private func testClaudeScreenProcess() {
         let returned = ms(), pid = (try? result.get()) ?? ""
         expect(lock.withLock { events == ["launch", "first", "result"] } && text == (whole ? "" : "answer") && !pid.isEmpty,
                "screen \(label) returns the result before exit: \(result)")
+        if label == "refill" {
+            expect(wait { !fm.fileExists(atPath: root.appendingPathComponent("close-input").path) },
+                   "screen refill starts the replacement before reaping")
+            expect(lock.withLock { times["exit"] == nil } && Int32(pid).map { kill($0, 0) == 0 } == true,
+                   "screen refill is still running when the replacement starts")
+            try! Data().write(to: root.appendingPathComponent("release-refill"))
+        }
         expect(wait { lock.withLock { times["exit"] != nil } }, "screen \(label) reaped")
         let offsets = lock.withLock { times }, first = offsets["first"] ?? -1, exit = offsets["exit"] ?? -1
         print("Eye fake \(label) ms first=\(first) result=\(offsets["result"] ?? -1) return=\(returned) exit=\(exit)")

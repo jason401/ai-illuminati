@@ -10,9 +10,9 @@ Goal text (including transcribed commands), action results and approval events a
 
 - **Rule steps** (`EyeIntents`): open, switch to or quit an app, a web address or search, new tab, back, reload, type, keys, scroll, a unique label, pointing at a label. They need no model. A label must name one enabled control in the Accessibility snapshot. The steps run in order through the same checks as the model's. From the first step only a model can do, the model gets the rest of the request as its goal.
 - **The local model** (the default, `eye.step` role): the small model on this Mac keeps a warm memory of the screen. It gets a keyframe when much changed, else only the changed parts. While Eye is idle it updates that memory in the background. While the user still speaks it may decide speculatively (used only if the sentence and screen stay the same) and run a reversible first clause that needs no card, such as opening an app.
-- **A cloud model** (Auto · fast, Auto · accurate, or one account's model, after the user agreed for that account): it sees the whole screen and up to 60 numbered controls each step and keeps no memory. One call may carry several lines of actions. Each later line runs only while the line before changed no more than it expected. After a `done` the settled screen is checked once more (twice a goal). Offline or with no such account, Auto falls back to the local model. A model the user picked stops when it cannot answer.
+- **A cloud model** (Auto · fast, Auto · accurate, or one account's model, after the user agreed for that account): it sees the whole screen — or the front window cropped with a 24 pt margin when cropping makes the target at least 1.25× larger after scaling to 1280 pt (V5, with view-change notices and coordinate translation) — and up to 60 numbered controls per batch ordered by request words (`+10` exact word, `+6` synonym, `+3` stem, `+2` text field, on-screen first; V4) with up to 3 overflow batches offered when the model replies `more_marks`/`none`. Eye's own panel, pill and overlay windows are left out of what Eye captures (ScreenCaptureKit excludes this app, else each of its windows: `EyeScreen.exclusionPlan`; V7). In each look, AX mark collection runs concurrently with settling and screen capture (V3). One call may carry several lines of actions. Each later line runs only while the line before changed no more than it expected. After a `done` the settled screen is checked once more (twice a goal). Offline or with no such account, Auto falls back to the local model. A model the user picked stops when it cannot answer.
 
-Before each action the chosen control is found again by label and role, and MacControl checks that the target, front app and screen did not change. Sensitive apps and risky inputs ask with a card. After the action Eye looks for the expected signal (front app, title, focus, value or screen) for up to 1.5 s.
+Before each action the chosen control is found again by label and role, and MacControl checks that the target, front app and screen did not change. Sensitive apps and risky inputs ask with a card. After the action Eye looks for the expected signal (front app, title, focus, value or screen) for up to 1.5 s. Settling before the next look (H11) watches six front-app AX notifications (`AXValueChanged`, `AXFocusedUIElementChanged`, `AXLayoutChanged`, `AXCreated`, `AXUIElementDestroyed`, `AXTitleChanged`) together with screen changes: after the first notification it waits for 80 ms of quiet (capped at 600 ms after the first notification), and falls back to screen-change quietness up to 1.5 s when no AX notifications arrive.
 
 ## Code map (`app/modules/AIEye`)
 
@@ -28,6 +28,41 @@ Before each action the chosen control is found again by label and role, and MacC
 | `EyePrompt.swift`, `EyeCloudCall.swift` | the cloud prompt and its reply lines |
 
 The plan for what comes next is `docs/EYE_SKYFALL_PLAN.md`.
+
+## Look and wait measurements (H11, V3, V4)
+
+### H11 — Scripted settle wait p50 (ms)
+
+Measured by `testEyeLook` (`tools/tests/eye_look.swift`) over 5 scripted timings per page behaviour (10 ms decision tick for H11 vs old `settle(longer: true)` 30 ms poll / 80 ms quiet / 1.5 s cap and old `waitForFront` 50 ms poll / 300 ms quiet / 1.5 s cap):
+
+| Scripted page behaviour | Old `settle(longer:)` p50 | Old `waitForFront` p50 | New H11 p50 |
+|---|---:|---:|---:|
+| Instant (AX at 10–30 ms, screen at 15–35 ms) | 120 ms | 350 ms | **110 ms** |
+| 300 ms animation (events until 280–320 ms) | 390 ms | 600 ms | **380 ms** |
+| No AX notifications (screen changes until 160–240 ms) | 270 ms | 500 ms | **270 ms** |
+| Never quiet (continuous AX every 40 ms + screen every 50 ms) | 1500 ms | 1500 ms | **620 ms** |
+
+### V3 — Concurrent look with fake delays
+
+Measured by `testEyeLook` via `EyeRun.concurrentLook` with fake stage delays `settle = 120 ms`, `capture = 70 ms`, `marks = 150 ms`:
+
+| Metric | Serial sum | Theoretical max | Measured concurrent |
+|---|---:|---:|---:|
+| Total look wall time | 340 ms | 150 ms | **151 ms** |
+| Per-stage `EyeTiming` fields | — | — | `settleMS = 124`, `captureMS = 74`, `marksMS = 151` |
+
+### V4 — Request-word mark ranking inclusion rate
+
+Measured on all 20 cases in `tools/bench/eye_choice/questions.json` (rendered from `tools/bench/eye_pages/*.html`; 18 cases have a target control, 2 have `target: null`, page sizes 3–32 controls). "Before (DOM)" is raw DOM/walk order; "Before (old)" is the previous `EyeMarks.select` scorer; "After (V4)" is Kamil-style `+10` exact / `+6` synonym / `+3` stem / `+2` text-field / on-screen-first ranking (strictly general UI synonyms).
+
+| Cut | Raw pages (n = 3–32): DOM | Raw pages: old | Raw pages: **V4** | Dense (+80 toolbar distractors): DOM | Dense: old | Dense: **V4** |
+|---|---:|---:|---:|---:|---:|---:|
+| Top 1 | 2/18 (11%) | 6/18 (33%) | **10/18 (56%)** | 0/18 (0%) | 6/18 (33%) | **10/18 (56%)** |
+| Top 3 | 10/18 (56%) | 11/18 (61%) | **13/18 (72%)** | 0/18 (0%) | 7/18 (39%) | **12/18 (67%)** |
+| Top 10 | 17/18 (94%) | 17/18 (94%) | **18/18 (100%)** | 0/18 (0%) | 7/18 (39%) | **12/18 (67%)** |
+| Top 20 | 17/18 (94%) | 18/18 (100%) | **18/18 (100%)** | 0/18 (0%) | 8/18 (44%) | **12/18 (67%)** |
+| Top 60 (batch 1) | 18/18 (100%) | 18/18 (100%) | **18/18 (100%)** | 0/18 (0%) | 8/18 (44%) | **12/18 (67%)** |
+| Batches 1–4 (≤ 240 marks) | — | — | **18/18 (100%)** | — | — | **18/18 (100%)** |
 
 ## Offline replay
 

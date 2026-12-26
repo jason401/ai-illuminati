@@ -11,6 +11,7 @@ struct EyeTiming: Encodable {
     var executionMS: Int?
     var approvalMS = 0
     var ttfaMS, callTTFAMS: Int?                 // 7/9: the goal's first action after its request; a cloud call's after its start
+    var speechMS, heardMS: Int?                  // M2: a spoken goal's first action after its last words; the goal's start after them
     var executed = false
     static let queue = DispatchQueue(label: "eye.timing", qos: .utility)
     func write() { Self.append(self) }

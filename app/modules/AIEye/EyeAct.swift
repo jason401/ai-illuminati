@@ -153,7 +153,7 @@ extension EyeRun {
                                      action: String(Self.name(action).prefix { $0 != " " }), result: traceResult,
                                      why: look.routeWhy, mark: mark, display: eyes.screen, marks: EyeTrace.marks(look.marks),
                                      note: look.sent.map { String($0.note.prefix(8000)) }, answer: look.answer,
-                                     elapsedMS: Int(Date().timeIntervalSince(look.looked) * 1000)),
+                                     prompt: EyeTrace.takePrompt(look.id), elapsedMS: Int(Date().timeIntervalSince(look.looked) * 1000)),
                             png: look.sent?.png, snapshot: look.marks, front: look.observed.front)
         }
         let scope = g.scope, started = g.started, paused = g.paused, looked = look.looked
@@ -234,7 +234,16 @@ extension EyeRun {
         let coming = !g.tally.queue.isEmpty || g.cloudCall?.more == true   // 7/9: lines still coming count too
         let lineFrom = usingCloud && direct == nil && coming ? eyes.versions() : nil
         let focusBefore = lineFrom != nil ? EyeStepCheck.focusFrame() : nil
-        if !g.acted { g.acted = true; timing.ttfaMS = Int(Date().timeIntervalSince(started) * 1000) }
+        if !g.acted {
+            g.acted = true
+            timing.ttfaMS = Int(Date().timeIntervalSince(started) * 1000)
+            // M2: speech end → lane → action. Only for the goal the speech started (not one a minute later).
+            if g.voiceTurn, let end = lastWords, started.timeIntervalSince(end) < 30 {
+                timing.speechMS = Int(Date().timeIntervalSince(end) * 1000)
+                timing.heardMS = Int(started.timeIntervalSince(end) * 1000)
+                lastWords = nil
+            }
+        }
         if usingCloud, direct == nil, let call = g.cloudCall, call.firstActionMS == nil {
             call.firstActionMS = Int(Date().timeIntervalSince(call.started) * 1000); timing.callTTFAMS = call.firstActionMS
         }

@@ -4,6 +4,42 @@ import AILocalization
 
 // EyeRun's waits (split out of EyeRun.swift, P3): the user's own input pauses a goal, the screen settles before the
 // next look, an opened app comes to the front; and what runs while the user still speaks (early clause, speculation).
+/// H11 · Kamil K11 / josh J11: pure notification-based settle decision of (AX event times, screen-change times, now).
+/// After the first AX notification: wait until 80 ms without one (and without a screen change), at most 600 ms after
+/// the first notification. Without any AX notification: fall back to screen-change quietness, capped at 1.5 s.
+struct EyeSettleRule {
+    static let quiet: TimeInterval = 0.08
+    static let maxAfterAX: TimeInterval = 0.60
+    static let maxFallback: TimeInterval = 1.50
+    static let initialWait: TimeInterval = 0.15
+    static let poll: TimeInterval = 0.015
+
+    enum Reason: String, Equatable { case axQuiet, axCap, screenQuiet, timeout }
+    enum Decision: Equatable { case wait, settled(Reason) }
+
+    static func decide(eventTimes: [TimeInterval], screenChangeTimes: [TimeInterval], now: TimeInterval,
+                       started: TimeInterval = 0, initialWait: TimeInterval = initialWait,
+                       quiet: TimeInterval = quiet, maxAfterAX: TimeInterval = maxAfterAX,
+                       maxWait: TimeInterval = maxFallback) -> Decision {
+        let eps: TimeInterval = 1e-9
+        if now - started + eps >= maxWait { return .settled(.timeout) }
+        let ax = eventTimes.filter { $0 >= started - eps && $0 <= now + eps }
+        let screen = screenChangeTimes.filter { $0 <= now + eps && $0 >= started - quiet - eps }
+        if let firstAX = ax.first, let lastAX = ax.last {
+            if now - firstAX + eps >= maxAfterAX { return .settled(.axCap) }
+            let lastActivity = max(lastAX, screen.last ?? lastAX)
+            return now - lastActivity + eps >= quiet ? .settled(.axQuiet) : .wait
+        }
+        if let lastScreen = screen.last {
+            if now - lastScreen + eps >= quiet && (lastScreen > started + eps || now - started + eps >= initialWait) {
+                return .settled(.screenQuiet)
+            }
+            return .wait
+        }
+        return now - started + eps >= initialWait ? .settled(.screenQuiet) : .wait
+    }
+}
+
 /// H13: whose the pointer is (josh J14). Eye takes it at its first action of a goal and gives it back at the end.
 struct EyePointer {
     static let travel: CGFloat = 6
@@ -121,20 +157,60 @@ extension EyeRun {
         }
     }
 
-    // After opening an app the next step waits for it in front (at most 3 s), then for its window to be drawn.
+    // After opening an app the next step waits for it in front (at most 3 s), then settles via AX notifications + screen watch.
     func waitForFront(_ app: String) async {
         let until = Date().addingTimeInterval(3)
-        while Date() < until, !Task.isCancelled, !EyeHands.isFront(app) { try? await Task.sleep(nanoseconds: 100_000_000) }
-        let drawn = Date().addingTimeInterval(1.5)
-        while Date() < drawn, !Task.isCancelled, Date().timeIntervalSince(lastChange) < 0.3 { try? await Task.sleep(nanoseconds: 50_000_000) }
+        while Date() < until, !Task.isCancelled, !EyeHands.isFront(app) { try? await Task.sleep(nanoseconds: 50_000_000) }
+        guard !Task.isCancelled else { return }
+        _ = await settleWithObserver(longer: true)
     }
 
-    // Briefly settle (at most one capture interval): an action's result is shown once, not half-drawn. After a cloud
-    // action (4/9) up to 1.5 s more while the screen still changes: its next answer takes seconds and should see the end.
+    // H11: notification-based settle (AXObserver on the front app: 80 ms quiet after first event, at most 600 ms;
+    // with no AX notifications, fall back to screen-change watch up to 1.5 s). Keeps the cloud's 1.5 s cap.
     func settle(longer: Bool = false) async {
-        let until = Date().addingTimeInterval(longer ? 1.5 : 0.25)
-        while Date() < until, Date().timeIntervalSince(max(lastChange, MacWebAX.shared.lastChange)) < 0.08, !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 30_000_000)
+        _ = await settleWithObserver(longer: longer)
+    }
+
+    /// Runs H11 settle and reports whether any AX event or screen change was observed while settling.
+    @discardableResult
+    func settleWithObserver(longer: Bool = false) async -> Bool {
+        let observer = MacAXObserver()
+        defer { observer.stop() }
+        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier { _ = observer.watch(pid: pid) }
+        let started = ProcessInfo.processInfo.systemUptime
+        let startDate = Date()
+        var prevScreen = lastChange
+        var prevWebAX = MacWebAX.shared.lastChange
+        var screenTimes: [TimeInterval] = []
+        let sinceLast = startDate.timeIntervalSince(max(prevScreen, prevWebAX))
+        if sinceLast < EyeSettleRule.quiet {
+            screenTimes.append(started - max(0, sinceLast))
         }
+        let initialWait: TimeInterval = longer ? EyeSettleRule.initialWait : (sinceLast < EyeSettleRule.quiet ? EyeSettleRule.quiet : 0)
+        var sawChange = false
+        while !Task.isCancelled {
+            if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid != observer.watchedPID {
+                _ = observer.watch(pid: pid)
+            }
+            let now = ProcessInfo.processInfo.systemUptime
+            if lastChange != prevScreen {
+                prevScreen = lastChange
+                screenTimes.append(now)
+                sawChange = true
+            }
+            if MacWebAX.shared.lastChange != prevWebAX {
+                prevWebAX = MacWebAX.shared.lastChange
+                observer.record(now)
+                sawChange = true
+            }
+            if !observer.eventTimes.isEmpty { sawChange = true }
+            if case .settled = EyeSettleRule.decide(eventTimes: observer.eventTimes, screenChangeTimes: screenTimes,
+                                                    now: now, started: started, initialWait: initialWait,
+                                                    maxWait: EyeSettleRule.maxFallback) {
+                break
+            }
+            try? await Task.sleep(nanoseconds: UInt64(EyeSettleRule.poll * 1_000_000_000))
+        }
+        return sawChange
     }
 }

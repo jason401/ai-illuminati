@@ -76,6 +76,8 @@ import AILocalization
     var activeVoiceTurnID: UUID?                                                     // W7: current voice turn ID
     var speculative: (turnID: UUID, text: String, answer: EyeAnswer, marks: EyeMarkSnapshot?, at: Date)?
     var specTask: Task<Void, Never>?
+    var aheadTask: Task<Void, Never>?   // F10: the Mac's choice judged while the user still speaks (EyeAhead)
+    var lastWords: Date?                // M2: when the words of the speech just heard last changed (its end)
     var recent: (goal: String, action: String, at: Date)?
     static func name(_ action: EyeHands.Action) -> String { EyeGoalState.name(action) }
 

@@ -246,7 +246,7 @@ struct EyeAnnotation: Identifiable, Equatable {
             } else {
                 let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 20, height: 20), styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
-                p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+                    p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
                 p.isOpaque = false
                 p.backgroundColor = .clear
                 p.ignoresMouseEvents = false

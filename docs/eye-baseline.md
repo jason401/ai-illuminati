@@ -1,0 +1,80 @@
+# Eye baseline (M10) and the Kamil comparison (M12)
+
+Status 2026-12-26: **not measured yet.** Both runs take over this Mac's screen, mouse and microphone for hours, need
+Accessibility, Screen Recording and Microphone for the build that runs them, and spend the personal subscriptions Eye
+uses. Only the user can start them. Everything they need is ready; this page is what to run and how to read it.
+
+## M10: what the baseline is
+
+Eye as of `01ed65e` (the plan's starting point, before the v3 changes), with Haiku, Sonnet and Terra (ChatGPT), each on
+all 40 tasks of `tools/bench/eye_tasks/tasks.json` twice: 240 runs. A run is judged by its end state
+(`tools/bench/eye_tasks/judge.py`), not by what Eye says.
+
+The branch `eye-baseline-01ed65e` (local, commit `93df9eb`) is `01ed65e` plus only the runner's door into Eye
+(`AIEye/EyeBenchInbox.swift`, one line in `EyeController`) and the bench tools. No Eye behaviour of the baseline changes.
+The same 240 runs on `main` afterwards show what v3 changed.
+
+```sh
+# 1. Build the baseline candidate (the installed app is not touched; quit it before running the candidate).
+git worktree add /tmp/eye-baseline eye-baseline-01ed65e   # once; the branch is local
+cd /tmp/eye-baseline && zsh tools/build_app.sh --stage
+# 2. Start the candidate, turn Eye on, pick the model in Eye's menu (Haiku first), agree to the screen for that account.
+# 3. An empty folder of your own as the runner's inbox, named to the app (the runner never writes the app's settings):
+mkdir -m 700 /tmp/eye-inbox /tmp/eye-results && defaults write local.aiilluminati eyeBenchInbox /tmp/eye-inbox
+# 4. All 40 tasks, twice, per model (Korean requests; --lang en for English):
+python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox > /tmp/eye-results/haiku-1.json
+python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox > /tmp/eye-results/haiku-2.json
+#    then Sonnet and Terra in Eye's menu, the same two commands each.
+# 5. Afterwards:
+defaults delete local.aiilluminati eyeBenchInbox
+```
+
+Optional during the runs: `defaults write local.aiilluminati eyeTraceEnabled -bool true` keeps each step (request,
+controls, the prompt, the answer and the screen sent, 0600, gone after 7 days, never for mail, messages, notes, calendar
+or a password field) for `tools/bench/eye_replay.py --trace`. Turn it off with `defaults delete ... eyeTraceEnabled`.
+`main` builds have it; the baseline branch keeps only `01ed65e`'s shorter trace.
+
+## M10: how a failed run is classified
+
+Each failed run gets one cause, the first that applies, from its result JSON (`status`, `error`, `steps`), the
+judge's reasons and `~/Library/Logs/AI Illuminati/eye.jsonl` (lane, step times):
+
+| Cause | Sign |
+|---|---|
+| False done | `status` finished, the judge fails it |
+| Wrong target | a click on another control than the task's (judge reason names the control) |
+| Input lost | typed text missing or in another field |
+| Repeats | the same action again without a change, or the goal's call limit |
+| Misread | the model's line names a control or text that is not on the screen |
+| Blocked | a card, a sign-in or a dialog the task did not expect |
+| Slow | the task's time limit (`timeout`) with steps still going |
+
+Report per model: right / 80, the cause counts, false-done rate, and from eye.jsonl the p50 of decision, settle,
+capture, marks, the call's launch/first/result/exit and execution (M2 fields), and for the 7 voice tasks speech end →
+first action (`speechMS`).
+
+| Model | Right /80 | False done | Wrong target | Input lost | Repeats | Misread | Blocked | Slow | Step p50 s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Haiku | — | — | — | — | — | — | — | — | — |
+| Sonnet | — | — | — | — | — | — | — | — | — |
+| Terra | — | — | — | — | — | — | — | — | — |
+
+## M12: Kamil comparison
+
+The same everyday sentences (`tools/tests/eye_intent.swift`, the 40 everyday rows, English) and the same practice pages
+(`tools/bench/eye_pages`), once through Kamil's Skyfall 0.4.0 and once through Eye (`main`, rules and the Mac's model, no
+cloud): for each, right first action, speech end → first action, and wrong targets. Skyfall needs macOS 27 (this Mac has
+27.2) and its own 3.2 GB Gemma model; it is a separate app that must be installed and given Accessibility, Screen
+Recording and Microphone by the user. Speak each sentence (or play it with `say`) with the page in front; time from the
+end of speech to the first visible action from a screen recording, the same for both apps.
+
+| Set | App | Right first action | Speech end → action p50 s | Wrong targets |
+|---|---|---:|---:|---:|
+| Everyday 40 (en) | Skyfall 0.4.0 | — | — | — |
+| Everyday 40 (en) | Eye main | — | — | — |
+| Practice pages 20 | Skyfall 0.4.0 | — | — | — |
+| Practice pages 20 | Eye main | — | — | — |
+
+What is known without the live run: on the 20 practice cases Eye's local lane with Qwen3.5 2B clicks 11 (all right),
+hands 9 to the cloud and clicks nothing wrong (docs/eye-local-models.md, F8); with the choice judged while the user still
+speaks (F10) that lane's decision is ready at the end of speech when the words and the screen are unchanged.

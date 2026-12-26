@@ -54,6 +54,10 @@ extension EyeRouter {
 /// request does not name: the cloud (or the local agent) decides instead.
 enum EyeChoice {
     static let threshold = 0.8
+    /// The share `click` needs among the eight lanes. 0.5, not 0.8: on the 20 practice cases with Qwen3.5 2B (the app's
+    /// engine) 0.8 let the lane act on 6 and 0.5 on 11, both with no wrong click; the pick's 0.8 and the shuffled
+    /// recheck are what keep wrong clicks out (docs/eye-local-models.md, F8).
+    static let laneShare = 0.5
     static let ids: [String] = (65...90).map { String(UnicodeScalar($0)!) } + (97...121).map { String(UnicodeScalar($0)!) }
     static let none = "none"
     /// Kamil's eight lanes, scored the same way before a control is picked: only `click` goes on to the choice.
@@ -104,6 +108,7 @@ enum EyeChoice {
     /// The whole choice through `score` (the brain's multiple choice): the lane, the pick, the shuffled check.
     static func decide(_ request: String, app: String?, marks: EyeMarkSnapshot,
                        score: ([String], String) -> Result<ScreenScores, ScreenFailure>) -> Verdict {
+        if let kept = Ahead.take(request, app: app, marks: marks) { return kept }
         let lane = score(lanes, laneQuestion(request, app: app))
         guard case .success(let routed) = lane else {
             if case .failure(let f) = lane { return .pass(f.unsupported ? "no multiple choice" : f.message) }
@@ -111,7 +116,7 @@ enum EyeChoice {
         }
         let shares = routed.shares
         guard let top = shares.indices.max(by: { shares[$0] < shares[$1] }), top < lanes.count else { return .pass("no lane") }
-        guard lanes[top] == "click", shares[top] >= threshold else { return .pass("lane \(lanes[top]) \(String(format: "%.2f", shares[top]))") }
+        guard lanes[top] == "click", shares[top] >= laneShare else { return .pass("lane \(lanes[top]) \(String(format: "%.2f", shares[top]))") }
         let order = listed(marks.marks)
         guard !order.isEmpty else { return .pass("no controls") }
         guard case .success(let first) = score(candidates(order.count), question(request, marks: marks.marks, order: order)),
@@ -123,5 +128,33 @@ enum EyeChoice {
         let mark = marks.marks[chosen.mark]
         if MacControl.risky(mark.label) != nil, !named(mark.label, in: request) { return .pass("risky control not named") }
         return .pick(mark, share: chosen.share)
+    }
+}
+
+extension EyeChoice {
+    /// F10: a choice judged while the user was still speaking (EyeRun.judgeAhead), kept 10 s for the same words, front
+    /// app and marks (number, role, name and box alike: the same screen), then used once by `decide` instead of asking
+    /// the model again. Never an action by itself.
+    enum Ahead {
+        static let life: TimeInterval = 10
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var kept: (key: String, verdict: Verdict, at: Date)?
+        static func key(_ request: String, app: String?, marks: EyeMarkSnapshot) -> String {
+            let screen = marks.marks.map { m in
+                "\(m.number)|\(m.role)|\(m.label)|\(Int(m.box.minX)),\(Int(m.box.minY)),\(Int(m.box.width)),\(Int(m.box.height))"
+            }
+            return ([request, app ?? "", String(marks.appPID)] + screen).joined(separator: "\n")
+        }
+        static func keep(_ request: String, app: String?, marks: EyeMarkSnapshot, _ verdict: Verdict, now: Date = Date()) {
+            lock.withLock { kept = (key(request, app: app, marks: marks), verdict, now) }
+        }
+        static func take(_ request: String, app: String?, marks: EyeMarkSnapshot, now: Date = Date()) -> Verdict? {
+            lock.withLock {
+                guard let k = kept, now.timeIntervalSince(k.at) < life, k.key == key(request, app: app, marks: marks) else { return nil }
+                kept = nil
+                return k.verdict
+            }
+        }
+        static func clear() { lock.withLock { kept = nil } }
     }
 }

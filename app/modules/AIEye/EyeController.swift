@@ -662,6 +662,7 @@ import AIModels
         Task.detached {
             let feed = EyePrompt.LineFeed(screen: screen) { sink.yield(.lines($0)) }
             let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen, instructions: instr)
+            EyeTrace.sent(stepID, prompt: prompt)
             let answer = Self.sendCloud(ref, accountTitle: accountTitle, png: png, prompt: prompt, run: run,
                                         cancel: token, wait: EyePrompt.timeout, caller: caller, onText: feed.read, stepID: stepID).map(feed.whole)
             sink.yield(.end(token.isCancelled ? nil : answer))
@@ -805,7 +806,7 @@ import AIModels
                 let me = EyeController.shared
                 let startedSpeaking = me.hearing.isEmpty && !text.isEmpty
                 // Speech continued: cancel any pending speculative decide and discard stale speculation.
-                if text != me.hearing { me.run.cancelSpeculation(discard: true) }
+                if text != me.hearing { me.run.cancelSpeculation(discard: true); if !text.isEmpty { me.run.lastWords = Date() } }
                 me.hearing = text
                 me.panel?.refresh()
                 // W11: on the first volatile words, update clean screen memory so vision finishes while the user speaks.
@@ -818,6 +819,7 @@ import AIModels
             voice.paused = { [weak voice] turnID, text in
                 guard let voice, EyeController.shared.ears === voice else { return }
                 EyeController.shared.run.startSpeculativeDecide(turnID: turnID, text: text)
+                if EyeController.shared.run.judgeAhead(text) == .cloud { EyeController.shared.warmCloud() }   // F10
             }
             voice.heard = { [weak voice] heard in
                 guard let voice, EyeController.shared.ears === voice else { return }

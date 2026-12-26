@@ -22,6 +22,36 @@ What it means for Eye:
   or more that also survives the shuffled list, so a wrong top pick more often goes on to the cloud than gets clicked.
 - 20 cases are few: one case is 5 points. Treat the gap between the two models as real, the exact scores as rough.
 
+## F8: Eye's own local lane on the same 20 cases (2026-12-26)
+
+The 20 cases again, but asked the way Eye's local lane asks (`EyeChoice.decide` in AIEye/EyeRouter.swift, mirrored by
+`tools/bench/eye_choice/rescore.py`): first Kamil's eight lanes (click must be the top lane with at least the lane share),
+then the controls as letters plus "none" (the pick needs a share of 0.8), then the same question with the list shuffled
+(the pick must not change). What the lane does not pick goes on to the cloud (or the local agent). Qwen3.5 2B MLX 4-bit
+`674aaa7` through the app's own engine (mlx_eye `Session`, same-screen prefix reused); the screen is loaded before the
+timer, so the time is the request's three questions on a held screen.
+
+| Lane share | Clicked | Right | Wrong | Handed on | "None" cases handed on | Median ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0.8 (first version) | 6 | 6 | 0 | 14 | 2/2 | 337 |
+| **0.5 (now, `EyeChoice.laneShare`)** | **11** | **11** | **0** | 9 | 2/2 | 437 |
+| 0 (click only has to be the top lane) | 12 | 12 | 0 | 8 | 2/2 | 488 |
+
+- No wrong click at any lane share: the pick's 0.8 and the shuffled recheck keep the wrong top picks of the plain
+  comparison above (Qwen 15/20 when it must always answer) from being clicked. Those go to the cloud instead.
+- 0.8 on the lane question was the main loss (8 of the 14 handed on). 0.5 is the middle: it doubles what the Mac
+  answers by itself and keeps "click" the clear first lane. 20 cases are few; the count of wrong clicks is what to watch
+  in real use (eye.jsonl route `local`, EyeTrace).
+- The plan's bar (18/20 first actions right) is not met by the lane alone with this model: 11 right, 9 handed on, 0 wrong.
+  Gemma 4 E2B (18/20 in the plain comparison) would need mlx_eye's engine to load Gemma 4 first.
+- Everyday 40 (`tools/tests/eye_intent.swift`): 29 sentences are rules, 6 go to this lane, 5 to the cloud. The 6 lane
+  sentences need a live screen, so how many of them the lane finishes is measured only in real use.
+
+```sh
+M=$(ls -d ~/.cache/huggingface/hub/models--mlx-community--Qwen3.5-2B-4bit/snapshots/*/)
+~/Library/Caches/eye-bench/venv/bin/python -B tools/bench/eye_choice/rescore.py ~/Library/Caches/eye-bench/cases "$M" 0.5
+```
+
 ## Reproduction
 
 Run from the repository root. The first commands check the same local prerequisites and run the render and cache-only paths attempted here. Use a fresh directory on each run. The Chrome profile is temporary.

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import AILocalization
 
 // H2 · Kamil K8. Keep the full field local. Neither the text nor the selection goes to logs/cards.
@@ -86,6 +87,83 @@ enum MacInput {
         return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, value) == .success
     }
 
+    // H3. A web editor may listen to KeyboardEvent.code. Keep the Unicode payload for
+    // input sources other than US English. Never synthesize Return, Tab or a shortcut.
+    struct Key: Equatable {
+        var code: CGKeyCode
+        var shift: Bool
+    }
+    private static let shifted = Dictionary(uniqueKeysWithValues: zip(
+        Array("~!@#$%^&*()_+{}|:\"<>?"), Array("\u{60}1234567890-=[]\\;',./")))
+    static func key(_ c: Character) -> Key? {
+        guard c.isASCII else { return nil }
+        let base = shifted[c] ?? c
+        guard let code = Hands.keyCodes[base == " " ? "space" : base.lowercased()] else { return nil }
+        return Key(code: CGKeyCode(code), shift: c.isUppercase || base != c)
+    }
+
+    @MainActor protocol Clipboard {
+        associatedtype Snapshot
+        var revision: Int { get }
+        func save() -> Snapshot?
+        func prepare() -> Int
+        func write(_ text: String) -> Bool
+        func restore(_ snapshot: Snapshot) -> Bool
+    }
+
+    @MainActor private struct SystemClipboard: Clipboard {
+        let board: NSPasteboard
+        var revision: Int { board.changeCount }
+        func save() -> [NSPasteboardItem]? {
+            guard let items = board.pasteboardItems else { return nil }
+            var copies: [NSPasteboardItem] = [], bytes = 0
+            for item in items {
+                let copy = NSPasteboardItem()
+                guard !item.types.isEmpty, !item.types.contains(where: {
+                    ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"].contains($0.rawValue)
+                }) else { return nil }
+                for type in item.types {
+                    guard let data = item.data(forType: type), data.count <= 16_777_216 - bytes,
+                          copy.setData(data, forType: type) else { return nil }
+                    bytes += data.count
+                }
+                copies.append(copy)
+            }
+            return copies
+        }
+        func prepare() -> Int { board.prepareForNewContents(with: .currentHostOnly) }
+        func write(_ text: String) -> Bool { board.setString(text, forType: .string) }
+        func restore(_ snapshot: [NSPasteboardItem]) -> Bool {
+            board.clearContents()
+            return snapshot.isEmpty || board.writeObjects(snapshot)
+        }
+    }
+
+    // No fallback after a paste event, even if cancelled. Don't overwrite a newer user copy.
+    @MainActor static func paste<B: Clipboard>(_ text: String, board: B, check: () throws -> Void,
+                                              send: () -> Void, pause: () async throws -> Void) async throws -> Bool {
+        guard text.count > 120 else { return false }
+        let initial = board.revision
+        guard let saved = board.save(), board.revision == initial else { return false }
+        try check()
+        guard board.revision == initial else { return false }
+        let failure = MacControl.HandError(message: L("클립보드 변경을 확인할 수 없어요. 다시 시도하지 말고 확인하세요.",
+                                                    "Could not verify the clipboard change. Do not retry."))
+        let change = board.prepare()
+        do {
+            guard board.revision == change, board.write(text) else { throw failure }
+            try check()
+            guard board.revision == change else { throw failure }
+            send()
+            try await pause()
+        } catch {
+            if board.revision == change { _ = board.restore(saved) }
+            throw error
+        }
+        if board.revision == change, !board.restore(saved) { throw failure }
+        return true
+    }
+
     @MainActor static func type(_ text: String, _ session: MacControl.Session) async throws {
         let stale = MacControl.HandError(message: EyeRecovery.targetChanged)
         guard let focus = EyeHands.target(nil), focus.enabled != false else { throw stale }
@@ -104,7 +182,8 @@ enum MacInput {
         session.selectedField = nil
         defer { session.posting = false }
         // Web focus can select the original contents without a select-all action.
-        if !explicit && MacControl.inWebArea(element), let range = field(element).selection, range.length > 0 {
+        let web = MacControl.inWebArea(element)
+        if !explicit && web, let range = field(element).selection, range.length > 0 {
             try check()
             let caret = NSRange(location: NSMaxRange(range), length: 0)
             session.posting = true
@@ -141,12 +220,23 @@ enum MacInput {
                     guard setRange(range, on: element), field(element).selection == range else { throw stale }
                 }
             }
-            for chunk in chunks {
+            if session.eyeHands && text.count > 120 {
                 try await Hands.shared.waitForQuiet(session)
                 try check()
-                Hands.unicode(chunk)
+                if try await paste(text, board: SystemClipboard(board: .general), check: check, send: {
+                    session.posting = true
+                    Hands.press(CGKeyCode(kVK_ANSI_V), flags: .maskCommand)
+                }, pause: { try await Task.sleep(nanoseconds: 600_000_000) }) { return }
+            }
+            let physical = session.eyeHands && web
+            for chunk in physical ? text.flatMap({ MacInput.chunks(String($0)) }) : chunks {
+                try await Hands.shared.waitForQuiet(session)
+                try check()
+                session.posting = true
+                Hands.unicode(chunk, key: physical ? chunk.first.flatMap(key) : nil)
                 try await Task.sleep(nanoseconds: 8_000_000)
             }
         })
     }
+
 }

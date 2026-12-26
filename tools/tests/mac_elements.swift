@@ -61,6 +61,21 @@ func testMacElements() {
     expect(MacMenus.list([0], withinBudget: { false }, read: { _ in fatalError("past budget") }).isEmpty,
            "H5 budget checked before every read")
     expect(MacMenus.Item<Int>(title: "Help", key: "h", modifiers: 12).line == "Help ⌃H", "H5 no implicit command when suppressed")
+    let tree: [Int: MacMenus.Item<Int>] = [
+        1: .init(title: "File", children: [2, 3]), 2: .init(title: "Open…"),
+        3: .init(title: "Move", children: [4]), 4: .init(title: "Trash"),
+        5: .init(title: "File", children: [2]), 6: .init(title: "Edit", children: [2, 2])]
+    func resolve(_ path: [String], roots: [Int] = [1]) -> Int? {
+        MacMenus.resolve(path, roots: roots, read: { tree[$0] })?.0
+    }
+    expect(resolve(["File", "Move", "Trash"]) == 4 && resolve(["File", "Open…"]) == 2, "H6 exact full path")
+    expect(resolve(["File", "Open"]) == nil && resolve(["File", "Move"]) == nil && resolve(["Trash"]) == nil
+           && resolve(["File", "Open…"], roots: [1, 5]) == nil && resolve(["Edit", "Open…"], roots: [6]) == nil
+           && resolve(["File", "Open…"], roots: [1, 99]) == nil, "H6 no partial, submenu, duplicate or unreadable paths")
+    expect(MacMenus.risk(["File", "Move", "Trash"], item: tree[4]!) != nil
+           && MacMenus.risk(["삭제", "All"], item: tree[2]!) != nil
+           && MacMenus.risk(["App", "Quit"], item: MacMenus.Item<Int>(title: "Quit", key: "q")) != nil
+           && MacMenus.risk(["File", "Open…"], item: tree[2]!) == nil, "H6 risk checks include parents and shortcuts")
     typealias Item = MacControl.UIItem
     // Numbers: the same element keeps its number; a new one gets the next; two of the same name are told apart by order.
     var numbers: [String: Int] = [:], next = 1

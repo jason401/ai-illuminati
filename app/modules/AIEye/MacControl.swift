@@ -13,6 +13,8 @@ public enum MacControl {
     static let screenNames: Set<String> = ["mac_screenshot", "mac_windows", "mac_ui", "mac_wait"]
     static let inputNames: Set<String> = ["mac_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_run"]
     static let handNames: Set<String> = inputNames.union(["mac_open"])
+    // Private dispatch only. Keep the chat schema, mac_run allowlist and bridge timeouts unchanged.
+    static let eyeInputs: Set<String> = ["mac_menu", "mac_place_window", "mac_hover"]
     /// Names the bridge waits longer for: hands (a card, the user's input), mac_wait (up to 30 s) and mac_run.
     public static let slowNames: Set<String> = handNames.union(["mac_wait"])
     /// How long the app waits for one call before it gives up and cancels it.
@@ -88,7 +90,7 @@ public enum MacControl {
 
     @MainActor public static func perform(_ name: String, _ arguments: [String: Any], scope: UUID? = nil) async -> [String: Any] {
         if name == "mac_run" { return await run(arguments, scope: scope) }
-        if handNames.contains(name) { return await hand(name, arguments, session: scope.flatMap(session)) }
+        if handNames.contains(name) || eyeInputs.contains(name) { return await hand(name, arguments, session: scope.flatMap(session)) }
         // Viewing is "on" only: a name left out of the list is refused when called anyway.
         if let account = scope.flatMap(session)?.account, !allowed(name, account) {
             return failure(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings)."))
@@ -240,6 +242,7 @@ extension MacControl {
         var switchRequest: SwitchRequest?
         var goalWords: String?              // Eye: the request its goal runs, for H7's switch state
         var verifiedInput = false
+        var eyeHands: Bool { account.id == EyeHands.accountID && verifiedInput }
         var selectedField: AXUIElement?
         var singlePress = false
         var checkWindows = false
@@ -379,7 +382,10 @@ extension MacControl {
 
     @MainActor static func hand(_ name: String, _ arguments: [String: Any], session: Session?) async -> [String: Any] {
         guard let session, !session.stopped else { return failure(L("이 답의 맥 조작이 끝났어요.", "Mac control for this answer has ended.")) }
-        guard allowed(name, session.account) else { return failure(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings).")) }
+        let eyeOnly = eyeInputs.contains(name)
+        guard (!eyeOnly || session.eyeHands), allowed(eyeOnly ? "mac_click" : name, session.account) else {
+            return failure(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings)."))
+        }
         guard AXIsProcessTrusted() else {
             return failure(L("손쉬운 사용 권한이 꺼져 있어요: AI별 설정 ▸ 손쉬운 사용에서 AI Illuminati를 켜 주세요.",
                              "Accessibility access is off. In AI Settings, turn on Accessibility for AI Illuminati."))
@@ -598,12 +604,76 @@ extension MacControl {
         }
     }
 
+    struct Gesture: Equatable {
+        let count: Int
+        let flags: CGEventFlags
+        var label: String {
+            if flags == .maskCommand { return L("⌘ 클릭", "⌘ click") }
+            if flags == .maskShift { return L("⇧ 클릭", "⇧ click") }
+            return L("세 번 클릭", "Triple-click")
+        }
+    }
+
+    static func gesture(_ args: [String: Any], _ session: Session) throws -> Gesture? {
+        guard session.eyeHands, args["count"] != nil || args["modifier"] != nil else { return nil }
+        let bad = HandError(message: L("좌표와 함께 세 번 클릭이나 ⌘/⇧ 클릭 중 하나를 지정하세요.",
+                                      "Use coordinates with either a triple-click or a cmd/shift click."))
+        guard args["element"] == nil, args["button"] == nil || args["button"] as? String == "left",
+              args["double"] as? Bool != true, session.switchRequest == nil else { throw bad }
+        if args["count"] != nil {
+            guard number(args, "count") == 3, args["modifier"] == nil else { throw bad }
+            return Gesture(count: 3, flags: [])
+        }
+        guard let key = args["modifier"] as? String, ["cmd", "shift"].contains(key) else { throw bad }
+        return Gesture(count: 1, flags: key == "cmd" ? .maskCommand : .maskShift)
+    }
+
     @MainActor private static func input(_ name: String, _ arguments: [String: Any], _ session: Session) async throws -> [String: Any] {
         let say = session.speaker
         switch name {
+        case "mac_menu", "mac_place_window":
+            guard let app = NSWorkspace.shared.frontmostApplication, EyeHands.allowedApp(app.bundleIdentifier) else {
+                throw HandError(message: EyeRecovery.targetChanged)
+            }
+            let action: String, risk: String?, execute: () throws -> String
+            if name == "mac_menu" {
+                guard let path = arguments["path"] as? [String], let item = MacMenus.find(path, in: app) else {
+                    throw HandError(message: L("메뉴 경로가 없거나 모호해요.", "Menu path missing or ambiguous."))
+                }
+                action = L("메뉴 ", "Menu ") + path.joined(separator: " → ")
+                risk = MacMenus.risk(path, item: item.info)
+                execute = { try MacMenus.press(item, path: path, in: app, session: session); return action }
+            } else {
+                guard let position = arguments["position"] as? String, let move = MacWindow(app, position: position) else {
+                    throw HandError(message: L("창이나 배치 위치를 확인할 수 없어요.", "Cannot verify window or position."))
+                }
+                action = L("창 배치 ", "Place window ") + position
+                risk = nil
+                execute = { try move.place(session) }
+            }
+            let target = try await permit(session, capability: .input, action: action,
+                                          verb: { L(subject(say) + " \($0)에서 조작하려고 해요", "\(say) wants to act in \($0)") },
+                                          detail: windowDetail(app), typing: true, risky: risk, resolve: { self.target(app) })
+            try Hands.shared.check(session)
+            guard !app.isTerminated, app.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                  !secureFocus() else { throw HandError(message: EyeRecovery.targetChanged) }
+            let result = try execute() + " · " + target.name
+            session.note(result)
+            return done(result)
+        case "mac_hover":
+            let at = try point(arguments, "x", "y", session)
+            let action = L("마우스 올리기", "Hover") + " (\(Int(at.x)), \(Int(at.y)))"
+            let target = try await permit(session, capability: .input, action: action,
+                                          verb: { L(subject(say) + " \($0)에서 마우스를 움직이려고 해요", "\(say) wants to move the pointer in \($0)") },
+                                          detail: "", typing: false, resolve: { self.target(app(at: at)) })
+            try requireUncovered(at, in: session)
+            try await Hands.moveCursor(to: at, session, hover: true)
+            session.note(action + " · " + target.name)
+            return done(action + " · " + target.name)
         case "mac_click":
+            let special = try gesture(arguments, session)
             let right = arguments["button"] as? String == "right", twice = arguments["double"] as? Bool == true
-            let kind = right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("클릭", "Click")
+            let kind = special?.label ?? (right ? L("오른쪽 클릭", "Right-click") : twice ? L("두 번 클릭", "Double-click") : L("클릭", "Click"))
             if let n = try elementNumber(arguments) { return try await clickElement(n, kind: kind, right: right, twice: twice, session) }
             guard number(arguments, "x") != nil, number(arguments, "y") != nil else {
                 throw HandError(message: L("element(mac_ui의 #번호)나 x, y를 주세요.", "Give element (a #number from mac_ui) or x and y."))
@@ -622,7 +692,13 @@ extension MacControl {
             }
             try await Hands.moveCursor(to: at, session)
             try Hands.shared.check(session)
-            if session.singlePress && !unverified {
+            if let special {
+                try requireUncovered(at, in: session)
+                guard let hit = EyeHands.target(at), hit.enabled != false, hit.pid == target.app?.processIdentifier,
+                      riskyAt(at).map({ $0 == asked }) ?? true else { throw HandError(message: EyeRecovery.targetChanged) }
+                try Hands.shared.check(session)
+                Hands.click(at, right: false, count: special.count, flags: special.flags)
+            } else if session.singlePress && !unverified {
                 if let note = try eyeClick(at, element: nil, right: right, twice: twice, session) { return done(note) }
             } else {
                 try requireUncovered(at, in: session)
@@ -714,9 +790,11 @@ extension MacControl {
         let workspace = NSWorkspace.shared
         if let address = arguments["url"] as? String, !address.isEmpty {
             // Only web pages: a file or custom scheme could run anything.
-            guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else {
+            guard let requested = URL(string: address), ["http", "https"].contains(requested.scheme?.lowercased() ?? ""), requested.host != nil,
+                  let url = session.eyeHands ? MacTabs.destination(requested, goal: session.goalWords) : requested else {
                 throw HandError(message: L("http 또는 https 주소만 열 수 있어요.", "Only http or https addresses can be opened."))
             }
+            let address = session.eyeHands ? url.absoluteString : address
             let preferred = (arguments["browser"] as? String).flatMap { EyeHands.browsers.contains($0) ? workspace.urlForApplication(withBundleIdentifier: $0) : nil }
             guard let handler = preferred ?? workspace.urlForApplication(toOpen: url) else { throw HandError(message: L("이 주소를 열 앱이 없어요.", "No app opens this address.")) }
             let bundle = Bundle(url: handler)?.bundleIdentifier ?? handler.lastPathComponent
@@ -728,6 +806,14 @@ extension MacControl {
                 Target(app: nil, bundle: bundle, name: name, own: bundle == Bundle.main.bundleIdentifier)
             })
             try Hands.shared.check(session)
+            if session.eyeHands {
+                if try MacTabs.reuse(url, bundle: bundle, session: session) {
+                    let note = L("열린 탭으로 이동", "Switched to an open tab") + " · " + target.name
+                    session.note(note)
+                    return done(note)
+                }
+                try Hands.shared.check(session)
+            }
             if let preferred {
                 let cfg = NSWorkspace.OpenConfiguration()
                 cfg.activates = true
@@ -913,9 +999,13 @@ extension MacControl {
         event.post(tap: .cghidEventTap)
     }
 
-    static func moveCursor(to target: CGPoint, _ session: MacControl.Session) async throws {
+    static func moveCursor(to target: CGPoint, _ session: MacControl.Session, hover: Bool = false) async throws {
         let dur = session.moveDuration
         guard dur > 0.01 else {
+            if hover {
+                try shared.check(session)
+                post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: target, mouseButton: .left))
+            }
             session.cursorMove?(target)
             return
         }
@@ -932,13 +1022,14 @@ extension MacControl {
         }
     }
 
-    static func click(_ point: CGPoint, right: Bool, count: Int) {
+    static func click(_ point: CGPoint, right: Bool, count: Int, flags: CGEventFlags? = nil) {
         post(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left))
         let button: CGMouseButton = right ? .right : .left
         for n in 1...count {
             for type in right ? [CGEventType.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp] {
                 let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: button)
                 event?.setIntegerValueField(.mouseEventClickState, value: Int64(n))
+                if let flags { event?.flags = flags }
                 post(event)
             }
         }
@@ -975,11 +1066,11 @@ extension MacControl {
         post(event)
     }
 
-    static func unicode(_ text: String) {
+    static func unicode(_ text: String, key: MacInput.Key? = nil) {
         let units = Array(text.utf16)
         for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-            event?.flags = []
+            let event = CGEvent(keyboardEventSource: source, virtualKey: key?.code ?? 0, keyDown: down)
+            event?.flags = key?.shift == true ? .maskShift : []
             event?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
             post(event)
         }

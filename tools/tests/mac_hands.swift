@@ -43,6 +43,21 @@ func testMacHands() {
     let second = MacControl.Session(account: account, room: UUID(), speaker: "ChatGPT (학교)")
     let eyeScope = EyeHands.begin(room: nil, stop: {}, note: { _ in })
     let eye = MacControl.session(eyeScope)
+    if let eye {
+        expect(eye.eyeHands && !first.eyeHands, "only EyeHands.begin opts in to v3 input")
+        expect((try? MacControl.gesture(["count": 3], eye)) == .init(count: 3, flags: []), "H10 triple click")
+        expect((try? MacControl.gesture(["modifier": "cmd"], eye))?.flags == .maskCommand
+               && (try? MacControl.gesture(["modifier": "shift"], eye))?.flags == .maskShift, "H10 modifier flags")
+        for bad: [String: Any] in [["count": true], ["count": 1.5], ["count": 4], ["count": 3, "double": true],
+                                   ["modifier": "ctrl"], ["count": 3, "modifier": "shift"], ["element": 1, "modifier": "cmd"]] {
+            do { _ = try MacControl.gesture(bad, eye); expect(false, "H10 invalid gesture must not downgrade to click") }
+            catch {}
+        }
+        do {
+            let chat = try MacControl.gesture(["count": 3, "modifier": "cmd"], first)
+            expect(chat == nil, "H10 chat still ignores unknown arguments")
+        } catch { expect(false, "chat click parser unchanged") }
+    }
     expect(eye?.webAccessibility == true && eye?.singlePress == true && eye?.verifiedInput == true
            && eye?.checkWindows == true && MacControl.webScopes.contains(eyeScope), "Eye opts in only for the lifetime of its session")
     EyeHands.finish(eyeScope)
@@ -87,10 +102,16 @@ func testMacHands() {
         expect(MacInput.chunks(String(repeating: "가", count: 18) + family).last == family, "H2 preserve joined emoji")
         let split = MacInput.chunks(mixed)
         expect(split.joined() == mixed && split.map { $0.utf16.count } == [19, 20, 4], "H2 safe Unicode events")
+        await testEyeClipboard()
     }
     let inputDeadline = Date().addingTimeInterval(5)
     while !inputTestDone && Date() < inputDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     expect(inputTestDone, "H2 fake field finished")
+    expect(MacInput.key("A") == .init(code: 0, shift: true) && MacInput.key("a") == .init(code: 0, shift: false)
+           && MacInput.key("?") == .init(code: 44, shift: true) && MacInput.key(" ") == .init(code: 49, shift: false),
+           "H3 physical keys and shift")
+    expect(MacInput.key("한") == nil && MacInput.key("😀") == nil && MacInput.key("\n") == nil, "H3 no synthetic return")
+    testEyePlacementAndTabs()
     expect(!first.singlePress, "H1 off for chat")
     func events(_ role: String, web: Bool, pressable: Bool = true, reply: Bool = true) -> [String] {
         var events: [String] = []
@@ -143,6 +164,8 @@ func testMacHands() {
     AICapabilities.set(.on, for: account, .apps)
     AICapabilities.set(.on, for: account, .screen)
     expect(names(account) == MacControl.handNames.union(["mac_screenshot", "mac_windows", "mac_ui", "mac_wait"]), "every Mac tool")
+    expect(names(account).isDisjoint(with: MacControl.eyeInputs) && MacControl.runTools.isDisjoint(with: MacControl.eyeInputs),
+           "H6/H8/H10 not offered to chat or mac_run")
     AICapabilities.set(.ask, for: account, .screen)
     expect(!names(account).contains("mac_screenshot"), "screen viewing has no ask yet: ask offers no screenshot")
     let gemini = Account(id: "mac-hands-gemini-\(UUID())", provider: .gemini, name: "Gemini")
@@ -165,6 +188,9 @@ func testMacHands() {
     let scope = UUID()
     let session = MacControl.Session(account: account, room: UUID(), speaker: "Claude (개인)")
     MacControl.begin(scope, session)
+    for name in MacControl.eyeInputs {
+        expect(run(name, [:], scope: scope)["isError"] as? Bool == true, "live chat cannot dispatch \(name)")
+    }
     MacControl.end(scope)
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     expect(session.stopped && run("mac_type", ["text": "hi"], scope: scope)["isError"] as? Bool == true, "an ended answer types nothing")
@@ -213,6 +239,64 @@ func testMacHands() {
     expect(ProjectCenter.shared.expired.contains { $0.room == room }, "an unanswered card stays as timed out")
     ProjectCenter.shared.cancel(room: room)
     print("PASS: Mac hands (rules, coordinates, lock, keys, tools per setting, the ask card)")
+}
+
+@MainActor private func testEyeClipboard() async {
+    final class Fake: MacInput.Clipboard {
+        var revision = 1, value = "original", saves = 0, restores = 0
+        var writable = true, available = true
+        func save() -> String? { saves += 1; return available ? value : nil }
+        func prepare() -> Int { revision += 1; value = ""; return revision }
+        func write(_ text: String) -> Bool { value = text; return writable }
+        func restore(_ snapshot: String) -> Bool { restores += 1; value = snapshot; return true }
+    }
+    for mode in ["short", "long", "new copy", "unavailable", "cancel", "write failure", "focus changed"] {
+        let board = Fake()
+        let text = String(repeating: "한", count: mode == "short" ? 120 : 121)
+        board.writable = mode != "write failure"
+        board.available = mode != "unavailable"
+        var sends = 0, checks = 0
+        let result = try? await MacInput.paste(text, board: board, check: {
+            checks += 1
+            if mode == "focus changed" && checks == 2 { throw CancellationError() }
+        }, send: {
+            expect(board.value == text && checks == 2, "H3 rechecked before paste")
+            sends += 1
+        }, pause: {
+            if mode == "new copy" { board.revision += 1; board.value = "new" }
+            if mode == "cancel" { throw CancellationError() }
+        })
+        switch mode {
+        case "short": expect(result == false && board.saves == 0 && sends == 0, "H3 120 characters skip clipboard")
+        case "unavailable": expect(result == false && board.revision == 1 && sends == 0, "H3 no partial snapshot")
+        case "new copy": expect(result == true && board.restores == 0 && board.value == "new", "H3 preserve newer copy")
+        case "long": expect(result == true && board.value == "original" && sends == 1, "H3 one paste then restore")
+        default: expect(result == nil && board.value == "original" && board.restores == 1 && sends == (mode == "cancel" ? 1 : 0),
+                        "H3 restore on \(mode), no replay")
+        }
+    }
+}
+
+private func testEyePlacementAndTabs() {
+    let left = MacWindow.usable(CGRect(x: -901, y: 200, width: 901, height: 700), primaryHeight: 800)
+    let main = CGRect(x: 0, y: 24, width: 1200, height: 776)
+    let frame = CGRect(x: -600, y: 30, width: 700, height: 400)
+    func layout(_ position: String) -> CGRect? { MacWindow.layout(position, window: frame, areas: [main, left]) }
+    expect(layout("maximize") == CGRect(x: -901, y: -100, width: 901, height: 700)
+           && layout("center") == CGRect(x: -801, y: 50, width: 700, height: 400), "H8 largest overlap, global AX coordinates")
+    expect(layout("left")?.width == 450 && layout("right")?.width == 451 && layout("left")?.maxX == layout("right")?.minX,
+           "H8 odd width has no gap or overlap")
+    expect(layout("fullscreen") == nil && MacWindow.layout("center", window: .zero, areas: [main]) == nil, "H8 invalid placement")
+    let home = URL(string: "https://example.org/")!, page = URL(string: "https://example.org/Doc?q=1#here")!
+    let tabs = ["https://example.org.evil.test/", "http://example.org/", "https://example.org:8080/", "https://example.org/Doc"].map { URL(string: $0)! }
+    expect(MacTabs.match(home, tabs: tabs) == 3 && MacTabs.match(home, tabs: tabs + [home]) == 4, "H9 exact URL then same origin")
+    expect(MacTabs.match(page, tabs: tabs) == nil && MacTabs.match(page, tabs: tabs + [page]) == 4, "H9 deep links require full match")
+    expect(MacTabs.destination(page, goal: "open example.org") == home
+           && MacTabs.destination(page, goal: "open \(page.absoluteString)") == page, "H9 retain requested path only")
+    expect(MacTabs.destination(URL(string: "https://name@example.org/x")!, goal: nil) == nil
+           && MacTabs.destination(URL(string: "file:///tmp/x")!, goal: nil) == nil, "H9 refuse credentials and non-web schemes")
+    let search = URL(string: "https://www.google.com/search?q=cats")!
+    expect(MacTabs.destination(search, goal: "search for cats") == search, "H9 keep rule-generated search")
 }
 
 // Review fixes: a card ends with its answer, typed text is never on the card or in the log.

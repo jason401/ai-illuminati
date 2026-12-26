@@ -6,6 +6,7 @@ import AILocalization
 // the unresolved label across the synchronous plan → asynchronous perform boundary.
 enum MacOCRClick {
     static let unresolved = 0
+    static var noMatch: String { L("일치하는 글자가 없어요.", "No matching text found.") }
     enum Match: Equatable { case none, one(CGPoint), several(Int) }
 
     static func choose(_ label: String, lines: [(text: String, box: CGRect)], pixels: CGSize, window: CGRect) -> Match {
@@ -93,7 +94,7 @@ enum MacOCRClick {
         }
         guard !Task.isCancelled, !session.stopped, request.current(), recheck() == nil else { return stale }
         switch match {
-        case .none: return (false, L("일치하는 글자가 없어요.", "No matching text found."))
+        case .none: return (false, noMatch)
         case .several(let count):
             return (false, L("일치하는 항목이 \(count)개예요. 다시 시도하지 말고 어느 항목인지 확인해 주세요.", "Found \(count) matches. Do not retry. Which one should I click?"))
         case .one(let point):

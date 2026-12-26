@@ -191,16 +191,20 @@ extension EyeRun {
             case .act(let a): look.direct = a
             case .ask(let question): turns.mark(g.scope, step: index, .cancelled); return .asked(question)
             case .refuse(let why): turns.mark(g.scope, step: index, .failed); return .failed(why)
-            case .look:
-                // A rule step the rules could not place (no unique label): the model does it and what follows.
-                g.goal = g.steps[g.step...].map(\.text).joined(separator: " ")
-                let kept = turns.turn(g.scope)?.understood.prefix(index) ?? []
-                turns.understood(g.scope, Array(kept) + [EyeStep(Self.describe(.model(g.goal)), .doing)])
-                g.ruled = g.step
-                g.modelled = true
+            case .look: handToModel(&g)
             }
         }
         return nil
+    }
+
+    /// A rule step the rules could not place (no unique label, nor its text read on screen): the model does it and
+    /// what follows.
+    func handToModel(_ g: inout Goal) {
+        g.goal = g.steps[g.step...].map(\.text).joined(separator: " ")
+        let kept = turns.turn(g.scope)?.understood.prefix(g.stepOffset + g.step) ?? []
+        turns.understood(g.scope, Array(kept) + [EyeStep(Self.describe(.model(g.goal)), .doing)])
+        g.ruled = g.step
+        g.modelled = true
     }
 
     /// Asks for the model's answer on this look: the last call's next line, a matching speculation, a new cloud call

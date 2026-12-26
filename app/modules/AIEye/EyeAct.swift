@@ -173,6 +173,8 @@ extension EyeRun {
                 self.host.refreshPanel()
             } else if let cardStart { cardTime += Date().timeIntervalSince(cardStart) }
         }) {
+            // V6: a named rule click found neither in Accessibility nor as one line of text goes to the model, as before.
+            if direct != nil, case .mark(MacOCRClick.unresolved, _, _, _) = action { handToModel(&g); return nil }
             if reason == stale && direct != nil {
                 turns.mark(scope, step: index, .cancelled)
                 return .failed(L("화면이 바뀌어 입력을 취소했어.", "Screen changed. Input cancelled."))
@@ -203,6 +205,9 @@ extension EyeRun {
         let firstNote = timing.ttfaMS.map { L(" · 첫 행동 \($0) ms", " · first action \($0) ms") } ?? ""
         let result = await EyeHands.perform(action, scope: hands)
         guard self.scope == scope else { return gone }
+        if !result.done, direct != nil, result.message == MacOCRClick.noMatch, case .mark(MacOCRClick.unresolved, _, _, _) = action {
+            handToModel(&g); return nil
+        }
         timing.approvalMS = Int(cardTime * 1000)
         timing.executed = result.done
         g.settleMore = usingCloud && result.done

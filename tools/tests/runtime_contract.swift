@@ -4,6 +4,8 @@ import AIAccounts
 #if canImport(AIRuntime)
 import AIRuntime
 #endif
+import AIModels
+import CoreGraphics
 
 // The promises of the Runtime (AIRuntime), checked from outside with only its public API and a fake command line
 // tool (a shell script started as the AI's tool): errors, Stop, time out, the process group, stream events in
@@ -1551,3 +1553,67 @@ expect(webBroken?.contains("boom from SearXNG") == true, "a SearXNG that does no
 unsetenv("AI_ILLUMINATI_TEST_RESOURCES")
 LocalWeb.loadForTests = nil; LocalWeb.resolveForTests = nil
 print("PASS: LocalWeb and SearXNG (fetch: schemes, HTML to text, entities, redirects, status errors, binary types, max_chars, Stop; search: install in the background, start and wait, results, engines down, stop)")
+
+// F6: a screen session's multiple choice, with fake engines (no Eye server). A session that cannot score says so with
+// `unsupported`, for score and yesNo alike; one that scores gives each candidate's log-probability in the order asked,
+// its shares sum to 1, yesNo is the share of "yes" against "no", and unsure stays nil.
+struct OldScreenEngine: ScreenModelSession {
+    var isOn: Bool { true }
+    var profile: ScreenProfile { ScreenProfile(budget: 960, contextCrop: true, rekeyShare: 0.35, measured: false) }
+    func start(cancel: RunCancellation?, progress: ((String) -> Void)?) -> String? { nil }
+    func stop() {}
+    func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String,
+                  saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> { .failure(ScreenFailure("no screen")) }
+    func delta(_ crops: [(png: Data, rect: CGRect)], priority: ScreenPriority, budget: Int, allowMulti: Bool,
+               saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> { .failure(ScreenFailure("no screen")) }
+    func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<ScreenAnswer, ScreenFailure> {
+        .failure(ScreenFailure("no screen"))
+    }
+    func checkpoint(_ name: String) -> Result<Int, ScreenFailure> { .success(0) }
+    func restore(_ name: String) -> Result<Int, ScreenFailure> { .success(0) }
+    func reset() {}
+}
+struct ScoringScreenEngine: ScreenModelSession {
+    let logProbs: [String: Double]
+    var isOn: Bool { true }
+    var profile: ScreenProfile { OldScreenEngine().profile }
+    func start(cancel: RunCancellation?, progress: ((String) -> Void)?) -> String? { nil }
+    func stop() {}
+    func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String,
+                  saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> { .failure(ScreenFailure("no screen")) }
+    func delta(_ crops: [(png: Data, rect: CGRect)], priority: ScreenPriority, budget: Int, allowMulti: Bool,
+               saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> { .failure(ScreenFailure("no screen")) }
+    func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<ScreenAnswer, ScreenFailure> {
+        .failure(ScreenFailure("no screen"))
+    }
+    func checkpoint(_ name: String) -> Result<Int, ScreenFailure> { .success(0) }
+    func restore(_ name: String) -> Result<Int, ScreenFailure> { .success(0) }
+    func reset() {}
+    func score(_ candidates: [String], question: String, fromCheckpoint: String?) -> Result<ScreenScores, ScreenFailure> {
+        .success(ScreenScores(scores: candidates.map { ScreenScore(candidate: $0, logProb: logProbs[$0] ?? -20) }, prefillMS: 3, totalMS: 9))
+    }
+}
+let oldScreen: ScreenModelSession = OldScreenEngine()
+if case .failure(let f) = oldScreen.score(["A", "B"], question: "Which opens Settings?", fromCheckpoint: nil) {
+    expect(f.unsupported && !f.message.isEmpty, "an engine without multiple choice fails plainly as unsupported: \(f)")
+} else { expect(false, "an engine without multiple choice cannot score") }
+if case .failure(let f) = oldScreen.yesNo("Is the dialog closed?", fromCheckpoint: nil) {
+    expect(f.unsupported, "and cannot answer yes/no either: \(f)")
+} else { expect(false, "an engine without multiple choice cannot answer yes/no") }
+expect(ScreenFailure("no screen").unsupported == false, "other failures are not unsupported")
+
+let scoring: ScreenModelSession = ScoringScreenEngine(logProbs: ["A": -0.2, "B": -2.0, "none": -3.0, "yes": -0.05, "no": -3.0])
+if case .success(let s) = scoring.score(["B", "A", "none"], question: "Which opens Settings?", fromCheckpoint: "clean") {
+    expect(s.scores.map(\.candidate) == ["B", "A", "none"] && s.scores[1].logProb == -0.2 && s.prefillMS == 3 && s.totalMS == 9,
+           "scores come in the order asked with the engine's numbers")
+    expect(abs(s.shares.reduce(0, +) - 1) < 1e-9 && s.shares[1] > s.shares[0] && s.best?.candidate == "A" && (s.best?.share ?? 0) > 0.7,
+           "shares sum to 1 and the best is the likeliest: \(s.shares)")
+} else { expect(false, "a scoring engine scores") }
+expect(ScreenScores(scores: [], prefillMS: 0, totalMS: 0).best == nil, "nothing scored has no best")
+if case .success(let yn) = scoring.yesNo("Is the dialog closed?", fromCheckpoint: nil) {
+    expect(yn.yes > 0.9 && yn.answer(sure: 0.9) == true && yn.totalMS == 9, "yes/no is the share of yes: \(yn.yes)")
+} else { expect(false, "a scoring engine answers yes/no") }
+let unsure = ScreenYesNo(yes: 0.6, prefillMS: 0, totalMS: 0)
+expect(unsure.answer(sure: 0.8) == nil && unsure.answer(sure: 0.55) == true && ScreenYesNo(yes: 0.1, prefillMS: 0, totalMS: 0).answer(sure: 0.8) == false,
+       "unsure is nil, so the next lane decides")
+print("PASS: screen multiple choice (unsupported engines, scores in order, shares, yes/no, unsure)")

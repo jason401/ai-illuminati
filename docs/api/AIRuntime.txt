@@ -890,8 +890,10 @@ ScreenModelSession.keyframe(png:screen:budget:priority:instructions:saveCheckpoi
 ScreenModelSession.profile | var profile: ScreenProfile { get }
 ScreenModelSession.reset() | func reset()
 ScreenModelSession.restore(_:) | func restore(_ name: String) -> Result<Int, ScreenFailure>
+ScreenModelSession.score(_:question:fromCheckpoint:) | func score(_ candidates: [String], question: String, fromCheckpoint: String?) -> Result<ScreenScores, ScreenFailure>
 ScreenModelSession.start(cancel:progress:) | func start(cancel: RunCancellation?, progress: ((String) -> Void)?) -> String?
 ScreenModelSession.stop() | func stop()
+ScreenModelSession.yesNo(_:fromCheckpoint:) | func yesNo(_ question: String, fromCheckpoint: String?) -> Result<ScreenYesNo, ScreenFailure>
 SearXNG | enum SearXNG
 SearXNG.address | static var address: String { get }
 SearXNG.ensure(cancellation:) | static func ensure(cancellation: DebateCancellation? = nil) -> String?

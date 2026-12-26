@@ -157,4 +157,16 @@ expect(decodedNew.choice(for: .chatJudge) == .auto(.medium)
        && decodedNew.choice(for: .eyeStep) == .fixed(.cloud(accountID: "acc-1", model: "claude-sonnet-4-6", effort: "low"))
        && decodedNew.choice(for: .eyePointer) == .fixed(.local(recordID: "eye:mlx-community/Qwen3.5-2B-4bit")),
        "re-decoded choices match what was saved")
+// F6: the multiple choice's values. Shares are a softmax of the log-probabilities in the order asked; yes/no answers only
+// when sure enough; an unsupported failure is told apart from a failed call.
+let scores = ScreenScores(scores: [ScreenScore(candidate: "A", logProb: log(0.2)), ScreenScore(candidate: "B", logProb: log(0.6)),
+                                   ScreenScore(candidate: "none", logProb: log(0.2))], prefillMS: 4, totalMS: 11)
+expect(zip(scores.shares, [0.2, 0.6, 0.2]).allSatisfy { abs($0 - $1) < 1e-9 } && scores.best?.candidate == "B" && abs((scores.best?.share ?? 0) - 0.6) < 1e-9,
+       "shares and the best candidate: \(scores.shares)")
+expect(ScreenScores(scores: [], prefillMS: 0, totalMS: 0).shares.isEmpty && ScreenScores(scores: [], prefillMS: 0, totalMS: 0).best == nil, "nothing scored")
+let sure = ScreenYesNo(yes: 0.95, prefillMS: 1, totalMS: 2), unsure = ScreenYesNo(yes: 0.5, prefillMS: 1, totalMS: 2)
+expect(sure.answer(sure: 0.9) == true && ScreenYesNo(yes: 0.05, prefillMS: 0, totalMS: 0).answer(sure: 0.9) == false && unsure.answer(sure: 0.8) == nil,
+       "yes/no answers only when sure")
+expect(ScreenFailure("x", unsupported: true).unsupported && !ScreenFailure("x").unsupported && ScreenFailure("x") != ScreenFailure("x", unsupported: true),
+       "unsupported is its own failure")
 print("PASS: AIModels contract")

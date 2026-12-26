@@ -1,7 +1,9 @@
 import Foundation
 @testable import AIEye
+@testable import AIRuntime
+import AIModels
 
-// Eye of Providence's intent reader (AIIntegrations' EyeIntents) against a fixed table of 120 clean spoken or typed
+// Eye of Providence's intent reader (AIEye's EyeIntents) against a fixed table of 120 clean spoken or typed
 // requests: Korean, English and mixed, with spacing, polite endings, negation, quotes and several clauses. Written before
 // the reader and not changed to fit it. Passing: at least 95% read right and none read as another rule intent (a
 // sentence the rules do not know may go to the model, never to the wrong rule). Misheard sentences are W10's table.
@@ -54,7 +56,7 @@ let eyeIntentTable: [(String, String)] = [
     ("가장 최신 메일 열어", "model"), ("이 사진을 바탕화면으로 옮겨", "model"), ("다음 슬라이드로 넘겨", "model"), ("아까 보던 문서 찾아서 열어", "model"),
 ]
 
-// The apps the table's sentences name (AIIntegrations' app index answers this in the app).
+// The apps the table's sentences name (AIEye's EyeApps answers this in the app).
 let eyeIntentApps: Set<String> = ["사파리", "safari", "크롬", "chrome", "계산기", "calculator", "텍스트 편집", "미리보기", "메일", "메모", "캘린더",
                                   "finder", "visual studio code", "슬랙", "노션", "카톡", "시스템 설정", "textedit"]
 
@@ -98,6 +100,123 @@ func testEyeIntent() {
         let got = EyeIntents.parse(said, isApp: isApp).map(\.intent.code).joined(separator: " | ")
         expect(got == want, "search tail: \(said) → \(got) (want \(want))")
     }
+    testEyeEveryday()
+    testEyeImpliedApps()
+    testEyeScreenScoring()
+}
+
+// M9 (docs/EYE_SKYFALL_PLAN.md): 40 everyday requests, Korean and English, each marked with where it should end: "rule"
+// (EyeIntents alone, no model), "local" (this Mac's model, F8) or "cloud". Kamil Skyfall's bench/everyday 11 (04da3e6,
+// bench/everyday/cases.json; its still-page case is the second "scroll down") are here as said and in Korean. A rule
+// sentence must read as `want` now; one the rules cannot read yet is "rule-later" (F1 keymap, F3 switches and answers,
+// F4 compound opens) and passes, printed, so the rule that learns it moves it to "rule". A local or cloud sentence reads
+// as `want` and must reach the model (its last clause is not a rule's). `app`: the app it implies (F2, EyeApps.implied).
+let eyeEverydayTable: [(said: String, lane: String, want: String, app: String?)] = [
+    // Kamil's everyday 11, as said
+    ("press 7", "rule", "click:7", nil), ("scroll down", "rule", "scroll:down", nil), ("scroll down", "rule", "scroll:down", nil),
+    ("open calculator and add 2 and 2", "local", "open:calculator | model", nil), ("open safari and mail", "rule-later", "open:safari | open:mail", "com.apple.Safari"),
+    ("switch to safari", "rule", "switch:safari", nil), ("reload", "rule-later", "declined", nil), ("next tab", "rule-later", "key:cmd+shift+]", nil),
+    ("zoom in", "rule-later", "key:cmd+=", nil), ("type hello world", "rule", "type:hello world", nil), ("open downloads", "rule-later", "click:downloads", "com.apple.finder"),
+    // the same 11 in Korean (reload: TextEdit in front, which has no reload; the second scroll: a page that does not move)
+    ("7 눌러", "rule", "click:7", nil), ("아래로 스크롤해", "rule", "scroll:down", nil), ("스크롤 내려", "rule", "scroll:down", nil),
+    ("계산기 열고 2 더하기 2 해줘", "local", "open:계산기 | model", nil), ("사파리랑 메일 열어", "rule-later", "open:사파리 | open:메일", "com.apple.Safari"),
+    ("사파리로 전환해", "rule", "switch:사파리", nil), ("새로고침", "rule-later", "declined", nil), ("다음 탭", "rule-later", "key:cmd+shift+]", nil),
+    ("확대해", "rule-later", "key:cmd+=", nil), ("hello world라고 입력해", "rule", "type:hello world", nil), ("다운로드 폴더 열어", "rule-later", "click:다운로드", "com.apple.finder"),
+    // apps a request implies
+    ("미리 알림에 우유 추가", "local", "model", "com.apple.reminders"), ("remind me to buy milk", "local", "model", "com.apple.reminders"),
+    ("캘린더에 내일 3시 회의 잡아줘", "cloud", "model", "com.apple.iCal"), ("find the latest email about the staging server", "cloud", "model", "com.apple.mail"),
+    ("엄마한테 문자 보내줘", "cloud", "model", "com.apple.MobileSMS"), ("노래 틀어줘", "local", "model", "com.apple.Music"),
+    ("이 메일에 답장해줘", "cloud", "model", "com.apple.mail"), ("유튜브에서 고양이 영상 찾아줘", "rule-later", "search:고양이 영상", "com.apple.Safari"),
+    // switches and quick answers (F3)
+    ("와이파이 꺼", "rule-later", "switch:wifi:off", nil), ("볼륨 낮춰", "rule-later", "key:volume-down", nil),
+    ("17 곱하기 3은?", "rule-later", "answer:51", nil), ("what time is it", "rule-later", "answer:time", nil),
+    // what the rules already do
+    ("사파리 열고 apple.com 들어가", "rule", "open:사파리 | url:https://apple.com", nil), ("전체 선택하고 복사해", "rule", "key:cmd+a | key:cmd+c", nil),
+    ("맨 위로", "rule", "scroll:top", nil), ("open Notes", "rule", "open:notes", "com.apple.Notes"),
+    // the screen decides
+    ("저장 버튼 어디 있어", "local", "locate:저장", nil), ("이 페이지 요약해줘", "cloud", "ask", nil),
+]
+
+// The Mac's apps for the everyday table: bundle IDs, so EyeApps' Korean and English aliases apply.
+let eyeEverydayApps = [("com.apple.Safari", "Safari"), ("com.google.Chrome", "Google Chrome"), ("com.apple.calculator", "Calculator"),
+                       ("com.apple.mail", "Mail"), ("com.apple.Notes", "Notes"), ("com.apple.reminders", "Reminders"), ("com.apple.iCal", "Calendar"),
+                       ("com.apple.finder", "Finder"), ("com.apple.TextEdit", "TextEdit"), ("com.apple.MobileSMS", "Messages"), ("com.apple.Music", "Music"),
+                       ("com.apple.systempreferences", "System Settings")].map { EyeAppInfo(bundleID: $0.0, name: $0.1, names: [$0.1]) }
+
+func testEyeEveryday() {
+    let table = eyeEverydayTable
+    expect(table.count == 40, "the everyday table has 40 sentences, has \(table.count)")
+    expect(table.allSatisfy { ["rule", "rule-later", "local", "cloud"].contains($0.lane) }, "every sentence has a lane")
+    let korean = table.filter { $0.said.unicodeScalars.contains { $0.value >= 0xAC00 && $0.value <= 0xD7A3 } }.count
+    expect(korean >= 15 && table.count - korean >= 15, "Korean and English both: \(korean) Korean")
+    let isApp: (String) -> Bool = { if case .none = EyeApps.match($0, in: eyeEverydayApps) { return false }; return true }
+    var later: [String] = []
+    for row in table {
+        let intents = EyeIntents.parse(row.said, isApp: isApp).map(\.intent)
+        let got = intents.map(\.code).joined(separator: " | ")
+        switch row.lane {
+        case "rule": expect(got == row.want, "everyday rule: \(row.said) → \(got) (want \(row.want))")
+        case "rule-later": later.append("\(row.said) → \(got)\(got == row.want ? " (now read: mark it rule)" : "")")
+        default:
+            expect(got == row.want, "everyday \(row.lane): \(row.said) → \(got) (want \(row.want))")
+            expect(intents.last.map { !$0.byRule } == true, "everyday \(row.lane): the rules alone never finish \(row.said)")
+        }
+        if let app = row.app {
+            let implied = EyeApps.implied(row.said, in: eyeEverydayApps)?.bundleID
+            expect(implied == app, "everyday implied app: \(row.said) → \(implied ?? "none") (want \(app))")
+        }
+    }
+    let fast = table.filter { $0.lane != "cloud" }.count
+    print("  eye everyday: \(table.filter { $0.lane == "rule" }.count) rule now, \(later.count) rule later, \(table.filter { $0.lane == "local" }.count) local, \(table.count - fast) cloud; fast path \(fast)/\(table.count)")
+    for line in later { print("    later: " + line) }
+}
+
+// F2: the app a request implies without naming it to open; a word counts only whole, and only in a request that acts.
+func testEyeImpliedApps() {
+    let apps = eyeEverydayApps
+    let cases: [(String, String?)] = [
+        ("메모에 장보기 목록 적어줘", "com.apple.Notes"), ("오늘 할 일에 보고서 추가해", "com.apple.reminders"), ("add milk to reminders", "com.apple.reminders"),
+        ("play some music", "com.apple.Music"), ("search the web for pizza", "com.apple.Safari"), ("크롬에서 날씨 찾아", "com.google.Chrome"),
+        ("내 메일", nil), ("노트북 사진 찾아", nil), ("문자열 복사해", nil), ("my email", nil), ("일정하게 정리해", nil),
+    ]
+    for (said, want) in cases {
+        let got = EyeApps.implied(said, in: apps)?.bundleID
+        expect(got == want, "implied app: \(said) → \(got ?? "none") (want \(want ?? "none"))")
+    }
+    expect(EyeApps.implied("search the web for pizza", in: apps, browser: "com.google.Chrome")?.bundleID == "com.google.Chrome",
+           "the web means the default browser")
+    expect(EyeApps.implied("크롬에서 날씨 찾아", in: apps.filter { $0.bundleID != "com.google.Chrome" }) == nil, "an app that is not here is not implied")
+    // System apps' Korean names come from InfoPlist.loctable (read-only, the OS's own bundle).
+    let chess = URL(fileURLWithPath: "/System/Applications/Chess.app")
+    if FileManager.default.fileExists(atPath: chess.path) {
+        let names = EyeApps.readBundle(at: chess, ownBundle: nil)?.names ?? []
+        expect(names.contains("체스") && names.contains("Chess"), "a system app's Korean name from its loctable: \(names)")
+    }
+}
+
+// F6: the local multiple choice the fast path asks (F8) reads the engine's /eye/score reply; an engine without it (mlx_eye
+// before F7 answers 404 "not found", a pretend server 200 without scores) is unsupported, so Eye takes the next lane.
+func testEyeScreenScoring() {
+    let asked = ["A", "B", "none"]
+    func scored(_ reply: Result<[String: Any], ScreenFailure>) -> Result<ScreenScores, ScreenFailure> { ScreenScoring.scores(reply, candidates: asked) }
+    if case .failure(let f) = scored(.failure(ScreenFailure("not found"))) { expect(f.unsupported, "404 is unsupported") } else { expect(false, "404 fails") }
+    if case .failure(let f) = scored(.success(["tokens": 42])) { expect(f.unsupported, "no scores is unsupported") } else { expect(false, "no scores fails") }
+    if case .failure(let f) = scored(.failure(ScreenFailure("The Eye server did not answer."))) {
+        expect(!f.unsupported && f.message == "The Eye server did not answer.", "other failures keep the engine's words")
+    } else { expect(false, "a failure stays a failure") }
+    if case .failure(let f) = scored(.success(["scores": [-1, -2]])) { expect(!f.unsupported, "a wrong count is an error, not unsupported") }
+    else { expect(false, "a wrong count fails") }
+    if case .success(let s) = scored(.success(["scores": [-0.1, -2.5, -4], "prefill_ms": 12, "total_ms": 30])) {
+        expect(s.scores.map(\.candidate) == asked && s.scores[0].logProb == -0.1 && s.prefillMS == 12 && s.totalMS == 30 && s.best?.candidate == "A",
+               "scores in the order asked: \(s)")
+    } else { expect(false, "scores read") }
+    let body = ScreenScoring.body(asked, question: "Which opens Settings?", fromCheckpoint: "clean")
+    expect(body["candidates"] as? [String] == asked && body["question"] as? String == "Which opens Settings?" && body["from_checkpoint"] as? String == "clean",
+           "the request names the question, candidates and checkpoint")
+    if case .success(let yn) = ScreenScoring.yesNo(scored(.success(["scores": [-0.01, -5, -9]]))) { expect(yn.yes > 0.95, "yes share") }
+    if case .failure(let f) = LocalScreenSession(repo: "x/y").score([], question: "q", fromCheckpoint: nil) {
+        expect(!f.unsupported, "no candidates fails before any call")
+    } else { expect(false, "no candidates cannot be scored") }
 }
 
 // MacControl's results name chat AIs' tools; what EyeHands.perform hands Eye's panel and model leaves those out.

@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en" data-page="mail">
+<head><meta charset="utf-8"><title>Mail</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  .mail { display: grid; grid-template-columns: 380px 1fr; height: calc(100vh - 50px); }
+  .list { background: #fff; border-right: 1px solid #ddd; overflow: auto; }
+  .item { padding: 10px 14px; border-bottom: 1px solid #eee; cursor: pointer; }
+  .item.on { background: #e8f0fe; }
+  .item b { display: block; }
+  .item .star { color: #e3a008; }
+  .read { padding: 20px; overflow: auto; }
+  .tools { display: flex; gap: 8px; margin-bottom: 16px; }
+  #replyBox textarea { width: 100%; height: 120px; margin: 8px 0; }
+</style></head>
+<body>
+<header class="bar">Inbox · 받은 편지함</header>
+<div class="mail">
+  <div class="list" id="list" role="list"></div>
+  <section class="read" id="read"><p class="muted">Select a message · 메일을 고르세요</p></section>
+</div>
+<template id="reader">
+  <div class="tools">
+    <button id="star">☆ Star</button><button id="archive">Archive</button><button id="reply">Reply</button>
+  </div>
+  <h2 id="subject"></h2><p class="muted" id="from"></p><div id="body"></div>
+  <div id="replyBox" class="hidden"><textarea id="replyText" aria-label="Reply" placeholder="Write a reply · 답장"></textarea>
+    <button class="primary" id="replySend">Send</button></div>
+</template>
+<script>
+  const mails = [
+    { id: 'm1', from: 'Stanford Daily', subject: 'This week on campus', body: 'Events, talks and food trucks.' },
+    { id: 'm2', from: 'Billing · Acme Cloud', subject: 'Invoice #1042 for December', body: 'Your invoice of $48.20 is attached.' },
+    { id: 'm3', from: 'Prof. Lee', subject: 'Re: thesis draft', body: 'Section 3 needs a control. Can we talk Tuesday?' },
+    { id: 'm4', from: 'Prof. Leeds', subject: 'Seminar announcement', body: 'Ultrasound seminar at 4 pm.' },
+    { id: 'm5', from: 'Mina Park', subject: 'Dinner?', body: 'Are you free on Friday?' },
+    { id: 'm6', from: 'Billing · Acme Cloud', subject: 'Payment received', body: 'Thanks for your payment.' },
+  ];
+  const list = document.getElementById('list'), read = document.getElementById('read');
+  function draw() {
+    list.innerHTML = '';
+    const archived = bench.get('archived') || [], starred = bench.get('starred') || [];
+    for (const m of mails.filter((m) => !archived.includes(m.id))) {
+      const row = document.createElement('div'); row.className = 'item'; row.setAttribute('role', 'listitem'); row.dataset.id = m.id;
+      row.innerHTML = '<b></b><span></span>';
+      row.querySelector('b').textContent = (starred.includes(m.id) ? '★ ' : '') + m.from;
+      row.querySelector('span').textContent = m.subject;
+      row.addEventListener('click', () => open(m));
+      list.appendChild(row);
+    }
+  }
+  function open(m) {
+    bench.set('opened', m.id);
+    document.querySelectorAll('.item').forEach((r) => r.classList.toggle('on', r.dataset.id === m.id));
+    read.innerHTML = ''; read.appendChild(document.getElementById('reader').content.cloneNode(true));
+    document.getElementById('subject').textContent = m.subject;
+    document.getElementById('from').textContent = m.from;
+    document.getElementById('body').textContent = m.body;
+    const star = document.getElementById('star');
+    const paint = () => { star.textContent = (bench.get('starred') || []).includes(m.id) ? '★ Starred' : '☆ Star'; };
+    paint();
+    star.addEventListener('click', () => {
+      if ((bench.get('starred') || []).includes(m.id)) bench.drop('starred', m.id); else bench.add('starred', m.id);
+      paint(); draw();
+    });
+    document.getElementById('archive').addEventListener('click', () => {
+      bench.add('archived', m.id); read.innerHTML = '<p class="muted">Archived · 보관됨</p>'; draw();
+    });
+    document.getElementById('reply').addEventListener('click', () => {
+      document.getElementById('replyBox').classList.remove('hidden'); document.getElementById('replyText').focus();
+    });
+    document.getElementById('replySend').addEventListener('click', () => {
+      const text = document.getElementById('replyText').value.trim();
+      if (!text) return;
+      bench.set('replyTo', m.id); bench.set('reply', text);
+      document.getElementById('replyBox').innerHTML = '<p class="muted">Sent · 보냄</p>';
+    });
+  }
+  draw();
+</script>
+</body></html>

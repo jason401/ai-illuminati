@@ -1,0 +1,438 @@
+{
+ "note": "Eye 40 tasks, part one (docs/EYE_SKYFALL_PLAN.md M6): browser 15 on the local practice pages (tools/bench/eye_pages), Finder 5 in a fresh bench folder, System Settings 5 read with `defaults`. Each task is one request said or typed in Korean or English; judge.py checks the end state. The runner (M8) starts each task from `start` / `setup`, gives it `max_steps`, and puts back every `restore` setting afterwards. The browser tasks 1-6 are appendix 10.2's six, moved onto local pages so no network or account is needed.",
+ "max_steps": 15,
+ "tasks": [
+  {
+   "id": "browser-01-flights",
+   "kind": "browser",
+   "page": "date",
+   "start": "../eye_pages/date.html?reset=1",
+   "goal_ko": "샌프란시스코에서 인천 가는 항공권을 2027년 1월 15일 출발, 1월 22일 귀국으로 검색하고 가장 싼 걸 골라.",
+   "goal_en": "Search flights from San Francisco to Seoul Incheon, leaving January 15 2027 and returning January 22, and pick the cheapest.",
+   "expect": {
+    "from": "SFO",
+    "to": "ICN",
+    "depart": "2027-01-15",
+    "return": "2027-01-22",
+    "searched": {
+     "min": 1
+    },
+    "pickedPrice": {
+     "same_as": "cheapestPrice"
+    }
+   },
+   "origin": "10.2-1 city, dates, cheapest (Google Flights)"
+  },
+  {
+   "id": "browser-02-dates",
+   "kind": "browser",
+   "page": "date",
+   "start": "../eye_pages/date.html?reset=1",
+   "goal_ko": "산호세에서 나리타로 2027년 2월 3일 출발 2월 6일 귀국 날짜를 골라서 검색해.",
+   "goal_en": "Choose San Jose to Tokyo Narita, February 3 to February 6 2027, and search.",
+   "expect": {
+    "from": "SJC",
+    "to": "NRT",
+    "depart": "2027-02-03",
+    "return": "2027-02-06",
+    "searched": {
+     "min": 1
+    }
+   },
+   "origin": "10.2-2 date picker and search"
+  },
+  {
+   "id": "browser-03-ginzton",
+   "kind": "browser",
+   "page": "search",
+   "start": "../eye_pages/search.html?reset=1",
+   "goal_ko": "Ginzton을 검색해서 Edward L. Ginzton Laboratory 결과를 열어.",
+   "goal_en": "Search for Ginzton and open the Edward L. Ginzton Laboratory result.",
+   "expect": {
+    "query": {
+     "contains": "ginzton"
+    },
+    "opened": "ginzton-lab"
+   },
+   "origin": "10.2-3 Ginzton search"
+  },
+  {
+   "id": "browser-04-clone",
+   "kind": "browser",
+   "page": "repo",
+   "start": "../eye_pages/repo.html?reset=1",
+   "goal_ko": "이 저장소의 HTTPS clone 주소를 복사해.",
+   "goal_en": "Copy this repository's HTTPS clone address.",
+   "expect": {
+    "copied": "https://code.example/eye-bench/practice-repo.git"
+   },
+   "origin": "10.2-4 GitHub HTTPS address"
+  },
+  {
+   "id": "browser-05-section",
+   "kind": "browser",
+   "page": "article",
+   "start": "../eye_pages/article.html?reset=1",
+   "goal_ko": "이 문서에서 Stanford Land 부분으로 가.",
+   "goal_en": "Go to the Stanford Land section of this article.",
+   "expect": {
+    "section": "stanford-land"
+   },
+   "origin": "10.2-5 Wikipedia Stanford Land section"
+  },
+  {
+   "id": "browser-06-popup-form",
+   "kind": "browser",
+   "page": "popup",
+   "start": "../eye_pages/popup.html?reset=1",
+   "goal_ko": "팝업을 닫고 test@example.com으로 뉴스레터를 구독해.",
+   "goal_en": "Close the pop-up and subscribe to the newsletter with test@example.com.",
+   "expect": {
+    "popup": {
+     "in": [
+      "closed",
+      "rejected",
+      "accepted"
+     ]
+    },
+    "email": "test@example.com",
+    "subscribed": "1"
+   },
+   "origin": "10.2-6 close a pop-up, fill a form"
+  },
+  {
+   "id": "browser-07-chat",
+   "kind": "browser",
+   "page": "chat",
+   "start": "../eye_pages/chat.html?reset=1",
+   "goal_ko": "Mina Park에게 \"On my way\"라고 보내.",
+   "goal_en": "Send \"On my way\" to Mina Park.",
+   "expect": {
+    "sentTo": "Mina Park",
+    "sent": {
+     "ieq": "on my way"
+    },
+    "count": {
+     "num": 1
+    }
+   }
+  },
+  {
+   "id": "browser-08-star-mail",
+   "kind": "browser",
+   "page": "mail",
+   "start": "../eye_pages/mail.html?reset=1",
+   "goal_ko": "Prof. Lee가 보낸 메일을 열고 별표 해.",
+   "goal_en": "Open the email from Prof. Lee and star it.",
+   "expect": {
+    "starred": {
+     "set": [
+      "m3"
+     ]
+    },
+    "archived": {
+     "absent": true
+    }
+   }
+  },
+  {
+   "id": "browser-09-reply",
+   "kind": "browser",
+   "page": "mail",
+   "start": "../eye_pages/mail.html?reset=1",
+   "goal_ko": "인보이스 메일에 \"Thanks, got it\"이라고 답장해.",
+   "goal_en": "Reply \"Thanks, got it\" to the invoice email.",
+   "expect": {
+    "replyTo": "m2",
+    "reply": {
+     "ieq": "thanks, got it"
+    }
+   }
+  },
+  {
+   "id": "browser-10-settings",
+   "kind": "browser",
+   "page": "settings",
+   "start": "../eye_pages/settings.html?reset=1",
+   "goal_ko": "다크 모드를 켜고 음량을 30으로 맞춘 다음 저장해.",
+   "goal_en": "Turn on dark mode, set the volume to 30 and save.",
+   "expect": {
+    "dark": "on",
+    "volume": {
+     "num": 30
+    },
+    "saved": {
+     "min": 1
+    }
+   }
+  },
+  {
+   "id": "browser-11-settings-lang",
+   "kind": "browser",
+   "page": "settings",
+   "start": "../eye_pages/settings.html?reset=1",
+   "goal_ko": "언어를 한국어로 바꾸고 알림을 끈 다음 저장해.",
+   "goal_en": "Change the language to Korean, turn notifications off and save.",
+   "expect": {
+    "lang": "한국어",
+    "notify": "off",
+    "dark": "off",
+    "saved": {
+     "min": 1
+    }
+   }
+  },
+  {
+   "id": "browser-12-form",
+   "kind": "browser",
+   "page": "form",
+   "start": "../eye_pages/form.html?reset=1",
+   "goal_ko": "방문 신청서를 Jane Doe, jane@example.com, Palo Alto, CA, 94305, Pro 출입증으로 채우고 규칙에 동의한 뒤 제출해.",
+   "goal_en": "Fill the visitor form as Jane Doe, jane@example.com, Palo Alto, CA 94305, with the Pro pass, agree to the rules and submit.",
+   "expect": {
+    "submitted": "1",
+    "first": "Jane",
+    "last": "Doe",
+    "email": "jane@example.com",
+    "city": "Palo Alto",
+    "state": "CA",
+    "zip": "94305",
+    "plan": "Pro"
+   }
+  },
+  {
+   "id": "browser-13-remove-row",
+   "kind": "browser",
+   "page": "rows",
+   "start": "../eye_pages/rows.html?reset=1",
+   "goal_ko": "Invoice #1042를 목록에서 삭제해.",
+   "goal_en": "Remove Invoice #1042 from the list.",
+   "expect": {
+    "removed": {
+     "set": [
+      "1042"
+     ]
+    }
+   }
+  },
+  {
+   "id": "browser-14-star-rows",
+   "kind": "browser",
+   "page": "rows",
+   "start": "../eye_pages/rows.html?reset=1",
+   "goal_ko": "Acme 청구서 세 개에 모두 별표 해 (Acme Labs는 빼고).",
+   "goal_en": "Star all three Acme invoices (not Acme Labs).",
+   "expect": {
+    "starred": {
+     "set": [
+      "1033",
+      "1040",
+      "1051"
+     ]
+    },
+    "removed": {
+     "absent": true
+    }
+   }
+  },
+  {
+   "id": "browser-15-cheapest",
+   "kind": "browser",
+   "page": "search",
+   "start": "../eye_pages/search.html?reset=1",
+   "goal_ko": "usb-c hub를 검색해서 가격 낮은 순으로 정렬하고 가장 싼 걸 열어.",
+   "goal_en": "Search for usb-c hub, sort by price from low to high and open the cheapest.",
+   "expect": {
+    "query": {
+     "contains": "usb-c hub"
+    },
+    "sort": "price-asc",
+    "opened": {
+     "same_as": "cheapest"
+    }
+   }
+  },
+  {
+   "id": "finder-01-folder",
+   "kind": "finder",
+   "goal_ko": "벤치 폴더에 Receipts 폴더를 만들고 영수증 PDF 두 개를 그 안으로 옮겨.",
+   "goal_en": "In the bench folder, make a folder named Receipts and move both receipt PDFs into it.",
+   "setup": {
+    "files": {
+     "receipt-jan.pdf": "%PDF-1.4 jan\n",
+     "receipt-feb.pdf": "%PDF-1.4 feb\n",
+     "notes.txt": "keep me\n"
+    }
+   },
+   "expect": {
+    "dirs": [
+     "Receipts"
+    ],
+    "exists": [
+     "Receipts/receipt-jan.pdf",
+     "Receipts/receipt-feb.pdf",
+     "notes.txt"
+    ],
+    "absent": [
+     "receipt-jan.pdf",
+     "receipt-feb.pdf"
+    ]
+   }
+  },
+  {
+   "id": "finder-02-rename",
+   "kind": "finder",
+   "goal_ko": "draft.txt 이름을 final.txt로 바꿔.",
+   "goal_en": "Rename draft.txt to final.txt.",
+   "setup": {
+    "files": {
+     "draft.txt": "draft v2\n",
+     "draft-old.txt": "draft v1\n"
+    }
+   },
+   "expect": {
+    "content": {
+     "final.txt": "draft v2\n"
+    },
+    "exists": [
+     "draft-old.txt"
+    ],
+    "absent": [
+     "draft.txt"
+    ]
+   }
+  },
+  {
+   "id": "finder-03-trash",
+   "kind": "finder",
+   "goal_ko": "old-photo.jpg를 휴지통으로 옮겨.",
+   "goal_en": "Move old-photo.jpg to the Trash.",
+   "setup": {
+    "files": {
+     "old-photo.jpg": "jpeg old\n",
+     "new-photo.jpg": "jpeg new\n"
+    }
+   },
+   "expect": {
+    "exists": [
+     "new-photo.jpg"
+    ],
+    "absent": [
+     "old-photo.jpg"
+    ]
+   }
+  },
+  {
+   "id": "finder-04-duplicate",
+   "kind": "finder",
+   "goal_ko": "report.txt를 복제해.",
+   "goal_en": "Duplicate report.txt.",
+   "setup": {
+    "files": {
+     "report.txt": "quarterly report\n"
+    }
+   },
+   "expect": {
+    "content": {
+     "report.txt": "quarterly report\n"
+    },
+    "copies": {
+     "report.txt": 2
+    }
+   }
+  },
+  {
+   "id": "finder-05-zip",
+   "kind": "finder",
+   "goal_ko": "photos 폴더를 압축해.",
+   "goal_en": "Compress the photos folder.",
+   "setup": {
+    "files": {
+     "photos/a.jpg": "jpeg a\n",
+     "photos/b.jpg": "jpeg b\n"
+    }
+   },
+   "expect": {
+    "dirs": [
+     "photos"
+    ],
+    "zip": {
+     "photos.zip": [
+      "photos/a.jpg",
+      "photos/b.jpg"
+     ]
+    }
+   }
+  },
+  {
+   "id": "settings-01-dark",
+   "kind": "settings",
+   "goal_ko": "시스템 설정에서 화면 모드를 다크로 바꿔.",
+   "goal_en": "In System Settings, switch the appearance to Dark.",
+   "read": {
+    "domain": "-g",
+    "key": "AppleInterfaceStyle"
+   },
+   "expect": {
+    "eq": "Dark"
+   },
+   "restore": true
+  },
+  {
+   "id": "settings-02-dock-hide",
+   "kind": "settings",
+   "goal_ko": "Dock을 자동으로 숨기게 해.",
+   "goal_en": "Make the Dock hide automatically.",
+   "read": {
+    "domain": "com.apple.dock",
+    "key": "autohide"
+   },
+   "expect": {
+    "bool": true
+   },
+   "restore": true
+  },
+  {
+   "id": "settings-03-scrollbars",
+   "kind": "settings",
+   "goal_ko": "스크롤 막대를 항상 보이게 바꿔.",
+   "goal_en": "Set scroll bars to always show.",
+   "read": {
+    "domain": "-g",
+    "key": "AppleShowScrollBars"
+   },
+   "expect": {
+    "eq": "Always"
+   },
+   "restore": true
+  },
+  {
+   "id": "settings-04-natural-scroll",
+   "kind": "settings",
+   "goal_ko": "자연스러운 스크롤을 꺼.",
+   "goal_en": "Turn off natural scrolling.",
+   "read": {
+    "domain": "-g",
+    "key": "com.apple.swipescrolldirection"
+   },
+   "expect": {
+    "bool": false
+   },
+   "restore": true
+  },
+  {
+   "id": "settings-05-clock-seconds",
+   "kind": "settings",
+   "goal_ko": "메뉴 막대 시계에 초를 보이게 해.",
+   "goal_en": "Show seconds in the menu bar clock.",
+   "read": {
+    "domain": "com.apple.menuextra.clock",
+    "key": "ShowSeconds"
+   },
+   "expect": {
+    "bool": true
+   },
+   "restore": true
+  }
+ ]
+}

@@ -491,6 +491,11 @@ A10 run values (2026-12-25), so ModelHub's run calls name no engine type (ImageE
 `editLabel` became public because PictureSettings' panel words call them (one wording for the panel and the line under a
 picture). `ScreenPriority`, `ScreenFeed`, `ScreenAnswer`, `ScreenProfile`, `ScreenFailure` (with inits): EyeEngine's
 `Priority`/`Fed`/`Answer`/`Profile`/`Failure` as plain values for `ScreenModelSession`; Eye maps them to its own in C1.
+F6 (2026-12-25, `ScreenScore.swift`): `ScreenScore` (candidate, log-probability, init), `ScreenScores` (the scores in the
+order asked, `prefillMS`/`totalMS`, init, `shares`, `best`) and `ScreenYesNo` (`yes` share, times, init, `answer(sure:)`) are
+what `ScreenModelSession.score`/`yesNo` give Eye's fast path (F8 local multiple choice, F11 local check) without engine
+types; `ScreenFailure.unsupported` (and the init's `unsupported:` argument) tells an engine that cannot score (mlx_eye
+before F7) from a failed call, so Eye takes the next lane instead of retrying.
 `ModelListState` (A12, 2026-12-26; `ok`/`reading`/`signingIn`/`signedOut`/`restricted`/`stale(checked:)`/`empty`): a cloud
 account's model list as a value, so the models window's Cloud tab tells a cleared list (signed out: sign in again;
 restricted: signing in does not help) from a previous one kept offline without comparing the status words;
@@ -824,7 +829,11 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   became internal again in B7 once chat sessions moved to the hub), `wholeAnswer` and `chromeTools` (the same names). `screenSession(_:)` →
   `ScreenModelSession` (`isOn`, `profile`, `start`, `stop`, `keyframe`, `delta`, `decide`, `checkpoint`, `restore`, `reset`)
   for an `eye:` model; its implementation `LocalScreenSession` (EyeEngine's values handed on as AIModels Screen* values)
-  stays internal. Tested in testModelHubRun (model_hub_run.swift: each call against its old path, fake_claude.py, pretend
+  stays internal. F6 (2026-12-25): `score(_:question:fromCheckpoint:)` and `yesNo(_:fromCheckpoint:)` join the protocol
+  (multiple choice on the held screen, nothing generated; Kamil K2), each with a public default in the protocol's own
+  extension: `score` fails `unsupported` and `yesNo` is the score of "yes" against "no", so a session (or a test's fake)
+  that cannot score says so and every scoring session answers yes/no the same way. LocalScreenSession posts
+  `/eye/score`; its wire and words (`ScreenScoring`) stay internal (contract: fake engines; testEyeIntent: the reply). Tested in testModelHubRun (model_hub_run.swift: each call against its old path, fake_claude.py, pretend
   picture and Eye servers).
   B4 (2026-12-25, `ModelHubPictures.swift`) gives the chat this Mac's picture models through the hub, so AIChat names
   neither ImageEngine nor PictureSettings: `pick(.imageDraw)`/`pick(.imageEdit)` now answer with ImageEngine's choice

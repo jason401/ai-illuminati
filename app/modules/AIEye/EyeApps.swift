@@ -2,10 +2,12 @@ import AppKit
 import Foundation
 import AILocalization
 
-// Eye of Providence's installed-app index (W3): scans the standard macOS app folders and running regular apps, skipping
+// Eye of Providence's installed-app index (W3, F2): scans the standard macOS app folders and running regular apps, skipping
 // background helpers (LSUIElement, LSBackgroundOnly) and AI Illuminati itself. Collects English/Korean localized names
-// from each bundle plus common spoken aliases, and resolves spoken names in order: exact → alias → prefix/Jamo edit
-// distance. Two close matches return `.ambiguous` so Eye asks the user instead of opening the wrong app.
+// from each bundle (InfoPlist.loctable of the system apps, InfoPlist.strings of the others) plus common spoken aliases,
+// and resolves spoken names in order: exact → alias → prefix/Jamo edit distance. Two close matches return `.ambiguous`
+// so Eye asks the user instead of opening the wrong app. `implied` finds the app a request means without naming it
+// ("미리 알림에 우유 추가" → Reminders).
 public struct EyeAppInfo: Equatable, Hashable, Sendable {
     public let bundleID: String
     public let name: String
@@ -82,6 +84,14 @@ public final class EyeApps: @unchecked Sendable {
         return true
     }
 
+    /// The installed app a request implies ("미리 알림에 우유 추가" → Reminders, "find the latest email about …" → Mail),
+    /// the browser being the Mac's default one; nil when it implies none or that app is not here.
+    func implied(_ request: String) -> EyeAppInfo? {
+        let browser = NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!)
+            .flatMap { Bundle(url: $0)?.bundleIdentifier } ?? "com.apple.Safari"
+        return Self.implied(request, in: all, browser: browser)
+    }
+
     /// Formats an ambiguous match as a numbered question ("① 미리보기 ② 미리 알림").
     public static func askChoices(_ choices: [EyeAppInfo]) -> String {
         let marks = ["①", "②", "③", "④", "⑤"]
@@ -154,6 +164,75 @@ public final class EyeApps: @unchecked Sendable {
         }
         guard best <= limit, !winners.isEmpty else { return .none }
         return winners.count == 1 ? .one(winners[0]) : .ambiguous(winners)
+    }
+
+    // MARK: Implied apps (F2)
+
+    // The way of Kamil Skyfall's AppWords (04da3e6, swift/Sources/SkyfallCore/AppWords.swift), not its code: one word list
+    // per app, the leftmost word wins, and only a request that acts implies an app (a Korean verb at its end, an English
+    // one at its start), so "내 메일" alone stays with the model, which asks. A Korean word counts only as a whole word
+    // with its particle ("노트북" is not 노트, "문자열" not 문자). "browser" stands for the Mac's default browser.
+    static let impliedWords: [(bundle: String, words: [String])] = [
+        ("com.apple.reminders", ["미리 알림", "미리알림", "리마인더", "할 일", "할일", "reminders", "reminder", "remind me", "to-do list", "todo list"]),
+        ("com.apple.mail", ["이메일", "메일", "받은 편지함", "메일함", "email", "e-mail", "emails", "mail", "inbox"]),
+        ("com.apple.iCal", ["캘린더", "달력", "일정", "calendar", "event", "events"]),
+        ("com.apple.Notes", ["메모장", "메모", "노트", "notes", "note"]),
+        ("com.apple.MobileSMS", ["아이메시지", "문자", "메시지", "imessage", "messages", "message", "text message"]),
+        ("com.apple.Music", ["음악", "노래", "플레이리스트", "music", "song", "songs", "playlist", "album"]),
+        ("com.apple.finder", ["파인더", "다운로드 폴더", "다운로드", "폴더", "finder", "downloads", "folder", "files"]),
+        ("com.apple.Safari", ["사파리", "safari"]),
+        ("com.google.Chrome", ["크롬", "chrome"]),
+        ("browser", ["브라우저", "웹사이트", "웹에서", "인터넷에서", "구글에서", "유튜브에서", "네이버에서", "위키피디아에서",
+                     "browser", "website", "web", "google", "youtube", "wikipedia"]),
+    ]
+    static let impliedVerbsKo = ["추가", "추가해", "넣어", "적어", "적어놔", "써", "써놔", "저장해", "만들어", "등록", "등록해", "잡아", "찾아",
+                                 "찾아봐", "검색해", "확인해", "보여", "보내", "답장해", "전달해", "틀어", "재생해", "열어", "옮겨", "정리해"]
+    static let impliedVerbsEn: Set<String> = ["add", "check", "copy", "create", "draft", "find", "forward", "look", "make", "move", "open",
+                                              "play", "put", "remind", "reply", "schedule", "search", "send", "set", "show", "text", "write"]
+    static let particlesKo = ["에다가", "에서", "에다", "에게", "한테", "으로", "에", "로", "을", "를", "은", "는", "이", "가", "의", "랑", "앱"]
+
+    /// The app of `apps` a request implies (pure; `browser` is the default browser's bundle ID).
+    static func implied(_ request: String, in apps: [EyeAppInfo], browser: String = "com.apple.Safari") -> EyeAppInfo? {
+        let lower = request.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        let tokens = lower.split { !($0.isLetter || $0.isNumber || $0 == "-") }.map(String.init)
+        let english = tokens.first.map(impliedVerbsEn.contains) == true
+        let compactEnd = EyeIntents.compact(lower)
+        let korean = impliedVerbsKo.contains { compactEnd.hasSuffix($0) }
+        guard english || korean else { return nil }
+        var best: (at: Int, bundle: String)?
+        for (bundle, words) in impliedWords {
+            for word in words {
+                guard let at = word.unicodeScalars.contains(where: { $0.value >= 0xAC00 && $0.value <= 0xD7A3 })
+                        ? koreanWord(word, in: lower) : englishWord(word, in: tokens) else { continue }
+                if best == nil || at < best!.at { best = (at, bundle) }
+            }
+        }
+        guard let best else { return nil }
+        let bundle = best.bundle == "browser" ? browser : best.bundle
+        return apps.first { $0.bundleID == bundle } ?? (best.bundle == "browser" ? apps.first { $0.bundleID == "com.apple.Safari" } : nil)
+    }
+    /// Where a Korean word starts as a whole word (after a space or the start, before a space, the end or a particle).
+    static func koreanWord(_ word: String, in text: String) -> Int? {
+        var from = text.startIndex
+        while let r = text.range(of: word, range: from..<text.endIndex) {
+            let before = r.lowerBound == text.startIndex || text[text.index(before: r.lowerBound)].isWhitespace
+            let rest = text[r.upperBound...]
+            let after = rest.isEmpty || rest.first!.isWhitespace || rest.first!.isPunctuation || particlesKo.contains { rest.hasPrefix($0) }
+            if before && after { return text.distance(from: text.startIndex, to: r.lowerBound) }
+            from = r.upperBound
+        }
+        return nil
+    }
+    /// Where an English word (or a run of words) starts, in characters, else nil.
+    static func englishWord(_ word: String, in tokens: [String]) -> Int? {
+        let run = word.split(separator: " ").map(String.init)
+        guard !run.isEmpty, tokens.count >= run.count else { return nil }
+        var at = 0
+        for i in 0...(tokens.count - run.count) {
+            if Array(tokens[i..<(i + run.count)]) == run { return at }
+            at += tokens[i].count + 1
+        }
+        return nil
     }
 
     // MARK: Korean Jamo & Levenshtein (shared with EyeHearing)
@@ -263,6 +342,19 @@ public final class EyeApps: @unchecked Sendable {
         "com.anthropic.claudefordesktop": ["클로드", "Claude"],
         "com.todesktop.230313mzl4w4u92": ["커서", "Cursor"],
         "md.obsidian": ["옵시디언", "Obsidian"],
+        "com.apple.AddressBook": ["연락처", "주소록", "Contacts"],
+        "com.apple.shortcuts": ["단축어", "Shortcuts"],
+        "com.apple.Home": ["홈 앱", "Home"],
+        "com.apple.findmy": ["나의 찾기", "Find My"],
+        "com.apple.DiskUtility": ["디스크 유틸리티", "Disk Utility"],
+        "com.apple.Console": ["콘솔", "Console"],
+        "com.apple.FontBook": ["서체 관리자", "Font Book"],
+        "com.apple.ScreenSharing": ["화면 공유", "Screen Sharing"],
+        "com.apple.ScreenContinuity": ["iPhone 미러링", "아이폰 미러링", "iPhone Mirroring"],
+        "com.apple.Image_Capture": ["이미지 캡처", "Image Capture"],
+        "com.microsoft.teams2": ["팀즈", "Teams", "Microsoft Teams"],
+        "com.microsoft.Outlook": ["아웃룩", "Outlook", "Microsoft Outlook"],
+        "com.google.drivefs": ["구글 드라이브", "Google Drive"],
     ]
 
     private static let aliasToBundles: [String: Set<String>] = {
@@ -300,7 +392,7 @@ public final class EyeApps: @unchecked Sendable {
         return seen.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    private static func readBundle(at url: URL, ownBundle: String?) -> EyeAppInfo? {
+    static func readBundle(at url: URL, ownBundle: String?) -> EyeAppInfo? {
         guard let bundle = Bundle(url: url), let bundleID = bundle.bundleIdentifier, !bundleID.isEmpty else { return nil }
         if let ownBundle, bundleID == ownBundle { return nil }
         let plist = bundle.infoDictionary ?? [:]
@@ -315,6 +407,16 @@ public final class EyeApps: @unchecked Sendable {
         add(plist["CFBundleDisplayName"] as? String)
         add(plist["CFBundleName"] as? String)
         add(fileName)
+        // System apps keep their names in InfoPlist.loctable ([language: [key: name]]) since macOS 14; the way of Kamil
+        // Skyfall's AppIndex.readLocalNames (04da3e6), read here in our own words.
+        if let tableURL = bundle.url(forResource: "InfoPlist", withExtension: "loctable"),
+           let table = NSDictionary(contentsOf: tableURL) as? [String: Any] {
+            for lang in ["ko", "en"] {
+                let dict = table[lang] as? [String: Any]
+                add(dict?["CFBundleDisplayName"] as? String)
+                add(dict?["CFBundleName"] as? String)
+            }
+        }
         for lang in ["ko", "en", "Base"] {
             if let stringsURL = bundle.url(forResource: "InfoPlist", withExtension: "strings", subdirectory: "\(lang).lproj"),
                let dict = NSDictionary(contentsOf: stringsURL) as? [String: Any] {

@@ -33,6 +33,47 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
     /// The display's size in points and its origin among all displays.
     public var screen: CGRect { lock.withLock { CGRect(origin: origin, size: size) } }
 
+    /// V5 · josh J10 (PilotController.focusArea): padding kept around the front window for menus and popups.
+    static let focusMargin: CGFloat = 24
+    static let minCropGain: CGFloat = 1.25
+
+    /// V5: the front window cropped from `display` (global points) when cropping makes the target at least 1.25x larger
+    /// after scaling to `longest` points. nil: send the whole display.
+    static func focusArea(display: CGRect, front: CGRect?, longest: CGFloat = EyePrompt.longest) -> CGRect? {
+        guard let front, display.width > 0, display.height > 0, longest > 0 else { return nil }
+        let area = front.insetBy(dx: -focusMargin, dy: -focusMargin).intersection(display).integral.intersection(display)
+        guard !area.isNull, area.width > 200, area.height > 150 else { return nil }
+        let before = min(1, longest / max(display.width, display.height))
+        let after = min(1, longest / max(area.width, area.height))
+        return after >= before * minCropGain ? area : nil
+    }
+
+    /// Converts a global display rectangle into display-local coordinates for `png(_:)`.
+    static func localRect(_ global: CGRect, in display: CGRect) -> CGRect {
+        CGRect(x: global.minX - display.minX, y: global.minY - display.minY, width: global.width, height: global.height)
+    }
+
+    /// Frontmost non-own window frame in global CG points (top-left origin), or nil when unavailable.
+    @MainActor static func frontWindowFrame() -> CGRect? {
+        guard AXIsProcessTrusted(),
+              let front = NSWorkspace.shared.frontmostApplication,
+              EyeHands.allowedApp(front.bundleIdentifier),
+              let win = MacControl.window(front) else { return nil }
+        return MacControl.frame(win)
+    }
+
+    /// V7: pure exclusion plan for ScreenCaptureKit so Eye's panel, pill, overlays and cursor stay out of captures.
+    struct ExclusionPlan: Equatable {
+        let appPIDs: [pid_t]
+        let windowIDs: [CGWindowID]
+    }
+    static func exclusionPlan(ownPID: pid_t = ProcessInfo.processInfo.processIdentifier,
+                              appPIDs: [pid_t],
+                              windows: [(id: CGWindowID, ownerPID: pid_t)]) -> ExclusionPlan {
+        ExclusionPlan(appPIDs: appPIDs.filter { $0 == ownPID },
+                      windowIDs: windows.filter { $0.ownerPID == ownPID }.map(\.id))
+    }
+
     public func start(displayID: CGDirectDisplayID = CGMainDisplayID()) async throws {
         guard CGPreflightScreenCaptureAccess() else {
             throw MacControl.HandError(message: L("화면 기록 권한이 꺼져 있어요: AI별 설정에서 켜 주세요", "Screen Recording access is off. Use AI Settings to turn it on."))
@@ -41,8 +82,13 @@ public final class EyeScreen: NSObject, SCStreamOutput, SCStreamDelegate, @unche
         guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
             throw MacControl.HandError(message: L("선택한 화면을 찾을 수 없어요.", "The selected display is unavailable."))
         }
-        let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let own = content.applications.filter { $0.processID == ownPID }
+        let ownWindows = content.windows.filter { $0.owningApplication?.processID == ownPID }
+        // Prefer excluding our whole application (also covers future panels/overlays); fall back to own windows if macOS omits an LSUIElement app.
+        let filter = own.isEmpty
+            ? SCContentFilter(display: display, excludingWindows: ownWindows)
+            : SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
         let config = SCStreamConfiguration()
         config.width = display.width            // points: what the model and the clicks use
         config.height = display.height

@@ -158,9 +158,19 @@ private final class EyeWindow: NSPanel {
         window.orderFrontRegardless()
     }
 
+    /// V7: keeps Eye's panel and minimized pill out of all macOS screen captures.
+    static func configureCleanCapture(_ panel: NSPanel) {
+        panel.sharingType = .none
+    }
+
+    var captureWindows: [NSWindow] {
+        [window, pill].compactMap { $0 }
+    }
+
     private func make() {
         let panel = EyeWindow(contentRect: NSRect(x: 0, y: 0, width: 510, height: 200), styleMask: [.titled, .closable, .nonactivatingPanel, .utilityWindow, .hudWindow],
                             backing: .buffered, defer: false)
+        Self.configureCleanCapture(panel)
         panel.title = "Eye of Providence"
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -225,6 +235,7 @@ private final class EyeWindow: NSPanel {
     private func makePill() {
         let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 290, height: 32), styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
+        Self.configureCleanCapture(p)
         p.level = .statusBar
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         p.isOpaque = false

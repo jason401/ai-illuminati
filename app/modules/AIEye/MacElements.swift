@@ -929,3 +929,62 @@ extension MacControl {
         return failed ? result.merging(["isError": true]) { $1 } : result
     }
 }
+
+/// H11 · Kamil K11: watches Accessibility notifications on the front app while Eye waits for an action or window to
+/// settle. Scheduled only on the main run loop; always `stop()` before releasing.
+@MainActor final class MacAXObserver {
+    nonisolated static let notifications: [String] = [
+        kAXValueChangedNotification,
+        kAXFocusedUIElementChangedNotification,
+        kAXLayoutChangedNotification,
+        kAXCreatedNotification,
+        kAXUIElementDestroyedNotification,
+        kAXTitleChangedNotification,
+    ]
+
+    private var observer: AXObserver?
+    private(set) var watchedPID: pid_t = 0
+    private(set) var eventTimes: [TimeInterval] = []
+
+    @discardableResult
+    func watch(pid: pid_t) -> Bool {
+        if pid == watchedPID, observer != nil { return true }
+        stop()
+        guard pid > 0, AXIsProcessTrusted() else { return false }
+        var created: AXObserver?
+        let status = AXObserverCreate(pid, { _, _, _, refcon in
+            guard let refcon else { return }
+            let box = Unmanaged<MacAXObserver>.fromOpaque(refcon).takeUnretainedValue()
+            MainActor.assumeIsolated { box.record(ProcessInfo.processInfo.systemUptime) }
+        }, &created)
+        guard status == .success, let created else { return false }
+        let root = AXUIElementCreateApplication(pid)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        var added = false
+        for name in Self.notifications {
+            if AXObserverAddNotification(created, root, name as CFString, refcon) == .success { added = true }
+        }
+        guard added else { return false }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
+        observer = created
+        watchedPID = pid
+        return true
+    }
+
+    func record(_ at: TimeInterval) {
+        eventTimes.append(at)
+    }
+
+    func stop() {
+        guard let observer else { watchedPID = 0; return }
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        self.observer = nil
+        watchedPID = 0
+    }
+
+    deinit {
+        if let observer {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        }
+    }
+}

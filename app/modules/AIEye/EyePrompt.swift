@@ -18,16 +18,36 @@ public enum EyePrompt {
     /// Most actions one reply may carry: each answer costs about 7 s, and a plan longer than this goes stale on screen.
     static let most = 4
     /// Verbs that end a step on their own (they answer, wait or show), never part of a longer reply.
-    static let alone: Set<String> = ["done", "ask", "say", "wait", "point"]
+    static let alone: Set<String> = ["done", "ask", "say", "wait", "point", "more_marks"]
     /// 8/9: verbs after which the screen is new (a page loads), so a line after them was written for the old screen.
     static let last: Set<String> = ["open_url"]
+    /// V5: markers emitted in `note` when the view is cropped to the front window or changes between crop and full display.
+    static let cropHeader = "View: cropped to "
+    static let cropChangedHeader = "View changed: cropped to "
+    static let fullChangedHeader = "View changed: whole display"
+
+    /// V5 · josh J10: describes the cropped front window and notes when the view switched between full screen and crop.
+    static func cropNote(crop: CGRect?, previous: CGRect?, display: CGRect) -> String {
+        guard let crop else {
+            guard previous != nil else { return "" }
+            return "\(fullChangedHeader) (\(Int(display.width.rounded()))×\(Int(display.height.rounded())) points). Positions are now on the whole screen, 0 to 1000.\n"
+        }
+        let ox = Int((crop.minX - display.minX).rounded())
+        let oy = Int((crop.minY - display.minY).rounded())
+        let w = Int(crop.width.rounded()), h = Int(crop.height.rounded())
+        let head = (previous != nil && previous != crop) ? cropChangedHeader : cropHeader
+        return "\(head)the front window (\(w)×\(h) points at (\(ox),\(oy)) of the \(Int(display.width.rounded()))×\(Int(display.height.rounded())) display). Positions are within this cropped window, 0 to 1000.\n"
+    }
 
     /// What the cloud model reads: the rules (the local model's, mlx_eye/engine.py SYSTEM, for one picture of the whole
     /// screen), the user's instructions, what happened so far and the numbered controls (`note`), then the goal.
     public static func prompt(goal: String, note: String, screen: CGSize, instructions: String = "") -> String {
-        """
-        You operate this Mac for the user. The attached picture is the whole screen now \
-        (\(Int(screen.width))×\(Int(screen.height)) points). Every position is on the whole screen, 0 to 1000 across and down.
+        let cropped = note.hasPrefix(cropHeader) || note.hasPrefix(cropChangedHeader)
+        let viewSentence = cropped
+            ? "The attached picture is a crop of the front window now (\(Int(screen.width))×\(Int(screen.height)) points). Every position is within this cropped picture, 0 to 1000 across and down."
+            : "The attached picture is the whole screen now (\(Int(screen.width))×\(Int(screen.height)) points). Every position is on the whole screen, 0 to 1000 across and down."
+        return """
+        You operate this Mac for the user. \(viewSentence)
         Answer with JSON objects and nothing else (no tools, no explanation): one action per line, done in order, at \
         most \(most) lines. Each line is one of:
         {"action": "click", "mark": 7}
@@ -179,6 +199,8 @@ public enum EyePrompt {
             return answer(verb, keys: keys, text: typed, valid: true)
         case "wait":
             return answer("wait", valid: true)
+        case "more_marks", "none":
+            return answer("more_marks", valid: true)
         default:
             return wait
         }

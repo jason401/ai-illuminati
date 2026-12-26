@@ -744,6 +744,7 @@ ModelHub.pullScreenModel(_:cancel:progress:) | static func pullScreenModel(_ ref
 ModelHub.refreshModels(_:force:) | static func refreshModels(_ account: Account, force: Bool = false)
 ModelHub.refreshPeer(done:) | static func refreshPeer(done: @escaping () -> Void)
 ModelHub.remove(_:) | static func remove(_ ref: ModelRef) -> String?
+ModelHub.screenCall(_:prompt:images:run:timeout:cancel:event:onText:) | static func screenCall(_ ref: ModelRef, prompt: String, images: [Data], run: RunConditions, timeout: TimeInterval, cancel: RunCancellation, event: @escaping (String) -> Void, onText: ((String) -> Void)?) throws -> Result<String, ModelFailure>
 ModelHub.screenEngineReady | static var screenEngineReady: Bool { get }
 ModelHub.screenIsOn | static var screenIsOn: Bool { get }
 ModelHub.screenModel | static var screenModel: ModelRef { get set }

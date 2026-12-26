@@ -169,8 +169,9 @@ extension MacControl {
 
     /// Return without a card ONLY when focus is a confirmed search field or browser address/URL bar (W9).
     static func isSafeReturnFocus(role: String?, subrole: String?, label: String?, bundle: String?) -> Bool {
+        guard let bundle, !MacControl.asksAlways(bundle), !EyeInputSafety.messaging.contains(bundle) else { return false }
         if subrole == "AXSearchField" { return true }
-        guard let bundle, EyeHands.browsers.contains(bundle), role == "AXTextField" else { return false }
+        guard EyeHands.browsers.contains(bundle), role == "AXTextField" else { return false }
         let l = (label ?? "").lowercased()
         return ["address", "url", "search", "location", "주소", "검색"].contains { l.contains($0) }
     }

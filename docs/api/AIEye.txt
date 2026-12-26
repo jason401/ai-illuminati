@@ -186,6 +186,7 @@ EyeInstructions.preferredBrowser(in:) | static func preferredBrowser(in instruct
 EyeInstructions.promptSuffix(for:) | static func promptSuffix(for instructions: String) -> String
 EyeInstructions.text | static var text: String { get set }
 EyeIntent | enum EyeIntent
+EyeIntent.answer(_:) | case answer(String)
 EyeIntent.ask(_:) | case ask(String)
 EyeIntent.back | case back
 EyeIntent.byRule | var byRule: Bool { get }
@@ -267,9 +268,12 @@ EyeOutcome.card(_:) | case card(String)
 EyeOutcome.done(_:) | case done(String)
 EyeOutcome.failed(_:) | case failed(String)
 EyeOutcome.line | var line: String { get }
+EyeOutcome.partial(_:) | case partial(String)
 EyeOutcome.shown(_:) | case shown(String)
 EyeOutcome.stopped(_:) | case stopped(String)
 EyeOutcome.terminal | var terminal: Bool { get }
+EyeOutcome.unverified(_:) | case unverified(String)
+EyeOutcome.waitingForUser(_:) | case waitingForUser(String)
 EyeOutcome.working(_:) | case working(String)
 EyeOverlay | @MainActor final class EyeOverlay
 EyeOverlay.clearAll() | @discardableResult @MainActor func clearAll() -> Int

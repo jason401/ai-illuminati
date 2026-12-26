@@ -31,6 +31,7 @@ import AIModels
 }
 
 func testEye() {
+    testEyeTrace()
     expect(EyeRun.actionLimit(-1) == 15 && EyeRun.actionLimit(3) == 3 && EyeRun.actionLimit(100) == 15, "action limit is bounded")
     var motion = EyeMotion()
     motion.note([7], at: 0)
@@ -67,7 +68,7 @@ func testEye() {
     let row = EyeTiming(kind: "delta", visionMS: 3, prefillMS: 7, decodeMS: 5, tokens: 100, decisionMS: 17)
     let data = (try? JSONEncoder().encode(row)) ?? Data()
     let fields = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    expect(Set(fields?.keys.map { $0 } ?? []) == Set(["kind","visionMS","prefillMS","decodeMS","tokens","decisionMS","approvalMS","executed"]), "timing has no content")
+    expect(Set(fields?.keys.map { $0 } ?? []) == Set(["kind","visionMS","prefillMS","decodeMS","tokens","decisionMS","approvalMS","executed","stepID","settleMS","captureMS","marksMS","route"]), "timing has no content")
 
     // Tiles: 16-point squares; a rectangle covers the tiles it touches, cut to the screen.
     var tiles = EyeTiles(width: 100, height: 40)
@@ -1390,7 +1391,18 @@ func eyeGoalLines(_ goal: String, marks: EyeMarkSnapshot?, cloud: Bool, limit: I
         case .wait: continue
         case .done(let text):
             // As the loop (9/9): a cloud done after an action is checked on the settled screen; not reached goes on.
-            if let check, tally.check(cloud: cloud, asking: asking, pointing: false, limit: limit), tally.checked(check(text)) { continue }
+            if let check {
+                switch tally.doneCheck(cloud: cloud, asking: asking, pointing: false, limit: limit) {
+                case .believe: return (.done(text), performed)
+                case .unverified: return (.unverified(""), performed)
+                case .check: break
+                }
+                switch tally.verdict(check(text)) {
+                case .confirmed: break
+                case .retry: continue
+                case .unknown: return (.unverified(""), performed)
+                }
+            }
             return (.done(text), performed)
         case .say(let text): return (.answered(text), performed)
         case .ask(let text): return (.asked(text), performed)
@@ -1514,6 +1526,7 @@ func testEyeCloudCLI() {
                "\(name): the picture and its folder are gone after the call")
     }
 
+    testEyeReplay(display: display, marks: marks, scenario: { fake.scenario($0) }, decide: { steps($0, note: $1) })
     // 1. click_type in a fence: one call, the mark clicked, then typed (the 1/9 bug ended here).
     fake.scenario(["Sure.\n```json\n{\"action\": \"click_type\", \"mark\": 7, \"text\": \"San Francisco\"}\n```"])
     let typed = step("To에 San Francisco 입력해", note: EyeMarks.promptLines(marks) + "\n")
@@ -1663,17 +1676,17 @@ private func testEyeDoneCheck(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
                "done check: the next step reads why it is not done: \(calls[3].prompt.suffix(300))")
     }
 
-    // A check that times out, or answers no verdict, believes the done.
+    // A timeout or an unreadable reply is never a successful check.
     fake.scenario([clickType, "{\"action\": \"done\", \"text\": \"입력했어\"}", nil])
     let began = Date()
     let (lateEnd, _) = eyeGoalLines(goal, marks: marks, cloud: true, answers: steps, check: { verify($0, wait: 2) })
     let lateCalls = fake.calls()
-    expect(lateEnd == .done("입력했어") && lateCalls.count == 3 && Date().timeIntervalSince(began) < 20,
-           "done check: a timed-out check is done: \(lateEnd) \(lateCalls.count)")
+    expect(lateEnd == .unverified("") && lateCalls.count == 3 && Date().timeIntervalSince(began) < 20,
+           "done check: a timed-out check is unverified: \(lateEnd) \(lateCalls.count)")
     checkCall(lateCalls.last, "timed-out check")
     fake.scenario([clickType, "{\"action\": \"done\", \"text\": \"입력했어\"}", "It looks finished to me."])
     let (proseEnd, _) = eyeGoalLines(goal, marks: marks, cloud: true, answers: steps, check: { verify($0) })
-    expect(proseEnd == .done("입력했어") && fake.calls().count == 3, "done check: a reply with no verdict is done: \(proseEnd)")
+    expect(proseEnd == .unverified("") && fake.calls().count == 3, "done check: a reply with no verdict is unverified: \(proseEnd)")
 
     // Question mode: the answer is said (or done) without a check call.
     fake.scenario(["{\"action\": \"say\", \"text\": \"To is empty\"}"])
@@ -1701,15 +1714,15 @@ private func testEyeDoneCheck(_ fake: FakeClaude, pick: CloudPick.Pick, png: Dat
     while full.call(cloud: true, limit: 15) == nil {}
     expect(!full.check(cloud: true, asking: false, pointing: false, limit: 15), "no check when the goal's calls are used up")
 
-    // Two not-reached checks, then the third done is believed; the local model never checks.
+    // Two not-reached checks, then the third done lacks evidence; the local model never checks.
     let brain = FakeEyeBrain([.success(FakeEyeBrain.answer("key", text: "cmd+l")), .success(FakeEyeBrain.answer("done", text: "1")),
                               .success(FakeEyeBrain.answer("key", text: "return")), .success(FakeEyeBrain.answer("done", text: "2")),
                               .success(FakeEyeBrain.answer("done", text: "3"))])
     var asked: [String] = []
     let (thirdEnd, _) = eyeGoal("g", marks: nil, cloud: true, answer: { brain.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
                                 check: { asked.append($0); return .success(EyeReached(reached: false, why: "not yet")) })
-    expect(thirdEnd == .done("3") && asked == ["1", "2"] && brain.asked.count == 5 && brain.asked[2].note.hasSuffix("Not done yet: not yet"),
-           "two checks a goal, then done is believed: \(thirdEnd) \(asked)")
+    expect(thirdEnd == .unverified("") && asked == ["1", "2"] && brain.asked.count == 5 && brain.asked[2].note.hasSuffix("Not done yet: not yet"),
+           "two checks a goal, then unverified: \(thirdEnd) \(asked)")
     let local = FakeEyeBrain([.success(FakeEyeBrain.answer("key", text: "cmd+l")), .success(FakeEyeBrain.answer("done", text: "ok"))])
     var localChecks = 0
     let (localEnd, _) = eyeGoal("g", marks: nil, cloud: false, answer: { local.decide(goal: "g", note: $0, maxTokens: 64, fromCheckpoint: nil, restoreAfter: false) },
@@ -1945,6 +1958,13 @@ private func testEyeLines(marks old: EyeMarkSnapshot) {
                                       screen: { _ in (0, true) })
     expect(unsureRan == [from] && unsure.asked.count == 2 && unsure.asked[1].note.hasSuffix("Did: click #7 (unconfirmed); screen changed, rest dropped."),
            "an unconfirmed line drops the rest: \(unsure.asked.map(\.note))")
+    // H12: a click that changed nothing cancels the typing bundled with it (click_type) and the call's other lines.
+    let bundled = A(lines: [[A.answer("click_type", mark: 7, text: "SFO"), A.answer("click", mark: 8)], [A.answer("done", text: "ok")]])
+    var bundledActed = 0
+    let (_, bundledRan) = eyeGoalLines("g", marks: form, cloud: true, answers: { bundled.call(goal: "g", note: $0) },
+                                       screen: { _ in bundledActed += 1; return (0, bundledActed == 1) })
+    expect(bundledRan == [from] && bundled.asked.count == 2 && bundled.asked[1].note.contains("click #7 (unconfirmed)"),
+           "a click with no response types nothing and drops the rest: \(bundledRan) \(bundled.asked.map(\.note))")
     // A line refused on the way goes back to the model (3/9) and its later lines are gone.
     let refused = A(lines: [four, [A.answer("done", text: "ok")]])
     let (refusedEnd, refusedRan) = eyeGoalLines("g", marks: form, cloud: true, answers: { refused.call(goal: "g", note: $0) },

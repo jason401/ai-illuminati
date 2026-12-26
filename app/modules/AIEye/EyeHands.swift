@@ -82,7 +82,10 @@ public enum EyeHands {
             query.remove(charactersIn: "&+=?#")
             return .act(.openURL("https://www.google.com/search?q=" + (words.addingPercentEncoding(withAllowedCharacters: query) ?? words)))
         case .type(let text): return .act(.type(text))
-        case .key(let keys): return allowedKey(keys) ? .act(.key(keys)) : .refuse(L("그 키는 아직 못 눌러: ", "That key is not allowed yet: ") + keys)
+        case .answer: return .look
+        case .key(let keys):
+            if EyeKeymap.entries.contains(where: { $0.key == keys }) { return nil }
+            return allowedKey(keys) ? .act(.key(keys)) : .refuse(L("그 키는 아직 못 눌러: ", "That key is not allowed yet: ") + keys)
         case .closeWindow: return .act(.key("cmd+w"))
         case .quit(let name):
             guard let name else { return .act(.quitApp(nil)) }
@@ -104,6 +107,11 @@ public enum EyeHands {
         if let plan = plain(intent) { return plan }
         let front = NSWorkspace.shared.frontmostApplication
         switch intent {
+        case .key(let keys):
+            guard EyeKeymap.supported(keys, bundle: front?.bundleIdentifier ?? "") else {
+                return .refuse(L("앞에 있는 앱에서는 이 단축키를 지원하지 않아.", "This shortcut is unavailable in the front app."))
+            }
+            return .act(.key(keys))
         case .newTab, .back, .forward, .reload:
             // ⌘T is a font panel in TextEdit: browser keys only where the front app is a known browser.
             guard browsers.contains(front?.bundleIdentifier ?? "") else {
@@ -204,6 +212,7 @@ public enum EyeHands {
     static let keys: Set<String> = ["return", "enter", "escape", "tab", "shift+tab", "space", "up", "down", "left", "right", "pageup", "pagedown",
                                     "home", "end", "delete", "cmd+a", "cmd+c", "cmd+v", "cmd+x", "cmd+z", "cmd+f", "cmd+l", "cmd+t", "cmd+w",
                                     "cmd+n", "cmd+s", "cmd+return", "cmd+shift+t", "cmd+shift+n", "cmd+tab", "cmd+[", "cmd+]", "cmd+r",
+                                    "cmd+shift+]", "cmd+shift+[", "cmd+=", "cmd+-", "cmd+0", "cmd+option+l", "cmd+shift+z", "cmd+shift+s",
                                     "cmd+1", "cmd+2", "cmd+3", "cmd+4", "cmd+5", "cmd+6", "cmd+7", "cmd+8", "cmd+9",
                                     "opt+left", "opt+right", "option+left", "option+right", "cmd+left", "cmd+right", "cmd+up", "cmd+down"]
     public static func allowedKey(_ keys: String) -> Bool { Self.keys.contains(keys.lowercased().replacingOccurrences(of: " ", with: "")) }
@@ -280,6 +289,10 @@ public enum EyeHands {
     @MainActor public static func guardAction(_ action: Action, scope: UUID, seen: Observation,
                                               check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String? {
         MacControl.session(scope)?.pendingText = nil
+        if let session = MacControl.session(scope), let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+           EyeInputSafety.blocked(action, goal: session.goalWords ?? "", bundle: front) {
+            return L("요청하지 않은 위험한 키나 명령은 실행하지 않아.", "Blocked an unrequested shortcut or unsafe command.")
+        }
         let stale = EyeRecovery.targetChanged
         let covered = L("AI Illuminati 창이 대상을 가리고 있어요.", "An AI Illuminati window covers the target.")
         let point: CGPoint?
@@ -508,7 +521,8 @@ public enum EyeHands {
             }
             result = await MacControl.perform("mac_type", ["text": text], scope: scope)
         case .key(let keys):
-            guard allowedKey(keys) else { return (false, L("허용하지 않은 키예요: ", "That key is not allowed: ") + keys) }
+            guard allowedKey(keys), EyeKeymap.supported(keys.lowercased().replacingOccurrences(of: " ", with: ""),
+                                                         bundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "") else { return (false, L("허용하지 않은 키예요: ", "That key is not allowed: ") + keys) }
             result = await MacControl.perform("mac_key", ["keys": keys.lowercased().replacingOccurrences(of: " ", with: "")], scope: scope)
         case .quitApp(let bundle):
             // To the front first (through the apps rule), then ⌘Q there: MacControl asks with a card for it every time.

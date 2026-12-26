@@ -9,6 +9,9 @@ public enum EyeOutcome: Equatable {
     case working(String)        // not an end: what Eye is doing now
     case card(String)           // not an end: waiting for the user's approval
     case done(String)
+    case unverified(String)
+    case partial(String)
+    case waitingForUser(String)
     case failed(String)         // could not, and why
     case answered(String)
     case asked(String)          // Eye asks the user; a short reply answers it
@@ -28,6 +31,9 @@ public enum EyeOutcome: Equatable {
         case .working(let s): return L("하는 중", "Working") + (s.isEmpty ? "" : " · " + s)
         case .card(let s): return L("카드 대기", "Waiting for approval") + (s.isEmpty ? "" : " · " + s)
         case .done(let s): return L("했음 ✓", "Done ✓") + (s.isEmpty ? "" : " " + s)
+        case .unverified(let s): return L("확인 불가", "Unverified") + (s.isEmpty ? "" : " · " + s)
+        case .partial(let s): return L("부분 완료 · ", "Partly completed · ") + s
+        case .waitingForUser(let s): return L("사용자 대기 · ", "Waiting for you · ") + s
         case .failed(let s): return L("못 함", "Could not") + (s.isEmpty ? "" : " · " + s)
         case .answered(let s): return s
         case .asked(let s): return L("질문 · ", "Question · ") + s

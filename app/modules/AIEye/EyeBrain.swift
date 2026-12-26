@@ -95,7 +95,7 @@ public struct EyeAnswer: Sendable {
     func selectCloud() -> String?
     /// One paid call as it goes (7/9): Claude's lines while it writes on, then the end (EyeCloudEvent); the loop runs the
     /// first line at once and the others one by one (6/9). `cancelCloud` stops it.
-    func decideCloud(png: Data, screen: CGSize, goal: String, note: String) -> AsyncStream<EyeCloudEvent>
+    func decideCloud(png: Data, screen: CGSize, goal: String, note: String, stepID: UUID) -> AsyncStream<EyeCloudEvent>
     /// 9/9: the model said `done` (its text); the same account and model look at the settled screen once more and say
     /// whether the goal is reached. nil when it was cancelled (`cancelCloud`) or no cloud model is picked.
     func verifyCloud(png: Data, screen: CGSize, goal: String, done: String) async -> Result<EyeReached, EyeFailure>?

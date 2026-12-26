@@ -85,7 +85,7 @@ struct EyeGoalState {
         calls += 1
         return nil
     }
-    /// 9/9: most checks of a cloud `done` a goal; a `done` after them is believed.
+    /// A spent check budget cannot be used as evidence.
     static let maxChecks = 2
     /// 9/9: a cloud `done` is checked on the settled screen when an action ran in this goal, it is no question or guidance
     /// (`asking`, `pointing`), fewer than `maxChecks` were made and a call is left under the goal's cap (the check counts).
@@ -94,8 +94,22 @@ struct EyeGoalState {
         checks += 1
         return true
     }
-    /// The check's result: true when the goal goes on (not reached: the model reads why); a failure, a timeout or a
-    /// cancel (nil) believes the `done`.
+    /// What a `done` needs before the goal ends. Believed: a question or guidance, the local model's (it has no check),
+    /// or one with no action in the goal (the model judged the screen it was sent). Unverified: a cloud done after an
+    /// action whose check cannot run (two checks used, no call left), so a spent budget never counts as evidence.
+    enum DoneCheck: Equatable { case believe, check, unverified }
+    mutating func doneCheck(cloud: Bool, asking: Bool, pointing: Bool, limit: Int) -> DoneCheck {
+        guard cloud, !asking, !pointing, lastRan != nil else { return .believe }
+        return check(cloud: true, asking: false, pointing: false, limit: limit) ? .check : .unverified
+    }
+    enum Verdict: Equatable { case confirmed, retry, unknown }
+    mutating func verdict(_ result: Result<EyeReached, EyeFailure>?) -> Verdict {
+        guard case .success(let found)? = result else { return .unknown }
+        if found.reached { return .confirmed }
+        _ = checked(result)
+        return .retry
+    }
+    /// A negative verdict lets the model try again, never repeat an unobserved success.
     mutating func checked(_ result: Result<EyeReached, EyeFailure>?) -> Bool {
         guard case .success(let found)? = result, !found.reached else { return false }
         queue = []

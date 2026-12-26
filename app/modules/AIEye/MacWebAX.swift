@@ -178,7 +178,9 @@ struct AXListCache<Value> {
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
     }
 
+    private(set) var lastChange = Date.distantPast
     private func changed(_ observer: AXObserver) {
+        lastChange = Date()
         if let pid = apps.first(where: { $0.value.observer === observer })?.key { cache.invalidate(pid, at: now) }
     }
 

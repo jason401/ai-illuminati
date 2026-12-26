@@ -331,7 +331,10 @@ private final class EyeWindow: NSPanel {
         heardLine.textColor = c.hearing.isEmpty ? .labelColor : .secondaryLabelColor
         understoodLine.stringValue = lines.understood
         resultLine.stringValue = lines.result
-        resultLine.textColor = c.turns.last.map { if case .failed = $0.outcome { return NSColor.systemOrange }; return NSColor.labelColor } ?? .labelColor
+        resultLine.textColor = c.turns.last.map { switch $0.outcome {
+            case .failed, .partial, .unverified, .waitingForUser: return NSColor.systemOrange
+            default: return NSColor.labelColor
+            } } ?? .labelColor
         [heardLine, understoodLine, resultLine].forEach { $0.toolTip = $0.stringValue }
         if pill != nil {
             pillDot.textColor = c.state == .working ? .systemBlue : c.isOn ? .systemGreen : .secondaryLabelColor

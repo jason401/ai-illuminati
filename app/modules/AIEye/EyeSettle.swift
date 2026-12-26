@@ -20,6 +20,10 @@ extension EyeRun {
             if local, c.host.isSubmitting(event) { c.lastUserInput = .distantPast; c.lastUserPress = .distantPast; return }
             c.lastUserInput = Date()
             if event.type != .mouseMoved { c.lastUserPress = c.lastUserInput }
+            else if c.ownsPointer {
+                c.pointerTravel += hypot(event.deltaX, event.deltaY)
+                if c.pointerTravel >= 6 { c.lastUserPress = c.lastUserInput; c.pointerTravel = 0 }
+            }
         }
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { seen($0, false) }) { mouseWatch.append(global) }
         if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { seen($0, true); return $0 }) { mouseWatch.append(local) }
@@ -110,8 +114,8 @@ extension EyeRun {
     // Briefly settle (at most one capture interval): an action's result is shown once, not half-drawn. After a cloud
     // action (4/9) up to 1.5 s more while the screen still changes: its next answer takes seconds and should see the end.
     func settle(longer: Bool = false) async {
-        let until = Date().addingTimeInterval(longer ? 1.75 : 0.25)
-        while Date() < until, Date().timeIntervalSince(lastChange) < 0.12, !Task.isCancelled {
+        let until = Date().addingTimeInterval(longer ? 1.5 : 0.25)
+        while Date() < until, Date().timeIntervalSince(max(lastChange, MacWebAX.shared.lastChange)) < 0.08, !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 30_000_000)
         }
     }

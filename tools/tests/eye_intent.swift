@@ -40,7 +40,7 @@ let eyeIntentTable: [(String, String)] = [
     ("Click the Refresh button", "click:refresh"), ("click Send", "click:send"),
     // guidance and questions
     ("보내기 버튼 어디 있어", "locate:보내기"), ("설정 어디야", "locate:설정"), ("저장 버튼 어딨어?", "locate:저장"), ("where is the send button", "locate:send"),
-    ("이 페이지 뭐에 대한 거야?", "ask"), ("이거 요약해줘", "ask"), ("지금 몇 시야", "ask"), ("what is this page about", "ask"), ("이 메일 읽어줘", "ask"),
+    ("이 페이지 뭐에 대한 거야?", "ask"), ("이거 요약해줘", "ask"), ("지금 몇 시야", "answer:time"), ("what is this page about", "ask"), ("이 메일 읽어줘", "ask"),
     // stop and clear
     ("멈춰", "stop"), ("stop", "stop"), ("취소", "stop"), ("지워", "clear"), ("clear", "clear"),
     // negation
@@ -114,14 +114,14 @@ func testEyeIntent() {
 let eyeEverydayTable: [(said: String, lane: String, want: String, app: String?)] = [
     // Kamil's everyday 11, as said
     ("press 7", "rule", "click:7", nil), ("scroll down", "rule", "scroll:down", nil), ("scroll down", "rule", "scroll:down", nil),
-    ("open calculator and add 2 and 2", "local", "open:calculator | model", nil), ("open safari and mail", "rule-later", "open:safari | open:mail", "com.apple.Safari"),
-    ("switch to safari", "rule", "switch:safari", nil), ("reload", "rule-later", "declined", nil), ("next tab", "rule-later", "key:cmd+shift+]", nil),
-    ("zoom in", "rule-later", "key:cmd+=", nil), ("type hello world", "rule", "type:hello world", nil), ("open downloads", "rule-later", "click:downloads", "com.apple.finder"),
+    ("open calculator and add 2 and 2", "local", "open:calculator | model", nil), ("open safari and mail", "rule", "open:safari | open:mail", "com.apple.Safari"),
+    ("switch to safari", "rule", "switch:safari", nil), ("reload", "rule", "reload", nil), ("next tab", "rule", "key:cmd+shift+]", nil),
+    ("zoom in", "rule", "key:cmd+=", nil), ("type hello world", "rule", "type:hello world", nil), ("open downloads", "rule", "open:finder | key:cmd+option+l", "com.apple.finder"),
     // the same 11 in Korean (reload: TextEdit in front, which has no reload; the second scroll: a page that does not move)
     ("7 눌러", "rule", "click:7", nil), ("아래로 스크롤해", "rule", "scroll:down", nil), ("스크롤 내려", "rule", "scroll:down", nil),
-    ("계산기 열고 2 더하기 2 해줘", "local", "open:계산기 | model", nil), ("사파리랑 메일 열어", "rule-later", "open:사파리 | open:메일", "com.apple.Safari"),
-    ("사파리로 전환해", "rule", "switch:사파리", nil), ("새로고침", "rule-later", "declined", nil), ("다음 탭", "rule-later", "key:cmd+shift+]", nil),
-    ("확대해", "rule-later", "key:cmd+=", nil), ("hello world라고 입력해", "rule", "type:hello world", nil), ("다운로드 폴더 열어", "rule-later", "click:다운로드", "com.apple.finder"),
+    ("계산기 열고 2 더하기 2 해줘", "local", "open:계산기 | model", nil), ("사파리랑 메일 열어", "rule", "open:사파리 | open:메일", "com.apple.Safari"),
+    ("사파리로 전환해", "rule", "switch:사파리", nil), ("새로고침", "rule", "reload", nil), ("다음 탭", "rule", "key:cmd+shift+]", nil),
+    ("확대해", "rule", "key:cmd+=", nil), ("hello world라고 입력해", "rule", "type:hello world", nil), ("다운로드 폴더 열어", "rule", "open:finder | key:cmd+option+l", "com.apple.finder"),
     // apps a request implies
     ("미리 알림에 우유 추가", "local", "model", "com.apple.reminders"), ("remind me to buy milk", "local", "model", "com.apple.reminders"),
     ("캘린더에 내일 3시 회의 잡아줘", "cloud", "model", "com.apple.iCal"), ("find the latest email about the staging server", "cloud", "model", "com.apple.mail"),
@@ -129,7 +129,7 @@ let eyeEverydayTable: [(said: String, lane: String, want: String, app: String?)]
     ("이 메일에 답장해줘", "cloud", "model", "com.apple.mail"), ("유튜브에서 고양이 영상 찾아줘", "rule-later", "search:고양이 영상", "com.apple.Safari"),
     // switches and quick answers (F3)
     ("와이파이 꺼", "rule-later", "switch:wifi:off", nil), ("볼륨 낮춰", "rule-later", "key:volume-down", nil),
-    ("17 곱하기 3은?", "rule-later", "answer:51", nil), ("what time is it", "rule-later", "answer:time", nil),
+    ("17 곱하기 3은?", "rule", "answer:51", nil), ("what time is it", "rule", "answer:time", nil),
     // what the rules already do
     ("사파리 열고 apple.com 들어가", "rule", "open:사파리 | url:https://apple.com", nil), ("전체 선택하고 복사해", "rule", "key:cmd+a | key:cmd+c", nil),
     ("맨 위로", "rule", "scroll:top", nil), ("open Notes", "rule", "open:notes", "com.apple.Notes"),

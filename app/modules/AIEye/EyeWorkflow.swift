@@ -82,6 +82,8 @@ public enum EyeStepOutcome: Equatable, Sendable {
 public enum EyeStepCheck {
     /// Maximum wait after executing a step before recording "확인 못 함" and forcing re-verification on the next step.
     public static let timeout: TimeInterval = 1.5
+    /// The focused value kept for the checks: its end, where typing usually lands.
+    static let valueLimit = 4000
 
     /// Verifies whether the expected post-action signal appeared between `before` and `after`.
     public static func verify(action: EyeHands.Action, before: EyeStepState, after: EyeStepState) -> EyeStepOutcome {
@@ -94,8 +96,6 @@ public enum EyeStepCheck {
             if let front = after.frontBundle, front == bundleOrName || EyeHands.app(named: bundleOrName) == front {
                 return .verified(signal: "app")
             }
-            if appChanged { return .verified(signal: "app") }
-            if titleChanged { return .verified(signal: "title") }
             return .unconfirmed
         case .quitApp:
             if appChanged { return .verified(signal: "app") }
@@ -105,10 +105,15 @@ public enum EyeStepCheck {
             if titleChanged { return .verified(signal: "title") }
             if after.screenChanged { return .verified(signal: "screen") }
             return .unconfirmed
-        case .type:
-            if valueChanged { return .verified(signal: "value") }
-            if after.screenChanged { return .verified(signal: "screen") }
-            return .unconfirmed
+        case .type(let text):
+            guard before.frontBundle == after.frontBundle, !text.isEmpty else { return .unconfirmed }
+            // A field that is read must hold the text (its end, for long text: the value is cut at `valueLimit`).
+            // One no app lets read (a canvas, a terminal) counts its own repaint, as before the check.
+            guard let value = after.focusedValue else {
+                return before.focusedValue == nil && after.screenChanged ? .verified(signal: "screen") : .unconfirmed
+            }
+            let tail = String(text.suffix(60))
+            return valueChanged && (value.contains(text) || value.contains(tail)) ? .verified(signal: "value") : .unconfirmed
         case .click, .unverifiedClick, .mark:
             if appChanged { return .verified(signal: "app") }
             if titleChanged { return .verified(signal: "title") }
@@ -149,10 +154,10 @@ public enum EyeStepCheck {
                 var r: CFTypeRef?
                 if AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &r) == .success { role = r as? String }
                 // Never read password/secure field values.
-                if role != kAXTextFieldRole as String || !MacControl.secureFocus() {
+                if !MacControl.secureFocus() {
                     var v: CFTypeRef?
                     if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &v) == .success, let s = v as? String {
-                        value = String(s.prefix(120))
+                        value = String(s.suffix(valueLimit))
                     }
                 }
             }

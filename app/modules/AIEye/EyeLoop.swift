@@ -21,6 +21,7 @@ extension EyeRun {
         var modelled: Bool
         var tally = EyeGoalState()                    // answers to actions, limits and what the model reads next
         var recovery = EyeRecovery()                  // 3/9: a cloud step the model can fix goes back to it, 3 times a goal
+        var prior: (action: EyeHands.Action, seen: EyeHands.Observation, marks: EyeMarkSnapshot?)?
         var goalBranched = false
         var askingMode = false
         var pointingMode = false
@@ -36,6 +37,18 @@ extension EyeRun {
 
     /// One look: when it began, the screen then, and what the rule step or the model picked on it.
     struct Look {
+        let id = UUID()
+        var settleMS = 0, captureMS = 0, marksMS = 0
+        var route = ""
+        func timing(_ original: EyeTiming) -> EyeTiming {
+            var row = original
+            row.stepID = id
+            row.settleMS = settleMS
+            row.captureMS = captureMS
+            row.marksMS = marksMS
+            row.route = route.isEmpty ? original.kind : route
+            return row
+        }
         let looked: Date
         let before: [Int]
         var observed: EyeHands.Observation
@@ -103,6 +116,7 @@ extension EyeRun {
                 continue
             }
             var look = Look(looked: looked, before: before, observed: observed, since: since)
+            look.settleMS = Int(Date().timeIntervalSince(looked) * 1000)
             // Pull in any mid-flight appended clauses ("그리고 새 탭도").
             if !appendedClauses.isEmpty {
                 let extraClauses = appendedClauses
@@ -117,6 +131,7 @@ extension EyeRun {
             if g.step < g.ruled, let end = await ruleStep(&g, &look, eyes: eyes, hands: hands) { return end }
             let next: Next
             if let direct = look.direct {
+                look.route = "rule"
                 next = .act(direct, summary: Self.name(direct),
                             timing: EyeTiming(kind: "direct", visionMS: 0, prefillMS: 0, decodeMS: 0, tokens: 0,
                                               decisionMS: Int(Date().timeIntervalSince(look.since) * 1000)))
@@ -256,11 +271,13 @@ extension EyeRun {
             if let callMarks = g.callMarks { EyeHands.registerMarks(callMarks, scope: hands) }
             lastCrop = eyes.png().map { ($0, CGRect(origin: .zero, size: eyes.screen.size)) }
             keySeen = eyes.versions(); look.lineSeen = keySeen
+            look.route = "queued"
             a = line
         } else if let specHit {
             fed = .nothing; cost = nil
             look.marks = specHit.marks
             if let marks = look.marks { EyeHands.registerMarks(marks, scope: hands) }
+            look.route = "speculative"
             a = specHit.answer
             g.goalBranched = true
         } else if usingCloud {
@@ -268,15 +285,19 @@ extension EyeRun {
             // checkpoint, warm memory or speculation. keySeen and shown only mark what this look saw.
             g.previousTick = look.looked
             // Always its own 60 marks with the text read (a rule step's 25 were for a direct match).
-            look.marks = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: eyes.png(), limit: host.cloudMarks, unnamed: true)
+            let capture = Date()
+            let versions = eyes.versions()
+            guard let png = eyes.png() else { return .end(.failed(L("화면을 아직 못 받았어.", "No screen yet."))) }
+            let collecting = Date()
+            look.captureMS = Int(collecting.timeIntervalSince(capture) * 1000)
+            look.marks = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: png, limit: host.cloudMarks, unnamed: true)
+            look.marksMS = Int(Date().timeIntervalSince(collecting) * 1000)
             guard live(g) else { return gone }
             if let marks = look.marks {
                 EyeHands.registerMarks(marks, scope: hands)
                 lastVisibleLabels = marks.marks.map(\.label)
                 host.setContextWords(lastVisibleLabels)
             }
-            let versions = eyes.versions()
-            guard let png = eyes.png() else { return .end(.failed(L("화면을 아직 못 받았어.", "No screen yet."))) }
             // Offline now, or the account ran out: the local model takes over (rule steps never needed either).
             // A model the user picked stops here instead (cloudUnavailable): nothing else is called.
             guard let title = host.selectCloud() else { return .end(.failed(host.cloudUnavailable(L("클라우드 모델을 쓸 수 없어", "No cloud model now")))) }
@@ -294,7 +315,7 @@ extension EyeRun {
             if !hearing.isEmpty || userActed(since: look.looked) { return .again }   // nothing paid yet: look again once quiet
             if let why = g.tally.call(cloud: true, limit: host.limit) { return .end(.failed(why)) }
             dropCall(&g)                     // a call still writing lines planned on a screen that went wrong
-            let call = EyeCloudCall(host.decideCloud(png: png, screen: size, goal: g.goal, note: told))
+            let call = EyeCloudCall(host.decideCloud(png: png, screen: size, goal: g.goal, note: told, stepID: look.id))
             g.cloudCall = call
             let arrival = await call.next()   // 7/9: the first finished line, while the model writes on
             guard live(g) else { return gone }

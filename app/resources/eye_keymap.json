@@ -1,0 +1,11 @@
+[
+  {"apps":"browser","key":"cmd+shift+]","names":["다음 탭","다음 탭으로 넘어가","다음 탭으로 이동해","next tab","go to next tab"]},
+  {"apps":"browser","key":"cmd+shift+[","names":["이전 탭","이전 탭으로 넘어가","previous tab","go to previous tab"]},
+  {"apps":"browser","key":"cmd+=","names":["확대","확대해","zoom in"]},
+  {"apps":"browser","key":"cmd+-","names":["축소","축소해","zoom out"]},
+  {"apps":"browser","key":"cmd+0","names":["확대 초기화","원래 크기로","reset zoom"]},
+  {"apps":"browser","key":"cmd+shift+t","names":["닫은 탭 다시 열어","reopen closed tab"]},
+  {"apps":"finder","key":"cmd+option+l","names":["다운로드 폴더 열어","다운로드 열어","open downloads","open downloads folder"]},
+  {"apps":"editor","key":"cmd+shift+z","names":["다시 실행해","redo"]},
+  {"apps":"editor","key":"cmd+shift+s","names":["문서 복제해","duplicate document"]}
+]

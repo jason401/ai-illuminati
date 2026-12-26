@@ -12,6 +12,7 @@ public enum EyeIntent: Equatable {
     case quit(String?)              // nil: the front app
     case url(String)                // https://…
     case search(String)
+    case answer(String)
     case newTab, back, forward, reload
     case type(String)
     case key(String)                // MacControl's names: "return", "cmd+c"
@@ -34,6 +35,7 @@ public enum EyeIntent: Equatable {
         case .quit(let s): return "quit" + (s.map { ":" + $0.lowercased() } ?? "")
         case .url(let s): return "url:" + s
         case .search(let s): return "search:" + s
+        case .answer(let s): return "answer:" + s
         case .newTab: return "newtab"
         case .back: return "back"
         case .forward: return "forward"
@@ -66,10 +68,17 @@ public enum EyeIntents {
     /// "open" of anything else is for the model). From the first clause only the model can do, the model gets the rest of
     /// the request as one goal: a later rule clause may depend on what it does.
     public static func parse(_ text: String, isApp: (String) -> Bool) -> [(text: String, intent: EyeIntent)] {
-        let clauses = split(text)
+        if let pair = EyeKeymap.apps(text, isApp: isApp) { return pair.map { ($0, .open($0)) } }
+        var clauses = split(text)
+        if clauses.count == 2, clauses[1].hasPrefix("아니 "), case .open = intent(clauses[0]),
+           case .open(let app) = intent(String(clauses[1].dropFirst(3))), isApp(app) {
+            clauses = [String(clauses[1].dropFirst(3))]
+        }
         var out: [(text: String, intent: EyeIntent)] = []
         for (i, clause) in clauses.enumerated() {
             var found = intent(clause)
+            if case .answer = found, clauses.count > 1 { found = .model(clause) }
+            if case .key("cmd+option+l") = found { out.append(("Finder", .open("Finder"))) }
             switch found {
             case .open(let name), .switchTo(let name), .quit(.some(let name)): if !isApp(name) { found = .model(clause) }
             case .declined: if clauses.count > 1 { continue }
@@ -182,6 +191,8 @@ public enum EyeIntents {
         if ["지마", "지말아", "지않아도", "안해도", "하지마", "don't", "dont", "donot", "never"].contains(where: { c.contains($0) })
             || lower.hasPrefix("no ") || c.hasPrefix("안열") || c.hasPrefix("안켜") { return .declined(original) }
 
+        if let entry = EyeKeymap.lookup(c) { return .key(entry.key) }
+        if let answer = EyeKeymap.answer(original) { return .answer(answer) }
         // Where something is, and questions: guidance and answers, never a press.
         for tail in ["어디있어", "어딨어", "어디야", "어디에있어", "어디있지", "어디지", "어디", "보여"] where c.hasSuffix(tail) && c.count > tail.count {
             return .locate(label(String(c.dropLast(tail.count))))

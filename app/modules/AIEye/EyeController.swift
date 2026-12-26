@@ -599,14 +599,13 @@ import AIModels
     /// `onText` given: streams Claude's reply as written (`ModelHub.stream`), else reads the whole reply (`ModelHub.ask`).
     nonisolated static func sendCloud(_ ref: ModelRef, accountTitle: String, png: Data, prompt: String, run: RunConditions,
                                       cancel: RunCancellation, wait: TimeInterval,
-                                      onText: ((String) -> Void)?) -> Result<String, EyeFailure> {
+                                      onText: ((String) -> Void)?, stepID: UUID = UUID()) -> Result<String, EyeFailure> {
         let result: Result<String, ModelFailure>
+        let clock = EyeCallTiming(stepID)
+        defer { EyeTiming.append(clock.value) }
         do {
-            result = try ModelHub.withTemporaryImage(EyePrompt.shrunk(png)) { file in
-                let request = ModelRequest(prompt: prompt, images: [file], timeout: wait, run: run.tagged("eye"), ephemeral: true)
-                return onText.map { ModelHub.stream(ref, request, cancel: cancel, onText: $0) }
-                    ?? ModelHub.ask(ref, request, cancel: cancel)
-            }
+            result = try ModelHub.screenCall(ref, prompt: prompt, images: [EyePrompt.shrunk(png)], run: run,
+                                              timeout: wait, cancel: cancel, event: clock.event, onText: onText)
         } catch { return .failure(EyeFailure(L("화면을 보낼 준비를 못 했어요.", "Could not prepare the screen to send."))) }
         switch result {
         // Fable on a subscription answers this as its reply: a failure, so the App greys the model out.
@@ -643,7 +642,7 @@ import AIModels
     /// The model of this step, for the turn's result line ("Sonnet 5.5", "Qwen3.5 4B"), or Auto's move.
     var modelTitle: String { switched ?? cloud.map(Self.modelTitle) ?? ModelRecord.shortTitle(Self.screenRepo()) }
     /// 7/9: Claude's lines go to the loop as each is written (`ModelHub.stream`); ChatGPT's come whole at the end.
-    func decideCloud(png: Data, screen: CGSize, goal: String, note: String) -> AsyncStream<EyeCloudEvent> {
+    func decideCloud(png: Data, screen: CGSize, goal: String, note: String, stepID: UUID = UUID()) -> AsyncStream<EyeCloudEvent> {
         var out: AsyncStream<EyeCloudEvent>.Continuation!
         let events = AsyncStream<EyeCloudEvent> { out = $0 }
         guard let pick = cloud else { out.yield(.end(nil)); out.finish(); return events }
@@ -657,7 +656,7 @@ import AIModels
             let feed = EyePrompt.LineFeed(screen: screen) { sink.yield(.lines($0)) }
             let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen, instructions: instr)
             let answer = Self.sendCloud(ref, accountTitle: accountTitle, png: png, prompt: prompt, run: run,
-                                        cancel: token, wait: EyePrompt.timeout, onText: feed.read).map(feed.whole)
+                                        cancel: token, wait: EyePrompt.timeout, onText: feed.read, stepID: stepID).map(feed.whole)
             sink.yield(.end(token.isCancelled ? nil : answer))
             sink.finish()
             await ended()

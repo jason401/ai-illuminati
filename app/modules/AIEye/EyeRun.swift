@@ -15,6 +15,7 @@ import AILocalization
     init(host: any EyeRunHost, brain: any EyeBrain) {
         self.host = host
         self.brain = brain
+        EyeTiming.queue.async { EyeTrace.prune(in: EyeTrace.directory) }
     }
 
     var state: State {
@@ -434,7 +435,7 @@ import AILocalization
         if host.sound, NSApp?.isRunning == true {
             let good: Bool
             switch outcome {
-            case .failed, .stopped: good = false
+            case .failed, .stopped, .partial, .unverified, .waitingForUser: good = false
             default: good = true
             }
             NSSound(named: good ? "Pop" : "Basso")?.play()
@@ -463,7 +464,7 @@ import AILocalization
         case .scroll(let up, let edge): return edge ? (up ? L("맨 위로", "To the top") : L("맨 아래로", "To the bottom")) : up ? L("위로 스크롤", "Scroll up") : L("아래로 스크롤", "Scroll down")
         case .click(let label): return L("누르기 ", "Click ") + "\"" + label + "\""
         case .locate(let label): return L("가리키기 ", "Point at ") + "\"" + label + "\""
-        case .ask: return L("답하기", "Answer")
+        case .answer, .ask: return L("답하기", "Answer")
         case .clear: return L("지우기", "Clear")
         case .styleOverlay: return L("표시 색 변경", "Change overlay color")
         case .stop: return L("멈추기", "Stop")
@@ -476,6 +477,12 @@ import AILocalization
         let initialClauses = EyeIntents.parse(goal, isApp: { EyeApps.shared.knows($0) })
         if let only = initialClauses.first, initialClauses.count == 1 {
             switch only.intent {
+            case .answer(let value):
+                earlyDone = nil; speculative = nil
+                let answer = value == "time" ? DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .short) : value
+                turns.understood(scope, [EyeStep(Self.describe(only.intent), .done)])
+                if turns.turn(scope)?.voice == true, host.speakAnswers { host.speakAnswer(answer) }
+                return finish(scope, .answered(answer))
             case .declined:
                 earlyDone = nil; speculative = nil
                 turns.understood(scope, [EyeStep(Self.describe(only.intent))])
@@ -583,6 +590,8 @@ import AILocalization
         hands = nil
         host.overlay?.hideCursor()
         cardOpen = false
+        ownsPointer = false
+        pointerTravel = 0
         self.scope = nil
         lastCrop = nil
         host.stopWatchingEscape()
@@ -616,6 +625,8 @@ import AILocalization
 
     // The user's own mouse pauses a goal; Eye's own events carry MacControl's marker and do not count.
     var mouseWatch: [Any] = []
+    var pointerTravel: CGFloat = 0
+    var ownsPointer = false
     var lastUserInput = Date.distantPast
     var lastUserPress = Date.distantPast      // the same without plain mouse moves
 }

@@ -2042,6 +2042,14 @@ instead of `EyeEngine.Failure`, because the check now runs on `ModelHub.screenSe
 `EyeEngine` (isOn, start, profile, keyframe, checkpoint, decide, stop); its scoring reads `ScreenAnswer`. The App's models
 window reads only `message` of the failure, as before.
 
+Eye actions and results (v3): EyeIntent.answer lets the existing intent reader return local arithmetic and time.
+EyeOutcome.unverified, partial and waitingForUser let clients distinguish missing evidence, partial progress
+and a user handoff from a successful goal. The App bundles eye_keymap.json for the Eye module only.
+
+Eye step measurements (v3): `ModelHub.screenCall` keeps file lifetime, CLI event timing and ephemeral
+request checks in AIRuntime. AIEye needs the launch, first text, result and exit offsets for its own log.
+No account, permission or provider decisions move across the boundary.
+
 EyeRun split (2026-12-25, Eye plan v2 P1-P3, no behavior change, no public name): `EyeRun.swift` keeps turns, start and
 stop and the stored state; `EyeLoop.swift` the goal loop (`EyeRun.Goal` per goal, `EyeRun.Look` per look, `loop`,
 `ruleStep`, `decide`), the local model's feed and vision; `EyeAct.swift` the answer to an action (`answered`) and running

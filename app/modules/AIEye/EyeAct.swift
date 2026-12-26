@@ -18,10 +18,10 @@ extension EyeRun {
         }
         lastCrop = nil
         let decision = Int(Date().timeIntervalSince(look.since) * 1000)
-        let timing = EyeTiming(kind: usingCloud ? "cloud" : fresh ? "keyframe" : fed == .changes ? "delta" : "warm",
+        let timing = look.timing(EyeTiming(kind: usingCloud ? "cloud" : fresh ? "keyframe" : fed == .changes ? "delta" : "warm",
                                visionMS: cost?.visionMS ?? 0,
                                prefillMS: (cost?.prefillMS ?? 0) + a.prefillMS, decodeMS: a.decodeMS,
-                               tokens: cost?.tokens ?? 0, decisionMS: decision)
+                               tokens: cost?.tokens ?? 0, decisionMS: decision))
         rekeyOnChange = a.needKeyframe
         let next = g.tally.next(a, screen: eyes.screen, marks: look.marks, asking: g.askingMode, pointing: g.pointingMode,
                                 cloud: usingCloud, limit: host.limit)
@@ -40,16 +40,23 @@ extension EyeRun {
         case .done(let text):
             timing.write()
             // 9/9: a cloud done after an action is looked at once more on the settled screen (twice a goal).
-            if usingCloud, g.tally.check(cloud: true, asking: g.askingMode, pointing: g.pointingMode, limit: host.limit) {
+            switch g.tally.doneCheck(cloud: usingCloud, asking: g.askingMode, pointing: g.pointingMode, limit: host.limit) {
+            case .believe: break
+            case .unverified: return .end(.unverified(L("완료 근거를 확인할 수 없어.", "Could not confirm the result.")))
+            case .check:
                 dropCall(&g)                 // the done's call may still be writing: stop it before the check's
                 await settle(longer: true)
                 guard live(g) else { return gone }
-                if let why = host.verifyBlocked() { return .end(.failed(L("완료 확인 불가 · ", "Could not check it is done · ") + why)) }
+                if let why = host.verifyBlocked() { return .end(.unverified(why)) }
                 say("☁︎ " + L("끝났는지 확인하는 중", "Checking it is done"))
-                var found: Result<EyeReached, EyeFailure>?   // no picture: the done is believed
+                var found: Result<EyeReached, EyeFailure>?
                 if let png = eyes.png() { found = await host.verifyCloud(png: png, screen: eyes.screen.size, goal: g.goal, done: text) }
                 guard live(g) else { return gone }
-                if g.tally.checked(found) { log(g.tally.note); keySeen = []; return .again }
+                switch g.tally.verdict(found) {
+                case .confirmed: break
+                case .retry: log(g.tally.note); keySeen = []; return .again
+                case .unknown: return .end(.unverified(L("화면이나 확인 응답을 받지 못했어.", "No screen or valid verification reply.")))
+                }
             }
             return .end(.done(text))
         case .ask(let question): timing.write(); return .end(.asked(question))
@@ -94,8 +101,25 @@ extension EyeRun {
         let gone = EyeOutcome.stopped("")
         var action = chosen
         var summary = said
-        var timing = first
+        var timing = look.timing(first)
         let direct = look.direct
+        if let prior = g.prior {
+            g.prior = nil
+            // H12: typing or Return after a click only when the focus went to the field the click aimed at. The
+            // call's other lines are dropped; the model hears it was not done and looks again, a rule step ends.
+            if EyeFocus.needsField(after: prior.action, next: action),
+               !EyeFocus.accepts(prior.action, seen: prior.seen, marks: prior.marks) {
+                dropCall(&g)
+                g.tally.drop()
+                let why = L("입력할 칸에 포커스가 없어요.", "The focus is not on the field the click aimed at.")
+                if usingCloud, direct == nil,
+                   case .retry(let note) = g.recovery.next(.guarded(why), step: EyeRecovery.describe(action), before: g.tally.lastRan,
+                                                           isDirect: false, cloud: true) {
+                    g.tally.retry(note, forget: true); keySeen = []; return nil
+                }
+                return g.step > 0 || g.tally.lastRan != nil ? .partial(why) : .unverified(why)
+            }
+        }
         // 4/9: a cloud answer comes seconds after the look. The marks are read again just before acting and the chosen
         // one found by its label and role; its new number and box, and the screen from now, are what the checks compare.
         var looks: [Int]?
@@ -119,7 +143,13 @@ extension EyeRun {
             look.observed = EyeHands.observe(display: eyes.screen)
             looks = now
         }
-        defer { timing.write() }
+        var traceResult = "blocked"
+        defer {
+            timing.write()
+            EyeTrace.record(id: look.id, route: timing.route, action: String(Self.name(action).prefix { $0 != " " }),
+                            result: traceResult, display: eyes.screen, snapshot: look.marks,
+                            front: look.observed.front, elapsedMS: Int(Date().timeIntervalSince(look.looked) * 1000))
+        }
         let scope = g.scope, started = g.started, paused = g.paused, looked = look.looked
         let ms = " · \(timing.decisionMS) ms"
         let name = Self.name(action)
@@ -203,6 +233,8 @@ extension EyeRun {
             call.firstActionMS = Int(Date().timeIntervalSince(call.started) * 1000); timing.callTTFAMS = call.firstActionMS
         }
         let firstNote = timing.ttfaMS.map { L(" · 첫 행동 \($0) ms", " · first action \($0) ms") } ?? ""
+        ownsPointer = true
+        pointerTravel = 0
         let result = await EyeHands.perform(action, scope: hands)
         guard self.scope == scope else { return gone }
         if !result.done, direct != nil, result.message == MacOCRClick.noMatch, case .mark(MacOCRClick.unresolved, _, _, _) = action {
@@ -210,15 +242,17 @@ extension EyeRun {
         }
         timing.approvalMS = Int(cardTime * 1000)
         timing.executed = result.done
+        if result.done { g.prior = (action, look.observed, look.marks) }
         g.settleMore = usingCloud && result.done
-        if result.done { timing.executionMS = Int(Date().timeIntervalSince(look.since) * 1000) - timing.approvalMS }
+        timing.executionMS = max(0, Int(Date().timeIntervalSince(lineStart) * 1000) - timing.approvalMS)
+        traceResult = result.done ? "confirmed" : "failed"
         turns.mark(scope, step: index, result.done ? .done : .failed)
         // W13: verify expected post-step signal (app/title/focus/value/screen) within 1.5 s.
         var stepVerificationNote = ""
-        var lineUnconfirmed = false
         if result.done {
             let verified = await verifyStep(action, before: beforeState, sinceVersions: looks ?? look.before, eyes: eyes)
             if case .unconfirmed = verified {
+                traceResult = "unconfirmed"
                 stepVerificationNote = L(" (확인 못 함)", " (unconfirmed)")
                 look.marks = nil
             }
@@ -228,6 +262,15 @@ extension EyeRun {
         log(result.message + stepVerificationNote + ms + firstNote)
         say(result.message + stepVerificationNote + firstNote)
         if result.done {
+            if !stepVerificationNote.isEmpty {
+                dropCall(&g)
+                g.tally.drop()
+                turns.mark(scope, step: index, .cancelled)
+                if direct != nil || look.second != nil || EyeHands.clickLabel(g.goal) != nil {
+                    let why = L("실행 후 반응을 확인하지 못해 다음 행동을 취소했어.", "No confirmed response. Cancelled the next actions.")
+                    return g.step > 0 ? .partial(why) : .unverified(why)
+                }
+            }
             recent = (String(g.goal.prefix(160)), name, Date())
             lastDoneSummaries.append(summary)
             // W13: if this action was the first half of a validated same-target bundle (click/mark+type or cmd+l/cmd+f+type),
@@ -244,6 +287,13 @@ extension EyeRun {
                 }
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 guard live(g) else { return gone }
+                guard !userActed(since: looked), hearing.isEmpty, appendedClauses.isEmpty,
+                      EyeFocus.accepts(action, seen: look.observed, marks: look.marks) else {
+                    dropCall(&g)
+                    let why = L("입력할 칸을 확인하지 못해 입력을 취소했어.", "Could not verify the field. Typing cancelled.")
+                    if usingCloud, case .retry = secondFailed(.guarded(why)) { keySeen = []; return nil }
+                    return .partial(why)
+                }
                 let secondLooked = Date()
                 let secondIdx = turns.turn(scope)?.understood.count ?? (index + 1)
                 turns.add(scope, EyeStep(Self.describe(second), .doing))
@@ -286,7 +336,14 @@ extension EyeRun {
                 }
                 let verified2 = await verifyStep(second, before: beforeSecondState, sinceVersions: beforeSecond, eyes: eyes)
                 lastDoneSummaries.append(Self.name(second))
-                if case .unconfirmed = verified2 { g.tally.didSecond(second, checked: L(" (확인 못 함)", " (unconfirmed)")); lineUnconfirmed = true } else { g.tally.didSecond(second) }
+                if case .unconfirmed = verified2 {
+                    traceResult = "unconfirmed"
+                    turns.mark(scope, step: secondIdx, .cancelled)
+                    dropCall(&g)
+                    return .partial(L("입력 결과를 확인하지 못했어.", "Could not verify the typed text."))
+                }
+                g.prior = (second, freshObs, nil)
+                g.tally.didSecond(second)
             }
             if direct != nil {
                 g.step += 1
@@ -301,7 +358,7 @@ extension EyeRun {
         if result.done, let lineFrom, !g.tally.queue.isEmpty || g.cloudCall?.more == true {
             let marks = look.marks
             let box = { () -> CGRect? in if case .mark(let n, _, _, _) = action { return marks?.mark(n)?.box }; return nil }()
-            g.lineCheck = EyeLineCheck(versions: lineFrom, at: lineStart, unconfirmed: lineUnconfirmed || !stepVerificationNote.isEmpty,
+            g.lineCheck = EyeLineCheck(versions: lineFrom, at: lineStart, unconfirmed: !stepVerificationNote.isEmpty,
                                        expected: EyeLineCheck.expected(points: local, box: box, focus: [focusBefore, EyeStepCheck.focusFrame()], screen: eyes.screen))
         }
         // The model hears what happened; a refusal by the user or Esc ends the goal.
@@ -334,12 +391,17 @@ extension EyeRun {
     /// W13: polls up to 1.5 s after a step for the expected signal (front app, window title, AX focus/value, or screen).
     @available(macOS 14.0, *)
     func verifyStep(_ action: EyeHands.Action, before: EyeStepState, sinceVersions: [Int], eyes: EyeScreen) async -> EyeStepOutcome {
-        let deadline = Date().addingTimeInterval(EyeStepCheck.timeout)
+        let deadline = Date().addingTimeInterval(EyeFocus.isClick(action) ? 0.6 : EyeStepCheck.timeout)
+        var lastAX = MacWebAX.shared.lastChange
         while Date() < deadline && !Task.isCancelled {
             let after = EyeStepCheck.capture(screenChanged: eyes.needsUpdate(since: sinceVersions))
             let outcome = EyeStepCheck.verify(action: action, before: before, after: after)
             if case .verified = outcome { return outcome }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            for _ in 0..<5 {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                if Task.isCancelled || MacWebAX.shared.lastChange != lastAX || eyes.needsUpdate(since: sinceVersions) { break }
+            }
+            lastAX = MacWebAX.shared.lastChange
         }
         let final = EyeStepCheck.capture(screenChanged: eyes.needsUpdate(since: sinceVersions))
         return EyeStepCheck.verify(action: action, before: before, after: final)

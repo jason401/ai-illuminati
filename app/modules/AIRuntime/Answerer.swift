@@ -32,6 +32,7 @@ public struct RunConditions {
     // The assistant's isolated search (ModelHub.webSearch): with web, search only. Claude gets WebSearch alone (no WebFetch,
     // no Chrome, no CLAUDE.md), Codex the cached index (web_search="cached", no live pages) and no shell; others refuse.
     public var searchOnly = false
+    var screenEvent: ((String) -> Void)?
     var textOnly = false                           // `stream`: the progress wanted is the reply's text alone, every piece at once; no Chrome
     public struct ScreenTools {
         var arguments: (([String], URL) throws -> [String])?   // plain chats only; folders already have a bridge
@@ -430,6 +431,7 @@ enum Answerer {
         process.standardInput = inputPipe ?? inputHandle ?? FileHandle.nullDevice
         let began = Date()
         guard (try? process.run()) != nil else { return .failure(.missingTool) }
+        run.screenEvent?("launch")
         if let steer, let inputData {
             steer.end = { [weak process] in if let process { DebateCancellation.end(process) } }
             // On its own thread: a large first message (pictures) waits until Claude reads it, under the time limit below.
@@ -441,6 +443,11 @@ enum Answerer {
         let stdoutLock = NSLock()
         let parser = streamed ? StreamParser(provider: account.provider, every: run.textOnly ? 0 : 0.08, report: progress!) : nil
         if let steer { parser?.observe = steer.saw }
+        else if let event = run.screenEvent, run.textOnly {
+            parser?.observe = { json in
+                if json["type"] as? String == "result" { event("result") }
+            }
+        }
         let turn = server.map { plan in
             CodexTurn(plan: plan, prompt: prompt, cwd: plan.cwd ?? executionDirectory.path, input: inputPipe!.fileHandleForWriting,
                       permission: codexPermission, report: progress) { line in
@@ -492,6 +499,7 @@ enum Answerer {
             Thread.sleep(forTimeInterval: 0.05)
         }
         process.waitUntilExit()
+        run.screenEvent?("exit")
 
         if run.folders != nil && run.screenTools == nil {
             for (name, data) in [("last-call.jsonl", turn == nil ? stdout : raw), ("last-error.log", stderr)] {

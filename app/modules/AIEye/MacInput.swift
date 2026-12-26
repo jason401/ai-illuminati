@@ -150,7 +150,7 @@ enum MacInput {
                     guard setRange(range, on: element), field(element).selection == range else { throw stale }
                 }
             }
-            switch MacInput.keys(text, real: real) {
+            switch MacInput.keys(text, real: real, secretOnBoard: real && Board.holdsSecret()) {
             case .unicode:
                 for chunk in chunks {
                     try await Hands.shared.waitForQuiet(session)
@@ -197,10 +197,12 @@ enum MacInput {
     enum Keys: Equatable { case unicode, real, paste }
     static let longestTyped = 120
     /// Long text is pasted. Tabs are typed (they move between cells) and so is text that ends by pressing Return.
-    static func keys(_ text: String, real: Bool) -> Keys {
+    /// A password manager's item on the pasteboard is never taken off and put back (the copy put back is no longer the
+    /// manager's, so its timed clearing may skip it): long text is typed then.
+    static func keys(_ text: String, real: Bool, secretOnBoard: Bool = false) -> Keys {
         guard real else { return .unicode }
         let ends = text.hasSuffix("\n") || text.hasSuffix("\r")
-        return text.count > longestTyped && !text.contains("\t") && !ends ? .paste : .real
+        return text.count > longestTyped && !text.contains("\t") && !ends && !secretOnBoard ? .paste : .real
     }
 
     enum Stroke: Equatable { case key(CGKeyCode, CGEventFlags, String), unicode(String), returnKey, tab }
@@ -263,6 +265,12 @@ enum MacInput {
         /// Puts the text on and returns the change count after it.
         var put: (String) -> Int
         var restore: ([[String: Data]]) -> Void
+
+        /// nspasteboard.org's mark for a password copied from a password manager.
+        static let secretType = "org.nspasteboard.ConcealedType"
+        @MainActor static func holdsSecret(_ board: NSPasteboard = .general) -> Bool {
+            board.types?.contains { $0.rawValue == secretType } == true
+        }
 
         @MainActor static var general: Board {
             let board = NSPasteboard.general

@@ -148,6 +148,8 @@ func testMacHands() {
     expect(MacInput.keys(long, real: true) == .paste && MacInput.keys(String(long.dropFirst()), real: true) == .real
            && MacInput.keys(long + "\t", real: true) == .real && MacInput.keys(long + "\n", real: true) == .real
            && MacInput.keys(long, real: false) == .unicode, "H3 over 120 characters pasted unless it has a tab or ends with Return")
+    expect(MacInput.keys(long, real: true, secretOnBoard: true) == .real && MacInput.Board.secretType == "org.nspasteboard.ConcealedType",
+           "H3 a password manager's item on the pasteboard: long text is typed, the pasteboard is left alone")
     let layout: [Character: (code: Int, flags: CGEventFlags)] = ["a": (0, []), "A": (0, .maskShift), "@": (19, .maskShift)]
     expect(MacInput.strokes("aA@\n😀\t", map: layout) == [.key(0, [], "a"), .key(0, .maskShift, "A"), .key(19, .maskShift, "@"),
                                                          .returnKey, .unicode("😀"), .tab], "H3 one real key per character, Unicode for the rest")

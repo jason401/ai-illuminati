@@ -281,6 +281,33 @@ def command_line():
     expect(page.returncode == 0 and page.stdout.startswith("PASS"), f"the page judge's command line: {page.stdout}{page.stderr}")
 
 
+def replay():
+    """M4/B4 replay tool without a CLI: Eye's prompt read from EyePrompt.swift, variants, first actions and judging."""
+    replay = load("eye_replay", ROOT / "tools/bench/eye_replay.py")
+    build = replay.swift_prompt()
+    text = build("Save the file", "#1 AXButton \"Save\"\n", (1280, 900))
+    expect("1280×900 points" in text and text.endswith("Goal: Save the file") and "\\(" not in text and "at most 4 lines" in text,
+           "the replay sends Eye's own cloud prompt")
+    v = replay.parse_variant("nothink=haiku:low:0")
+    expect(v["model"] == "haiku" and v["effort"] == "low" and v["thinking"] == 0, f"a variant: {v}")
+    expect(replay.first_action('noise\n{"action": "click", "mark": 3}\n{"action": "done"}') == ("click", 3), "the first action of a reply")
+    case = dict(kind="case", want=3)
+    expect(replay.judge(case, dict(action="click", mark=3)) and not replay.judge(case, dict(action="click", mark=2))
+           and replay.judge(dict(kind="case", want=None), dict(action="ask", mark=None))
+           and not replay.judge(case, dict(action="click", mark=3, error=True)), "a case is right only for its answer")
+    folder = Path(tempfile.mkdtemp(prefix="eye-replay-test-"))
+    try:
+        (folder / "a.png").write_bytes(b"\x89PNG")
+        (folder / "cases.json").write_text(json.dumps([{"page": "p", "png": "a.png", "lang": "en", "request": "Open Issues",
+                                                         "choices": [{"id": "A", "role": "button", "label": "Code"},
+                                                                     {"id": "B", "role": "a", "label": "Issues"},
+                                                                     {"id": "none", "role": "", "label": ""}], "answer": "B"}]))
+        steps = replay.case_steps(str(folder))
+        expect(len(steps) == 1 and steps[0]["want"] == 2 and '#2 AXButton "Issues"' in steps[0]["prompt"], f"a case as Eye's marks: {steps}")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def chrome(tasks):
     """Each browser task's scripted solution in headless Chrome (a throwaway profile, file:// pages only)."""
     app = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
@@ -313,6 +340,7 @@ model_metrics()
 finder(all_tasks)
 settings(all_tasks)
 command_line()
+replay()
 chrome(all_tasks)
 if FAILS:
     sys.exit(f"FAIL: {len(FAILS)} eye bench checks")

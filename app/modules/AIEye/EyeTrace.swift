@@ -18,6 +18,7 @@ struct EyeTrace: Codable {
     var mark: Int?
     let display: CGRect, marks: [Mark]
     var note: String?, answer: String?
+    var prompt: String?                         // M4: the whole text the cloud model got, for the replay command
     let elapsedMS: Int
     static let enabledKey = "eyeTraceEnabled"
     static var directory: URL {
@@ -36,6 +37,19 @@ struct EyeTrace: Codable {
               front == app.processIdentifier, snapshot == nil || snapshot?.appPID == front,
               allowed(enabled: true, bundle: app.bundleIdentifier, secure: MacControl.secureFocus()) else { return }
         EyeTiming.queue.async { try? row.save(in: directory, png: png) }
+    }
+    /// M4: the cloud prompt of a step, from EyeController's call until the step is recorded (the last 8, only while on).
+    private static let promptLock = NSLock()
+    nonisolated(unsafe) private static var prompts: [(id: UUID, text: String)] = []
+    static func sent(_ id: UUID, prompt: String) {
+        guard UserDefaults.app.bool(forKey: enabledKey) else { return }
+        promptLock.withLock { prompts = Array((prompts.filter { $0.id != id } + [(id, String(prompt.prefix(16000)))]).suffix(8)) }
+    }
+    static func takePrompt(_ id: UUID) -> String? {
+        promptLock.withLock {
+            guard let i = prompts.firstIndex(where: { $0.id == id }) else { return nil }
+            return prompts.remove(at: i).text
+        }
     }
     static func prune(in folder: URL, now: Date = Date()) {
         let fm = FileManager.default

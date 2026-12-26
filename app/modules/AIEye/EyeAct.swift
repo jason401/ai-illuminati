@@ -153,7 +153,7 @@ extension EyeRun {
                                      action: String(Self.name(action).prefix { $0 != " " }), result: traceResult,
                                      why: look.routeWhy, mark: mark, display: eyes.screen, marks: EyeTrace.marks(look.marks),
                                      note: look.sent.map { String($0.note.prefix(8000)) }, answer: look.answer,
-                                     elapsedMS: Int(Date().timeIntervalSince(look.looked) * 1000)),
+                                     prompt: EyeTrace.takePrompt(look.id), elapsedMS: Int(Date().timeIntervalSince(look.looked) * 1000)),
                             png: look.sent?.png, snapshot: look.marks, front: look.observed.front)
         }
         let scope = g.scope, started = g.started, paused = g.paused, looked = look.looked

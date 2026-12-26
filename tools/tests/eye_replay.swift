@@ -55,6 +55,14 @@ func testEyeTrace() {
         expect(!fm.fileExists(atPath: file.path) && !fm.fileExists(atPath: picture.path), "expired trace and its screen removed")
     } catch { expect(false, "trace round trip: \(error)") }
     expect(!UserDefaults.app.bool(forKey: EyeTrace.enabledKey), "the trace is off unless the user turns it on")
+    // M4: the cloud prompt reaches the step's record only while the trace is on, once.
+    let step = UUID()
+    EyeTrace.sent(step, prompt: "You operate this Mac…")
+    expect(EyeTrace.takePrompt(step) == nil, "no prompt kept while the trace is off")
+    UserDefaults.app.set(true, forKey: EyeTrace.enabledKey)
+    EyeTrace.sent(step, prompt: "You operate this Mac…")
+    UserDefaults.app.removeObject(forKey: EyeTrace.enabledKey)
+    expect(EyeTrace.takePrompt(step) == "You operate this Mac…" && EyeTrace.takePrompt(step) == nil, "the prompt goes to its step once")
     let clock = EyeCallTiming(row.id)
     for event in ["launch", "first", "first", "result", "exit"] { clock.event(event) }
     let times = clock.value

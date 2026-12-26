@@ -662,6 +662,7 @@ import AIModels
         Task.detached {
             let feed = EyePrompt.LineFeed(screen: screen) { sink.yield(.lines($0)) }
             let prompt = EyePrompt.prompt(goal: goal, note: note, screen: screen, instructions: instr)
+            EyeTrace.sent(stepID, prompt: prompt)
             let answer = Self.sendCloud(ref, accountTitle: accountTitle, png: png, prompt: prompt, run: run,
                                         cancel: token, wait: EyePrompt.timeout, caller: caller, onText: feed.read, stepID: stepID).map(feed.whole)
             sink.yield(.end(token.isCancelled ? nil : answer))

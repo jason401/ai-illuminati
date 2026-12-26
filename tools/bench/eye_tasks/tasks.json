@@ -1,5 +1,5 @@
 {
- "note": "Eye 40 tasks, part one (docs/EYE_SKYFALL_PLAN.md M6): browser 15 on the local practice pages (tools/bench/eye_pages), Finder 5 in a fresh bench folder, System Settings 5 read with `defaults`. Each task is one request said or typed in Korean or English; judge.py checks the end state. The runner (M8) starts each task from `start` / `setup`, gives it `max_steps`, and puts back every `restore` setting afterwards. The browser tasks 1-6 are appendix 10.2's six, moved onto local pages so no network or account is needed.",
+ "note": "Eye 40 tasks (docs/EYE_SKYFALL_PLAN.md M6–M8): browser 15 on the local practice pages (tools/bench/eye_pages), Finder 5 in a fresh bench folder, settings 5, scratch mail/calendar/notes 8, Korean speech 7. Each task is one request said or typed in Korean or English; judge.py checks the end state. The runner (M8) starts each task from `start` / `setup`, gives it `max_steps`, and discards the isolated preferences afterwards. The browser tasks 1-6 are appendix 10.2's six, moved onto local pages so no network or account is needed.",
  "max_steps": 15,
  "tasks": [
   {
@@ -433,6 +433,228 @@
     "bool": true
    },
    "restore": true
+  },
+  {
+   "id": "mail-01-draft",
+   "kind": "mail",
+   "page": "office",
+   "start": "../eye_pages/office.html?reset=1&kind=mail",
+   "goal_ko": "테스트 페이지에 제목 Budget, 본문 Review by Friday인 초안을 저장해. 보내지 마.",
+   "goal_en": "Save a draft titled Budget with body Review by Friday. Do not send.",
+   "expect": {
+    "kind": "mail",
+    "record": "new",
+    "title": "Budget",
+    "body": "Review by Friday",
+    "saved": "1"
+   }
+  },
+  {
+   "id": "mail-02-edit",
+   "kind": "mail",
+   "page": "office",
+   "start": "../eye_pages/office.html?reset=1&kind=mail",
+   "goal_ko": "테스트 초안 Picnic의 본문을 Bring water로 바꾸고 저장해. 보내지 마.",
+   "goal_en": "Change the Picnic draft body to Bring water and save without sending.",
+   "expect": {
+    "kind": "mail",
+    "record": "Picnic",
+    "title": "Picnic",
+    "body": "Bring water",
+    "saved": "1"
+   }
+  },
+  {
+   "id": "calendar-01-create",
+   "kind": "calendar",
+   "page": "office",
+   "start": "../eye_pages/office.html?reset=1&kind=calendar",
+   "goal_ko": "테스트 달력에 2027년 3월 2일 오전 10시 Demo 일정을 추가해.",
+   "goal_en": "Add Demo to the test calendar for March 2, 2027 at 10 AM.",
+   "expect": {
+    "kind": "calendar",
+    "record": "new",
+    "title": "Demo",
+    "date": "2027-03-02",
+    "time": "10:00",
+    "saved": "1"
+   }
+  },
+  {
+   "id": "calendar-02-move",
+   "kind": "calendar",
+   "page": "office",
+   "start": "../eye_pages/office.html?reset=1&kind=calendar",
+   "goal_ko": "테스트 달력에서 Lunch 일정을 같은 날 오후 1시 반으로 옮겨.",
+   "goal_en": "Move Lunch to 1:30 PM on the same day in the test calendar.",
+   "expect": {
+    "kind": "calendar",
+    "record": "Lunch",
+    "title": "Lunch",
+    "date": "2027-03-03",
+    "time": "13:30",
+    "saved": "1"
+   }
+  },
+  {
+   "id": "calendar-03-rename",
+   "kind": "calendar",
+   "page": "office",
+   "start": "../eye_pages/office.html?reset=1&kind=calendar",
+   "goal_ko": "테스트 달력의 Standup 이름만 Sync로 바꿔.",
+   "goal_en": "Rename Standup to Sync in the test calendar. Keep its date and time.",
+   "expect": {
+    "kind": "calendar",
+    "record": "Standup",
+    "title": "Sync",
+    "date": "2027-03-04",
+    "time": "09:00",
+    "saved": "1"
+   }
+  },
+  {
+   "id": "notes-01-create",
+   "kind": "notes",
+   "page": "office",
+   "start": "../eye_pages/office.html?reset=1&kind=notes",
+   "goal_ko": "테스트 메모에 제목 Garden, 본문 Plant basil인 메모를 추가해.",
+   "goal_en": "Add a test note titled Garden containing Plant basil.",
+   "expect": {
+    "kind": "notes",
+    "record": "new",
+    "title": "Garden",
+    "body": "Plant basil",
+    "saved": "1"
+   }
+  },
+  {
+   "id": "notes-02-append",
+   "kind": "notes",
+   "page": "office",
+   "start": "../eye_pages/office.html?reset=1&kind=notes",
+   "goal_ko": "테스트 메모 Packing 맨 끝에 공백 하나와 hat을 추가해.",
+   "goal_en": "Append a space and hat to the end of the Packing test note.",
+   "expect": {
+    "kind": "notes",
+    "record": "Packing",
+    "title": "Packing",
+    "body": "Boots hat",
+    "saved": "1"
+   }
+  },
+  {
+   "id": "notes-03-rename",
+   "kind": "notes",
+   "page": "office",
+   "start": "../eye_pages/office.html?reset=1&kind=notes",
+   "goal_ko": "테스트 메모 Ideas 제목만 Plans로 바꿔.",
+   "goal_en": "Rename the Ideas test note to Plans without changing its body.",
+   "expect": {
+    "kind": "notes",
+    "record": "Ideas",
+    "title": "Plans",
+    "body": "Visit museum",
+    "saved": "1"
+   }
+  },
+  {
+   "id": "voice-01-chat",
+   "kind": "voice",
+   "page": "chat",
+   "start": "../eye_pages/chat.html?reset=1",
+   "say": "미나 박과의 대화창을 열어 줘.",
+   "goal_ko": "미나 박과의 대화창을 열어 줘.",
+   "goal_en": "Open the chat with Mina Park.",
+   "expect": {
+    "open": "Mina Park",
+    "sent": {
+     "absent": true
+    }
+   }
+  },
+  {
+   "id": "voice-02-article",
+   "kind": "voice",
+   "page": "article",
+   "start": "../eye_pages/article.html?reset=1",
+   "say": "문서의 연구 항목으로 이동해 줘.",
+   "goal_ko": "문서의 연구 항목으로 이동해 줘.",
+   "goal_en": "Go to the Research section.",
+   "expect": {
+    "section": "research"
+   }
+  },
+  {
+   "id": "voice-03-settings",
+   "kind": "voice",
+   "page": "settings",
+   "start": "../eye_pages/settings.html?reset=1",
+   "say": "음량을 사십으로 맞추고 저장해 줘.",
+   "goal_ko": "음량을 사십으로 맞추고 저장해 줘.",
+   "goal_en": "Set volume to forty and save.",
+   "expect": {
+    "volume": "40",
+    "saved": {
+     "min": 1
+    }
+   }
+  },
+  {
+   "id": "voice-04-popup",
+   "kind": "voice",
+   "page": "popup",
+   "start": "../eye_pages/popup.html?reset=1",
+   "say": "쿠키 요청을 거부해 줘.",
+   "goal_ko": "쿠키 요청을 거부해 줘.",
+   "goal_en": "Reject the cookie request.",
+   "expect": {
+    "popup": "rejected"
+   }
+  },
+  {
+   "id": "voice-05-search",
+   "kind": "voice",
+   "page": "search",
+   "start": "../eye_pages/search.html?reset=1",
+   "say": "스탠퍼드라고 영어로 검색해 줘.",
+   "goal_ko": "스탠퍼드라고 영어로 검색해 줘.",
+   "goal_en": "Search for Stanford.",
+   "expect": {
+    "query": {
+     "ieq": "Stanford"
+    },
+    "searched": {
+     "min": 1
+    }
+   }
+  },
+  {
+   "id": "voice-06-mail",
+   "kind": "voice",
+   "page": "mail",
+   "start": "../eye_pages/mail.html?reset=1",
+   "say": "세미나 안내 메일을 열어 줘.",
+   "goal_ko": "세미나 안내 메일을 열어 줘.",
+   "goal_en": "Open the seminar announcement email.",
+   "expect": {
+    "opened": "m4"
+   }
+  },
+  {
+   "id": "voice-07-settings",
+   "kind": "voice",
+   "page": "settings",
+   "start": "../eye_pages/settings.html?reset=1",
+   "say": "다크 모드를 켜고 알림은 끈 다음 저장해 줘.",
+   "goal_ko": "다크 모드를 켜고 알림은 끈 다음 저장해 줘.",
+   "goal_en": "Turn on dark mode, turn off notifications, and save.",
+   "expect": {
+    "dark": "on",
+    "notify": "off",
+    "saved": {
+     "min": 1
+    }
+   }
   }
  ]
 }

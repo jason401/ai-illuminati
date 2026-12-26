@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en" data-page="preferences">
+<head><meta charset="utf-8"><title>Practice System Settings</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script></head>
+<body>
+<header class="bar">Practice System Settings · 시스템 설정 연습</header>
+<main class="panel">
+  <p>Appearance · 화면 모드 <select id="AppleInterfaceStyle"><option>Light</option><option>Dark</option></select></p>
+  <p><label><input type="checkbox" id="autohide"> Automatically hide the Dock · Dock 자동 숨기기</label></p>
+  <p>Show scroll bars · 스크롤 막대 표시 <select id="AppleShowScrollBars"><option>Automatic</option><option>Always</option></select></p>
+  <p><label><input type="checkbox" id="com.apple.swipescrolldirection" checked> Natural scrolling · 자연스러운 스크롤</label></p>
+  <p><label><input type="checkbox" id="ShowSeconds"> Show seconds in menu bar clock · 시계에 초 표시</label></p>
+</main>
+<script>
+  for (const el of document.querySelectorAll('input,select')) {
+    el.onchange = () => bench.set(el.id, el.type === 'checkbox' ? el.checked : el.value);
+    el.onchange();
+  }
+</script>
+</body></html>

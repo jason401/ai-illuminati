@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Judge the end state of Eye's 40 tasks, part one (docs/EYE_SKYFALL_PLAN.md M6): tasks.json here.
+"""Judge the end state of Eye's 40 tasks (docs/EYE_SKYFALL_PLAN.md M6–M8): tasks.json here.
 
   python3 judge.py list                                  the tasks, one line each
   python3 judge.py fixture <task> <empty folder>         a Finder task's starting files, in a folder made for the run
@@ -8,7 +8,7 @@
   python3 judge.py check <task>                          a System Settings task: reads its value with `defaults read`
 
 `check` prints one JSON line {"id", "pass", "why"} and exits 0 or 1. The runner (M8) makes the bench folder with mktemp,
-sets up, runs Eye, checks, and puts back what a settings task changed; this only judges. The pure parts (validate,
+sets up, runs Eye, checks, and discards the scratch preferences. This only judges. The pure parts (validate,
 judge_finder, judge_settings, browser checks through eye_pages/judge.py) are tested in tools/tests/test_eye_bench.py,
 with made-up folders and values, never the Mac's own settings.
 """
@@ -27,7 +27,8 @@ pages = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pages)
 
 TASKS = HERE / "tasks.json"
-COUNTS = {"browser": 15, "finder": 5, "settings": 5}
+COUNTS = {"browser": 15, "finder": 5, "settings": 5, "mail": 2, "calendar": 3, "notes": 3, "voice": 7}
+PAGE_KINDS = {"browser", "mail", "calendar", "notes", "voice"}
 PAGES = HERE.parent / "eye_pages"
 
 
@@ -58,8 +59,15 @@ def validate(tasks):
             problems.append(f"{name}: needs goal_ko and goal_en")
         if not isinstance(t.get("expect"), dict) or not t["expect"]:
             problems.append(f"{name}: needs expect")
+            continue
         kind = t.get("kind")
-        if kind == "browser":
+        if kind in PAGE_KINDS:
+            if kind == "voice" and (not t.get("say") or t["say"] != t.get("goal_ko")):
+                problems.append(f"{name}: needs a Korean say matching the goal")
+            if kind in ("mail", "calendar", "notes") and (
+                    t.get("start") != f"../eye_pages/office.html?reset=1&kind={kind}"
+                    or t["expect"].get("kind") != kind or not t["expect"].get("record")):
+                problems.append(f"{name}: needs isolated test data and record")
             page = PAGES / (str(t.get("page")) + ".html")
             if not page.is_file():
                 problems.append(f"{name}: no page {page.name}")
@@ -69,7 +77,7 @@ def validate(tasks):
             files = (t.get("setup") or {}).get("files") or {}
             if not files:
                 problems.append(f"{name}: needs setup files")
-            for rel in list(files) + [p for k in ("exists", "absent", "dirs") for p in t["expect"].get(k, [])]:
+            for rel in list(files) + list(t.get("setup", {}).get("dirs", [])) + [p for k in ("exists", "absent", "dirs") for p in t["expect"].get(k, [])]:
                 if rel.startswith("/") or ".." in Path(rel).parts:
                     problems.append(f"{name}: {rel} leaves the bench folder")
         elif kind == "settings":
@@ -106,6 +114,8 @@ def listing(root):
         for name in filenames:
             path = Path(dirpath) / name
             entry = {"dir": False, "text": None, "zip": None}
+            if path.is_symlink() or not path.is_file():
+                continue
             if path.suffix == ".zip":
                 try:
                     with zipfile.ZipFile(path) as z:
@@ -178,6 +188,14 @@ def read_default(domain, key):
 # Browser
 
 def judge_browser(t, title=None, storage=None):
+    if t["kind"] == "settings":
+        result = pages.judge("preferences", {}, title=title, storage=storage)
+        if result["why"]:
+            return result["why"]
+        key = t["read"]["key"]
+        if key not in result["state"]:
+            return [f"missing {key}"]
+        return judge_settings(t, result["state"][key])
     result = pages.judge(t["page"], t["expect"], title=title, storage=storage)
     return result["why"]
 
@@ -207,7 +225,7 @@ def main(argv=None):
             raise SystemExit(f"{t['id']} is not a Finder task")
         make_fixture(t, a.folder)
         return 0
-    if t["kind"] == "browser":
+    if t["kind"] in PAGE_KINDS or (t["kind"] == "settings" and (a.title or a.storage or a.front)):
         title = pages.front_title(a.front) if a.front else a.title
         why = judge_browser(t, title=title, storage=a.storage)
     elif t["kind"] == "finder":

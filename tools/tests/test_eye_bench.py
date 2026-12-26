@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Eye's practice pages and 40 tasks, part one (docs/EYE_SKYFALL_PLAN.md M5, M6): the judges' pure parts.
+"""Eye's practice pages and 40 tasks, (docs/EYE_SKYFALL_PLAN.md M5–M8): the judges' pure parts.
 
 tools/bench/eye_pages/judge.py reads a page's end state from its title or localStorage and checks it;
-tools/bench/eye_tasks/judge.py checks the 25 tasks of tasks.json (browser 15 on those pages, Finder 5 in a bench folder,
-System Settings 5). Here: the title format, every check, the task list, the pages (local only, each state key a task
+tools/bench/eye_tasks/judge.py checks the 40 tasks of tasks.json (browser 15 on those pages, Finder 5 in a bench folder,
+settings 5, offline office 8 and Korean voice 7). Here: the title format, every check, the task list, the pages (local only, each state key a task
 reads is one its page writes, a scripted solution for every browser task), and the Finder and settings judges on
 made-up folders (mktemp) and values: never the Mac's own settings, the user's files or the app's data.
 With EYE_BENCH_CHROME=1 and Google Chrome installed, each browser task's scripted solution (eye_pages/selftest) also
@@ -104,10 +104,10 @@ def page_files():
 def task_list():
     data = json.loads((TASKS / "tasks.json").read_text(encoding="utf-8"))
     tasks = data["tasks"]
-    expect(len(tasks) == 25 and tasks_judge.validate(tasks) == [], f"25 tasks, valid: {tasks_judge.validate(tasks)}")
+    expect(len(tasks) == 40 and tasks_judge.validate(tasks) == [], f"40 tasks, valid: {tasks_judge.validate(tasks)}")
     expect(sum(1 for t in tasks if t.get("origin", "").startswith("10.2-")) == 6, "appendix 10.2's six browser tasks start the list")
     broken = tasks_judge.validate(tasks[:-1] + [dict(tasks[0])])
-    expect(any("repeat" in p for p in broken) and any("settings: 4" in p for p in broken), f"validate finds repeats and counts: {broken}")
+    expect(any("repeat" in p for p in broken) and any("voice: 6" in p for p in broken), f"validate finds repeats and counts: {broken}")
     escaping = dict(tasks[15], id="x", setup={"files": {"../outside.txt": "x"}})
     expect(any("leaves" in p for p in tasks_judge.validate([escaping])), "a Finder file outside the bench folder is refused")
     for t in tasks:
@@ -120,6 +120,60 @@ def task_list():
             expect(bool(written), f"{t['id']}: its page writes {key}")
         expect((PAGES / "selftest" / f"{t['id']}.js").is_file(), f"{t['id']}: has a scripted solution")
     return tasks
+
+
+def added_tasks(tasks):
+    cases = [
+        dict(kind="mail", record="new", title="Budget", body="Review by Friday"),
+        dict(kind="mail", record="Picnic", title="Picnic", body="Bring water"),
+        dict(kind="calendar", record="new", title="Demo", date="2027-03-02", time="10:00"),
+        dict(kind="calendar", record="Lunch", title="Lunch", date="2027-03-03", time="13:30"),
+        dict(kind="calendar", record="Standup", title="Sync", date="2027-03-04", time="09:00"),
+        dict(kind="notes", record="new", title="Garden", body="Plant basil"),
+        dict(kind="notes", record="Packing", title="Packing", body="Boots hat"),
+        dict(kind="notes", record="Ideas", title="Plans", body="Visit museum"),
+        dict(open="Mina Park"), dict(section="research"), dict(volume=40, saved=1), dict(popup="rejected"),
+        dict(query="stanford", searched=1), dict(opened="m4"), dict(dark="on", notify="off", saved=1),
+    ]
+    for t, state in zip(tasks[25:], cases):
+        if t["kind"] == "voice":
+            expect(re.search("[가-힣]", t["say"]) and t["say"] == t["goal_ko"], "Korean say")
+        else:
+            state["saved"] = 1
+        check = lambda s: tasks_judge.judge_browser(t, storage=json.dumps(s))
+        expect(check({}) and not check(state), f"{t['id']}: empty fails, solved passes")
+        state[next(iter(state))] = "wrong"
+        expect(check(state), f"{t['id']}: wrong record or value fails")
+    expect(tasks_judge.validate(tasks[:-1] + [dict(tasks[-1], say="")]), "missing speech rejected")
+    for t in tasks[20:25]:
+        key = t["read"]["key"]
+        value = t["expect"].get("eq", t["expect"].get("bool"))
+        expect(not tasks_judge.judge_browser(t, storage=json.dumps({key: value})), "preference fixture")
+        expect(tasks_judge.judge_browser(t, storage="{}"), "missing preference fails even for false")
+
+
+def inbox():
+    from unittest.mock import patch
+    runner = load("bench_runner", TASKS / "run.py")
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        req = {"id": "one", "goal": "Test"}
+        def respond(_):
+            expect(json.loads((root / "request.json").read_text()) == req, "complete request")
+            (root / "result.json").write_text(json.dumps({"id": "one", "steps": 3}))
+        with patch.object(runner.time, "sleep", respond):
+            expect(runner.exchange(root, req, 1)["steps"] == 3 and not list(root.iterdir()), "matched reply and cleanup")
+        try:
+            runner.exchange(root, req, 0)
+            expect(False, "missing response should time out")
+        except TimeoutError:
+            expect(not list(root.iterdir()), "timeout removes only own request")
+        (root / "result.json").write_text('{"id":"old"}')
+        try:
+            runner.exchange(root, req, 1)
+            expect(False, "stale response must fail")
+        except RuntimeError:
+            expect((root / "result.json").is_file(), "stale response untouched")
 
 
 def solve_finder(task_id, root):
@@ -177,6 +231,42 @@ def settings(tasks):
     expect(all(t.get("restore") is True for t in tasks if t["kind"] == "settings"), "every settings task is put back after its run")
 
 
+def choice_set():
+    from eye_choice.build import IDS, QUESTIONS
+    questions = json.loads(QUESTIONS.read_text())
+    expect(len(questions) == 20 and len({q["request"] for q in questions}) == 20, "20 unique choice questions")
+    expect(len(IDS) == len(set(IDS)) == 51 and "n" not in IDS, "single letter IDs, reserve none")
+    expect(sum(q["target"] is None for q in questions) == 2, "both positive and no-match cases")
+    groups = {q["page"] for q in questions}
+    expect(len(groups) == 10, "10 screenshots")
+    for page in groups:
+        expect((PAGES / (page + ".html")).is_file(), "local practice page")
+        expect(sorted(q["lang"] for q in questions if q["page"] == page) == ["en", "ko"], "both languages")
+
+
+def model_metrics():
+    import eye_models
+    from types import SimpleNamespace
+    class Fake:
+        mx = SimpleNamespace(get_peak_memory=lambda: 123)
+        def prepare(self, png, labels):
+            self.calls = 0
+            expect(labels == 'A button "Save"\nnone other "none of these"', "labels do not include the answer key")
+
+        def score(self, request, ids):
+            expect(ids == ["A", "none"], "only candidate IDs are scored")
+            self.calls += 1
+            return [0, -1] if self.calls == 1 else [-1, 0]
+
+    choices = [dict(id="A", role="button", label="Save"), dict(id="none", role="other", label="none of these")]
+    cases = [dict(page="fixture", png="fixture.png", choices=choices, request="저장", lang="ko", answer="A"),
+             dict(page="fixture", png="fixture.png", choices=choices, request="Print", lang="en", answer="none")]
+    summary = eye_models.measure(Fake(), PAGES, cases)
+    expect((summary["correct"], summary["ko_correct"], summary["en_correct"], summary["changed"]) == (1, 1, 0, 2),
+           "first accuracy by language, separate repeat consistency")
+    expect(summary["mlx_peak_bytes"] == 123, "backend high-water mark")
+
+
 def command_line():
     tool = [sys.executable, "-B", str(TASKS / "judge.py")]
     ok = subprocess.run(tool + ["check", "browser-07-chat", "--title", "Chat · EB|chat|count=1;sent=On my way;sentTo=Mina Park"],
@@ -216,10 +306,14 @@ title_parts()
 checks()
 page_files()
 all_tasks = task_list()
+added_tasks(all_tasks)
+inbox()
+choice_set()
+model_metrics()
 finder(all_tasks)
 settings(all_tasks)
 command_line()
 chrome(all_tasks)
 if FAILS:
     sys.exit(f"FAIL: {len(FAILS)} eye bench checks")
-print("PASS: eye bench (page titles, checks, 10 local pages, 25 tasks, Finder and settings judges, command lines)")
+print("PASS: eye bench (page titles, checks, 40 tasks, offline office, voice, inbox, Finder and settings judges, command lines)")

@@ -118,3 +118,25 @@ python3 tools/bench/eye_cli_resident.py --account <id> -n 10 --modes cold,spare,
 python3 tools/bench/eye_cli_resident.py --account <id> -n 4 --modes spare,cold --idle 60 --out /tmp/idle60.json
 ```
 계정 id는 accounts.json의 `id`(이메일 아님). accounts.json은 읽기만 하고 실행 전후 해시를 비교한다.
+
+## Eye v3 B1·B3 구현 확인 (2026-12-26, 가짜 CLI)
+
+`project_run test-only-eye-v3`의 `testClaudeCLI`에서 측정했다. 테스트 홈의 가짜 CLI가 시작 후 **350 ms** 기다렸다가
+준비된 PID를 기록한다. stdin에서 user 한 줄(그림 3개)과 EOF를 받고 첫 text와 `result`를 연달아 출력한 뒤
+**700 ms** 더 기다리고 stderr를 쓰고 끝난다. 아래는 각 호출 시작 기준 ms, 한 번씩 측정한 값이다.
+spare는 입력을 보내기 전에 준비를 확인했다. `exit`는 AIRuntime이 프로세스 종료를 확인하고 보낸 이벤트다.
+
+| 호출 | 첫 text | result | 반환 | exit | 반환 뒤 남은 시간 |
+|---|---:|---:|---:|---:|---:|
+| cold (첫 실행) | 3467 | 3467 | 3473 | 4179 | 706 |
+| spare | 10 | 10 | 13 | 713 | 700 |
+| spare (완성된 답만 받는 확인 호출) | 2 | 2 | 3 | 782 | 779 |
+| 계정 폴더 변경 → cold | 413 | 413 | 416 | 1184 | 768 |
+| 새 폴더의 spare | 2 | 2 | 2 | 787 | 785 |
+| spare의 stdin이 닫혀 쓰기 실패 → cold | 1157 | 1157 | 1161 | 1947 | 786 |
+
+- B1은 `result` 뒤 0~6 ms에 반환했다. 그 뒤 700~786 ms 동안 파이프를 끝까지 읽고 프로세스를 회수했다.
+  같은 CLI의 일반 스트림은 종료까지 기다렸다. 사용량은 화면 요청마다 `eye` 한 건씩만 기록됐다.
+- B3은 준비된 PID가 한 번만 쓰였고 첫 text까지 2~10 ms 걸렸다. 폴더가 바뀌면 예전 PID에는 그림이 가지 않았다.
+  첫 cold는 설정한 대기보다 3초 이상 더 걸렸다. 이 값에는 테스트 실행 환경과 Python 기동 시간도 들어간다.
+  이 실험은 시작 대기와 종료 대기가 호출에서 빠지는지 확인한다. 실제 Claude 속도는 위의 별도 실측을 참고한다.

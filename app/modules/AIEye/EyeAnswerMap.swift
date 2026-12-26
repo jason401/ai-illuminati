@@ -4,10 +4,26 @@ import CoreGraphics
 /// when it cannot be done. No screen capture, so testEye runs every verb EyePrompt.prompt shows through it; the
 /// loop's own checks (fresh picture, label match, guardAction, cards) still run on what it returns.
 enum EyeAnswerMap {
-    /// `screen` is the display in global points; answer points are relative to its top left. `apps` finds an app the
-    /// answer names (the installed ones; tests pass a fixed list).
-    static func action(_ a: EyeAnswer, screen: CGRect, marks: EyeMarkSnapshot?,
+    /// V5: translates a crop-local point into display-local points (relative to `display.origin`).
+    static func toDisplay(_ point: CGPoint, crop: CGRect, display: CGRect) -> CGPoint {
+        CGPoint(x: crop.minX - display.minX + point.x, y: crop.minY - display.minY + point.y)
+    }
+
+    /// V5: translates an `EyeAnswer` parsed against a cropped front-window image back into display-local coordinates.
+    static func translate(_ a: EyeAnswer, crop: CGRect?, display: CGRect) -> EyeAnswer {
+        guard let crop else { return a }
+        return EyeAnswer(action: a.action, mark: a.mark,
+                         point: a.point.map { toDisplay($0, crop: crop, display: display) },
+                         destination: a.destination.map { toDisplay($0, crop: crop, display: display) },
+                         direction: a.direction, keys: a.keys, text: a.text, url: a.url, valid: a.valid,
+                         raw: a.raw, prefillMS: a.prefillMS, decodeMS: a.decodeMS, needKeyframe: a.needKeyframe)
+    }
+
+    /// `screen` is the display in global points; answer points are relative to its top left (or to `crop` when given).
+    /// `apps` finds an app the answer names (the installed ones; tests pass a fixed list).
+    static func action(_ rawAnswer: EyeAnswer, screen: CGRect, crop: CGRect? = nil, marks: EyeMarkSnapshot?,
                        apps: (String) -> EyeAppMatch = { EyeApps.shared.match($0) }) -> EyeHands.Action? {
+        let a = translate(rawAnswer, crop: crop, display: screen)
         let inside = CGRect(origin: .zero, size: screen.size)
         func global(_ p: CGPoint) -> CGPoint { CGPoint(x: screen.minX + p.x, y: screen.minY + p.y) }
         if let n = a.mark, let hit = marks?.mark(n) {

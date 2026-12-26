@@ -56,10 +56,17 @@ public struct EyeMarkSnapshot: Equatable {
 public enum EyeMarks {
     public static let maxCount = 25
     public static let readBudget: TimeInterval = 0.4
+    static let maxOverflowBatches = 3
+    static let maxRawAX = 240
 
     static let interactiveRoles: Set<String> = [
         "button", "checkbox", "radio", "popup", "menubutton", "menuitem", "menu", "link",
         "disclosure", "switch", "toggle", "tab", "textfield", "textarea", "searchfield", "combobox", "slider", "row", "cell"
+    ]
+    static let textFieldRoles: Set<String> = [
+        "textfield", "textarea", "searchfield", "combobox",
+        "axtextfield", "axtextarea", "axsearchfield", "axcombobox",
+        "input", "email", "tel", "url", "search"
     ]
 
     // MARK: Live collection (off main thread, 0.4 s cap)
@@ -67,6 +74,20 @@ public enum EyeMarks {
     /// `unnamed`: read the text too when no AX label has the goal's words (the cloud model's steps take seconds anyway;
     /// the local model's take a quarter of one, so it reads text only when AX shows almost nothing).
     public static func collect(display: CGRect, goal: String = "", png: Data? = nil, limit: Int = maxCount, unnamed: Bool = false) async -> EyeMarkSnapshot? {
+        await collectBatches(display: display, goal: goal, png: png, limit: limit, unnamed: unnamed, maxOverflow: 0).first
+    }
+
+    /// V4: collects ranked mark batches (batch 0 + up to `maxOverflow` extra batches of `limit` each).
+    static func collectBatches(display: CGRect, goal: String = "", png: Data? = nil, limit: Int = maxCount,
+                               unnamed: Bool = false, maxOverflow: Int = maxOverflowBatches) async -> [EyeMarkSnapshot] {
+        guard let rawResult = await collectRawAX(display: display) else { return [] }
+        let raw = await supplementOCR(rawResult.raw, display: display, goal: goal, png: png, unnamed: unnamed)
+        return makeSnapshots(raw: raw, bundle: rawResult.bundle, pid: rawResult.pid, display: display,
+                             goal: goal, limit: limit, maxOverflow: maxOverflow)
+    }
+
+    /// V3: AX-only collection (can run concurrently with settle and screen capture before `png` exists).
+    static func collectRawAX(display: CGRect) async -> (pid: pid_t, bundle: String, raw: [EyeMark])? {
         let info: (pid: pid_t, bundle: String)? = await MainActor.run {
             guard AXIsProcessTrusted(),
                   let front = NSWorkspace.shared.frontmostApplication,
@@ -74,10 +95,15 @@ public enum EyeMarks {
             return (front.processIdentifier, front.bundleIdentifier ?? "")
         }
         guard let info else { return nil }
-        var raw = await Task.detached(priority: .userInitiated) {
+        let raw = await Task.detached(priority: .userInitiated) {
             Self.readAX(pid: info.pid, display: display, budget: Self.readBudget)
         }.value
-        // Vision OCR when AX exposes almost no interactive elements (canvas, game, Electron) or none the goal names.
+        return (info.pid, info.bundle, raw)
+    }
+
+    /// V3: optional OCR pass once the settled PNG is ready (only when AX exposed almost nothing or missed the goal words).
+    static func supplementOCR(_ initial: [EyeMark], display: CGRect, goal: String, png: Data?, unnamed: Bool) async -> [EyeMark] {
+        var raw = initial
         if needsOCR(raw, goal: unnamed ? goal : ""), let png,
            let src = CGImageSourceCreateWithData(png as CFData, nil),
            let cg = CGImageSourceCreateImageAtIndex(src, 0, nil),
@@ -97,8 +123,16 @@ public enum EyeMarks {
                 }
             }
         }
-        let chosen = select(raw, goal: goal, display: display, limit: limit)
-        return EyeMarkSnapshot(appBundle: info.bundle, appPID: info.pid, display: display, marks: chosen)
+        return raw
+    }
+
+    static func makeSnapshots(raw: [EyeMark], bundle: String, pid: pid_t, display: CGRect,
+                              goal: String, limit: Int, maxOverflow: Int = maxOverflowBatches) -> [EyeMarkSnapshot] {
+        let grouped = batches(raw, goal: goal, display: display, limit: limit, maxOverflow: maxOverflow)
+        if grouped.isEmpty {
+            return [EyeMarkSnapshot(appBundle: bundle, appPID: pid, display: display, marks: [])]
+        }
+        return grouped.map { EyeMarkSnapshot(appBundle: bundle, appPID: pid, display: display, marks: $0) }
     }
 
     private static let axAttrs = [
@@ -168,7 +202,7 @@ public enum EyeMarks {
         }
 
         func walk(_ el: AXUIElement, depth: Int) {
-            guard visited < 1500, out.count < 160, Date() < deadline, depth <= 24 else { return }
+            guard visited < 1500, out.count < Self.maxRawAX, Date() < deadline, depth <= 24 else { return }
             visited += 1
             let m = attrs(el)
             let role = m[kAXRoleAttribute] as? String ?? ""
@@ -210,66 +244,185 @@ public enum EyeMarks {
         return out
     }
 
-    // MARK: Pure selection, formatting, direct match and newest-row ranking (tested)
+    // MARK: Pure selection, V4 request-word ranking, overflow batches, formatting, direct match and newest-row ranking (tested)
 
-    /// Filters to visible display items, scores by relevance to `goal`, caps at `limit` (25), sorts in reading order,
-    /// and assigns #1..#N.
-    public static func select(_ candidates: [EyeMark], goal: String, display: CGRect, limit: Int = maxCount) -> [EyeMark] {
-        let visible = candidates.filter { !$0.label.isEmpty && $0.box.width > 1 && $0.box.height > 1 && display.intersects($0.box) }
-        let tokens = words(goal)
-        let synonyms = Self.synonyms(goal)
+    /// V4 · Kamil ScreenCandidates: ranks candidates by request words (exact +10, similar +6, stem +3, text field +2,
+    /// on-screen first) and splits them into the first batch of `limit` plus up to `maxOverflow` (3) overflow batches.
+    static func batches(_ candidates: [EyeMark], goal: String, display: CGRect, limit: Int = maxCount,
+                        maxOverflow: Int = maxOverflowBatches) -> [[EyeMark]] {
+        guard limit > 0 else { return [] }
+        let usable = candidates.filter { !$0.label.isEmpty && $0.box.width > 1 && $0.box.height > 1 }
+        guard !usable.isEmpty else { return [] }
+        let taskWords = Set(rankTokens(goal))
+        let taskSynonymGroups = synonymGroupIndices(for: goal, tokens: taskWords)
         let wantsNewest = ["최신", "최근", "방금", "latest", "newest", "most recent"].contains { goal.lowercased().contains($0) }
-        let ranked = visible.enumerated().sorted { a, b in
-            let sa = score(a.element, tokens: tokens, synonyms: synonyms, wantsNewest: wantsNewest)
-            let sb = score(b.element, tokens: tokens, synonyms: synonyms, wantsNewest: wantsNewest)
-            if sa != sb { return sa > sb }
-            return a.offset < b.offset
+        let ranked = usable.enumerated().map { idx, mark -> (index: Int, score: Double, onScreen: Bool, ax: Bool, mark: EyeMark) in
+            let onScreen = display.isEmpty || display.intersects(mark.box)
+            var s = Double(rankScore(mark, taskWords: taskWords, taskSynonymGroups: taskSynonymGroups))
+            if wantsNewest, let rank = mark.dateRank { s += 15 + rank / 1e12 }
+            return (idx, s, onScreen, mark.source == .ax, mark)
+        }.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            if a.onScreen != b.onScreen { return a.onScreen && !b.onScreen }
+            if a.ax != b.ax { return a.ax && !b.ax }
+            return a.index < b.index
+        }.map(\.mark)
+
+        let totalBatches = max(1, 1 + max(0, maxOverflow))
+        var out: [[EyeMark]] = []
+        var offset = 0
+        while offset < ranked.count && out.count < totalBatches {
+            let end = min(ranked.count, offset + limit)
+            let slice = ranked[offset..<end].enumerated().map { i, m in
+                EyeMark(number: i + 1, role: m.role, label: m.label, value: m.value, box: m.box,
+                        source: m.source, dateRank: m.dateRank, element: m.element)
+            }
+            out.append(slice)
+            offset = end
         }
-        let kept = Array(ranked.prefix(limit).map(\.element)).sorted { a, b in
-            if abs(a.box.minY - b.box.minY) > 8 { return a.box.minY < b.box.minY }
-            return a.box.minX < b.box.minX
-        }
-        return kept.enumerated().map { i, m in
-            EyeMark(number: i + 1, role: m.role, label: m.label, value: m.value, box: m.box,
-                    source: m.source, dateRank: m.dateRank, element: m.element)
-        }
+        return out
     }
 
-    private static func score(_ mark: EyeMark, tokens: [String], synonyms: [String], wantsNewest: Bool) -> Double {
-        var s: Double = mark.source == .ax ? 10 : 4
-        if MacControl.pressRoles.contains(mark.role) { s += 5 }
-        else if ["textfield", "textarea", "searchfield", "combobox"].contains(mark.role) { s += 4 }
-        else if mark.role == "row" || mark.role == "cell" { s += 3 }
-        let lower = mark.label.lowercased()
-        var named = false
-        for t in tokens where lower.contains(t) { s += 20; named = true }
-        // "보내기 눌러" on an English "Send" button, "search" on "검색": the other language's word counts a little less.
-        if !named, synonyms.contains(where: { lower.contains($0) }) { s += 15 }
-        if wantsNewest, let rank = mark.dateRank { s += 15 + rank / 1e12 }
+    /// Filters to valid items, ranks by V4 request-word relevance (on-screen first), caps at `limit` (25),
+    /// and assigns #1..#N.
+    public static func select(_ candidates: [EyeMark], goal: String, display: CGRect, limit: Int = maxCount) -> [EyeMark] {
+        batches(candidates, goal: goal, display: display, limit: limit, maxOverflow: 0).first ?? []
+    }
+
+    /// V4 · Kamil ScreenCandidates scoring: exact word overlap +10, similar word +6, stem +3, text field +2.
+    static func rankScore(_ mark: EyeMark, taskWords: Set<String>, taskSynonymGroups: Set<Int>) -> Int {
+        var s = 0
+        if !taskWords.isEmpty {
+            let labelWords = Set(rankTokens(mark.label + (mark.value.map { " " + $0 } ?? "")))
+            for word in labelWords {
+                if taskWords.contains(word) {
+                    s += 10
+                } else if !wordSynonymGroups(word).isDisjoint(with: taskSynonymGroups) {
+                    s += 6
+                } else if hasStemOverlap(word, in: taskWords) {
+                    s += 3
+                }
+            }
+        }
+        if isTextField(mark.role) { s += 2 }
         return s
     }
 
-    // Words of a goal that can name a control: two letters or more, without the verbs and fillers of an order.
-    static let fillers: Set<String> = ["눌러", "눌러줘", "클릭", "클릭해", "클릭해줘", "선택", "선택해", "선택해줘", "열어", "열어줘", "해줘", "해",
-                                       "버튼", "좀", "그거", "저거", "이거", "click", "press", "tap", "open", "select", "the", "button", "please"]
+    static func isTextField(_ role: String) -> Bool {
+        textFieldRoles.contains(role.lowercased())
+    }
+
+    // Words that carry no target: fillers and verbs of a spoken/typed request (Kamil rankingStopWords + Korean).
+    static let fillers: Set<String> = [
+        "눌러", "눌러줘", "클릭", "클릭해", "클릭해줘", "선택", "선택해", "선택해줘", "열어", "열어줘", "해줘", "해",
+        "버튼", "버튼을", "칸을", "항목을", "좀", "그거", "저거", "이거", "관련", "현재", "있는", "하는", "입력할", "고르는",
+        "click", "press", "tap", "open", "select", "focus", "jump", "go", "run", "using", "the", "a", "an", "to", "of",
+        "in", "on", "for", "and", "it", "me", "this", "that", "with", "is", "at", "about", "from", "into", "than", "who",
+        "rather", "button", "field", "pane", "section", "please"
+    ]
     static func words(_ goal: String) -> [String] {
         goal.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count >= 2 && !fillers.contains($0) }
     }
 
-    // Common UI words in Korean and English: a goal in one language ranks a control labeled in the other.
+    /// Tokenizes into lowercase words and separates letter/number runs ("1042번의" -> ["1042", "번의"]), dropping stop words.
+    static func rankTokens(_ text: String) -> [String] {
+        var tokens: [String] = []
+        var cur = ""
+        var curIsDigit: Bool? = nil
+        func flush() {
+            if !cur.isEmpty {
+                let keep = (curIsDigit == true) ? cur.count >= 1 : cur.count >= 2
+                if keep && !fillers.contains(cur) { tokens.append(cur) }
+                cur = ""
+            }
+            curIsDigit = nil
+        }
+        for ch in text.lowercased() {
+            if ch.isNumber {
+                if curIsDigit == false { flush() }
+                curIsDigit = true
+                cur.append(ch)
+            } else if ch.isLetter {
+                if curIsDigit == true { flush() }
+                curIsDigit = false
+                cur.append(ch)
+            } else {
+                flush()
+            }
+        }
+        flush()
+        return tokens
+    }
+
+    private static func hasStemOverlap(_ word: String, in taskWords: Set<String>) -> Bool {
+        let minLen = word.unicodeScalars.allSatisfy(\.isASCII) ? 4 : 2
+        guard word.count >= minLen else { return false }
+        return taskWords.contains { tw in
+            let twMin = tw.unicodeScalars.allSatisfy(\.isASCII) ? 4 : 2
+            guard tw.count >= twMin else { return false }
+            return tw.hasPrefix(word) || word.hasPrefix(tw)
+        }
+    }
+
+    // Common UI words in Korean and English (Kamil ScreenCandidates.swift controlSynonyms + existing bilingual UI pairs).
     static let synonymGroups: [[String]] = [
-        ["보내기", "전송", "send"], ["검색", "찾기", "search", "find"], ["저장", "save"], ["닫기", "close"], ["열기", "open"],
-        ["새로고침", "refresh", "reload"], ["설정", "환경설정", "settings", "preferences"], ["취소", "cancel"], ["확인", "ok", "confirm"],
-        ["삭제", "지우기", "delete", "remove", "trash"], ["다음", "next"], ["이전", "previous", "prev"], ["뒤로", "back"], ["앞으로", "forward"],
-        ["복사", "copy"], ["붙여넣기", "paste"], ["잘라내기", "cut"], ["로그인", "sign in", "log in", "login"], ["로그아웃", "sign out", "log out"],
-        ["공유", "share"], ["답장", "reply"], ["전달", "forward"], ["새로 만들기", "새로만들기", "new"], ["추가", "add"], ["편집", "수정", "edit"],
-        ["다운로드", "download"], ["업로드", "upload"], ["재생", "play"], ["일시정지", "pause"], ["메뉴", "menu"], ["홈", "home"],
-        ["파일", "file"], ["보기", "view"], ["도움말", "help"], ["창", "window"], ["탭", "tab"], ["주소", "address", "url"],
-        ["받은편지함", "받은 편지함", "inbox"], ["보낸편지함", "sent"], ["첨부", "attach"], ["작성", "compose"], ["완료", "done"],
-        ["계속", "continue"], ["동의", "agree", "accept"], ["거부", "decline"], ["허용", "allow"], ["예", "yes"], ["아니요", "no"],
-        ["알림", "notifications"], ["프로필", "profile"], ["계정", "account"], ["목록", "list"], ["더보기", "more"], ["필터", "filter"],
-        ["정렬", "sort"], ["인쇄", "print"], ["실행 취소", "undo"], ["다시 실행", "redo"], ["즐겨찾기", "favorites", "bookmark"],
+        ["보내기", "전송", "send", "submit"], ["검색", "찾기", "search", "find", "lookup"], ["저장", "save", "download", "downloads", "다운로드"],
+        ["닫기", "close", "dismiss"], ["열기", "open"], ["새로고침", "refresh", "reload"],
+        ["설정", "환경설정", "settings", "preferences", "options", "configuration"],
+        ["취소", "cancel", "decline", "reject", "deny", "거부"],
+        ["확인", "ok", "confirm", "accept", "agree", "allow", "동의", "허용", "예"],
+        ["삭제", "지우기", "제거", "delete", "remove", "trash", "discard", "erase", "bin"],
+        ["다음", "next", "continue", "proceed", "forward", "계속", "앞으로"],
+        ["이전", "previous", "prev", "back", "뒤로"],
+        ["복사", "copy"], ["붙여넣기", "paste"], ["잘라내기", "cut"],
+        ["로그인", "sign in", "log in", "login", "signin"], ["로그아웃", "sign out", "log out", "logout", "signout"],
+        ["공유", "share", "export"], ["답장", "reply"], ["전달", "forward"],
+        ["새로 만들기", "새로만들기", "new", "create", "add", "compose", "추가", "작성"],
+        ["편집", "수정", "edit", "modify", "change", "rename"],
+        ["업로드", "upload"], ["재생", "play", "resume"], ["일시정지", "pause", "stop"], ["메뉴", "menu"], ["홈", "home"],
+        ["파일", "file"], ["보기", "view"], ["도움말", "help", "support"], ["창", "window"], ["탭", "tab"], ["주소", "address", "url"],
+        ["받은편지함", "받은 편지함", "inbox", "mail", "email", "message", "messages", "메일", "이메일", "메시지"],
+        ["보낸편지함", "sent"], ["첨부", "attach"], ["완료", "done"], ["아니요", "no"],
+        ["알림", "notifications"], ["프로필", "profile", "account", "계정"], ["목록", "list"], ["더보기", "more"], ["필터", "filter"],
+        ["정렬", "sort"], ["인쇄", "print"], ["실행 취소", "undo"], ["다시 실행", "redo"],
+        ["즐겨찾기", "favorites", "favorite", "favourite", "bookmark", "star", "like"],
+        ["구매", "결제", "주문", "buy", "purchase", "checkout", "order"],
+        ["장바구니", "cart", "basket", "bag"],
+        ["사진", "이미지", "photo", "picture", "image"],
     ]
+
+    private static let synonymIndex: [String: Set<Int>] = {
+        var map: [String: Set<Int>] = [:]
+        for (idx, group) in synonymGroups.enumerated() {
+            for term in group {
+                for tok in term.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init) where !tok.isEmpty {
+                    map[tok, default: []].insert(idx)
+                }
+            }
+        }
+        return map
+    }()
+
+    private static func wordSynonymGroups(_ word: String) -> Set<Int> {
+        if let exact = synonymIndex[word] { return exact }
+        guard !word.unicodeScalars.allSatisfy(\.isASCII), word.count >= 2 else { return [] }
+        var out: Set<Int> = []
+        for (term, groups) in synonymIndex where !term.unicodeScalars.allSatisfy(\.isASCII) && term.count >= 2 {
+            if word.hasPrefix(term) || term.hasPrefix(word) { out.formUnion(groups) }
+        }
+        return out
+    }
+
+    private static func synonymGroupIndices(for goal: String, tokens: Set<String>) -> Set<Int> {
+        var groups: Set<Int> = []
+        for tok in tokens { groups.formUnion(wordSynonymGroups(tok)) }
+        let lower = goal.lowercased()
+        for (idx, group) in synonymGroups.enumerated() where group.contains(where: { $0.contains(" ") && lower.contains($0) }) {
+            groups.insert(idx)
+        }
+        return groups
+    }
+
     /// The other-language words for the UI words the goal says (lowercased); empty when it says none.
     static func synonyms(_ goal: String) -> [String] {
         let lower = goal.lowercased()
@@ -298,8 +451,13 @@ public enum EyeMarks {
 
     /// Text lines for the model prompt: `#7 button "Send" [x1,y1,x2,y2]` (0..1000 of display).
     public static func promptLines(_ snapshot: EyeMarkSnapshot) -> String {
-        guard !snapshot.marks.isEmpty, snapshot.display.width > 0, snapshot.display.height > 0 else { return "" }
-        let d = snapshot.display
+        promptLines(snapshot, frame: nil, batch: 0, totalBatches: 1, moreCount: 0)
+    }
+
+    /// V4/V5: formats marks normalized to `frame` (cropped window or full display) with optional overflow-batch hint.
+    static func promptLines(_ snapshot: EyeMarkSnapshot, frame: CGRect?, batch: Int = 0, totalBatches: Int = 1, moreCount: Int = 0) -> String {
+        let d = frame ?? snapshot.display
+        guard !snapshot.marks.isEmpty, d.width > 0, d.height > 0 else { return "" }
         func norm(_ v: CGFloat, _ minV: CGFloat, _ span: CGFloat) -> Int {
             max(0, min(1000, Int(((v - minV) / span * 1000).rounded())))
         }
@@ -312,7 +470,11 @@ public enum EyeMarks {
             let tag = m.number == newest ? " (newest)" : ""
             return "#\(m.number) \(m.role) \"\(MacControl.clip(m.label))\" [\(x1),\(y1),\(x2),\(y2)]\(tag)"
         }
-        return "Numbered controls on screen (prefer {\"action\": \"click\", \"mark\": N}):\n" + lines.joined(separator: "\n")
+        var out = "Numbered controls on screen (prefer {\"action\": \"click\", \"mark\": N}):\n" + lines.joined(separator: "\n")
+        if batch + 1 < totalBatches {
+            out += "\n(Batch \(batch + 1)/\(totalBatches), +\(moreCount) more controls not listed. If the target is not among them, reply {\"action\": \"more_marks\"} to see the next batch.)"
+        }
+        return out
     }
 
     /// Direct rule match for a spoken click label: exact match first (must be unique), then loose match (contains /
@@ -433,5 +595,34 @@ public enum EyeMarks {
         if pm && h < 12 { h += 12 }
         if am && h == 12 { h = 0 }
         return (h, nums[1])
+    }
+}
+
+/// V4: holds the initial batch of ranked marks plus up to 3 overflow batches; advances when the model says
+/// the target is not among the current batch.
+struct EyeMarkPager {
+    static let maxOverflow = EyeMarks.maxOverflowBatches
+    private(set) var batches: [EyeMarkSnapshot] = []
+    private(set) var index = 0
+
+    var current: EyeMarkSnapshot? { batches.indices.contains(index) ? batches[index] : nil }
+    var totalBatches: Int { batches.count }
+    var hasMore: Bool { index + 1 < batches.count }
+    var remainingCount: Int { batches.dropFirst(index + 1).reduce(0) { $0 + $1.marks.count } }
+
+    mutating func reset(_ snapshots: [EyeMarkSnapshot]) {
+        batches = Array(snapshots.prefix(1 + Self.maxOverflow))
+        index = 0
+    }
+
+    mutating func advance() -> EyeMarkSnapshot? {
+        guard hasMore else { return nil }
+        index += 1
+        return batches[index]
+    }
+
+    mutating func clear() {
+        batches = []
+        index = 0
     }
 }

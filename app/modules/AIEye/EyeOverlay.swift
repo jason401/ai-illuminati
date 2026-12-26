@@ -157,11 +157,21 @@ struct EyeAnnotation: Identifiable, Equatable {
 
     // MARK: Eye Cursor Dot (W9 + W5)
 
+    /// V7: keeps every Eye overlay window (canvas, dismiss button, cursor dot) out of all macOS screen captures.
+    static func configureCleanCapture(_ panel: NSPanel) {
+        panel.sharingType = .none
+    }
+
+    var captureWindows: [NSWindow] {
+        canvases.map(\.panel) + Array(dismissWindows.values) + [cursorPanel].compactMap { $0 }
+    }
+
     func showCursor(at cgPoint: CGPoint) {
         guard let mainHeight = NSScreen.screens.first?.frame.height else { return }
         if cursorPanel == nil {
             let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 18, height: 18), styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
+            Self.configureCleanCapture(p)
             p.level = .screenSaver
             p.isOpaque = false
             p.backgroundColor = .clear
@@ -198,6 +208,7 @@ struct EyeAnnotation: Identifiable, Equatable {
         let screens = NSScreen.screens
         while canvases.count < screens.count {
             let p = NSPanel(contentRect: screens[canvases.count].frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            Self.configureCleanCapture(p)
             p.level = .screenSaver
             p.isOpaque = false
             p.backgroundColor = .clear
@@ -246,6 +257,7 @@ struct EyeAnnotation: Identifiable, Equatable {
             } else {
                 let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 20, height: 20), styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
+                Self.configureCleanCapture(p)
                 p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
                 p.isOpaque = false
                 p.backgroundColor = .clear

@@ -22,6 +22,7 @@ tools/tests/mac_hands.swift	testMacHands testMacHandsReview
 tools/tests/mac_elements.swift	testMacElements
 tools/tests/eye_replay.swift	testEye testEyeCloudCLI
 tools/tests/eye_router.swift	testEye testEyeIntent
+tools/tests/eye_look.swift	testEye testEyeCloudCLI
 tools/tests/eye.swift	testEye testEyeCloudCLI testEyeRecovery
 tools/tests/models_app.swift	testModelHub testModelHubList testModelSources
 tools/tests/model_hub_run.swift	testModelHubRun testModelHubLocal testModelHubChat

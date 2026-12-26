@@ -29,6 +29,10 @@ extension EyeRun {
         var previousTick = Date.distantPast
         var settleMore = false                        // 4/9: a cloud action ran; its next look waits for a finished screen
         var callMarks: EyeMarkSnapshot?               // 6/9: the marks the last cloud call saw, for its later lines
+        var callCrop: CGRect?                         // V5: the cropped front window used for the last cloud call
+        var lastCropArea: CGRect?                     // V5: tracks view switches between whole display and cropped window
+        var markPager = EyeMarkPager()                // V4: batch 0 + up to 3 overflow batches of ranked marks
+        var continueMarksBatch = false                // V4: send the next overflow batch immediately on more_marks
         var lineCheck: EyeLineCheck?                  // 6/9: what the line that just ran expected to change
         var cloudCall: EyeCloudCall?                  // 7/9: the last call, its lines still coming while it runs
         var acted = false                             // 7/9: the goal's first action (TTFA) began
@@ -60,7 +64,57 @@ extension EyeRun {
         var direct: EyeHands.Action?                  // a rule step's action, not the model's
         var second: EyeHands.Action?                  // the second half of a validated same-target bundle
         var marks: EyeMarkSnapshot?
+        var capturedPNG: Data?                        // V3: captured concurrently with settle and marks
+        var capturedVersions: [Int]?
+        var rawAX: (pid: pid_t, bundle: String, raw: [EyeMark])?
+        var cropArea: CGRect?                         // V5: front window crop sent for this look (nil = whole display)
         var lineSeen: [Int]?                          // a queued line's screen from now; its points keep the call's picture
+    }
+
+    /// V3: result of running settle, capture and marks collection concurrently.
+    struct ConcurrentLookResult<Frame, Marks> {
+        let frame: Frame
+        let marks: Marks
+        let settleMS: Int
+        let captureMS: Int
+        let marksMS: Int
+        let totalMS: Int
+    }
+
+    /// V3: runs settle, capture and marks collection concurrently so wall time is ~max instead of sum, while
+    /// preserving each stage's own duration (`settleMS`, `captureMS`, `marksMS`).
+    nonisolated static func concurrentLook<Frame, Marks>(
+        settle: @escaping () async -> Bool,
+        capture: @escaping () async -> Frame,
+        collectMarks: @escaping () async -> Marks,
+        recapture: (() async -> Frame)? = nil
+    ) async -> ConcurrentLookResult<Frame, Marks> {
+        let started = ProcessInfo.processInfo.systemUptime
+        async let settleRes: (changed: Bool, ms: Int) = {
+            let t0 = ProcessInfo.processInfo.systemUptime
+            let changed = await settle()
+            return (changed, Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded()))
+        }()
+        async let captureRes: (frame: Frame, ms: Int) = {
+            let t0 = ProcessInfo.processInfo.systemUptime
+            let frame = await capture()
+            return (frame, Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded()))
+        }()
+        async let marksRes: (marks: Marks, ms: Int) = {
+            let t0 = ProcessInfo.processInfo.systemUptime
+            let marks = await collectMarks()
+            return (marks, Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded()))
+        }()
+        let (s, c, m) = await (settleRes, captureRes, marksRes)
+        var frame = c.frame
+        var captureMS = c.ms
+        if s.changed, let recapture {
+            let t0 = ProcessInfo.processInfo.systemUptime
+            frame = await recapture()
+            captureMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+        }
+        let totalMS = Int(((ProcessInfo.processInfo.systemUptime - started) * 1000).rounded())
+        return ConcurrentLookResult(frame: frame, marks: m.marks, settleMS: s.ms, captureMS: captureMS, marksMS: m.ms, totalMS: totalMS)
     }
 
     /// What a look ends in: look again, end the goal with this result, or run this action.
@@ -101,17 +155,38 @@ extension EyeRun {
             let firstDecision = g.tally.actions == 0 && g.tally.waits == 0 && g.previousTick == .distantPast
             // A cloud step also looks again 3 s after the last look when nothing changed (a wait, an action with no visible effect).
             let again = usingCloud && Date().timeIntervalSince(g.previousTick) >= 3
-            guard firstDecision || g.step < g.ruled || g.lineCheck != nil || (Date().timeIntervalSince(g.previousTick) >= 1 && (eyes.needsUpdate(since: shown) || keySeen.isEmpty || again)) else {
+            guard firstDecision || g.step < g.ruled || g.lineCheck != nil || g.continueMarksBatch || (Date().timeIntervalSince(g.previousTick) >= 1 && (eyes.needsUpdate(since: shown) || keySeen.isEmpty || again)) else {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 continue
             }
             let looked = Date()
-            await settle(longer: g.settleMore)
+            let settleMore = g.settleMore
             g.settleMore = false
-            await EyeHands.webReady()
+            let advancingBatch = g.continueMarksBatch
+            let prep: ConcurrentLookResult<(versions: [Int], png: Data?), (pid: pid_t, bundle: String, raw: [EyeMark])?>
+            if advancingBatch {
+                let t0 = ProcessInfo.processInfo.systemUptime
+                let frame = (eyes.versions(), eyes.png())
+                let ms = Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+                prep = ConcurrentLookResult(frame: frame, marks: nil, settleMS: 0, captureMS: ms, marksMS: 0, totalMS: ms)
+            } else {
+                g.markPager.clear()
+                let initialVersions = eyes.versions()
+                let screenBounds = eyes.screen
+                prep = await Self.concurrentLook(
+                    settle: { [self] in
+                        let changed = await self.settleWithObserver(longer: settleMore)
+                        await EyeHands.webReady()
+                        return changed || eyes.versions() != initialVersions
+                    },
+                    capture: { (eyes.versions(), eyes.png()) },
+                    collectMarks: { await EyeMarks.collectRawAX(display: screenBounds) },
+                    recapture: { (eyes.versions(), eyes.png()) }
+                )
+            }
             guard live(g) else { return gone }
             if !hearing.isEmpty || lastUserInput > looked { continue }
-            let before = eyes.versions()
+            let before = prep.frame.versions
             let observed = EyeHands.observe(display: eyes.screen)
             let since = g.tally.actions == 0 && g.tally.waits == 0 && g.previousTick == .distantPast ? g.started : max(g.started, pendingSince ?? looked)
             pendingSince = nil
@@ -119,8 +194,21 @@ extension EyeRun {
                 try? await Task.sleep(nanoseconds: 50_000_000)
                 continue
             }
+            var rawAX = prep.marks
+            var marksMS = prep.marksMS
+            if !advancingBatch, let front = observed.front, rawAX != nil, rawAX?.pid != front {
+                let t0 = ProcessInfo.processInfo.systemUptime
+                rawAX = await EyeMarks.collectRawAX(display: eyes.screen)
+                marksMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+                guard live(g) else { return gone }
+            }
             var look = Look(looked: looked, before: before, observed: observed, since: since)
-            look.settleMS = Int(Date().timeIntervalSince(looked) * 1000)
+            look.settleMS = prep.settleMS
+            look.captureMS = prep.captureMS
+            look.marksMS = marksMS
+            look.capturedPNG = prep.frame.png
+            look.capturedVersions = prep.frame.versions
+            look.rawAX = rawAX
             // Pull in any mid-flight appended clauses ("그리고 새 탭도").
             if !appendedClauses.isEmpty {
                 let extraClauses = appendedClauses
@@ -300,7 +388,16 @@ extension EyeRun {
             let (route, why) = EyeRouter.route(facts)
             look.route = route.rawValue; look.routeWhy = why
             if facts.oneControl {
-                collected = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: eyes.png(), limit: host.cloudMarks, unnamed: true)
+                if let rawAX = look.rawAX {
+                    let t0 = ProcessInfo.processInfo.systemUptime
+                    let raw = await EyeMarks.supplementOCR(rawAX.raw, display: eyes.screen, goal: g.goal, png: look.capturedPNG ?? eyes.png(), unnamed: true)
+                    collected = EyeMarks.makeSnapshots(raw: raw, bundle: rawAX.bundle, pid: rawAX.pid, display: eyes.screen, goal: g.goal, limit: host.cloudMarks, maxOverflow: 0).first
+                    look.marksMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+                } else {
+                    let t0 = ProcessInfo.processInfo.systemUptime
+                    collected = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: look.capturedPNG ?? eyes.png(), limit: host.cloudMarks, unnamed: true)
+                    look.marksMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+                }
                 guard live(g) else { return gone }
             }
             if facts.oneControl, case .model(let said) = rest[0].intent, let marks = collected, let hit = EyeRouter.onlyLabel(said, marks: marks.marks) {
@@ -347,7 +444,7 @@ extension EyeRun {
             lastCrop = eyes.png().map { ($0, CGRect(origin: .zero, size: eyes.screen.size)) }
             keySeen = eyes.versions(); look.lineSeen = keySeen
             look.route = "queued"
-            a = line
+            a = EyeAnswerMap.translate(line, crop: g.callCrop, display: eyes.screen)
         } else if let specHit {
             fed = .nothing; cost = nil
             look.marks = specHit.marks
@@ -356,19 +453,41 @@ extension EyeRun {
             a = specHit.answer
             g.goalBranched = true
         } else if usingCloud {
-            // C2: the cloud brain sees the whole screen each step and keeps no memory: none of the local model's
-            // checkpoint, warm memory or speculation. keySeen and shown only mark what this look saw.
+            // C2: the cloud brain sees the whole screen (or V5 cropped front window) each step and keeps no memory:
+            // none of the local model's checkpoint, warm memory or speculation. keySeen and shown only mark what this look saw.
             g.previousTick = look.looked
-            // Always its own 60 marks with the text read (a rule step's 25 were for a direct match).
-            let capture = Date()
-            let versions = eyes.versions()
-            guard let png = eyes.png() else { return .end(.failed(L("화면을 아직 못 받았어.", "No screen yet."))) }
-            let collecting = Date()
-            look.captureMS = Int(collecting.timeIntervalSince(capture) * 1000)
-            if let collected { look.marks = collected } else {
-                look.marks = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: png, limit: host.cloudMarks, unnamed: true)
+            let versions = look.capturedVersions ?? eyes.versions()
+            let fullPNG: Data
+            if let existing = look.capturedPNG {
+                fullPNG = existing
+            } else {
+                let t0 = ProcessInfo.processInfo.systemUptime
+                guard let fresh = eyes.png() else { return .end(.failed(L("화면을 아직 못 받았어.", "No screen yet."))) }
+                look.captureMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+                fullPNG = fresh
             }
-            look.marksMS = Int(Date().timeIntervalSince(collecting) * 1000)
+            // V4: use the next overflow batch if the previous call asked for more_marks; otherwise rank batch 0 + up to 3 overflow batches.
+            if g.continueMarksBatch, let nextBatch = g.markPager.current {
+                g.continueMarksBatch = false
+                look.marks = nextBatch
+            } else {
+                g.continueMarksBatch = false
+                let t0 = ProcessInfo.processInfo.systemUptime
+                let batches: [EyeMarkSnapshot]
+                if let rawAX = look.rawAX {
+                    let raw = await EyeMarks.supplementOCR(rawAX.raw, display: eyes.screen, goal: g.goal, png: fullPNG, unnamed: true)
+                    batches = EyeMarks.makeSnapshots(raw: raw, bundle: rawAX.bundle, pid: rawAX.pid, display: eyes.screen,
+                                                     goal: g.goal, limit: host.cloudMarks, maxOverflow: EyeMarks.maxOverflowBatches)
+                } else if let collected {
+                    batches = [collected]
+                } else {
+                    batches = await EyeMarks.collectBatches(display: eyes.screen, goal: g.goal, png: fullPNG,
+                                                            limit: host.cloudMarks, unnamed: true, maxOverflow: EyeMarks.maxOverflowBatches)
+                }
+                look.marksMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+                g.markPager.reset(batches)
+                look.marks = g.markPager.current
+            }
             guard live(g) else { return gone }
             if let marks = look.marks {
                 EyeHands.registerMarks(marks, scope: hands)
@@ -381,12 +500,30 @@ extension EyeRun {
             let judge = host.modelTitle
             if judge.contains(" → ") { g.switched = judge }   // Auto moved on: the result line keeps saying so
             turns.judged(g.scope, g.switched ?? judge)
-            let size = eyes.screen.size
-            lastCrop = (png, CGRect(origin: .zero, size: size))
+            // V5: crop to the front window when it enlarges the target by at least 1.25x, and tell the model if the view changed.
+            let cropArea = EyeScreen.focusArea(display: eyes.screen, front: EyeScreen.frontWindowFrame())
+            let viewRect = cropArea ?? eyes.screen
+            let viewLocal = EyeScreen.localRect(viewRect, in: eyes.screen)
+            let png: Data
+            if cropArea != nil {
+                let t0 = ProcessInfo.processInfo.systemUptime
+                png = eyes.png(viewLocal) ?? fullPNG
+                look.captureMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+            } else {
+                png = fullPNG
+            }
+            let cropNote = EyePrompt.cropNote(crop: cropArea, previous: g.lastCropArea, display: eyes.screen)
+            g.lastCropArea = cropArea
+            look.cropArea = cropArea
+            let size = viewRect.size
+            lastCrop = (png, viewLocal)
             keySeen = versions; shown = versions
             fed = .keyframe; cost = nil
-            let markNote = look.marks.map { EyeMarks.promptLines($0) }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
-            let told = g.tally.told(context: g.context, marks: markNote)
+            let markNote = look.marks.map {
+                EyeMarks.promptLines($0, frame: cropArea, batch: g.markPager.index,
+                                     totalBatches: g.markPager.totalBatches, moreCount: g.markPager.remainingCount)
+            }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
+            let told = cropNote + g.tally.told(context: g.context, marks: markNote)
             look.sent = (png, told)
             say("☁︎ " + L("판단하는 중 · ", "Deciding · ") + title)
             guard live(g) else { return gone }
@@ -406,8 +543,17 @@ extension EyeRun {
             switch arrival {
             case .lines(let lines):
                 guard let first = g.tally.plan(lines) else { return .again }
-                a = first
+                if first.action == "more_marks" {
+                    if g.markPager.advance() != nil {
+                        g.continueMarksBatch = true
+                    } else {
+                        g.tally.retry("No more numbered controls available; use point_2d, scroll, or done.", forget: false)
+                    }
+                    return .again
+                }
+                a = EyeAnswerMap.translate(first, crop: cropArea, display: eyes.screen)
                 g.callMarks = look.marks
+                g.callCrop = cropArea
             case .failed(let f):
                 if !host.cloudOnline { return .end(.failed(host.cloudUnavailable(L("오프라인이 됐어", "Went offline")))) }
                 if host.cloudFailed(f.message) { return .again }   // Auto: that model is greyed out, the next one answers
@@ -427,7 +573,15 @@ extension EyeRun {
             // W11: never throw away screen memory while speaking — only defer the decision.
             if !hearing.isEmpty || lastUserInput > look.looked { return .again }
             if look.marks == nil {
-                look.marks = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: eyes.png())
+                let t0 = ProcessInfo.processInfo.systemUptime
+                if let rawAX = look.rawAX {
+                    let raw = await EyeMarks.supplementOCR(rawAX.raw, display: eyes.screen, goal: g.goal, png: look.capturedPNG ?? eyes.png(), unnamed: false)
+                    look.marks = EyeMarks.makeSnapshots(raw: raw, bundle: rawAX.bundle, pid: rawAX.pid, display: eyes.screen,
+                                                        goal: g.goal, limit: EyeMarks.maxCount, maxOverflow: 0).first
+                } else {
+                    look.marks = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: look.capturedPNG ?? eyes.png())
+                }
+                look.marksMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
                 guard live(g) else { return gone }
                 if let marks = look.marks {
                     EyeHands.registerMarks(marks, scope: hands)

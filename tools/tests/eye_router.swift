@@ -60,6 +60,36 @@ func testEyeRouter() {
     expect(EyeChoice.decide("저장 눌러", app: nil, marks: snap, score: unsupported) == .pass("no multiple choice"), "an engine without scores passes")
     expect(EyeRun.oneControl(.click("저장")) && !EyeRun.oneControl(.click("__pointed__")) && EyeRun.oneControl(.model("open the issues tab"))
            && !EyeRun.oneControl(.model("사파리 열고 애플 닷컴 들어가")), "one control: a named click or one short clause")
+    // F10: a choice judged while the user still spoke is used once for the same words and screen, and only then.
+    EyeChoice.Ahead.clear()
+    let slow = { (delay: UInt32) -> ([String], String) -> Result<ScreenScores, ScreenFailure> in
+        let inner = scorer(want: "Save")
+        return { usleep(delay); return inner($0, $1) }
+    }
+    let ahead = EyeChoice.decide("저장 눌러", app: "Safari", marks: snap, score: slow(0))
+    expect(EyeRun.keepsAhead(ahead) && !EyeRun.keepsAhead(.pass("Eye server error")) && EyeRun.keepsAhead(.pass("unsure 0.61")),
+           "picks and repeatable passes are kept, engine errors are not")
+    EyeChoice.Ahead.keep("저장 눌러", app: "Safari", marks: snap, ahead)
+    let moved = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: display,
+                                marks: [mark(1, "Cancel"), mark(2, "Save As…"), mark(3, "Save"), mark(4, "Delete"), mark(5, "Share")])
+    expect(EyeChoice.Ahead.take("저장 눌러 줘", app: "Safari", marks: snap) == nil && EyeChoice.Ahead.take("저장 눌러", app: "Notes", marks: snap) == nil
+           && EyeChoice.Ahead.take("저장 눌러", app: "Safari", marks: moved) == nil, "other words, app or screen: not used")
+    expect(EyeChoice.Ahead.take("저장 눌러", app: "Safari", marks: snap, now: Date().addingTimeInterval(11)) == nil, "older than 10 s: not used")
+    // The final words: decide answers from the kept choice, no model question; then the next decide asks again.
+    let counted = Counter(), slowCounted = { (q: [String], t: String) -> Result<ScreenScores, ScreenFailure> in counted.n += 1; return slow(100_000)(q, t) }
+    expect(EyeChoice.Ahead.take("저장 눌러", app: "Safari", marks: snap) == ahead && EyeChoice.Ahead.take("저장 눌러", app: "Safari", marks: snap) == nil,
+           "the same words, app and screen: used once")
+    var t0 = Date()
+    let cold = EyeChoice.decide("저장 눌러", app: "Safari", marks: snap, score: slowCounted)
+    let coldMS = Int(Date().timeIntervalSince(t0) * 1000)
+    EyeChoice.Ahead.keep("저장 눌러", app: "Safari", marks: snap, cold)
+    t0 = Date()
+    let warm = EyeChoice.decide("저장 눌러", app: "Safari", marks: snap, score: slowCounted)
+    let warmMS = Int(Date().timeIntervalSince(t0) * 1000)
+    expect(cold == warm && counted.n == 3 && warmMS < 50, "the kept choice is used without asking the model (\(counted.n) questions, \(warmMS) ms)")
+    _ = EyeChoice.decide("저장 눌러", app: "Safari", marks: snap, score: slowCounted)
+    expect(counted.n == 6, "used once: the next decide asks the model again")
+    print("  eye ahead (pretend 100 ms per model question): speech end → local choice \(coldMS) ms cold, \(warmMS) ms judged ahead")
     print("PASS: Eye router (rule, local choice, cloud, local agent) and the Mac model's multiple choice (lane, pick, shuffle, risky names)")
 }
 

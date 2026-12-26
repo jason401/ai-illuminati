@@ -234,7 +234,16 @@ extension EyeRun {
         let coming = !g.tally.queue.isEmpty || g.cloudCall?.more == true   // 7/9: lines still coming count too
         let lineFrom = usingCloud && direct == nil && coming ? eyes.versions() : nil
         let focusBefore = lineFrom != nil ? EyeStepCheck.focusFrame() : nil
-        if !g.acted { g.acted = true; timing.ttfaMS = Int(Date().timeIntervalSince(started) * 1000) }
+        if !g.acted {
+            g.acted = true
+            timing.ttfaMS = Int(Date().timeIntervalSince(started) * 1000)
+            // M2: speech end → lane → action. Only for the goal the speech started (not one a minute later).
+            if g.voiceTurn, let end = lastWords, started.timeIntervalSince(end) < 30 {
+                timing.speechMS = Int(Date().timeIntervalSince(end) * 1000)
+                timing.heardMS = Int(started.timeIntervalSince(end) * 1000)
+                lastWords = nil
+            }
+        }
         if usingCloud, direct == nil, let call = g.cloudCall, call.firstActionMS == nil {
             call.firstActionMS = Int(Date().timeIntervalSince(call.started) * 1000); timing.callTTFAMS = call.firstActionMS
         }

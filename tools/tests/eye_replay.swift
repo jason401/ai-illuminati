@@ -60,4 +60,11 @@ func testEyeTrace() {
     let times = clock.value
     expect(times.stepID == row.id && [times.launchMS, times.firstTokenMS, times.resultMS, times.exitMS].compactMap { $0 }.count == 4,
            "CLI stages on one step")
+    // M2: the eye.jsonl row carries every part of a step: settle, capture, marks, the call's stages, execution, and for a
+    // spoken goal its last words → first action.
+    var timing = EyeTiming(kind: "direct", visionMS: 0, prefillMS: 0, decodeMS: 0, tokens: 0, decisionMS: 3)
+    timing.speechMS = 410; timing.heardMS = 380; timing.ttfaMS = 30; timing.executionMS = 12
+    let keys = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(timing)) as? [String: Any]).map { Set($0.keys) } ?? []
+    expect(keys.isSuperset(of: ["settleMS", "captureMS", "marksMS", "decisionMS", "executionMS", "approvalMS", "ttfaMS",
+                                "speechMS", "heardMS", "route", "routeWhy"]), "a step's timing row: \(keys.sorted())")
 }

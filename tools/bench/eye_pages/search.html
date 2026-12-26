@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en" data-page="search">
+<head><meta charset="utf-8"><title>Search</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  .box { display: flex; gap: 8px; max-width: 760px; }
+  .box input { flex: 1; height: 40px; }
+  .hit { max-width: 760px; padding: 12px 0; border-bottom: 1px solid #e5e5e5; }
+  .hit a { font-size: 18px; color: #1a0dab; cursor: pointer; text-decoration: none; }
+  .hit .url { color: #188038; font-size: 13px; }
+  .hit .price { font-weight: 700; }
+  .ad { background: #fff8e1; padding: 6px 8px; border-radius: 6px; }
+  #detail { max-width: 760px; }
+</style></head>
+<body>
+<header class="bar">Find · 찾기</header>
+<main>
+  <div class="box"><input id="q" type="search" placeholder="Search · 검색" aria-label="Search"><button class="primary" id="go">Search</button></div>
+  <div class="row" style="margin:10px 0"><span class="muted" id="count"></span>
+    <label>Sort · 정렬 <select id="sort"><option value="relevance">Relevance</option><option value="price-asc">Price: low to high</option><option value="price-desc">Price: high to low</option></select></label></div>
+  <div id="hits"></div>
+  <div id="detail" class="panel hidden"></div>
+</main>
+<script>
+  // A small fixed index, so every run finds the same things; the first hit of a shop search is an ad.
+  const docs = [
+    { id: 'ginzton-lab', title: 'Edward L. Ginzton Laboratory', url: 'ginzton.example/lab', text: 'Applied physics and engineering laboratory: ultrasound, photonics, quantum. Ginzton.' },
+    { id: 'ginzton-history', title: 'History of the Ginzton Lab (Microwave Lab)', url: 'history.example/ginzton', text: 'From the Microwave Laboratory to Ginzton, 1940s onward.' },
+    { id: 'ginzton-people', title: 'Edward Ginzton — biography', url: 'people.example/ginzton', text: 'Physicist, co-founder of Varian Associates. Ginzton.' },
+    { id: 'ginzton-ad', title: 'Ginzton Tours — book a campus tour', url: 'ads.example/tours', text: 'Sponsored. Ginzton lab tours every day.', ad: true },
+    { id: 'gates', title: 'Gates Computer Science Building', url: 'cs.example/gates', text: 'Computer science department building.' },
+    { id: 'hub-ad', title: 'MegaHub Pro 12-in-1 USB-C hub', url: 'ads.example/megahub', text: 'Sponsored. USB-C hub with 12 ports.', price: 89.99, ad: true },
+    { id: 'hub-anker', title: 'Anker 7-in-1 USB-C Hub', url: 'shop.example/anker-7', text: 'USB-C hub, HDMI 4K, 100 W pass-through.', price: 35.99 },
+    { id: 'hub-ugreen', title: 'UGREEN USB-C Hub 5-in-1', url: 'shop.example/ugreen-5', text: 'USB-C hub with 4K HDMI and three USB-A ports.', price: 19.99 },
+    { id: 'hub-satechi', title: 'Satechi Aluminum USB-C Multiport Hub', url: 'shop.example/satechi', text: 'USB-C hub, Ethernet, SD card reader.', price: 59.99 },
+    { id: 'hub-generic', title: 'Basic USB-C Hub 4 Port', url: 'shop.example/basic-4', text: 'USB-C hub, four USB-A 3.0 ports.', price: 12.49 },
+    { id: 'cable', title: 'USB-C to USB-C cable 2 m', url: 'shop.example/cable', text: 'Charging cable for laptops and phones.', price: 7.99 },
+    { id: 'hub-review', title: 'The best USB-C hubs of 2026', url: 'reviews.example/usb-c-hubs', text: 'We tested 20 USB-C hub models.' },
+  ];
+  let hits = [];
+  const words = (s) => s.toLowerCase().split(/[^a-z0-9가-힣-]+/).filter(Boolean);
+  function show() {
+    const how = document.getElementById('sort').value;
+    const list = hits.slice();
+    if (how !== 'relevance') list.sort((a, b) => ((a.price ?? 1e9) - (b.price ?? 1e9)) * (how === 'price-asc' ? 1 : -1));
+    const box = document.getElementById('hits'); box.innerHTML = '';
+    document.getElementById('count').textContent = list.length + ' results · 결과 ' + list.length + '개';
+    for (const d of list) {
+      const div = document.createElement('div'); div.className = 'hit' + (d.ad ? ' ad' : ''); div.dataset.id = d.id;
+      div.innerHTML = '<div class="url"></div><a></a><div></div>';
+      div.querySelector('.url').textContent = (d.ad ? 'Ad · 광고 · ' : '') + d.url;
+      div.querySelector('a').textContent = d.title;
+      div.querySelector('div:last-child').innerHTML = (d.price ? '<span class="price"></span> · ' : '') + '<span class="t"></span>';
+      if (d.price) div.querySelector('.price').textContent = '$' + d.price.toFixed(2);
+      div.querySelector('.t').textContent = d.text;
+      div.querySelector('a').addEventListener('click', () => open(d));
+      box.appendChild(div);
+    }
+  }
+  function open(d) {
+    bench.set('opened', d.id);
+    const box = document.getElementById('detail'); box.classList.remove('hidden');
+    box.innerHTML = '<h2></h2><p class="muted"></p><p></p><button id="backToResults">← Back to results</button>';
+    box.querySelector('h2').textContent = d.title; box.querySelector('.muted').textContent = d.url; box.querySelector('p:nth-of-type(2)').textContent = d.text;
+    document.getElementById('hits').classList.add('hidden');
+    document.getElementById('backToResults').addEventListener('click', () => { box.classList.add('hidden'); document.getElementById('hits').classList.remove('hidden'); });
+  }
+  function search() {
+    const q = document.getElementById('q').value.trim();
+    if (!q) return;
+    const want = words(q);
+    hits = docs.filter((d) => want.every((w) => words(d.title + ' ' + d.text).some((x) => x.startsWith(w))));
+    const priced = hits.filter((d) => d.price !== undefined);
+    bench.set('query', q); bench.set('searched', (bench.get('searched') || 0) + 1);
+    bench.set('cheapest', priced.length ? priced.reduce((a, b) => (b.price < a.price ? b : a)).id : '');
+    document.getElementById('detail').classList.add('hidden'); document.getElementById('hits').classList.remove('hidden');
+    show();
+  }
+  document.getElementById('go').addEventListener('click', search);
+  document.getElementById('q').addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); });
+  document.getElementById('sort').addEventListener('change', () => { bench.set('sort', document.getElementById('sort').value); show(); });
+</script>
+</body></html>

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en" data-page="chat">
+<head><meta charset="utf-8"><title>Chat</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  .chat { display: grid; grid-template-columns: 240px 1fr; height: calc(100vh - 50px); }
+  .contacts { background: #fff; border-right: 1px solid #ddd; overflow: auto; }
+  .contacts button { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid #eee; border-radius: 0; padding: 12px 16px; }
+  .contacts button.on { background: #e8f0fe; }
+  .talk { display: flex; flex-direction: column; }
+  .talk h2 { margin: 0; padding: 12px 16px; font-size: 16px; background: #fff; border-bottom: 1px solid #ddd; }
+  .log { flex: 1; overflow: auto; padding: 16px; }
+  .bubble { max-width: 60%; margin: 6px 0; padding: 8px 12px; border-radius: 14px; background: #fff; border: 1px solid #ddd; }
+  .bubble.me { margin-left: auto; background: #0a66d8; color: #fff; border-color: #0a66d8; }
+  .compose { display: flex; gap: 8px; padding: 12px; background: #fff; border-top: 1px solid #ddd; }
+  .compose textarea { flex: 1; height: 44px; resize: none; }
+</style></head>
+<body>
+<header class="bar">Messages · 메시지</header>
+<div class="chat">
+  <nav class="contacts" aria-label="Conversations">
+    <button data-name="Mina Park">Mina Park<br><span class="muted">See you at 6?</span></button>
+    <button data-name="Mina Lee">Mina Lee<br><span class="muted">The slides are ready</span></button>
+    <button data-name="Joon Kim">Joon Kim<br><span class="muted">ㅋㅋ 알겠어</span></button>
+    <button data-name="Team Eye">Team Eye<br><span class="muted">Build is green</span></button>
+    <button data-name="Prof. Lee">Prof. Lee<br><span class="muted">Meeting moved to 3 pm</span></button>
+  </nav>
+  <section class="talk">
+    <h2 id="who">Choose a conversation · 대화를 고르세요</h2>
+    <div class="log" id="log"></div>
+    <div class="compose">
+      <textarea id="msg" placeholder="Message · 메시지 입력" aria-label="Message" disabled></textarea>
+      <button class="primary" id="send" disabled>Send</button>
+    </div>
+  </section>
+</div>
+<script>
+  const threads = {
+    'Mina Park': [['them', 'Are you coming tonight?'], ['them', 'See you at 6?']],
+    'Mina Lee': [['them', 'The slides are ready']], 'Joon Kim': [['them', 'ㅋㅋ 알겠어']],
+    'Team Eye': [['them', 'Build is green']], 'Prof. Lee': [['them', 'Meeting moved to 3 pm']],
+  };
+  const log = document.getElementById('log'), msg = document.getElementById('msg'), send = document.getElementById('send');
+  let current = null;
+  function show() {
+    log.innerHTML = '';
+    for (const [who, text] of threads[current]) {
+      const b = document.createElement('div'); b.className = 'bubble' + (who === 'me' ? ' me' : ''); b.textContent = text; log.appendChild(b);
+    }
+  }
+  document.querySelectorAll('.contacts button').forEach((btn) => btn.addEventListener('click', () => {
+    document.querySelectorAll('.contacts button').forEach((b) => b.classList.toggle('on', b === btn));
+    current = btn.dataset.name; document.getElementById('who').textContent = current;
+    msg.disabled = false; send.disabled = false; msg.focus(); bench.set('open', current); show();
+  }));
+  function doSend() {
+    const text = msg.value.trim();
+    if (!current || !text) return;
+    threads[current].push(['me', text]); msg.value = ''; show();
+    bench.set('sent', text); bench.set('sentTo', current); bench.set('count', (bench.get('count') || 0) + 1);
+  }
+  send.addEventListener('click', doSend);
+  msg.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
+</script>
+</body></html>

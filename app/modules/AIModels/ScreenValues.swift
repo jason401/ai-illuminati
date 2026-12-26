@@ -57,8 +57,10 @@ public struct ScreenProfile: Equatable {
     }
 }
 
-/// Why a screen call failed, in the engine's words.
+/// Why a screen call failed, in the engine's words. `unsupported`: the engine has no such call (an older engine), so the
+/// caller takes another lane instead of retrying.
 public struct ScreenFailure: Error, Equatable {
     public let message: String
-    public init(_ message: String) { self.message = message }
+    public let unsupported: Bool
+    public init(_ message: String, unsupported: Bool = false) { self.message = message; self.unsupported = unsupported }
 }

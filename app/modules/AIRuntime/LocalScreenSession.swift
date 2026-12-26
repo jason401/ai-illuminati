@@ -20,6 +20,54 @@ public protocol ScreenModelSession: Sendable {
     func checkpoint(_ name: String) -> Result<Int, ScreenFailure>
     func restore(_ name: String) -> Result<Int, ScreenFailure>
     func reset()
+    /// Multiple choice on the screen it holds (F6): the log-probability of each candidate answer to `question`, nothing
+    /// generated. A failure with `unsupported` when the engine cannot score.
+    func score(_ candidates: [String], question: String, fromCheckpoint: String?) -> Result<ScreenScores, ScreenFailure>
+    /// A yes/no question about the screen it holds, as the share of "yes" against "no".
+    func yesNo(_ question: String, fromCheckpoint: String?) -> Result<ScreenYesNo, ScreenFailure>
+}
+
+extension ScreenModelSession {
+    /// A session without multiple choice says so plainly.
+    public func score(_ candidates: [String], question: String, fromCheckpoint: String?) -> Result<ScreenScores, ScreenFailure> {
+        .failure(ScreenScoring.unsupported)
+    }
+    /// yes/no is the multiple choice of "yes" and "no".
+    public func yesNo(_ question: String, fromCheckpoint: String?) -> Result<ScreenYesNo, ScreenFailure> {
+        ScreenScoring.yesNo(score(["yes", "no"], question: question, fromCheckpoint: fromCheckpoint))
+    }
+}
+
+/// The multiple choice's wire and words (LocalScreenSession; tested in mode2 through a pretend server).
+enum ScreenScoring {
+    static var unsupported: ScreenFailure {
+        ScreenFailure(L("이 Eye 엔진은 후보 점수를 아직 못 매겨요.", "This Eye engine cannot score candidates yet."), unsupported: true)
+    }
+    /// POST /eye/score {"question", "candidates", "from_checkpoint"?} → {"scores": [log-probability per candidate, in order],
+    /// "prefill_ms", "total_ms"} (mlx_eye adds it in F7). An engine without it answers 404 "not found", or 200 without
+    /// "scores" (a pretend server): both are unsupported.
+    static func body(_ candidates: [String], question: String, fromCheckpoint: String?) -> [String: Any] {
+        var body: [String: Any] = ["question": question, "candidates": candidates]
+        if let fromCheckpoint { body["from_checkpoint"] = fromCheckpoint }
+        return body
+    }
+    static func scores(_ reply: Result<[String: Any], ScreenFailure>, candidates: [String]) -> Result<ScreenScores, ScreenFailure> {
+        switch reply {
+        case .failure(let f): return .failure(f.message == "not found" ? unsupported : f)
+        case .success(let json):
+            guard let list = json["scores"] as? [NSNumber] else { return .failure(unsupported) }
+            guard list.count == candidates.count else {
+                return .failure(ScreenFailure(L("Eye 엔진이 후보 \(candidates.count)개에 점수 \(list.count)개를 줬어요.",
+                                                "The Eye engine gave \(list.count) scores for \(candidates.count) candidates.")))
+            }
+            return .success(ScreenScores(scores: zip(candidates, list).map { ScreenScore(candidate: $0, logProb: $1.doubleValue) },
+                                         prefillMS: (json["prefill_ms"] as? NSNumber)?.intValue ?? 0,
+                                         totalMS: (json["total_ms"] as? NSNumber)?.intValue ?? 0))
+        }
+    }
+    static func yesNo(_ scored: Result<ScreenScores, ScreenFailure>) -> Result<ScreenYesNo, ScreenFailure> {
+        scored.map { s in ScreenYesNo(yes: s.shares.first ?? 0.5, prefillMS: s.prefillMS, totalMS: s.totalMS) }
+    }
 }
 
 extension ModelHub {
@@ -90,6 +138,12 @@ struct LocalScreenSession: ScreenModelSession {
     func checkpoint(_ name: String) -> Result<Int, ScreenFailure> { EyeEngine.checkpoint(name).mapError(Self.failure) }
     func restore(_ name: String) -> Result<Int, ScreenFailure> { EyeEngine.restore(name).mapError(Self.failure) }
     func reset() { EyeEngine.reset() }
+    func score(_ candidates: [String], question: String, fromCheckpoint: String?) -> Result<ScreenScores, ScreenFailure> {
+        guard !candidates.isEmpty else { return .failure(ScreenFailure(L("고를 후보가 없어요.", "No candidates to choose from."))) }
+        let reply = EyeEngine.post("/eye/score", ScreenScoring.body(candidates, question: question, fromCheckpoint: fromCheckpoint),
+                                   timeout: 30).mapError(Self.failure)
+        return ScreenScoring.scores(reply, candidates: candidates)
+    }
 
     static func priority(_ value: ScreenPriority) -> EyeEngine.Priority { EyeEngine.Priority(rawValue: value.rawValue) ?? .normal }
     static func feed(_ f: EyeEngine.Fed) -> ScreenFeed {

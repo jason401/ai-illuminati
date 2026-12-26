@@ -6,7 +6,7 @@ import Foundation
 // endings (줘, 봐, 요, 주세요, 좀, 한번), negation to the clause's end ("열지 마" does nothing; "메일 말고 사파리" is
 // Safari) and quotes ("…라고 써" is never split). Pure: tested with a fixed 120-sentence table in mode2 testEyeIntent.
 public enum EyeIntent: Equatable {
-    case open(String)               // an app, as said; AIIntegrations' app index resolves it
+    case open(String)               // an app, as said; AIEye's app index (EyeApps) resolves it
     case switchTo(String)
     case closeWindow
     case quit(String?)              // nil: the front app

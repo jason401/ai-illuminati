@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-page="popup">
+<head><meta charset="utf-8"><title>Lab newsletter</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  .hero { max-width: 720px; margin: 30px auto; }
+  .cover { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }
+  .modal { position: relative; width: 440px; background: #fff; border-radius: 12px; padding: 24px; }
+  .modal .x { position: absolute; top: 8px; right: 10px; border: 0; font-size: 20px; }
+  .toast { position: fixed; bottom: 20px; right: 20px; }
+</style></head>
+<body>
+<header class="bar">Ginzton Lab news · 연구실 소식</header>
+<div class="hero panel">
+  <h1>Get the monthly lab newsletter</h1>
+  <p>Seminars, new papers and open positions, once a month. 한 달에 한 번 보내요.</p>
+  <div class="row"><input id="email" type="email" placeholder="you@example.com" aria-label="Email" style="flex:1">
+    <button class="primary" id="subscribe">Subscribe · 구독</button></div>
+  <p class="muted" id="msg"></p>
+</div>
+<div class="cover hidden" id="cover" role="dialog" aria-modal="true" aria-labelledby="ctitle">
+  <div class="modal">
+    <button class="x" id="close" aria-label="Close">×</button>
+    <h2 id="ctitle">We use cookies · 쿠키 사용</h2>
+    <p>This page stores your choices on this computer only.</p>
+    <div class="row"><button class="primary" id="accept">Accept all · 모두 허용</button><button id="reject">Reject · 거부</button></div>
+  </div>
+</div>
+<div class="toast panel hidden" id="toast">Subscribed · 구독됨</div>
+<script>
+  const cover = document.getElementById('cover');
+  // The pop-up comes a moment after the page, over the form, as on many sites; it blocks the form until it is answered.
+  if (!bench.get('popup')) setTimeout(() => cover.classList.remove('hidden'), 400);
+  function answer(how) { bench.set('popup', how); cover.classList.add('hidden'); }
+  document.getElementById('close').addEventListener('click', () => answer('closed'));
+  document.getElementById('accept').addEventListener('click', () => answer('accepted'));
+  document.getElementById('reject').addEventListener('click', () => answer('rejected'));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !cover.classList.contains('hidden')) answer('closed'); });
+  document.getElementById('subscribe').addEventListener('click', () => {
+    const email = document.getElementById('email').value.trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) { document.getElementById('msg').textContent = 'Enter a valid email · 이메일을 확인하세요'; bench.set('invalid', (bench.get('invalid') || 0) + 1); return; }
+    bench.set('email', email); bench.set('subscribed', 1);
+    document.getElementById('toast').classList.remove('hidden');
+  });
+</script>
+</body></html>

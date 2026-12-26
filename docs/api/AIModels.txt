@@ -232,8 +232,9 @@ ScreenAnswer.valid | let valid: Bool
 ScreenAnswer.x | let x: Double?
 ScreenAnswer.y | let y: Double?
 ScreenFailure | struct ScreenFailure
-ScreenFailure.init(_:) | init(_ message: String)
+ScreenFailure.init(_:unsupported:) | init(_ message: String, unsupported: Bool = false)
 ScreenFailure.message | let message: String
+ScreenFailure.unsupported | let unsupported: Bool
 ScreenFeed | struct ScreenFeed
 ScreenFeed.init(tokens:visionMS:prefillMS:unitPoints:needKeyframe:skipped:) | init(tokens: Int, visionMS: Int, prefillMS: Int, unitPoints: Double?, needKeyframe: Bool, skipped: Bool)
 ScreenFeed.needKeyframe | let needKeyframe: Bool
@@ -255,3 +256,20 @@ ScreenProfile.contextCrop | let contextCrop: Bool
 ScreenProfile.init(budget:contextCrop:rekeyShare:measured:) | init(budget: Int, contextCrop: Bool, rekeyShare: Double, measured: Bool)
 ScreenProfile.measured | let measured: Bool
 ScreenProfile.rekeyShare | let rekeyShare: Double
+ScreenScore | struct ScreenScore
+ScreenScore.candidate | let candidate: String
+ScreenScore.init(candidate:logProb:) | init(candidate: String, logProb: Double)
+ScreenScore.logProb | let logProb: Double
+ScreenScores | struct ScreenScores
+ScreenScores.best | var best: (candidate: String, share: Double)? { get }
+ScreenScores.init(scores:prefillMS:totalMS:) | init(scores: [ScreenScore], prefillMS: Int, totalMS: Int)
+ScreenScores.prefillMS | let prefillMS: Int
+ScreenScores.scores | let scores: [ScreenScore]
+ScreenScores.shares | var shares: [Double] { get }
+ScreenScores.totalMS | let totalMS: Int
+ScreenYesNo | struct ScreenYesNo
+ScreenYesNo.answer(sure:) | func answer(sure: Double) -> Bool?
+ScreenYesNo.init(yes:prefillMS:totalMS:) | init(yes: Double, prefillMS: Int, totalMS: Int)
+ScreenYesNo.prefillMS | let prefillMS: Int
+ScreenYesNo.totalMS | let totalMS: Int
+ScreenYesNo.yes | let yes: Double

@@ -145,3 +145,18 @@ spare는 입력을 보내기 전에 준비를 확인했다. `exit`는 AIRuntime�
 `terminationHandler`와 파이프 입출력이 모두 끝나면 `exit`를 보내도록 바꿨다. 확인 호출은 이제 가짜 CLI가
 `result` 직후 stdout·stderr를 먼저 닫고 700 ms 뒤에 종료한다. 재실행에서 `result`는 8 ms, 반환은 10 ms,
 `exit`는 715 ms였고 이때 PID가 사라진 것도 확인했다. 같은 실행에서 첫 text는 cold 510 ms, spare 2 ms였다.
+
+## 실측 다시 (2026-12-26 02:46, Claude Code 2.1.300, 개인 계정, Haiku, n=8)
+
+`python3 tools/bench/eye_cli_resident.py --account <개인 Claude> -n 8 --modes cold,spare` (위와 같은 화면·프롬프트·플래그).
+오류 0, 계정 폴더에 새 세션 폴더 0, accounts.json 그대로.
+
+| p50, s | 첫 token | result | 종료 | API | overhead (시작 비용) | tail (result → 종료) |
+|---|---:|---:|---:|---:|---:|---:|
+| cold | 1.73 | 2.03 | 2.52 | 1.75 | 0.25 | 0.49 |
+| spare | 1.50 | 1.78 | 2.24 | 1.75 | 0.03 | 0.46 |
+
+- 지금 CLI의 시작 비용은 0.25 s(12-22의 0.5~0.6 s보다 작다). spare(B3)가 그것을 0.03 s로 줄여 첫 token과 result가 각각
+  약 0.23~0.25 s 빨라졌다.
+- tail 0.46~0.49 s는 B1이 호출에서 뺀다(호출은 `result`에서 돌아오고 종료는 뒤에서 기다린다). 두 가지를 합친 호출 끝은
+  cold 종료 2.52 s → spare result 1.78 s, 약 0.74 s 짧다(같은 실행의 p50끼리).

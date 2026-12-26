@@ -7,6 +7,7 @@
     "module-guard-hashes": {"executable": "/bin/zsh", "args": ["tools/check_modules.sh", "guard"]},
     "test-model-access": {"executable": "/usr/bin/python3", "args": ["-B", "tools/tests/test_model_access.py"]},
     "test-only-claude-cli": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testClaudeCLI,testRunConditions,testClaudeAgentStream,testImageEngine,testChatThroughCLI,testFailureRecovery,testProjectWork,testEyeCloudCLI", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "test-only-claude-cli-one": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testClaudeCLI", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-claude-cli-golden": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testClaudeCLI", "AI_ILLUMINATI_WRITE_CLI_GOLDEN=tools/tests/claude_cli.golden", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-codex-cli-golden": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testCodexCLI", "AI_ILLUMINATI_WRITE_CODEX_GOLDEN=tools/tests/codex_cli.golden", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-codex-cli": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testClaudeCLI,testCodexCLI,testRunConditions,testCloudModels,testChatMarkdown,testChatThroughCLI,testFailureRecovery,testProjectWork,testEyeCloudCLI", "/bin/zsh", "tools/tests/run_mode2.sh"]},

@@ -885,4 +885,26 @@ private func testClaudeScreenProcess() {
     }
     let ordinaryPID = (try? ordinary.get()).flatMap { Int32($0) }
     expect(ordinaryPID.map { kill($0, 0) != 0 } == true, "a non-ephemeral stream waits for process exit")
+
+    // A send can take the spare before the preparing thread returns. Hold that thread there: the send must still refill.
+    let gate = DispatchSemaphore(value: 0), reached = DispatchSemaphore(value: 0), holdLock = NSLock()
+    var hold = true, held: Int32 = 0
+    ClaudeScreenCall.publishedForTests = { pid in
+        guard holdLock.withLock({ defer { hold = false }; if hold { held = pid }; return hold }) else { return }
+        reached.signal()
+        _ = gate.wait(timeout: .now() + 10)
+    }
+    let racer = ModelHub.screenCaller(ref, run: run)
+    defer { ClaudeScreenCall.publishedForTests = nil; gate.signal(); racer.cancel() }
+    let beforeRace = ready()
+    racer.warm()
+    expect(reached.wait(timeout: .now() + 5) == .success, "screen race spare published")
+    let raced = measure("race", racer)
+    expect(raced.pid == String(holdLock.withLock { held }), "screen race send took the held spare")
+    expect(wait { !ready().subtracting(beforeRace).subtracting([raced.pid]).isEmpty },
+           "a send that takes a just-published spare starts the next one")
+    gate.signal()
+    let raceLeft = ready().subtracting(beforeRace).subtracting([raced.pid]).compactMap { Int32($0) }
+    racer.cancel()
+    expect(wait { raceLeft.allSatisfy { kill($0, 0) != 0 } }, "screen race spare reaped on cancel")
 }

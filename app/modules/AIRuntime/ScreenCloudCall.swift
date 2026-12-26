@@ -124,6 +124,8 @@ final class ClaudeScreenCall: ScreenCloudCall, @unchecked Sendable {
     private var preparing = false
     private var cancelled = false
     private var active: [RunCancellation] = []
+    /// Tests hold the preparing thread here, right after the spare became available.
+    static var publishedForTests: ((Int32) -> Void)?
 
     init(ref: ModelRef, run: RunConditions) { self.ref = ref; self.run = run }
     deinit { cancel() }
@@ -154,6 +156,7 @@ final class ClaudeScreenCall: ScreenCloudCall, @unchecked Sendable {
         lock.unlock()
         guard let next else { return }
         if !keep { next.discard(); return }
+        Self.publishedForTests?(next.process.processIdentifier)
         DispatchQueue.global().asyncAfter(deadline: .now() + 600) { [weak self, weak next] in
             guard let self, let next else { return }
             self.lock.lock()

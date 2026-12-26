@@ -6,16 +6,18 @@ Every POST needs the header X-Eye-Token with the token this server wrote to --to
 page can reach 127.0.0.1 too, and a custom header is what a browser will not send for it, so no page can put pictures
 into the model's memory or ask it anything.
 
-GET  /v1/models       {"data": [{"id", "kind": "eye", "context"}]} (also what the app waits for)
-GET  /health          {"ok", "busy", "tokens", "started", "has_clean"}
+GET  /v1/models       {"data": [{"id", "kind": "eye", "context", "engine"}]} (also what the app waits for)
+GET  /health          {"ok", "busy", "tokens", "started", "has_clean", "peak_memory_mb"}
 POST /eye/keyframe    {"image": base64 PNG, "screen": [w, h], "note"?, "budget"?, "priority"?}
 POST /eye/delta       {"crops": [{"image", "rect"}], "thumbnail"?, "note"?, "budget"?, "allow_multi"?, "priority"?}
 POST /eye/decide      {"goal"?, "note"?, "max_tokens"?, "from_checkpoint"?, "restore_after"?}
+POST /eye/score       {"question", "candidates": [...], "from_checkpoint"?} → {"scores": [log-probability per candidate,
+                      in order], "prefill_ms", "total_ms", "reused", "tokens"} (AIRuntime's ScreenScoring wire, F6/F7)
 POST /eye/checkpoint  {"name"?: "clean"} → {"ok": true, "name", "tokens"}
 POST /eye/restore     {"name"?: "clean"} → {"ok": true, "name", "tokens"}
 POST /eye/reset       {} → {"ok": true}
 
-Requests run on one worker thread through a priority queue: decide (0) > checkpoint/restore/reset (1) >
+Requests run on one worker thread through a priority queue: decide and score (0) > checkpoint/restore/reset (1) >
 pre_action/speech_start delta (2) > normal keyframe/delta (3) > background updates (4, coalesced).
 """
 import argparse
@@ -34,7 +36,8 @@ from . import engine
 
 MAX_BODY = 32 << 20             # a 3024x1964 PNG is about 1 MB; changes are smaller
 MAX_CROPS = 16
-POST_ROUTES = ("/eye/keyframe", "/eye/delta", "/eye/decide", "/eye/reset", "/eye/checkpoint", "/eye/restore")
+MAX_CANDIDATES = 64             # F8 asks about at most 51 elements (A..y)
+POST_ROUTES = ("/eye/keyframe", "/eye/delta", "/eye/decide", "/eye/score", "/eye/reset", "/eye/checkpoint", "/eye/restore")
 
 
 def png(value):
@@ -54,7 +57,7 @@ def rect(value):
 
 
 def _priority(route, req_priority):
-    if route == "/eye/decide":
+    if route in ("/eye/decide", "/eye/score"):
         return 0
     if route in ("/eye/checkpoint", "/eye/restore", "/eye/reset"):
         return 1
@@ -99,10 +102,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         s = self.server
         if self.path.rstrip("/") in ("/v1/models", "/models"):
-            return self.reply(200, {"object": "list", "data": [{"id": s.model, "object": "model", "kind": "eye", "context": s.session.max_context}]})
+            return self.reply(200, {"object": "list", "data": [{"id": s.model, "object": "model", "kind": "eye", "context": s.session.max_context,
+                                                                "engine": getattr(s.session.backend, "ENGINE", "unknown")}]})
         if self.path == "/health":
+            peak = getattr(s.session.backend, "peak_memory_mb", None)
             return self.reply(200, {"ok": True, "busy": s.busy, "tokens": s.session.length, "started": s.session.started,
-                                    "has_clean": s.session.has_checkpoint("clean")})
+                                    "has_clean": s.session.has_checkpoint("clean"), "peak_memory_mb": peak() if peak else None})
         self.reply(404, {"error": {"message": "not found"}})
 
     def do_POST(self):
@@ -155,6 +160,16 @@ class Handler(BaseHTTPRequestHandler):
                 restore_after = bool(req.get("restore_after"))
                 job = lambda s: s.decide(goal or None, note=note, max_tokens=max_tokens,
                                          from_checkpoint=from_cp, restore_after=restore_after)
+            elif route == "/eye/score":
+                question = req.get("question")
+                candidates = req.get("candidates")
+                if not isinstance(question, str) or not question.strip() or len(question) > 8000:
+                    raise ValueError("question must be text under 8000 characters")
+                if (not isinstance(candidates, list) or not 1 <= len(candidates) <= MAX_CANDIDATES
+                        or not all(isinstance(c, str) and c and len(c) <= 200 for c in candidates)):
+                    raise ValueError("candidates must be 1 to %d texts of at most 200 characters" % MAX_CANDIDATES)
+                from_cp = str(req["from_checkpoint"])[:64] if req.get("from_checkpoint") else None
+                job = lambda s: s.score(question, candidates, from_checkpoint=from_cp)
             elif route == "/eye/checkpoint":
                 name = str(req.get("name") or "clean")[:64]
                 job = lambda s: s.checkpoint(name)

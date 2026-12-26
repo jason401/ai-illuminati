@@ -10,7 +10,7 @@ localStorage["eye-bench:<page>"]. This reads either and checks it against an exp
 It prints PASS or FAIL with the reasons and exits 0 or 1. Expectation values:
   "text"                 exactly this (spaces at the ends ignored)
   {"ieq": "text"}        the same ignoring case and repeated spaces
-  {"contains": "text"}   contains it, ignoring case
+  {"contains": "text"}   contains it, ignoring case;  {"contains_any": ["a", "b"]}: contains one of them
   {"in": ["a", "b"]}     one of these
   {"has": "x"}           a list that has x;  {"set": ["x", "y"]}: a list of exactly these, in any order
   {"num": 30}            this number;  {"min": 1} / {"max": 3}: at least / at most
@@ -93,6 +93,9 @@ def check(state, expect):
                     ok = not isinstance(got, list) and squeeze(got) == squeeze(arg)
                 elif op == "contains":
                     ok = squeeze(arg) in squeeze(got if not isinstance(got, list) else " ".join(got))
+                elif op == "contains_any":
+                    text = squeeze(got if not isinstance(got, list) else " ".join(got))
+                    ok = any(squeeze(a) in text for a in arg)
                 elif op == "in":
                     ok = got in [normal(a) for a in arg]
                 elif op == "has":

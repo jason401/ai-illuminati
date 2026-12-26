@@ -1,5 +1,7 @@
 """Eye of Providence's engine without MLX (app/resources/mlx_eye): the answer grammar, mRoPE positions of appended
-pieces, the session's turns with a fake model, and the HTTP server. The real model is checked by tools/eye_bench.py."""
+pieces, the session's turns with a fake model, the multiple choice (/eye/score, F7) and the HTTP server, and
+tools/bench/eye_score.py (F9) against that server with a fake model. The real model is checked by tools/eye_bench.py
+and measured by eye_score.py serve-run; nothing here loads a model or counts as a model's result."""
 import base64, json, os, pathlib, sys, tempfile, threading, time, unittest, urllib.error, urllib.request
 
 ROOT = pathlib.Path(__file__).parents[2]
@@ -17,15 +19,16 @@ class FakeBackend:
     each step, so only the grammar keeps the answer whole."""
     merge, unit = 2, 32
 
-    def __init__(self, script):
+    def __init__(self, script, prefs=None):
         self.script, self.fed, self.closed = script, [], []
+        self.prefs, self.prompts = prefs or {}, []      # candidate -> log-probability; (length, text) of each prompt
         self.reset()
 
     def reset(self):
         self.length, self.at = 0, 0
         self.fed = []
 
-    def checkpoint(self):
+    def checkpoint(self, copy=False):
         return {"length": self.length, "at": self.at, "fed_len": len(self.fed)}
 
     def restore(self, cp):
@@ -43,9 +46,17 @@ class FakeBackend:
         return {"vision_ms": 1, "prefill_ms": 2, "new_tokens": n, "_logits": None}
 
     def prompt(self, text):
+        self.prompts.append((self.length, text))
         self.at = len(grammar.START)
         self.feed([text])
         return self.at, {"prefill_ms": 3}
+
+    def encode(self, text):
+        return [ord(c) for c in text]
+
+    def logprob(self, logits, ids):
+        self.length += max(0, len(ids) - 1)              # the candidate goes into the cache, as on MLX
+        return self.prefs.get("".join(map(chr, ids)), -5.0 - len(ids))
 
     def top(self, at, k):
         want = self.script[at] if at < len(self.script) else None
@@ -257,6 +268,151 @@ class SessionTurns(unittest.TestCase):
         self.assertIn("You operate this Mac", backend.fed[0][0])
 
 
+class Scoring(unittest.TestCase):
+    QUESTION = "Is the Save button visible?"
+
+    def test_scores_in_order_and_the_memory_stays(self):
+        backend = FakeBackend('{"action": "wait"}', prefs={"yes": -0.1, "no": -2.5})
+        s = engine.Session(backend, local=True)
+        with self.assertRaises(ValueError):
+            s.score(self.QUESTION, ["yes"])                                  # nothing seen yet
+        s.keyframe(PNG, [1000, 600])
+        with self.assertRaises(ValueError):
+            s.score(self.QUESTION, [])
+        length, version, fed = s.length, s.version, len(backend.fed)
+        r = s.score(self.QUESTION, ["yes", "no", "maybe"])
+        self.assertEqual(r["scores"], [-0.1, -2.5, -10.0])
+        self.assertFalse(r["reused"])
+        self.assertEqual((s.length, s.version, len(backend.fed)), (length, version, fed))
+        # The question closes the user's turn; candidates follow the assistant's opening (thinking off), no grammar start
+        self.assertTrue(backend.prompts[-1][1].endswith(self.QUESTION + "\n<|im_end|>\n<|im_start|>assistant\n" + engine.THINK_OFF))
+
+    def test_the_question_prefill_is_reused_while_the_memory_is_the_same(self):
+        backend = FakeBackend('{"action": "wait"}', prefs={"yes": -0.1, "no": -2.5})
+        s = engine.Session(backend, local=True)
+        s.keyframe(PNG, [1000, 600])
+        s.score(self.QUESTION, ["yes", "no"])
+        asked = len(backend.prompts)
+        again = s.score(self.QUESTION, ["no", "yes"])                        # a shuffled re-check
+        self.assertEqual((again["reused"], again["prefill_ms"], again["scores"]), (True, 0, [-2.5, -0.1]))
+        self.assertEqual(len(backend.prompts), asked)
+        self.assertFalse(s.score("Another question?", ["yes"])["reused"])
+        self.assertFalse(s.score(self.QUESTION, ["yes"])["reused"])        # the other question took the kept prefill
+        s.delta([(PNG, [0, 0, 100, 100])])
+        self.assertFalse(s.score(self.QUESTION, ["yes"])["reused"])        # the screen changed
+        s.decide("x")
+        self.assertFalse(s.score(self.QUESTION, ["yes"])["reused"])        # an answer is in memory now
+
+    def test_from_a_checkpoint(self):
+        backend = FakeBackend('{"action": "wait"}', prefs={"yes": -0.2})
+        s = engine.Session(backend, local=True)
+        s.keyframe(PNG, [1000, 600])
+        s.checkpoint("clean")
+        clean = s.length
+        s.delta([(PNG, [0, 0, 100, 100])])
+        live, version = s.length, s.version
+        r = s.score(self.QUESTION, ["yes"], from_checkpoint="clean")
+        self.assertEqual(backend.prompts[-1][0], clean)                     # scored on the clean screen
+        self.assertEqual((s.length, s.version), (live, version))            # and left where it was
+        self.assertTrue(s.score(self.QUESTION, ["yes"], from_checkpoint="clean")["reused"])
+        s.restore("clean")
+        self.assertTrue(s.score(self.QUESTION, ["yes"])["reused"])          # the same memory as the checkpoint
+        with self.assertRaises(ValueError):
+            s.score(self.QUESTION, ["yes"], from_checkpoint="nope")
+        self.assertEqual(s.length, clean)
+        self.assertEqual(r["scores"], [-0.2])
+
+    def test_a_decision_after_scoring_is_the_same(self):
+        runs = []
+        for score_first in (False, True):
+            backend = FakeBackend('{"action": "click", "mark": 3}', prefs={"yes": -1})
+            s = engine.Session(backend, local=True)
+            s.keyframe(PNG, [1000, 600])
+            if score_first:
+                s.score(self.QUESTION, ["yes", "no"])
+            r = s.decide("go")
+            runs.append((r["action"], r["tokens"], backend.closed, len(backend.fed)))
+        self.assertEqual(runs[0], runs[1])
+
+    def test_a_candidate_the_model_cannot_say(self):
+        s = engine.Session(FakeBackend("x", prefs={"a": float("-inf"), "b": float("nan")}), local=True)
+        s.keyframe(PNG, [100, 100])
+        self.assertEqual(s.score("q", ["a", "b"])["scores"], [engine.MIN_LOGPROB, engine.MIN_LOGPROB])
+        self.assertEqual(engine.MLXBackend.ENGINE, "mlx")
+
+
+class SharedKV(FakeBackend):
+    """A cache written in place, as mlx-lm's KVCache is: a list with room to spare, tokens written at the offset, a
+    checkpoint holding the same list unless it copies. `seen` is what the memory held at each candidate."""
+
+    def reset(self):
+        super().reset()
+        self.kv, self.offset, self.seen = [], 0, []
+
+    def write(self, tokens):
+        if self.offset + len(tokens) > len(self.kv):
+            self.kv = self.kv[:self.offset] + [None] * 8192                # grows into a new list, as KVCache does
+        self.kv[self.offset:self.offset + len(tokens)] = tokens
+        self.offset += len(tokens)
+
+    def feed(self, parts):
+        for p in parts:
+            self.write(list(p) if isinstance(p, str) else ["I"] * (p["tokens"] + 2))
+        return super().feed(parts)
+
+    def step(self, token):
+        self.write([chr(token)])
+        return super().step(token)
+
+    def close(self, tail, text):
+        self.write([chr(t) for t in tail] + list(text))
+        super().close(tail, text)
+
+    def logprob(self, logits, ids):
+        self.seen.append("".join(self.kv[:self.offset]))
+        self.write([chr(i) for i in ids[:-1]])
+        return super().logprob(logits, ids)
+
+    def checkpoint(self, copy=False):
+        return dict(super().checkpoint(), kv=self.kv[:self.offset] if copy else self.kv, offset=self.offset)
+
+    def restore(self, cp):
+        super().restore(cp)
+        self.kv, self.offset = cp["kv"], cp["offset"]
+
+    def memory(self):
+        return "".join(self.kv[:self.offset])
+
+
+class ScoringInPlace(unittest.TestCase):
+    def test_scoring_from_a_checkpoint_keeps_the_live_memory(self):
+        b = SharedKV('{"action": "wait"}')
+        s = engine.Session(b, local=True)
+        s.keyframe(PNG, [1000, 600])
+        s.checkpoint("clean")
+        clean = b.memory()
+        s.delta([(PNG, [0, 0, 100, 100])], note="after")
+        live = b.memory()
+        s.score("Which?", ["yes", "no"], from_checkpoint="clean")
+        self.assertEqual(b.memory(), live)                                  # the question did not land on the change
+        self.assertTrue(all(m.startswith(clean) and "after" not in m for m in b.seen))
+        s.decide("next")                                                     # and the live memory goes on from there
+        self.assertTrue(b.memory().startswith(live))
+
+    def test_the_kept_question_is_not_overwritten_by_later_turns(self):
+        b = SharedKV('{"action": "wait"}')
+        s = engine.Session(b, local=True)
+        s.keyframe(PNG, [1000, 600])
+        s.checkpoint("clean")
+        s.score("Which?", ["yes"], from_checkpoint="clean")
+        s.restore("clean")
+        s.decide("a goal that writes where the question was")
+        r = s.score("Which?", ["yes"], from_checkpoint="clean")
+        self.assertTrue(r["reused"])
+        self.assertNotIn("a goal", b.seen[-1])
+        self.assertIn("Which?", b.seen[-1])
+
+
 class Replay(unittest.TestCase):
     def test_drag_requires_both_boxes(self):
         sys.path.insert(0, str(ROOT / "tools"))
@@ -338,6 +494,30 @@ class Server(unittest.TestCase):
         self.assertEqual(self.call("/eye/reset", {})[1], {"ok": True})
         self.assertFalse(self.call("/health")[1]["started"])
 
+    def test_score(self):
+        image = base64.b64encode(PNG).decode()
+        self.backend.prefs = {"A": -0.5, "B": float("-inf")}
+        body = {"question": "Which?", "candidates": ["A", "B", "C"]}
+        self.assertEqual(self.call("/eye/score", body, token=False)[0], 403)
+        self.assertEqual(self.call("/eye/score", body)[0], 409)                     # no screen yet
+        for bad in ({"candidates": ["A"]}, {"question": " ", "candidates": ["A"]}, {"question": "q", "candidates": []},
+                    {"question": "q", "candidates": "A"}, {"question": "q", "candidates": [""]}, {"question": "q", "candidates": [1]},
+                    {"question": "q", "candidates": ["x"] * 65}, {"question": "q" * 8001, "candidates": ["A"]}):
+            self.assertEqual(self.call("/eye/score", bad)[0], 400, bad)
+        self.call("/eye/keyframe", {"image": image, "screen": [1000, 500], "save_checkpoint": "clean"})
+        tokens = self.call("/health")[1]["tokens"]
+        code, r = self.call("/eye/score", dict(body, from_checkpoint="clean"))
+        # AIRuntime's ScreenScoring reads "scores" (one number per candidate, in order), "prefill_ms" and "total_ms"
+        self.assertEqual((code, r["scores"], r["reused"]), (200, [-0.5, engine.MIN_LOGPROB, -6.0], False))
+        self.assertIsInstance(r["prefill_ms"], int)
+        self.assertIsInstance(r["total_ms"], int)
+        self.assertTrue(self.call("/eye/score", dict(body, from_checkpoint="clean"))[1]["reused"])
+        self.assertEqual(self.call("/health")[1]["tokens"], tokens)
+        self.assertEqual(self.call("/eye/score", dict(body, from_checkpoint="other"))[0], 409)
+        models = self.call("/v1/models", token=False)[1]["data"][0]
+        self.assertEqual(models["engine"], "unknown")                               # a fake model is never a real engine
+        self.assertIsNone(self.call("/health")[1]["peak_memory_mb"])
+
     def test_priority_and_background_coalescing(self):
         order = []
         gate = threading.Event()
@@ -360,6 +540,78 @@ class Server(unittest.TestCase):
             t.join(2)
         self.assertTrue(bg1_res.get("skipped"))
         self.assertEqual(order, ["block", "decide", "bg2"])
+
+
+def load_eye_score():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("eye_score", ROOT / "tools/bench/eye_score.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class OracleBackend(FakeBackend):
+    """Picks the letter whose control is named in the goal, except for the Settings goal, where it always says A."""
+
+    def logprob(self, logits, ids):
+        text = self.prompts[-1][1]
+        goal = text.split("Goal: ")[1].split("\n")[0]
+        letter = "".join(map(chr, ids))
+        if "Settings" in goal:
+            return 0.0 if letter == "A" else -4.0
+        for line in text.split("\n"):
+            if line.startswith(letter + ". ") and line.split('"')[1].lower() in goal.lower():
+                return 0.0
+        return -4.0
+
+
+class EyeScore(unittest.TestCase):
+    def test_questions(self):
+        es = load_eye_score()
+        spec = json.loads((ROOT / "app/resources/mlx_eye/check.json").read_text())
+        qset = es.make_set([spec], png_of=lambda _: PNG)
+        screen = qset["screens"][0]
+        self.assertEqual(len(screen["questions"]), 5)
+        for q in screen["questions"]:
+            self.assertNotEqual(q["orders"][0], q["orders"][1])
+            self.assertEqual(sorted(q["orders"][0]), sorted(q["orders"][1]))
+            self.assertIn(q["target"], q["orders"][0])
+        text, letters = es.question(["Save", "Search"], {"Save": "button", "Search": "field"}, "Click Save")
+        self.assertEqual(letters, ["A", "B"])
+        self.assertIn('A. button "Save"\nB. field "Search"\nGoal: Click Save', text)
+        self.assertEqual(len(es.LETTERS), 51)
+
+    def test_run_against_a_fake_model_is_synthetic(self):
+        es = load_eye_score()
+        backend = OracleBackend("x")
+        token_file = os.path.join(tempfile.mkdtemp(), "eye.token")
+        srv = server.Server(0, engine.Session(backend, local=True), "fake/oracle", server.write_token(token_file))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            spec = json.loads((ROOT / "app/resources/mlx_eye/check.json").read_text())
+            qset = es.make_set([spec], png_of=lambda _: PNG)
+            client = es.Client("http://127.0.0.1:%d" % srv.server_address[1], pathlib.Path(token_file).read_text())
+            res = es.evaluate(client, qset, "qwen3.5-2b-mlx")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        s = res["summary"]
+        self.assertEqual((s["questions"], s["accuracy"], s["both_right"]), (5, 0.8, 0.8))
+        self.assertTrue(res["synthetic"])
+        self.assertEqual(res["engine"]["engine"], "unknown")
+        self.assertIsNone(s["peak_memory_mb"])
+        md = es.table([res])
+        # The fake result is listed apart and every planned candidate is shown as not measured
+        self.assertIn("세지 않은 합성 결과", md)
+        for c in es.CANDIDATES:
+            self.assertIn("| %s | %s | 미측정 |" % (c["name"], c["engine"]), md)
+        self.assertNotIn("계획 8절", md)
+        real = dict(res, synthetic=False, engine={"id": "mlx-community/Qwen3.5-2B-4bit", "engine": "mlx", "context": 24000},
+                    summary=dict(s, accuracy=0.95))
+        md = es.table([real])
+        self.assertIn("| Qwen3.5 2B (MLX) | mlx (mlx-community/Qwen3.5-2B-4bit) | 95% (5) |", md)
+        self.assertIn("90% 이상이라 넣지 않음", md)
+        self.assertIn("Kamil 개조 Gemma (LiteRT): no LiteRT server", md)
 
 
 class Helper(unittest.TestCase):

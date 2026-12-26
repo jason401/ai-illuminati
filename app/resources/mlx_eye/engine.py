@@ -18,6 +18,10 @@ Positions (Qwen's mRoPE): each piece's positions are computed alone, from 0, and
 far. That gives exactly what one pass over the whole sequence gives (`positions` below; tools/eye_bench.py checks it
 on the real model), so nothing in the model changes.
 
+`score` is the multiple choice (F7, Kamil Skyfall's K2/K4 way, not its code): the log-probability of each candidate as
+the whole answer, nothing generated, the memory left as it was. The question is prefilled once and kept for the same
+memory, so a shuffled re-check or a second question's candidates only run the candidates themselves.
+
 `Session` holds no MLX: a backend does the model work (`MLXBackend` here, a fake one in the tests).
 """
 import math
@@ -62,6 +66,7 @@ LOCAL_SYSTEM = (
 THINK_OFF = "<think>\n\n</think>\n\n"       # what the chat template writes with enable_thinking false
 MAX_ACTION_TOKENS = 64
 TOP_K = 64
+MIN_LOGPROB = -1e9          # JSON has no -inf: a candidate the model cannot say gets this
 
 
 def positions(ids, images, image_token, merge, start, key_base=None):
@@ -122,6 +127,8 @@ class Session:
         self.pictures = 0
         self.focus = None
         self.started = False
+        self._bump()                # `version` names what is in memory: any change makes a new one, restore brings its back
+        self._prefix = None
 
     def reset(self):
         self._clear_state()
@@ -137,6 +144,7 @@ class Session:
             "started": self.started,
             "screen": list(self.screen) if self.screen is not None else None,
             "unit_pt": self.unit_pt,
+            "version": self.version,
         }
         return {"ok": True, "name": name, "tokens": self.length}
 
@@ -150,6 +158,7 @@ class Session:
         self.started = cp["started"]
         self.screen = list(cp["screen"]) if cp["screen"] is not None else None
         self.unit_pt = cp["unit_pt"]
+        self.version = cp["version"]        # the same memory as when it was saved
         return {"ok": True, "name": name, "tokens": self.length}
 
     def has_checkpoint(self, name="clean"):
@@ -163,7 +172,12 @@ class Session:
         """parts: text strings and prepared images, in order. Returns the backend's timings."""
         t = self.backend.feed(parts)
         t.pop("_logits", None)
+        self._bump()
         return t
+
+    def _bump(self):
+        self._counter = getattr(self, "_counter", 0) + 1
+        self.version = self._counter
 
     def keyframe(self, png, screen, note="", budget=1280, instructions="", save_checkpoint=None):
         """Starts again from the whole screen (`screen`: its width and height in points); keeps saved checkpoints intact
@@ -241,6 +255,8 @@ class Session:
         restore_cp = self.backend.checkpoint() if restore_after else None
         restore_meta = (self.pictures, self.focus, self.started, list(self.screen) if self.screen else None, self.unit_pt) if restore_after else None
         text = (note.strip() + "\n" if note.strip() else "") + ("Goal: " + goal.strip() + "\n" if goal and goal.strip() else "")
+        before_version = self.version
+        self._bump()
         t0 = time.time()
         logits, timing = self.backend.prompt(text + "<|im_end|>\n<|im_start|>assistant\n" + THINK_OFF + grammar.START)
         produced, ids, unfed, decode_t = grammar.START, [], None, time.time()
@@ -260,6 +276,7 @@ class Session:
         if restore_cp is not None:
             self.backend.restore(restore_cp)
             self.pictures, self.focus, self.started, self.screen, self.unit_pt = restore_meta
+            self.version = before_version
         else:
             # The last token and the closing words go in together: the memory holds the whole answer either way.
             self.backend.close([unfed] if unfed is not None else [], "<|im_end|>\n<|im_start|>user\n")
@@ -280,11 +297,49 @@ class Session:
         return out
 
 
+    def score(self, question, candidates, from_checkpoint=None):
+        """The log-probability of each candidate as the assistant's whole answer to `question` on the screen in memory
+        (from `from_checkpoint` when given), in order. Nothing is generated and the memory is left as it was. The
+        question's prefill is kept while the memory is the same (same version), so asking it again costs only the
+        candidates; `reused` says so."""
+        if not candidates:
+            raise ValueError("no candidates")
+        # The backend's caches are written in place (mlx-lm's KVCache), and a checkpoint shares their arrays: scoring
+        # from an older checkpoint writes where the live memory's later tokens are, so the live memory is kept as a copy
+        # then; the kept question prefill is always a copy, as later turns write over the same places.
+        saved = (self.backend.checkpoint(copy=bool(from_checkpoint)), self.pictures, self.focus, self.started,
+                 list(self.screen) if self.screen else None, self.unit_pt, self.version)
+        t0 = time.time()
+        try:
+            if from_checkpoint:
+                self.restore(from_checkpoint)
+            if not self.started:
+                raise ValueError("send a keyframe first")
+            key = (self.version, question)
+            reused = self._prefix is not None and self._prefix["key"] == key
+            prefill_ms = 0
+            if not reused:
+                logits, timing = self.backend.prompt(question.strip() + "\n<|im_end|>\n<|im_start|>assistant\n" + THINK_OFF)
+                self._prefix = {"key": key, "cp": self.backend.checkpoint(copy=True), "logits": logits}
+                prefill_ms = timing.get("prefill_ms", 0)
+            scores = []
+            for c in candidates:
+                self.backend.restore(self._prefix["cp"])
+                lp = self.backend.logprob(self._prefix["logits"], self.backend.encode(c))
+                scores.append(max(MIN_LOGPROB, float(lp)) if lp == lp else MIN_LOGPROB)
+        finally:
+            cp, self.pictures, self.focus, self.started, self.screen, self.unit_pt, self.version = saved
+            self.backend.restore(cp)
+        return {"scores": scores, "prefill_ms": prefill_ms, "total_ms": int((time.time() - t0) * 1000), "reused": reused,
+                "tokens": self.length}
+
+
 class MLXBackend:
     """The model work on MLX (mlx-vlm's Qwen3.5 / Qwen3-VL). Each feed runs the vision tower on its new images only,
     then the language model over the new tokens with the cache, at the positions `positions` gives."""
 
     PREFILL_STEP = 512          # tokens per pass: a long keyframe stays well under macOS's GPU time limit
+    ENGINE = "mlx"              # what /v1/models says: tools/bench/eye_score.py counts only real engines
 
     def __init__(self, path):
         import mlx.core as mx
@@ -311,13 +366,21 @@ class MLXBackend:
         self.last = None
         self.mx.clear_cache()
 
-    def checkpoint(self):
+    def checkpoint(self, copy=False):
         """Captures KVCache (keys, values, offset) and ArraysCache (shallow list copy of immutable MLX arrays) plus
-        mRoPE positions; verified bit-exact (max logit diff 0.0 over 20 trials crossing 256-token KV step)."""
+        mRoPE positions; verified bit-exact (max logit diff 0.0 over 20 trials crossing 256-token KV step).
+        KVCache writes new tokens into its arrays in place, so a plain checkpoint stays right only while nothing is
+        written below its offset again; `copy` keeps keys and values cut at the offset (new arrays: the next write
+        after a restore grows them into new ones), for memory a later write could overwrite (Session.score)."""
+        mx = self.mx
         layers = []
         for c in self.cache:
             if hasattr(c, "keys") and hasattr(c, "offset"):
-                layers.append(("kv", c.keys, c.values, c.offset))
+                keys, values = c.keys, c.values
+                if copy and keys is not None:
+                    keys, values = keys[..., :c.offset, :], values[..., :c.offset, :]
+                    mx.eval(keys, values)
+                layers.append(("kv", keys, values, c.offset))
             elif hasattr(c, "cache"):
                 layers.append(("arr", list(c.cache)))
             else:
@@ -392,20 +455,45 @@ class MLXBackend:
         return {"vision_ms": int((t1 - t0) * 1000) if pixels else 0, "prefill_ms": int((t2 - t1) * 1000),
                 "new_tokens": len(ids), "_logits": logits}
 
-    def _run(self, ids, images, embeds):
+    def _run(self, ids, images, embeds, every=False):
+        """The language model over new tokens; the last position's logits, or with `every` each position's."""
         mx = self.mx
         pos, self.next_pos, self.key_base = positions(ids, images, self.image_token, self.merge, self.next_pos, self.key_base)
         pos = mx.array(pos, dtype=mx.int32)[:, None, :]
-        logits = None
+        logits, rows = None, []
         for s in range(0, len(ids), self.PREFILL_STEP):
             e = min(len(ids), s + self.PREFILL_STEP)
             out = self.model.language_model(mx.array([ids[s:e]], dtype=mx.int32), inputs_embeds=embeds[:, s:e], cache=self.cache,
                                             position_ids=pos[:, :, s:e])
             logits = out.logits[0, -1]
-            mx.eval(logits, [c.state for c in self.cache if c is not None])
+            if every:
+                rows.append(out.logits[0])
+            mx.eval(logits, rows, [c.state for c in self.cache if c is not None])
         self.length += len(ids)
         self.last = logits
-        return logits
+        return mx.concatenate(rows) if every else logits
+
+    def encode(self, text):
+        return self.tokenizer.encode(text, add_special_tokens=False)
+
+    def logprob(self, logits, ids):
+        """log P(ids | memory), `logits` being the memory's next-token logits; the candidate's tokens but the last go
+        into the cache in one pass (the session puts the memory back)."""
+        mx = self.mx
+        if not ids:
+            return 0.0
+        first = logits.astype(mx.float32)
+        total = (first[ids[0]] - mx.logsumexp(first)).item()
+        if len(ids) > 1:
+            embeds = self.model.language_model.model.embed_tokens(mx.array([ids[:-1]], dtype=mx.int32))
+            rows = self._run(ids[:-1], [], embeds, every=True).astype(mx.float32)
+            lp = rows - mx.logsumexp(rows, axis=-1, keepdims=True)
+            total += mx.sum(lp[mx.arange(len(ids) - 1), mx.array(ids[1:])]).item()
+        return total
+
+    def peak_memory_mb(self):
+        get = getattr(self.mx, "get_peak_memory", None) or getattr(getattr(self.mx, "metal", None), "get_peak_memory", None)
+        return round(get() / 1e6, 1) if get else None
 
     def prompt(self, text):
         t = self.feed([text])

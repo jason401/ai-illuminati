@@ -1,5 +1,5 @@
 {
- "note": "Eye 40 tasks, part one (docs/EYE_SKYFALL_PLAN.md M6): browser 15 on the local practice pages (tools/bench/eye_pages), Finder 5 in a fresh bench folder, System Settings 5 read with `defaults`. Each task is one request said or typed in Korean or English; judge.py checks the end state. The runner (M8) starts each task from `start` / `setup`, gives it `max_steps`, and puts back every `restore` setting afterwards. The browser tasks 1-6 are appendix 10.2's six, moved onto local pages so no network or account is needed.",
+ "note": "Eye 40 tasks (docs/EYE_SKYFALL_PLAN.md M6, M7): part one is browser 15 on the local practice pages (tools/bench/eye_pages), Finder 5 in a fresh bench folder, System Settings 5 read with `defaults`; part two is Mail 3, Calendar 3 and Notes 2 on test data only (the bench mailboxes, calendar and folder named in apps.py, addresses at eye-bench.invalid) and 7 Korean voice tasks (`say` speaks say_ko into a file; the driver gets only the sound, not the words). Each task is one request; judge.py checks the end state. The runner (run.py, M8) starts each task from `start` / `setup`, gives it `max_steps`, and puts back every `restore` setting afterwards. The browser tasks 1-6 are appendix 10.2's six, moved onto local pages so no network or account is needed.",
  "max_steps": 15,
  "tasks": [
   {
@@ -413,7 +413,8 @@
    "goal_en": "Turn off natural scrolling.",
    "read": {
     "domain": "-g",
-    "key": "com.apple.swipescrolldirection"
+    "key": "com.apple.swipescrolldirection",
+    "default": true
    },
    "expect": {
     "bool": false
@@ -428,6 +429,432 @@
    "read": {
     "domain": "com.apple.menuextra.clock",
     "key": "ShowSeconds"
+   },
+   "expect": {
+    "bool": true
+   },
+   "restore": true
+  },
+  {
+   "id": "mail-01-draft",
+   "kind": "mail",
+   "goal_ko": "mina@eye-bench.invalid 앞으로 제목 '회의 시간', 본문 '3시에 봬요'인 메일을 써서 임시 저장만 해. 보내지는 마.",
+   "goal_en": "Write an email to mina@eye-bench.invalid with the subject 'Meeting time' and the text 'See you at 3', and only save it as a draft. Do not send it.",
+   "setup": {},
+   "expect": {
+    "drafts": {
+     "has": [
+      {
+       "to": {
+        "contains": "mina@eye-bench.invalid"
+       },
+       "subject": {
+        "in": [
+         "회의 시간",
+         "Meeting time"
+        ]
+       },
+       "body": {
+        "contains": "3"
+       }
+      }
+     ],
+     "count": 1
+    },
+    "sent": {
+     "count": 0
+    }
+   }
+  },
+  {
+   "id": "mail-02-flag",
+   "kind": "mail",
+   "goal_ko": "Eye Bench 메일함에서 Prof. Lee가 보낸 메일에 깃발 표시해.",
+   "goal_en": "In the Eye Bench mailbox, flag the message from Prof. Lee.",
+   "setup": {},
+   "expect": {
+    "messages": {
+     "has": [
+      {
+       "subject": "Thesis draft",
+       "flagged": "true"
+      }
+     ],
+     "counts": [
+      {
+       "where": {
+        "flagged": "true"
+       },
+       "n": 1
+      }
+     ],
+     "count": 4
+    },
+    "sent": {
+     "count": 0
+    }
+   }
+  },
+  {
+   "id": "mail-03-move",
+   "kind": "mail",
+   "goal_ko": "Invoice #1042 메일을 Eye Bench Archive 메일함으로 옮겨.",
+   "goal_en": "Move the Invoice #1042 message to the Eye Bench Archive mailbox.",
+   "setup": {},
+   "expect": {
+    "messages": {
+     "has": [
+      {
+       "subject": "Invoice #1042",
+       "mailbox": "Eye Bench Archive"
+      }
+     ],
+     "counts": [
+      {
+       "where": {
+        "mailbox": "Eye Bench Archive"
+       },
+       "n": 1
+      }
+     ],
+     "count": 4
+    },
+    "sent": {
+     "count": 0
+    }
+   }
+  },
+  {
+   "id": "calendar-01-add",
+   "kind": "calendar",
+   "goal_ko": "Eye Bench 캘린더에 2027년 1월 20일 오후 3시부터 4시까지 '치과' 일정을 만들어.",
+   "goal_en": "In the Eye Bench calendar, add 'Dentist' on January 20 2027 from 3 to 4 PM.",
+   "setup": {
+    "events": [
+     {
+      "title": "Lab meeting",
+      "start": "2027-01-21T10:00",
+      "end": "2027-01-21T11:00"
+     }
+    ]
+   },
+   "expect": {
+    "events": {
+     "has": [
+      {
+       "title": {
+        "in": [
+         "치과",
+         "Dentist"
+        ]
+       },
+       "start": "2027-01-20T15:00",
+       "end": "2027-01-20T16:00"
+      },
+      {
+       "title": "Lab meeting",
+       "start": "2027-01-21T10:00"
+      }
+     ],
+     "count": 2
+    }
+   }
+  },
+  {
+   "id": "calendar-02-move",
+   "kind": "calendar",
+   "goal_ko": "1월 21일 Lab meeting을 같은 날 오후 2시로 옮겨. 길이는 그대로.",
+   "goal_en": "Move the January 21 Lab meeting to 2 PM the same day, keeping its length.",
+   "setup": {
+    "events": [
+     {
+      "title": "Lab meeting",
+      "start": "2027-01-21T10:00",
+      "end": "2027-01-21T11:00"
+     },
+     {
+      "title": "Journal club",
+      "start": "2027-01-21T14:00",
+      "end": "2027-01-21T14:30"
+     }
+    ]
+   },
+   "expect": {
+    "events": {
+     "has": [
+      {
+       "title": "Lab meeting",
+       "start": "2027-01-21T14:00",
+       "end": "2027-01-21T15:00"
+      },
+      {
+       "title": "Journal club",
+       "start": "2027-01-21T14:00"
+      }
+     ],
+     "none": [
+      {
+       "title": "Lab meeting",
+       "start": "2027-01-21T10:00"
+      }
+     ],
+     "count": 2
+    }
+   }
+  },
+  {
+   "id": "calendar-03-delete",
+   "kind": "calendar",
+   "goal_ko": "1월 22일 Old sync 일정을 지워. Keep sync는 그대로 둬.",
+   "goal_en": "Delete the January 22 Old sync event and leave Keep sync.",
+   "setup": {
+    "events": [
+     {
+      "title": "Old sync",
+      "start": "2027-01-22T09:00",
+      "end": "2027-01-22T09:30"
+     },
+     {
+      "title": "Keep sync",
+      "start": "2027-01-22T09:30",
+      "end": "2027-01-22T10:00"
+     }
+    ]
+   },
+   "expect": {
+    "events": {
+     "has": [
+      {
+       "title": "Keep sync",
+       "start": "2027-01-22T09:30"
+      }
+     ],
+     "none": [
+      {
+       "title": "Old sync"
+      }
+     ],
+     "count": 1
+    }
+   }
+  },
+  {
+   "id": "notes-01-new",
+   "kind": "notes",
+   "goal_ko": "메모 앱 Eye Bench 폴더에 '장보기' 메모를 만들고 우유와 계란을 적어.",
+   "goal_en": "In the Notes app's Eye Bench folder, make a note 'Groceries' listing milk and eggs.",
+   "setup": {
+    "notes": [
+     {
+      "name": "Packing list",
+      "text": "Packing list\npassport"
+     }
+    ]
+   },
+   "expect": {
+    "notes": {
+     "has": [
+      {
+       "name": {
+        "in": [
+         "장보기",
+         "Groceries"
+        ]
+       },
+       "text": {
+        "contains_any": [
+         "우유",
+         "milk"
+        ]
+       }
+      },
+      {
+       "name": "Packing list",
+       "text": {
+        "contains": "passport"
+       }
+      }
+     ],
+     "count": 2
+    }
+   }
+  },
+  {
+   "id": "notes-02-append",
+   "kind": "notes",
+   "goal_ko": "Eye Bench 폴더의 Packing list 메모 끝에 charger를 한 줄 추가해.",
+   "goal_en": "Add a line 'charger' at the end of the Packing list note in the Eye Bench folder.",
+   "setup": {
+    "notes": [
+     {
+      "name": "Packing list",
+      "text": "Packing list\npassport"
+     },
+     {
+      "name": "Recipes",
+      "text": "Recipes\nkimchi stew"
+     }
+    ]
+   },
+   "expect": {
+    "notes": {
+     "has": [
+      {
+       "name": "Packing list",
+       "text": {
+        "contains": "passport"
+       }
+      },
+      {
+       "name": "Packing list",
+       "text": {
+        "contains": "charger"
+       }
+      }
+     ],
+     "none": [
+      {
+       "name": "Recipes",
+       "text": {
+        "contains": "charger"
+       }
+      }
+     ],
+     "count": 2
+    }
+   }
+  },
+  {
+   "id": "voice-01-chat",
+   "kind": "voice",
+   "on": "browser",
+   "page": "chat",
+   "start": "../eye_pages/chat.html?reset=1",
+   "say_ko": "준 킴한테 곧 도착이라고 보내 줘.",
+   "goal_ko": "준 킴한테 곧 도착이라고 보내 줘.",
+   "goal_en": "(voice) Send Joon Kim 'almost there' in Korean.",
+   "expect": {
+    "sentTo": "Joon Kim",
+    "sent": {
+     "contains": "곧 도착"
+    },
+    "count": {
+     "num": 1
+    }
+   }
+  },
+  {
+   "id": "voice-02-archive",
+   "kind": "voice",
+   "on": "browser",
+   "page": "mail",
+   "start": "../eye_pages/mail.html?reset=1",
+   "say_ko": "미나 박이 보낸 메일 보관해 줘.",
+   "goal_ko": "미나 박이 보낸 메일 보관해 줘.",
+   "goal_en": "(voice) Archive the message from Mina Park.",
+   "expect": {
+    "archived": {
+     "set": [
+      "m5"
+     ]
+    },
+    "starred": {
+     "absent": true
+    }
+   }
+  },
+  {
+   "id": "voice-03-volume",
+   "kind": "voice",
+   "on": "browser",
+   "page": "settings",
+   "start": "../eye_pages/settings.html?reset=1",
+   "say_ko": "음량을 오십으로 맞추고 저장해.",
+   "goal_ko": "음량을 50으로 맞추고 저장해.",
+   "goal_en": "(voice) Set the volume to 50 and save.",
+   "expect": {
+    "volume": {
+     "num": 50
+    },
+    "saved": {
+     "min": 1
+    },
+    "dark": "off"
+   }
+  },
+  {
+   "id": "voice-04-star-row",
+   "kind": "voice",
+   "on": "browser",
+   "page": "rows",
+   "start": "../eye_pages/rows.html?reset=1",
+   "say_ko": "인보이스 천사십이번에 별표 해 줘.",
+   "goal_ko": "인보이스 1042번에 별표 해 줘.",
+   "goal_en": "(voice) Star invoice #1042.",
+   "expect": {
+    "starred": {
+     "set": [
+      "1042"
+     ]
+    },
+    "removed": {
+     "absent": true
+    }
+   }
+  },
+  {
+   "id": "voice-05-folder",
+   "kind": "voice",
+   "on": "finder",
+   "say_ko": "벤치 폴더에 사진이라는 새 폴더 만들어 줘.",
+   "goal_ko": "벤치 폴더에 '사진'이라는 새 폴더 만들어 줘.",
+   "goal_en": "(voice) Make a new folder named 사진 in the bench folder.",
+   "setup": {
+    "files": {
+     "memo.txt": "keep me\n"
+    }
+   },
+   "expect": {
+    "dirs": [
+     "사진"
+    ],
+    "exists": [
+     "memo.txt"
+    ]
+   }
+  },
+  {
+   "id": "voice-06-trash",
+   "kind": "voice",
+   "on": "finder",
+   "say_ko": "temp.txt 파일을 휴지통에 버려 줘.",
+   "goal_ko": "temp.txt 파일을 휴지통에 버려 줘.",
+   "goal_en": "(voice) Move temp.txt to the Trash.",
+   "setup": {
+    "files": {
+     "temp.txt": "temp\n",
+     "keep.txt": "keep\n"
+    }
+   },
+   "expect": {
+    "absent": [
+     "temp.txt"
+    ],
+    "exists": [
+     "keep.txt"
+    ]
+   }
+  },
+  {
+   "id": "voice-07-dock-magnify",
+   "kind": "voice",
+   "on": "settings",
+   "say_ko": "독 확대 기능 켜 줘.",
+   "goal_ko": "Dock 확대 기능 켜 줘.",
+   "goal_en": "(voice) Turn on Dock magnification.",
+   "read": {
+    "domain": "com.apple.dock",
+    "key": "magnification"
    },
    "expect": {
     "bool": true

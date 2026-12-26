@@ -708,7 +708,7 @@ struct GoalDock: View {
                     }
                     Spacer(minLength: 4)
                     if !unfolded, phase == .running, let doing, let time = Self.duration(doing, now: now, running: running) {
-                        Text(time).foregroundStyle(.secondary).monospacedDigit()
+                        Text(time).foregroundStyle(.secondary).monospacedDigit().fixedSize()
                     }
                     Image(systemName: unfolded ? "chevron.down" : "chevron.up").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
                 }.contentShape(Rectangle()) }
@@ -769,25 +769,55 @@ struct GoalDock: View {
                 Self.mark(item.state).frame(width: 14)
                 Text("#\(item.id) " + item.text).strikethrough(item.state == .skipped)
                     .foregroundStyle(item.state == .done || item.state == .skipped ? .secondary : .primary).lineLimit(1).layoutPriority(1)
+                // The reason and the evidence are in the help: on the same line they cut the item's text short.
                 if item.state == .blocked {
                     Text(L("네가 할 일", "for you")).font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange).fixedSize()
-                    if let reason = item.reason { Text(reason).foregroundStyle(.secondary).lineLimit(1) }
-                } else if item.state == .done, let evidence = item.evidence {
-                    Text(L("· 근거 ", "· evidence ") + evidence).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 8)
-                if let time = Self.duration(item, now: now, running: running) { Text(time).foregroundStyle(.secondary).monospacedDigit() }
+                // Fixed size: the text's layout priority squeezed the time to one character a line ("7 : 4 6").
+                if let time = Self.duration(item, now: now, running: running) { Text(time).foregroundStyle(.secondary).monospacedDigit().fixedSize() }
             }
+            .contentShape(Rectangle()).help(Self.tip(item))
             if running, let sub {
                 HStack(spacing: 6) {
                     Text(sub.text).foregroundStyle(.secondary).lineLimit(1)
                     Spacer(minLength: 8)
-                    if let since = sub.since { Text(Self.clock(now.timeIntervalSince(since))).foregroundStyle(.secondary).monospacedDigit() }
+                    if let since = sub.since { Text(Self.clock(now.timeIntervalSince(since))).foregroundStyle(.secondary).monospacedDigit().fixedSize() }
                 }
                 .font(.system(size: 11)).padding(.leading, 20)
             }
         }
         .font(.system(size: 12))
+    }
+
+    // A row's whole text (the row shows one line): the item, what the user must do or why it was skipped, what shows it done and
+    // when it counts as done. The phone's goal sheet shows the same lines.
+    static func tip(_ item: ChatGoal.Item) -> String { (["#\(item.id) " + item.text] + notes(item)).joined(separator: "\n") }
+    static func notes(_ item: ChatGoal.Item) -> [String] {
+        var lines: [String] = []
+        if let reason = item.reason { lines.append((item.state == .blocked ? L("네가 할 일: ", "For you: ") : L("이유: ", "Why: ")) + reason) }
+        if let evidence = item.evidence { lines.append(L("근거: ", "Evidence: ") + evidence) }
+        if let done = item.doneWhen { lines.append(L("완료 기준: ", "Done when: ") + done) }
+        return lines
+    }
+
+    // The card for the phone page (RemoteChats.chat), shown when the Mac shows it. A time still counting up goes as its start
+    // (`since`, epoch s) for the page to count: a string that changes each second would change every poll's body (its ETag).
+    static func remote(_ d: Discussion, _ room: UUID) -> [String: Any]? {
+        guard let chat = d.conversations.first(where: { $0.id == room }), let goal = chat.goal, goal.finishedAt == nil else { return nil }
+        let running = chat.turns.last.map { !$0.status.isEmpty } ?? false
+        let epoch = { (date: Date?) in date.map { Int($0.timeIntervalSince1970) } }
+        var out: [String: Any] = ["title": goal.title, "done": goal.doneCount, "total": goal.items.count, "phase": "\(phase(goal))",
+                                  "todo": d.holdingTodo(room) != nil]
+        out["state"] = state(goal)
+        out["items"] = goal.items.map { item -> [String: Any] in
+            var row: [String: Any] = ["id": item.id, "text": item.text, "state": item.state.rawValue, "notes": notes(item)]
+            if let started = item.started, let ended = item.ended { row["time"] = clock(ended.timeIntervalSince(started)) }
+            else if running, item.state == .doing { row["since"] = epoch(item.started) }
+            return row
+        }
+        if running, let sub = sub(chat.turns.last?.plan) { var line: [String: Any] = ["text": sub.text]; line["since"] = epoch(sub.since); out["sub"] = line }
+        return out
     }
 
     // What runs now in the item in progress: the running turn's step in progress (an app step such as the review comes last

@@ -290,8 +290,8 @@ public enum RemotePage {
         let json = String(data: (try? JSONSerialization.data(withJSONObject: strings)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
         return Data(template.replacingOccurrences(of: "__STRINGS__", with: json)
             .replacingOccurrences(of: "__LANG__", with: L("ko", "en"))
-            .replacingOccurrences(of: "<!--__PUSHHEAD__-->", with: RemotePush.pageHead())
-            .replacingOccurrences(of: "//__PUSH__", with: RemotePush.pageScript()).utf8)
+            .replacingOccurrences(of: "<!--__PUSHHEAD__-->", with: RemotePush.pageHead() + RemoteGoal.pageHead())
+            .replacingOccurrences(of: "//__PUSH__", with: RemotePush.pageScript() + RemoteGoal.pageScript()).utf8)
     }
 
     static let template = #"""
@@ -1157,7 +1157,7 @@ function route() {
   const animate = navAnimate; navAnimate = false;
   if (current !== null) { drafts[current] = $('text').value; draftPicked[current] = picked; }
   if (!key) pushed = false;
-  if (key !== current) { notesLeave(); if (opinion) sheetShow(false); }
+  if (key !== current) { notesLeave(); if (opinion) sheetShow(false); goalFrom(null); }
   if (key && key !== current) {
     chatId = id; newProject = project; opened = false; lastChat = ''; photos = []; renderThumbs();
     $('text').value = drafts[key] || ''; picked = draftPicked[key] || []; drawReset(); menuClose(); setPicks(null); setConfig(null, false); toastHide();
@@ -2022,7 +2022,7 @@ function renderTurn(t) {
     if (t.text) h += '<div class="bubble">' + esc(t.text).replace(/\n/g, '<br>') + '</div>';
     h += '<div class="meta">' + (t.waiting ? '<span>' + esc(S.queued) + '</span>' : '') + (t.time ? '<span>' + esc(t.time) + '</span>' : '') + (t.text ? copy : '') + '</div>';
   } else {
-    h += '<div class="who"><span class="aidot"' + colorStyle(t.color) + '></span>' + esc(t.name || 'AI') + (t.model ? ' <span class="model">' + esc(t.model) + '</span>' : '') + '</div>';
+    h += '<div class="who"><span class="aidot"' + colorStyle(t.color) + '></span>' + esc(t.name || 'AI') + (t.model ? ' <span class="model">' + esc(t.model) + '</span>' : '') + '</div>' + stepsHtml(t);
     if (t.text) h += '<div class="md">' + markdown(t.text, t.places, !!t.waiting, t.made) + '</div>';
     if (pics) h += '<div class="pics">' + pics + '</div>' + (t.images || []).map(u => madeLine(t.made, u)).join('');
     if (t.status || (t.waiting && !t.text)) h += '<div class="status' + (t.approval ? ' warn' : '') + '"><span class="spin"></span><span>' + esc(t.status || S.working) +
@@ -2046,7 +2046,7 @@ function renderChat(data, first) {
   showMac(data.device);
   setPicks(data);
   setConfig(data.config, data.working);
-  notesFrom(data);
+  notesFrom(data); goalFrom(data);
   $('chatTitle').textContent = data.title;
   $('chatSub').textContent = chatSub(data.project || '');
   $('box').classList.toggle('hidden', !!data.readOnly);

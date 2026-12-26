@@ -408,7 +408,7 @@ public enum RemoteChats {
                 if turn.waitingApproval == true { row["approval"] = true }
                 if let asked = turn.askedAt { row["since"] = Int(asked.timeIntervalSince1970) }
             }
-            let rows = answers.enumerated().map { n, answer in
+            var rows = answers.enumerated().map { n, answer in
                 var row = answer.merging(["mine": false, "key": turn.id.uuidString + ".a\(n)"]) { a, _ in a }
                 if let name = answer["name"] as? String, let c = colors(name) { row["color"] = c }
                 if n == 0, turn.final != nil, case let model = [turn.finalModel, turn.finalStats?.line].compactMap({ $0 }).joined(separator: " · "), !model.isEmpty { row["model"] = model }
@@ -419,6 +419,12 @@ public enum RemoteChats {
                 if n == 0, let line = day { row["day"] = line }   // a turn with no message of its own
                 return row
             }
+            // The turn's steps (the Mac's WorkPlanView, or GoalTurnLine in a Goal turn) go on its first row; times as GoalDock.remote.
+            var work: [String: Any] = [:]
+            work["goalNote"] = turn.goalNote
+            if let plan = turn.plan, !plan.isEmpty { work["plan"] = steps(plan, running: !turn.status.isEmpty); work["planNote"] = turn.planNote }
+            if !turn.status.isEmpty, !work.isEmpty { work["live"] = true }
+            if summary == nil, !rows.isEmpty { rows[0].merge(work) { a, _ in a } }
             // Keep the original answer rows (including picture links and keys) for the phone's answer sheet.
             if let text = summary {
                 let name = turn.digestBy ?? "AI"
@@ -442,7 +448,7 @@ public enum RemoteChats {
                 row["time"] = answered
                 row["error"] = turn.error
                 addStatus(&row)
-                turns.append(row)
+                turns.append(row.merging(work) { a, _ in a })
             } else {
                 turns.append(contentsOf: rows)
             }
@@ -459,10 +465,22 @@ public enum RemoteChats {
                                      "queued": chat.queued?.count ?? 0]
         if let project = WorkingChats.projectName(chat, todo: TodoStore.shared.snapshot, names: ProjectInfoStore.shared.names) { result["project"] = project }
         result["notes"] = notes(room)
+        result["goal"] = GoalDock.remote(d, room)
         let config = d.configuration(of: room)
         let plain = Discussion.modernModes && config.mode == 0 && chat.meetingOf == nil
         if plain { result["config"] = Self.config(d, members: d.memberIDs(room: room), model: config.model, effort: config.effort) }
         return result.merging(picks(d, plain: plain, project: chat.workspace?.project != nil, lock: chat.enterpriseLock)) { a, _ in a }
+    }
+
+    // A turn's steps for the phone: an ended step's time as text, the one in progress (only while the turn runs) as its start.
+    static func steps(_ plan: [WorkStep], running: Bool) -> [[String: Any]] {
+        plan.map { step in
+            var row: [String: Any] = ["text": step.text, "status": step.status.rawValue]
+            if let started = step.started, let ended = step.ended { row["time"] = GoalDock.clock(ended.timeIntervalSince(started)) }
+            else if running, step.status == .doing, let started = step.started { row["since"] = Int(started.timeIntervalSince1970) }
+            if running, step.status == .doing, let sub = step.sub { row["sub"] = sub; row["subSince"] = step.subStarted.map { Int($0.timeIntervalSince1970) } }
+            return row
+        }
     }
 
     // The message box's three chips (the Mac's accountChip, modelChip and effortChip): who answers, the model (only once

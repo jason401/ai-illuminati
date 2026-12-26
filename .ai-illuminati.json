@@ -165,6 +165,7 @@
     "test-affected-approvals": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIProjects/ProjectWork.swift", "app/modules/AIChat/ChatWindow.swift", "app/modules/AIIntegrations/ExternalMCP.swift", "app/macos/ExternalMCPTools.swift", "app/macos/ToolHub.swift", "app/macos/MendeleyTools.swift", "app/macos/PhoneAccess.swift", "app/macos/AssistantApp.swift"]},
     "test-only-todo-busy": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testPeerReview,testTodoAddTool,testTodoEditTool,testRouteJudged", "AI_ILLUMINATI_TEST_JOBS=1", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-model-hub-local": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testModelHubLocal,testIlluminatiFallback,testClaudeAgentStream,testMemory,testSkillStore,testSkillRead", "/bin/zsh", "tools/tests/run_mode2.sh"]},
-    "test-only-models": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testEye,testModelSources,testImageEngine,testLocalStorage,testMLXCluster", "/bin/zsh", "tools/tests/run_mode2.sh"]}
+    "test-only-models": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testEye,testModelSources,testImageEngine,testLocalStorage,testMLXCluster", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "test-only-phone": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testPhoneAccess,testPhoneServer", "/bin/zsh", "tools/tests/run_mode2.sh"]}
   }
 }

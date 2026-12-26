@@ -119,6 +119,83 @@ private func testRemoteDigest(_ chat: Discussion, _ room: UUID, _ html: String) 
     expect(results == Array(repeating: true, count: 8), "phone: flat → summary, chips, answer sheet, tabs, failure, close, stance refresh: \(String(describing: results))")
 }
 
+// The goal on the phone (GoalDock.remote, RemoteChats.steps): the card's items with the lines the Mac's help shows, what still
+// runs as its start (so two polls give the same body and ETag), what ended as a fixed time; nothing for a finished goal. The
+// page draws the strip above the queue bar, the sheet with every item's notes on a tap, and the steps line that stays unfolded.
+private func testRemoteGoal(_ chat: Discussion, _ room: UUID, _ html: String) {
+    guard let at = chat.conversations.firstIndex(where: { $0.id == room }) else { fatalError("missing phone chat") }
+    let saved = chat.conversations[at]
+    defer { chat.conversations[at] = saved }
+    let start = Date(timeIntervalSince1970: 1_800_000_000), epoch = Int(start.timeIntervalSince1970)
+    var goal = ChatGoal(title: "Phone goal", items: [.init(id: 1, text: "Done item"), .init(id: 2, text: "A long item in progress", doneWhen: "tests pass"),
+                                                     .init(id: 3, text: "Needs you")])
+    goal.items[0].state = .done; goal.items[0].evidence = "abc123"; goal.items[0].started = start; goal.items[0].ended = start.addingTimeInterval(130)
+    goal.items[1].state = .doing; goal.items[1].started = start.addingTimeInterval(130)
+    goal.items[2].state = .blocked; goal.items[2].reason = "Try it on the iPhone"; goal.items[2].started = start; goal.items[2].ended = start.addingTimeInterval(5)
+    var read = WorkStep(text: "Read code", status: .done); read.started = start; read.ended = start.addingTimeInterval(65)
+    var run = WorkStep(text: "Run tests", status: .doing); run.started = start.addingTimeInterval(65); run.sub = "[2/5] swift"; run.subStarted = start.addingTimeInterval(70)
+    var turn = ChatTurn(question: "Go", status: "Working", final: "So far", finalBy: "Claude", plan: [read, run, WorkStep(text: "Commit", status: .todo)])
+    func body() -> [String: Any] {
+        chat.conversations[at].goal = goal; chat.conversations[at].turns = [turn]
+        return RemoteChats.chat(chat, room, opened: false) ?? [:]
+    }
+    func answer(_ data: [String: Any]) -> [String: Any] { (data["turns"] as? [[String: Any]] ?? []).first { $0["mine"] as? Bool == false } ?? [:] }
+    let first = body(), g = first["goal"] as? [String: Any] ?? [:], items = g["items"] as? [[String: Any]] ?? []
+    expect(g["title"] as? String == "Phone goal" && g["done"] as? Int == 1 && g["total"] as? Int == 3 && g["phase"] as? String == "running"
+           && g["state"] == nil && g["todo"] as? Bool == false, "phone goal: the card's title, count and phase: \(g)")
+    let notes = items.map { $0["notes"] as? [String] ?? [] }
+    expect(items.count == 3 && items[0]["time"] as? String == "2:10" && items[0]["since"] == nil && items[1]["since"] as? Int == epoch + 130
+           && items[1]["time"] == nil && items[2]["time"] as? String == "0:05" && notes[0].contains { $0.contains("abc123") }
+           && notes[1].contains { $0.contains("tests pass") } && notes[2].first?.contains("Try it on the iPhone") == true,
+           "phone goal: ended items as times, the running one as its start, the help's lines: \(items)")
+    let sub = g["sub"] as? [String: Any] ?? [:]
+    expect(sub["text"] as? String == "[2/5] swift" && sub["since"] as? Int == epoch + 70, "phone goal: what runs now in the item: \(sub)")
+    let row = answer(first), plan = row["plan"] as? [[String: Any]] ?? []
+    expect(plan.count == 3 && plan[0]["time"] as? String == "1:05" && plan[1]["since"] as? Int == epoch + 65 && plan[1]["sub"] as? String == "[2/5] swift"
+           && plan[1]["subSince"] as? Int == epoch + 70 && plan[2]["time"] == nil && row["live"] as? Bool == true && row["goalNote"] == nil,
+           "phone steps: the answer's steps, the running one as its start: \(row)")
+    let json = { (v: Any) in String(decoding: try! JSONSerialization.data(withJSONObject: v, options: [.sortedKeys]), as: UTF8.self) }
+    let again = body()
+    expect(json([first["goal"] ?? NSNull(), first["turns"] ?? NSNull()]) == json([again["goal"] ?? NSNull(), again["turns"] ?? NSNull()]),
+           "phone goal: the same chat gives the same body on the next poll (no time counting in it)")
+    turn.status = ""; turn.goalNote = "#1 done"
+    let idle = body(), idleGoal = idle["goal"] as? [String: Any] ?? [:], idleRow = answer(idle)
+    let idleItems = idleGoal["items"] as? [[String: Any]] ?? [], idlePlan = idleRow["plan"] as? [[String: Any]] ?? []
+    expect(idleItems.count == 3 && idleItems[1]["since"] == nil && idleGoal["sub"] == nil && idlePlan.count == 3 && idlePlan[1]["since"] == nil
+           && idlePlan[1]["sub"] == nil && idleRow["live"] == nil && idleRow["goalNote"] as? String == "#1 done",
+           "phone goal: nothing counts up once the turn ended; a Goal turn sends its line")
+    goal.finishedAt = Date()
+    expect(body()["goal"] == nil, "phone goal: a finished goal has no strip")
+    goal.finishedAt = nil; turn.status = "Working"; turn.goalNote = nil
+
+    let results = exerciseRemotePage(html, """
+        const [data, gone] = \(json([first, idle])), panel = $('sheetBody');
+        const draw = d => renderChat(Object.assign({}, d, {approvals: []}), false);
+        draw(data);
+        const bar = $('goalBar');
+        const strip = !!bar && !bar.classList.contains('hidden') && bar.textContent.includes('1/3') && bar.textContent.includes('#2 A long item in progress')
+          && bar.nextElementSibling === $('queueBar');
+        bar.click();
+        const sheet = sheetOpen && panel.querySelectorAll('.gsheet .grow').length === 3 && panel.textContent.includes('Try it on the iPhone')
+          && panel.textContent.includes('abc123') && panel.textContent.includes('tests pass') && panel.textContent.includes('[2/5] swift');
+        goalTick();
+        const clocks = [...document.querySelectorAll('[data-clock]')], counted = clocks.length >= 2 && clocks.every(e => /^\\d+:\\d\\d/.test(e.textContent));
+        sheetShow(false);
+        const steps = () => $('turns').querySelector('.steps');
+        const line = !!steps() && !steps().classList.contains('open') && steps().querySelector('.stext').textContent
+          === GOAL_S.steps.replace('{d}', 1).replace('{n}', 3) + ' · Run tests · [2/5] swift';
+        steps().querySelector('.shead').click();
+        data.turns[data.turns.length - 1].text += ' more';
+        draw(data);
+        const kept = steps().classList.contains('open') && steps().querySelectorAll('.grow').length === 3;
+        bar.click();
+        draw(Object.assign({}, gone, {goal: null}));
+        const closed = !sheetOpen && $('goalBar').classList.contains('hidden') && steps().querySelector('.stext').textContent.startsWith(GOAL_S.thisTurn + '#1 done');
+        window.webkit.messageHandlers.testPage.postMessage([strip, !!sheet, counted, line, kept, closed]);
+        """)
+    expect(results == Array(repeating: true, count: 6), "phone goal page: strip, sheet, clocks, steps line, kept unfolded, gone: \(String(describing: results))")
+}
+
 // The page's markdown() on the Mac's copy-card inputs (ChatCodeCards.cases): per card its classes, label, what Copy takes and
 // whether Copy is on; a reply still being written (writing) keeps an unclosed card's buttons off.
 private final class RemoteCardProbe: NSObject, WKScriptMessageHandler {
@@ -292,6 +369,7 @@ func testPhoneServer() {
     let markdown = String(decoding: RemotePage.html(), as: UTF8.self)
     testRemoteComposerKeys(markdown)
     testRemoteDigest(chat, room, markdown)
+    testRemoteGoal(chat, room, markdown)
     testRemoteCodeCards(markdown)
     expect(markdown.contains("function pictureLine(l, places, made)") && markdown.contains("markdown(t.text, t.places, !!t.waiting, t.made)") && markdown.contains("PICS.test(l)"),
            "phone page: [Picture N] lines are drawn as their pictures, in place")

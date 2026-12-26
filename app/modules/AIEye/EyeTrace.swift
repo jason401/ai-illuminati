@@ -3,9 +3,10 @@ import AIAccounts
 
 /// M1: one step of a goal, kept only when the user turns it on (`defaults write local.aiilluminati eyeTraceEnabled
 /// -bool true`), for the replay command (tools/bench/eye_replay.sh) to send again what the user picks. 0600 files in a
-/// 0700 folder, gone after 7 days, never for sensitive apps or a password field. What it holds: the request, the
-/// controls' roles, names and boxes (never their values), what the model read and answered, the screen it was sent
-/// (<id>.png beside <id>.json), the lane, the action and its result. Recording never calls a model.
+/// 0700 folder, gone after 7 days, never for sensitive apps or a password field (at the look and at the action). What it
+/// holds: the request, the controls' roles, names and boxes (never their values, nor a value standing in for a missing
+/// name), and for a cloud step what the model read and answered and the screen it was sent (<id>.png beside <id>.json):
+/// those show what was on the screen, typed text included. The lane, the action and its result. Recording never calls a model.
 struct EyeTrace: Codable {
     struct Mark: Codable, Equatable {
         let number: Int, role: String, label: String, box: CGRect
@@ -21,6 +22,7 @@ struct EyeTrace: Codable {
     var prompt: String?                         // M4: the whole text the cloud model got, for the replay command
     let elapsedMS: Int
     static let enabledKey = "eyeTraceEnabled"
+    static var on: Bool { UserDefaults.app.bool(forKey: enabledKey) }
     static var directory: URL {
         URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Logs/AI Illuminati/EyeTrace", isDirectory: true)
     }
@@ -30,7 +32,9 @@ struct EyeTrace: Codable {
     }
     /// The marks as kept: a text field's name is kept, its value never (EyeMark.value is left out).
     static func marks(_ snapshot: EyeMarkSnapshot?) -> [Mark] {
-        snapshot?.marks.map { Mark(number: $0.number, role: $0.role, label: String($0.label.prefix(60)), box: $0.box) } ?? []
+        snapshot?.marks.map { m in
+            Mark(number: m.number, role: m.role, label: m.value != nil && m.label == m.value ? "" : String(m.label.prefix(60)), box: m.box)
+        } ?? []
     }
     @MainActor static func record(_ row: EyeTrace, png: Data?, snapshot: EyeMarkSnapshot?, front: pid_t?) {
         guard UserDefaults.app.bool(forKey: enabledKey), let app = NSWorkspace.shared.frontmostApplication,

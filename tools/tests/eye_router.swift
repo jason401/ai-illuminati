@@ -60,6 +60,11 @@ func testEyeRouter() {
     expect(EyeChoice.decide("저장 눌러", app: nil, marks: snap, score: unsupported) == .pass("no multiple choice"), "an engine without scores passes")
     expect(EyeRun.oneControl(.click("저장")) && !EyeRun.oneControl(.click("__pointed__")) && EyeRun.oneControl(.model("open the issues tab"))
            && !EyeRun.oneControl(.model("사파리 열고 애플 닷컴 들어가")), "one control: a named click or one short clause")
+    // F4: the collector's plain roles ("searchfield", "textfield") as well as AX names.
+    let field = { (role: String, label: String) in EyeMark(number: 9, role: role, label: label, box: .zero) }
+    expect(EyeRouter.searchField([field("searchfield", "Find")])?.label == "Find" && EyeRouter.searchField([field("textfield", "검색")]) != nil
+           && EyeRouter.searchField([field("AXSearchField", "Find")]) != nil && EyeRouter.searchField([field("textfield", "Address and search")]) == nil,
+           "a page's search field by the collector's roles")
     // F10: a choice judged while the user still spoke is used once for the same words and screen, and only then.
     EyeChoice.Ahead.clear()
     let slow = { (delay: UInt32) -> ([String], String) -> Result<ScreenScores, ScreenFailure> in
@@ -77,8 +82,9 @@ func testEyeRouter() {
     expect(EyeChoice.Ahead.take("저장 눌러", app: "Safari", marks: snap, now: Date().addingTimeInterval(11)) == nil, "older than 10 s: not used")
     // The final words: decide answers from the kept choice, no model question; then the next decide asks again.
     let counted = Counter(), slowCounted = { (q: [String], t: String) -> Result<ScreenScores, ScreenFailure> in counted.n += 1; return slow(100_000)(q, t) }
+    _ = EyeChoice.decide("저장 눌러", app: "Safari", marks: snap, ahead: true, score: slow(0))
     expect(EyeChoice.Ahead.take("저장 눌러", app: "Safari", marks: snap) == ahead && EyeChoice.Ahead.take("저장 눌러", app: "Safari", marks: snap) == nil,
-           "the same words, app and screen: used once")
+           "the same words, app and screen: used once (a second judgment ahead neither uses nor renews it)")
     var t0 = Date()
     let cold = EyeChoice.decide("저장 눌러", app: "Safari", marks: snap, score: slowCounted)
     let coldMS = Int(Date().timeIntervalSince(t0) * 1000)

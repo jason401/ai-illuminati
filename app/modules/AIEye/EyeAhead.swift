@@ -32,7 +32,7 @@ extension EyeRun {
             guard let snap = await EyeMarks.collect(display: eyes.screen, goal: request, png: eyes.png(), limit: limit, unnamed: true),
                   !Task.isCancelled else { return }
             let app = NSWorkspace.shared.frontmostApplication?.localizedName
-            let verdict = await Task.detached { EyeChoice.decide(request, app: app, marks: snap, score: { brain.score($0, question: $1) }) }.value
+            let verdict = await Task.detached { EyeChoice.decide(request, app: app, marks: snap, ahead: true, score: { brain.score($0, question: $1) }) }.value
             guard !Task.isCancelled, let self, self.state == .idle, Self.keepsAhead(verdict) else { return }
             EyeChoice.Ahead.keep(request, app: app, marks: snap, verdict)
         }

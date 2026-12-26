@@ -33,8 +33,10 @@ extension EyeRouter {
             guard m.source == .ax else { return false }
             let label = m.label.lowercased()
             if ["address", "주소", "url"].contains(where: label.contains) { return false }
-            return m.role == "AXSearchField"
-                || (["AXTextField", "AXComboBox"].contains(m.role) && ["search", "검색"].contains(where: label.contains))
+            // The collector's roles are plain (MacControl.uiRoles: "searchfield", "textfield"); AX names kept for older marks.
+            let role = m.role.lowercased().replacingOccurrences(of: "ax", with: "")
+            return role == "searchfield"
+                || (["textfield", "combobox"].contains(role) && ["search", "검색"].contains(where: label.contains))
         }
         return fields.count == 1 ? fields[0] : nil
     }
@@ -106,9 +108,9 @@ enum EyeChoice {
     }
     enum Verdict: Equatable { case pick(EyeMark, share: Double), pass(String) }
     /// The whole choice through `score` (the brain's multiple choice): the lane, the pick, the shuffled check.
-    static func decide(_ request: String, app: String?, marks: EyeMarkSnapshot,
+    static func decide(_ request: String, app: String?, marks: EyeMarkSnapshot, ahead: Bool = false,
                        score: ([String], String) -> Result<ScreenScores, ScreenFailure>) -> Verdict {
-        if let kept = Ahead.take(request, app: app, marks: marks) { return kept }
+        if !ahead, let kept = Ahead.take(request, app: app, marks: marks) { return kept }
         let lane = score(lanes, laneQuestion(request, app: app))
         guard case .success(let routed) = lane else {
             if case .failure(let f) = lane { return .pass(f.unsupported ? "no multiple choice" : f.message) }

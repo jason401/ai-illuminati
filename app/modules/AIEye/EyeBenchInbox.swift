@@ -58,6 +58,7 @@ import AILocalization
     private var timer: Timer?
     private var taken: String?
     private var pending: (request: Request, turn: UUID)?
+    private var transcribing = false
     private let submit: (String, Bool) -> UUID?
     private let turn: (UUID) -> EyeTurn?
 
@@ -77,6 +78,7 @@ import AILocalization
 
     private func tick() {
         guard let path = UserDefaults.app.string(forKey: Self.key), let folder = Self.safeFolder(path) else { return }
+        if transcribing { return }
         if let (request, id) = pending {
             guard let turn = turn(id), turn.outcome.terminal else { return }
             pending = nil
@@ -92,8 +94,13 @@ import AILocalization
         } else if let audio = request.audio {
             let url = URL(fileURLWithPath: audio)
             guard Self.safeFile(url) else { return write(["id": request.id, "status": "failed", "error": "audio file"], to: folder) }
+            transcribing = true
             Task { @MainActor in
                 let heard = await Self.transcribe(url)
+                self.transcribing = false
+                // The runner may have timed out and cleaned up meanwhile: only the request still waiting, with Eye on.
+                guard self.timer != nil, Self.safeFile(file), let again = try? Data(contentsOf: file),
+                      Self.request(again)?.id == request.id else { return }
                 guard let heard, !heard.isEmpty, let id = self.submit(heard, true) else {
                     return self.write(["id": request.id, "status": "failed", "error": "nothing heard"], to: folder)
                 }

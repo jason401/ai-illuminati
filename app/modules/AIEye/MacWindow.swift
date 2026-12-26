@@ -272,10 +272,15 @@ enum MacWindow {
                 return L("그 사이트 탭을 눌렀지만 결과를 확인할 수 없어요. 다시 시도하지 말고 화면을 보세요.",
                          "Pressed that site's tab but could not confirm it. Do not retry; look at the screen.")
             }
+            var shown = false
             for _ in 0..<9 {
-                if frontTitle().map({ isSame($0, tab.title) }) == true { break }
+                if frontTitle().map({ isSame($0, tab.title) }) == true { shown = true; break }
                 try await Task.sleep(nanoseconds: 100_000_000)
             }
+            // A title only names the site; another site's page can carry "YouTube" too. The address must agree, else the
+            // URL opens as usual (the tab that came forward did nothing else).
+            let address = browserWindows(app.processIdentifier).first { isSame($0.title, tab.title) }?.url
+            guard shown, let address, site(URL(string: address)?.host) == site(host) else { return nil }
             return L("그 사이트가 이미 탭에 열려 있어 그 탭으로 왔어요. 첫 페이지가 아닐 수 있어요.",
                      "That site was open in a tab already: that tab is in front now. It may not be on its front page.")
         }

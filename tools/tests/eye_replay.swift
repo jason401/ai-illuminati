@@ -49,6 +49,10 @@ func testEyeTrace() {
         expect(decoded.id == row.id && decoded.mark == 7 && decoded.marks.first?.label == "To" && decoded.answer == row.answer
                && attrs[.posixPermissions] as? Int == 0o600 && pictureAttrs[.posixPermissions] as? Int == 0o600, "private trace only")
         expect(!(String(data: data, encoding: .utf8) ?? "").contains("secret@example.com"), "a field's value is never kept")
+        let unnamed = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: .zero,
+                                      marks: [EyeMark(number: 1, role: "textfield", label: "my-pin-1234", value: "my-pin-1234",
+                                                      box: .zero, source: .ax, dateRank: nil)])
+        expect(EyeTrace.marks(unnamed).first?.label == "", "a value standing in for a missing name is not kept either")
         EyeTrace.prune(in: dir, now: Date().addingTimeInterval(6 * 86400))
         expect(fm.fileExists(atPath: file.path) && fm.fileExists(atPath: picture.path), "six day trace kept")
         EyeTrace.prune(in: dir, now: Date().addingTimeInterval(8 * 86400))

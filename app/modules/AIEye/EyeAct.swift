@@ -126,9 +126,13 @@ extension EyeRun {
         if usingCloud, direct == nil, !look.oneShot,
            case .mark(let n, _, let right, let double) = action, let seenMarks = look.marks, let old = seenMarks.mark(n) {
             let now = eyes.versions()
-            let latest = await EyeMarks.collect(display: eyes.screen, goal: g.goal, png: eyes.png(), limit: host.cloudMarks, unnamed: true)
+            // V4: the model may have picked from a later batch (more_marks): look in that batch first, then the others.
+            let batches = await EyeMarks.collectBatches(display: eyes.screen, goal: g.goal, png: eyes.png(), limit: host.cloudMarks,
+                                                        unnamed: true, maxOverflow: EyeMarks.maxOverflowBatches)
             guard live(g) else { return gone }
-            guard let latest, latest.appPID == seenMarks.appPID, let hit = EyeMarks.relocate(old, in: latest) else {
+            let order = batches.indices.sorted { ($0 == g.markPager.index ? 0 : 1, $0) < ($1 == g.markPager.index ? 0 : 1, $1) }
+            let found = order.lazy.compactMap { i in EyeMarks.relocate(old, in: batches[i]).map { (batches[i], $0) } }.first
+            guard let (latest, hit) = found, latest.appPID == seenMarks.appPID else {
                 timing.write()
                 // No Accessibility access reads no marks either: that ends the goal, as in guardAction (3/9).
                 let why = Self.unsafeStale(action, EyeRecovery.targetChanged) ?? EyeRecovery.targetGone
@@ -149,12 +153,12 @@ extension EyeRun {
             timing.write()
             var mark: Int?
             if case .mark(let n, _, _, _) = action { mark = n }
-            EyeTrace.record(EyeTrace(id: look.id, goal: String(g.goal.prefix(200)), route: timing.route,
+            if !look.traceBlocked { EyeTrace.record(EyeTrace(id: look.id, goal: String(g.goal.prefix(200)), route: timing.route,
                                      action: String(Self.name(action).prefix { $0 != " " }), result: traceResult,
                                      why: look.routeWhy, mark: mark, display: eyes.screen, marks: EyeTrace.marks(look.marks),
                                      note: look.sent.map { String($0.note.prefix(8000)) }, answer: look.answer,
                                      prompt: EyeTrace.takePrompt(look.id), elapsedMS: Int(Date().timeIntervalSince(look.looked) * 1000)),
-                            png: look.sent?.png, snapshot: look.marks, front: look.observed.front)
+                            png: look.sent?.png, snapshot: look.marks, front: look.observed.front) }
         }
         let scope = g.scope, started = g.started, paused = g.paused, looked = look.looked
         let ms = " · \(timing.decisionMS) ms"

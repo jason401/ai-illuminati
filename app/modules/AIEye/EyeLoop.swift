@@ -46,6 +46,7 @@ extension EyeRun {
         var route = "", routeWhy = ""
         var oneShot = false                           // F4/F8: one control picked on fresh marks; its click ends the goal
         var sent: (png: Data, note: String)?          // M1: what a cloud step was sent, for the trace
+        var traceBlocked = false                      // M1: a password field was focused when the screen was sent
         var answer: String?                           // M1: the model's line
         func timing(_ original: EyeTiming) -> EyeTiming {
             var row = original
@@ -509,17 +510,17 @@ extension EyeRun {
             if judge.contains(" → ") { g.switched = judge }   // Auto moved on: the result line keeps saying so
             turns.judged(g.scope, g.switched ?? judge)
             // V5: crop to the front window when it enlarges the target by at least 1.25x, and tell the model if the view changed.
-            let cropArea = EyeScreen.focusArea(display: eyes.screen, front: EyeScreen.frontWindowFrame())
+            var cropArea = EyeScreen.focusArea(display: eyes.screen, front: EyeScreen.frontWindowFrame())
+            var cropped: Data?
+            if let area = cropArea {
+                let t0 = ProcessInfo.processInfo.systemUptime
+                cropped = eyes.png(EyeScreen.localRect(area, in: eyes.screen))
+                look.captureMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
+                if cropped == nil { cropArea = nil }   // no crop picture: the whole screen, its size and its positions
+            }
             let viewRect = cropArea ?? eyes.screen
             let viewLocal = EyeScreen.localRect(viewRect, in: eyes.screen)
-            let png: Data
-            if cropArea != nil {
-                let t0 = ProcessInfo.processInfo.systemUptime
-                png = eyes.png(viewLocal) ?? fullPNG
-                look.captureMS += Int(((ProcessInfo.processInfo.systemUptime - t0) * 1000).rounded())
-            } else {
-                png = fullPNG
-            }
+            let png = cropped ?? fullPNG
             let cropNote = EyePrompt.cropNote(crop: cropArea, previous: g.lastCropArea, display: eyes.screen)
             g.lastCropArea = cropArea
             look.cropArea = cropArea
@@ -532,7 +533,9 @@ extension EyeRun {
                                      totalBatches: g.markPager.totalBatches, moreCount: g.markPager.remainingCount)
             }.flatMap { $0.isEmpty ? nil : $0 + "\n" } ?? ""
             let told = cropNote + g.tally.told(context: g.context, marks: markNote)
-            look.sent = (png, told)
+            // M1: a step whose screen was taken with a password field focused is never kept (checked again at the action).
+            if EyeTrace.on, MacControl.secureFocus() { look.traceBlocked = true }
+            else { look.sent = (png, told) }
             say("☁︎ " + L("판단하는 중 · ", "Deciding · ") + title)
             guard live(g) else { return gone }
             if !hearing.isEmpty || userActed(since: look.looked) { return .again }   // nothing paid yet: look again once quiet

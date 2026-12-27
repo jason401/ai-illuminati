@@ -776,7 +776,107 @@ func testJobs() {
     expect((try? String(contentsOfFile: locked, encoding: .utf8)) == "[\"old list\"]", "a jobs list that cannot be read is not overwritten")
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     ProjectCenter.shared.cancel(room: context.room)
-    print("PASS: job_start / job_status / job_stop (outlives the call, log, stop, end line, switch, restart)")
+
+    // job_start wake: when wake: true, job end sends one follow-up turn into the same chat addressed to the AI that
+    // started it, with the end line and log tail; once per job, skipped for deleted chats, queued if answering, and
+    // survives an app restart for a job found again.
+    let wakeSchema = ((JobLink.shared.tools(context: context).first { $0["name"] as? String == "job_start" }?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])?["wake"] as? [String: Any]
+    expect(wakeSchema?["type"] as? String == "boolean", "job_start schema exposes optional wake boolean")
+    let wakeModel = AppModel()
+    let wakeStarter = Account(id: "wake-claude-" + UUID().uuidString, provider: .claude, name: "Wake Claude")
+    let wakeOther = Account(id: "wake-codex-" + UUID().uuidString, provider: .codex, name: "Wake Codex")
+    wakeModel.accounts = [wakeOther, wakeStarter]
+    let wakeChat = Discussion(model: wakeModel)
+    var wakeCalls: [(account: String, prompt: String)] = []
+    let wakeGateLock = NSLock()
+    var holdFirstAnswer: DispatchSemaphore?
+    func recordAnswer(_ account: Account, _ prompt: String) -> Result<String, ModelFailure> {
+        let hold = wakeGateLock.withLock { () -> DispatchSemaphore? in
+            wakeCalls.append((account.id, prompt))
+            return holdFirstAnswer
+        }
+        if let hold { _ = hold.wait(timeout: .now() + 10) }
+        return .success("continued by " + account.id)
+    }
+    wakeChat.fakeModels.onAnswer = { account, prompt, _, _, _ in recordAnswer(account, prompt) }
+    wakeChat.fakeModels.onWorkspace = { account, prompt, _, _, _ in recordAnswer(account, prompt) }
+    var wakeConv = Conversation()
+    wakeConv.configuration = ChatConfiguration(mode: 0, modeVersion: 2, soloAccountID: wakeOther.id)
+    wakeConv.turns = [ChatTurn(question: "Run Eye bench")]
+    wakeChat.conversations.append(wakeConv)
+    wakeChat.currentID = wakeConv.id
+    var wakeCtx = ToolContext(room: wakeConv.id, roots: [WorkspaceRoot(path: folder.path, directory: true, writable: true)],
+                              asker: wakeStarter, turn: wakeConv.turns[0].id)
+    let wakeReply = call("job_start", ["command": "echo wake-line-1; echo wake-line-2", "why": "bench", "wake": true], wakeCtx, answer: true)
+    let wakeJobID = id(wakeReply.text)
+    expect(!wakeReply.error && wakeReply.text.contains("follow-up turn") && !wakeJobID.isEmpty, "wake job starts: \(wakeReply.text)")
+    expect(until { wakeChat.conversation(wakeConv.id).turns.count == 2 && !wakeChat.runningRooms.contains(wakeConv.id) },
+           "wake job end sends a follow-up turn into the same chat")
+    let wakeTurn = wakeChat.conversation(wakeConv.id).turns[1]
+    let wakeSeen = recording { wakeCalls }
+    expect(wakeTurn.mentions == [wakeStarter.id] && wakeTurn.question.contains(wakeJobID) && wakeTurn.question.contains("wake-line-2")
+           && wakeSeen.count == 1 && wakeSeen[0].account == wakeStarter.id && wakeTurn.final == "continued by " + wakeStarter.id,
+           "follow-up turn goes to starter AI with end line and log tail: mentions=\(String(describing: wakeTurn.mentions)) calls=\(wakeSeen.map(\.account)) q=\(wakeTurn.question)")
+    // Once per job: a duplicate notification for the same job id does not add a second turn.
+    NotificationCenter.default.post(name: .projectJobEnded, object: nil,
+                                    userInfo: ["id": wakeJobID, "room": wakeConv.id, "line": "dup", "wake": true, "asker": wakeStarter.id])
+    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+    expect(wakeChat.conversation(wakeConv.id).turns.count == 2, "duplicate end notification for same job sends no second turn")
+
+    // Queued when the chat is answering: finishes the in-flight turn, then runs the wake turn automatically.
+    let releaseBusy = DispatchSemaphore(value: 0)
+    wakeGateLock.withLock { holdFirstAnswer = releaseBusy }
+    let busyStart = wakeChat.startTurn(room: wakeConv.id, question: "User message while job runs", mentioned: [wakeOther.id])
+    expect(busyStart == nil && wakeChat.runningRooms.contains(wakeConv.id), "chat is answering")
+    wakeCtx.turn = wakeChat.conversation(wakeConv.id).turns.last?.id
+    let queuedJobID = id(call("job_start", ["command": "echo queued-tail-ok", "why": "bench queued", "wake": true], wakeCtx, answer: true).text)
+    expect(until { (wakeChat.conversation(wakeConv.id).queued ?? []).contains { $0.text.contains(queuedJobID) } },
+           "wake turn is queued while the chat is answering")
+    expect(wakeChat.conversation(wakeConv.id).turns.count == 3, "queued wake waits until current turn finishes")
+    wakeGateLock.withLock { holdFirstAnswer = nil }
+    releaseBusy.signal()
+    expect(until { wakeChat.conversation(wakeConv.id).turns.count == 4 && !wakeChat.runningRooms.contains(wakeConv.id) },
+           "queued wake turn starts automatically once the running turn ends")
+    let flushedTurn = wakeChat.conversation(wakeConv.id).turns[3]
+    expect(flushedTurn.mentions == [wakeStarter.id] && flushedTurn.question.contains(queuedJobID) && flushedTurn.question.contains("queued-tail-ok")
+           && flushedTurn.final == "continued by " + wakeStarter.id && (wakeChat.conversation(wakeConv.id).queued ?? []).isEmpty,
+           "queued wake turn ran addressed to starter AI with log tail: \(flushedTurn.question)")
+
+    // Not for a deleted chat: deleting the chat before the job ends sends nothing.
+    var doomed = Conversation()
+    doomed.turns = [ChatTurn(question: "Doomed")]
+    wakeChat.conversations.append(doomed)
+    let doomedRoom = doomed.id
+    wakeChat.conversations.removeAll { $0.id == doomedRoom }
+    let callsBeforeDeleted = wakeGateLock.withLock { wakeCalls.count }
+    NotificationCenter.default.post(name: .projectJobEnded, object: nil,
+                                    userInfo: ["id": "deljob01", "room": doomedRoom, "line": "Job deljob01 done", "wake": true, "asker": wakeStarter.id, "log": "bye"])
+    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+    expect(wakeGateLock.withLock { wakeCalls.count } == callsBeforeDeleted && !wakeChat.conversations.contains { $0.id == doomedRoom },
+           "deleted chat gets no wake turn")
+
+    // Survives an app restart for a job found again: a running wake job written to jobs.json is watched by a fresh
+    // JobLink on resume() and fires one wake turn with status and log tail when the process exits.
+    let restartFile = AccountStore.supportDir + "/jobs-wake-restart.json"
+    let firstLink = JobLink(file: restartFile)
+    wakeCtx.turn = wakeChat.conversation(wakeConv.id).turns.last?.id
+    let restartJob = id(call("job_start", ["command": "sleep 0.6; echo survived-restart-log", "why": "restart wake", "wake": true], wakeCtx, answer: true, link: firstLink).text)
+    let restartLink = JobLink(file: restartFile)
+    let turnsBeforeRestart = wakeChat.conversation(wakeConv.id).turns.count
+    restartLink.resume()
+    expect(until { wakeChat.conversation(wakeConv.id).turns.count == turnsBeforeRestart + 1 && !wakeChat.runningRooms.contains(wakeConv.id) },
+           "restarted JobLink wakes the chat when the found-again job ends")
+    let restartedTurn = wakeChat.conversation(wakeConv.id).turns.last!
+    expect(restartedTurn.mentions == [wakeStarter.id] && restartedTurn.question.contains(restartJob)
+           && restartedTurn.question.contains("survived-restart-log") && restartedTurn.final == "continued by " + wakeStarter.id,
+           "restarted wake turn carries end status and log tail for starter AI: \(restartedTurn.question)")
+    // A second restart finds the job already exited and never wakes again.
+    JobLink(file: restartFile).resume()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+    expect(wakeChat.conversation(wakeConv.id).turns.count == turnsBeforeRestart + 1, "restarted ended job never wakes twice")
+    if let token = wakeChat.jobEnded { NotificationCenter.default.removeObserver(token); wakeChat.jobEnded = nil }
+    ProjectCenter.shared.cancel(room: wakeConv.id)
+    print("PASS: job_start / job_status / job_stop (outlives the call, log, stop, end line, switch, restart, wake)")
 }
 
 // 비서 웹 3/8: the assistant's web_search and web_fetch through the gateway. A fake SearXNG and fake pages stand in for

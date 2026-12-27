@@ -30,6 +30,8 @@ public final class JobLink: ToolProvider {
         var ended: Date?
         var exit: Int32?         // a negative value: ended by that signal
         var stopping: Bool?
+        var wake: Bool?          // true: send one follow-up turn to the starter AI in this chat when it ends
+        var asker: String?       // account id of the AI that started the job
     }
 
     private let file: String
@@ -86,9 +88,10 @@ public final class JobLink: ToolProvider {
             ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]]
         }
         return ([
-            tool("job_start", "Start a long command (over 45 minutes, e.g. a simulation sweep or a long build) that the app runs and keeps running after your answer ends, after the same approval card as run_outside_sandbox. Same shell and limits as run_outside_sandbox. Output goes to the chat folder's jobs/<id>.log. Returns the job id at once; check it later with job_status, end it with job_stop. Use this instead of your own background processes: run_in_background ends with your answer, and the user's Stop ends everything your answer started, & included.",
+            tool("job_start", "Start a long command (over 45 minutes, e.g. a simulation sweep or a long build) that the app runs and keeps running after your answer ends, after the same approval card as run_outside_sandbox. Same shell and limits as run_outside_sandbox. Output goes to the chat folder's jobs/<id>.log. Returns the job id at once; check it later with job_status, end it with job_stop. Set wake: true to get one follow-up turn in this chat when the job ends (with its end status and log tail) so you can continue without the user. Use this instead of your own background processes: run_in_background ends with your answer, and the user's Stop ends everything your answer started, & included.",
                  ["command": string, "why": string,
-                  "folder": ["type": "string", "description": "Working folder: one of your linked folders or inside one (default: the project or chat folder)"]], ["command", "why"]),
+                  "folder": ["type": "string", "description": "Working folder: one of your linked folders or inside one (default: the project or chat folder)"],
+                  "wake": ["type": "boolean", "description": "true: when this job ends, send one follow-up turn to you in this chat with its end status and the last lines of its log"]], ["command", "why"]),
             tool("job_status", "A job of this chat: running or its exit status, and the last lines of its log. Without id: this chat's jobs.",
                  ["id": string, "lines": ["type": "integer", "description": "Log lines from the end, 1-200, default 40"]], []),
             tool("job_stop", "Stop a running job of this chat: its whole process group (SIGTERM, then SIGKILL after 5 seconds).", ["id": string], ["id"]),
@@ -110,6 +113,7 @@ public final class JobLink: ToolProvider {
     private func start(_ arguments: [String: Any], _ context: ToolContext) -> [String: Any] {
         let command = (arguments["command"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let why = (arguments["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let wake = arguments["wake"] as? Bool ?? false
         guard !command.isEmpty, command.count <= 4000, !command.contains("\0"), !why.isEmpty, why.count <= 1000 else { return ProjectTools.failure("Give the command (up to 4000 characters) and why it is needed.") }
         guard let folder = AskLink.folder(arguments["folder"] as? String, context) else { return ProjectTools.failure("The folder must be one of your linked folders or inside one.") }
         guard running(context.room).count < Self.maxRunning else { return ProjectTools.failure("This chat already runs \(Self.maxRunning) jobs. Wait for one or stop one with job_stop.") }
@@ -117,6 +121,7 @@ public final class JobLink: ToolProvider {
         guard AskLink.shared.counted(context, auto: !userOnly, floor: floor) else { return ProjectTools.failure("This answer already asked \(AskLink.maxCards) times. List the command for the user at the end of your reply instead.") }
         let detail = L("앱이 AI 샌드박스 밖에서 내 계정으로 계속 실행해요. 답이 끝나도 돌고, 로그는 채팅 폴더 jobs/에 남아요 (네트워크 켜짐, Git 인증 없음, rm은 휴지통).",
                        "The app keeps it running as your user outside the AI's sandbox, also after the answer; the log goes to the chat folder's jobs/ (network on, no Git credentials, rm to the Trash).")
+            + (wake ? "\n" + L("끝나면 이 채팅에서 AI가 이어서 진행해요.", "When it ends, the AI gets one follow-up turn in this chat to continue.") : "")
             + "\n" + folder + "\n$ " + command + "\n\n" + L("이유: ", "Why: ") + why
             + (userOnly ? "\n" + AutoApproval.note(auto: false, floor: floor) : "")
         var switchedOff = false
@@ -125,9 +130,10 @@ public final class JobLink: ToolProvider {
         guard !switchedOff, AskLink.outsideAllowed(context.asker) else { return ProjectTools.failure("Not started: " + AskLink.outsideOff) }
         guard outcome == .allowed || outcome == .autoAllowed else { return AskLink.reply(outcome, done: nil) }
         do {
-            let job = try launch(command, folder: folder, context: context)
+            let job = try launch(command, folder: folder, context: context, wake: wake)
             ProjectWork.run(for: context)?.note("job_start " + job.id + " → " + String(command.prefix(80)))
-            return AskLink.reply(outcome, done: "Started job \(job.id). It keeps running after your answer; the user is told in this chat when it ends.\nLog: \(job.log)\nCheck it with job_status, end it with job_stop.")
+            let after = wake ? "you will get one follow-up turn in this chat when it ends." : "the user is told in this chat when it ends."
+            return AskLink.reply(outcome, done: "Started job \(job.id). It keeps running after your answer; \(after)\nLog: \(job.log)\nCheck it with job_status, end it with job_stop.")
         } catch { return ProjectTools.failure(AskLink.prefix(outcome) + error.localizedDescription) }
     }
 
@@ -154,7 +160,7 @@ public final class JobLink: ToolProvider {
         except OSError: pass
         """
 
-    private func launch(_ command: String, folder: String, context: ToolContext) throws -> Job {
+    private func launch(_ command: String, folder: String, context: ToolContext, wake: Bool = false) throws -> Job {
         let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
         let logs = Self.logFolder(context.room)
         try FileManager.default.createDirectory(atPath: logs, withIntermediateDirectories: true)
@@ -189,7 +195,8 @@ public final class JobLink: ToolProvider {
         }
         do { try p.run() } catch { lock.unlock(); throw ProjectError.make("Could not start the job.") }
         let job = Job(id: id, room: context.room, turn: context.turn, command: command, folder: folder, log: log,
-                      pid: p.processIdentifier, pidStart: processStart(p.processIdentifier) ?? 0, started: Date())
+                      pid: p.processIdentifier, pidStart: processStart(p.processIdentifier) ?? 0, started: Date(),
+                      wake: wake ? true : nil, asker: context.asker?.id)
         jobs[id] = job; watchers[id] = p
         lock.unlock()
         // A job missing from jobs.json could not be found or stopped after a restart: then it does not run at all.
@@ -361,9 +368,19 @@ public final class JobLink: ToolProvider {
         save()
         try? FileManager.default.removeItem(atPath: doneDir + "/\(id).exit")
         let notice = Self.notice(job)
-        var info: [String: Any] = ["room": job.room, "line": notice, "ok": job.state == .exited && job.exit == 0,
+        var info: [String: Any] = ["id": job.id, "room": job.room, "line": notice, "ok": job.state == .exited && job.exit == 0,
                                    "failed": job.state == .exited && job.exit != 0 || job.state == .lost]
         if let turn = job.turn { info["turn"] = turn }
+        if job.wake == true {
+            info["wake"] = true
+            info["status"] = Self.line(job)
+            info["logPath"] = job.log
+            if let asker = job.asker { info["asker"] = asker }
+            switch Self.tail(job.log, 40) {
+            case .success(let text): info["log"] = text
+            case .failure(let error): info["log"] = error.rawValue
+            }
+        }
         DispatchQueue.main.async { NotificationCenter.default.post(name: .projectJobEnded, object: nil, userInfo: info) }
     }
 

@@ -2,7 +2,7 @@
 """Run Eye's tasks against a test receiver. JSON on stdout (and in --out after every task), no persistent run directory.
 
   python3 -B tools/bench/eye_tasks/run.py --dry-run [--smoke]
-  python3 -B tools/bench/eye_tasks/run.py --inbox /path/to/empty/test/inbox [--task ID] [--smoke] [--lang en] [--label haiku]
+  python3 -B tools/bench/eye_tasks/run.py --inbox /path/to/empty/test/inbox [--model haiku] [--task ID] [--smoke] [--lang en] [--label haiku]
                                           [--out haiku-1.json] [--progress progress.json]
 
 report.py builds the baseline table from these result files. --task takes a task id or a unique start of one
@@ -10,10 +10,12 @@ report.py builds the baseline table from these result files. --task takes a task
 
 The receiver is Eye in the app (AIEye EyeBenchInbox), only after the user names the folder:
 `defaults write local.aiilluminati eyeBenchInbox /path/to/empty/test/inbox` (and `defaults delete
-local.aiilluminati eyeBenchInbox` afterwards); this runner never writes the app's settings. Eye answers
-with the model and the account chosen in its own menu, so a run uses that subscription. It takes
-request.json (id, task, max_steps, goal OR audio path) and atomically returns result.json with the
-same id and steps, status, error, heard and timings. It finishes using the audio before replying.
+local.aiilluminati eyeBenchInbox` afterwards); this runner never writes the app's settings. Eye watches the
+folder even while Eye is off, writes ready.json every 1 s, and turns Eye on automatically when request.json
+arrives. Pass --model (haiku / sonnet / terra or a full model id) to pick the step model for that task only
+without changing Eye's saved menu choice; otherwise Eye uses its menu choice. It takes request.json (id, task,
+max_steps, optional model, goal OR audio path) and atomically returns result.json with the same id and steps,
+status, error, heard, model and timings. It finishes using the audio before replying.
 Point it at the named inbox. Only one request may be outstanding.
 An AI that runs this from a chat keeps the inbox, --out and --progress inside its chat folder (mkdir -m 700
 <chat folder>/bench/inbox), not /tmp: it reads them there without an approval card while the run goes on. --progress
@@ -27,12 +29,14 @@ What stops a run, and what does not (a run of 40 tasks takes an hour; one task's
   locking during a task is not Eye's failure: the same task is tried again from a fresh start after --busy-wait seconds,
   for at most --busy-limit. A locked screen is waited out before a task starts (--unlock-limit); unlocking takes the user.
 - A reply after --timeout counts as too slow; the runner still waits up to --grace more for it, so the next task never
-  overlaps Eye's last actions. Only no reply at all, or an inbox that is not ours, stops the run (exit 3).
+  overlaps Eye's last actions. When Eye is not watching the inbox or cannot start (ready.json missing, stale or failed),
+  the runner stops within --ready-wait seconds (~10 s) instead of waiting out --timeout + --grace (exit 3).
 - Before and after each task the Mac's own appearance, Dock, scrolling, clock and volume are read (the tasks only use
   practice pages); a task that changed one fails, and the old value is put back.
 Finder windows are closed and placed through System Events (Eye's own permission), never by scripting Finder.
 """
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -53,14 +57,69 @@ from eye_tasks import judge
 # MacControl.InputLock's refusal and EyeBenchInbox's "not taken": the Mac or Eye was busy with something else.
 BUSY = ("is using the screen", "화면을 쓰는 중", "not taken")
 STOPPED, ERRORS = 3, 4   # exit codes besides 0 (every task measured) and argparse's 2
+READY_FRESH = 10.0       # ready.json is written every 1 s
+READY_WAIT = 10.0        # fail fast when Eye is not watching or cannot start
 
 
 class Stop(Exception):
     """The run cannot go on: Eye may still be acting, or nothing answers."""
 
 
-def exchange(inbox, request, timeout, grace=0):
-    """Eye's reply and whether it came after `timeout`. Waits `grace` longer for a late one; then TimeoutError."""
+def leftover(inbox):
+    """Files left in the inbox besides Eye's own ready.json (and its atomic temp files)."""
+    return sorted(p.name for p in inbox.iterdir()
+                  if p.name != "ready.json" and not p.name.startswith(".ready-"))
+
+
+def read_ready(inbox, now=None):
+    """Reads Eye's ready.json if it is a regular file; returns (data, fresh) or None."""
+    path = inbox / "ready.json"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    cur = time.time() if now is None else now
+    age = None
+    at = data.get("at")
+    if isinstance(at, (int, float)):
+        age = cur - float(at)
+    elif isinstance(at, str):
+        try:
+            parsed = datetime.fromisoformat(at.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            age = cur - parsed.timestamp()
+        except ValueError:
+            age = None
+    if age is None:
+        try:
+            age = cur - path.stat().st_mtime
+        except OSError:
+            return None
+    return data, -5.0 <= age <= READY_FRESH
+
+
+def check_ready(inbox, model=None, wait=READY_WAIT):
+    """Waits up to `wait` seconds for a fresh ready.json; returns why Eye cannot run, or None when ready."""
+    deadline = time.monotonic() + max(wait, 0)
+    while True:
+        info = read_ready(inbox)
+        if info is not None and info[1]:
+            data = info[0]
+            if data.get("eye") == "failed" and not model:
+                return f"Eye cannot start: {data.get('why') or data.get('state') or 'failed'}"
+            return None
+        if time.monotonic() >= deadline:
+            return f"Eye is not watching this inbox (no fresh ready.json within {wait:g} s)"
+        time.sleep(.2)
+
+
+def exchange(inbox, request, timeout, grace=0, ready_wait=READY_WAIT):
+    """Eye's reply and whether it came after `timeout`. Waits `grace` longer for a late one; fails fast on ready.json."""
     pending, result = inbox / "request.json", inbox / "result.json"
     if pending.exists() or result.exists():
         raise RuntimeError("busy inbox or stale result")
@@ -70,9 +129,30 @@ def exchange(inbox, request, timeout, grace=0):
     try:
         os.link(tmp, pending)  # publish a complete file without replacing another request
         start = time.monotonic()
+        seen_fresh = None
+        failed_since = None
         while not result.exists():
-            if time.monotonic() - start >= timeout + grace:
+            elapsed = time.monotonic() - start
+            if elapsed >= timeout + grace:
                 raise TimeoutError("Eye did not reply")
+            if ready_wait and ready_wait > 0:
+                info = read_ready(inbox)
+                if info is not None and info[1]:
+                    seen_fresh = time.monotonic()
+                    eye_state = info[0].get("eye")
+                    eye_busy = bool(info[0].get("busy"))
+                    if eye_state == "failed" and not eye_busy:
+                        if failed_since is None:
+                            failed_since = time.monotonic()
+                        elif time.monotonic() - failed_since >= 1.0:
+                            why = info[0].get("why") or info[0].get("state") or "failed"
+                            raise TimeoutError(f"Eye cannot start: {why}")
+                    else:
+                        failed_since = None
+                    if eye_state == "off" and not eye_busy and elapsed >= ready_wait:
+                        raise TimeoutError("Eye stayed off and did not take request.json")
+                elif elapsed >= ready_wait and (seen_fresh is None or time.monotonic() - seen_fresh >= ready_wait):
+                    raise TimeoutError("Eye is not watching this inbox (ready.json missing or stale)")
             time.sleep(.05)
         late = time.monotonic() - start >= timeout
         if result.is_symlink() or not result.is_file():
@@ -81,6 +161,11 @@ def exchange(inbox, request, timeout, grace=0):
         if reply.get("id") != request["id"]:
             raise RuntimeError("unrelated result id")
         result.unlink()
+        if reply.get("status") == "failed":
+            info = read_ready(inbox)
+            if info is not None and info[1] and info[0].get("eye") == "failed":
+                why = reply.get("error") or info[0].get("why") or "failed"
+                raise TimeoutError(f"Eye cannot start: {why}")
         return reply, late
     finally:
         if pending.exists() and pending.samefile(tmp):
@@ -90,6 +175,8 @@ def exchange(inbox, request, timeout, grace=0):
 
 def request_for(task, root, args, steps):
     req = dict(id=uuid.uuid4().hex, task=task["id"], max_steps=steps)
+    if getattr(args, "model", None):
+        req["model"] = args.model
     if task["kind"] == "voice":
         sound = root / "request.aiff"
         if not args.dry_run:
@@ -273,7 +360,8 @@ def attempt(t, root, args, steps):
                 return {"status": "dry-run", "input": "audio" if "audio" in request else "text"}
             start = time.monotonic()
             try:
-                reply, late = exchange(args.inbox, request, args.timeout, args.grace)
+                ready_wait = getattr(args, "ready_wait", READY_WAIT)
+                reply, late = exchange(args.inbox, request, args.timeout, args.grace) if ready_wait == READY_WAIT else exchange(args.inbox, request, args.timeout, args.grace, ready_wait=ready_wait)
             except (TimeoutError, RuntimeError, OSError, ValueError) as e:
                 raise Stop(str(e)) from e   # the previous Eye action may still be running
             elapsed = round((time.monotonic() - start) * 1000)
@@ -431,12 +519,16 @@ def main():
     parser.add_argument("--unlock-limit", type=float, default=1200, help="seconds to wait for a locked screen")
     parser.add_argument("--out", type=Path, help="the result file, rewritten after every task")
     parser.add_argument("--progress", type=Path, help="a small progress file, rewritten with --out")
-    parser.add_argument("--label", help="the model picked in Eye's menu, for report.py (Eye is not told)")
+    parser.add_argument("--model", help="the step model for this run (haiku, sonnet, terra, or a full model id), sent in request.json")
+    parser.add_argument("--label", help="the model label for report.py (defaults to --model when set)")
+    parser.add_argument("--ready-wait", type=float, default=READY_WAIT, help="seconds to wait for Eye's ready.json before failing fast")
     args = parser.parse_args()
+    if args.model and not args.label:
+        args.label = args.model
     if args.inbox:
         if args.inbox.is_symlink() or not args.inbox.is_dir():
             parser.error("use an empty dedicated inbox directory")
-        if left := sorted(p.name for p in args.inbox.iterdir()):
+        if left := leftover(args.inbox):
             parser.error("the inbox is not empty (a request of an earlier run?): " + ", ".join(left))
         named = judge.read_default("local.aiilluminati", "eyeBenchInbox")
         if named is None or Path(named).resolve() != args.inbox.resolve():
@@ -449,9 +541,18 @@ def main():
     chosen = [pick(tasks, name) for name in args.task or []] + (smoke(tasks) if args.smoke else [])
     if chosen:
         tasks = list({t["id"]: t for t in chosen}.values())
+    save = writer(args.out, args.progress)
+    if args.inbox:
+        if why := check_ready(args.inbox, model=args.model, wait=args.ready_wait):
+            stopped_report = {"dry_run": False, "label": args.label, "requested": len(tasks),
+                              "passed": 0, "stopped": why, "results": []}
+            save(stopped_report)
+            print(json.dumps(stopped_report, ensure_ascii=False))
+            print("stopped: " + why, file=sys.stderr)
+            return STOPPED
     # job_stop and Ctrl-C end the run through the finally blocks: Chrome and Finder closed, the results written.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(STOPPED))
-    report = run(args, tasks, data["max_steps"], writer(args.out, args.progress))
+    report = run(args, tasks, data["max_steps"], save)
     print(json.dumps(report, ensure_ascii=False))
     if report["stopped"]:
         print("stopped: " + report["stopped"], file=sys.stderr)

@@ -72,7 +72,9 @@ public enum EyeIntent: Equatable {
 public enum EyeIntents {
     /// The request's clauses, each with its intent, in order. `isApp`: whether a said name is an installed app (an
     /// "open" of anything else is for the model). From the first clause only the model can do, the model gets the rest of
-    /// the request as one goal: a later rule clause may depend on what it does.
+    /// the request as one goal: a later rule clause may depend on what it does. A negation covers only its sentence
+    /// ("다른 앱은 열지 마. 다크 모드를 켜"); it does nothing itself but is a limit the rules cannot check, so what follows
+    /// it goes to the model with the limit in its goal.
     public static func parse(_ text: String, isApp: (String) -> Bool) -> [(text: String, intent: EyeIntent)] {
         if let pair = EyeKeymap.apps(text, isApp: isApp) { return pair.map { ($0, .open($0)) } }
         var clauses = split(text)
@@ -80,22 +82,29 @@ public enum EyeIntents {
            case .open(let app) = intent(String(clauses[1].dropFirst(3))), isApp(app) {
             clauses = [String(clauses[1].dropFirst(3))]
         }
+        clauses = clauses.flatMap { clause -> [String] in
+            guard case .declined = intent(clause) else { return [clause] }
+            return sentences(clause)
+        }
         var out: [(text: String, intent: EyeIntent)] = []
+        var limits: [String] = []
         for (i, clause) in clauses.enumerated() {
             var found = intent(clause)
+            if !limits.isEmpty, found.code != "declined" { found = .model(clause) }
             if case .answer = found, clauses.count > 1 { found = .model(clause) }
             if case .key("cmd+option+l") = found { out.append(("Finder", .open("Finder"))) }
             switch found {
             case .open(let name), .switchTo(let name), .quit(.some(let name)): if !isApp(name) { found = .model(clause) }
-            case .declined: if clauses.count > 1 { continue }
+            case .declined: if clauses.count > 1 { limits.append(clause); continue }
             default: break
             }
             if case .model = found {
-                out.append((clause, .model(clauses[i...].joined(separator: " "))))
+                out.append((clause, .model((limits + clauses[i...]).joined(separator: " "))))
                 break
             }
             out.append((clause, found))
         }
+        if out.isEmpty, !limits.isEmpty { return [(text, .declined(text))] }
         return out
     }
 
@@ -112,6 +121,19 @@ public enum EyeIntents {
         "눌러서": "눌러", "클릭해서": "클릭해", "선택해서": "선택해", "복사해서": "복사해", "실행해서": "실행해", "이동해서": "이동해",
         "이동하고": "이동해", "접속해서": "접속해", "접속하고": "접속해",
     ]
+
+    /// A clause's sentences: a word ending in . ? ! ends one, unless the word has a dot inside (apple.com., U.S.).
+    static func sentences(_ clause: String) -> [String] {
+        var out: [String] = [], current: [String] = []
+        for word in clause.split(separator: " ").map(String.init) {
+            current.append(word)
+            if word.count > 1, let last = word.last, ".?!".contains(last), !word.dropLast().contains(".") {
+                out.append(current.joined(separator: " ")); current = []
+            }
+        }
+        if !current.isEmpty { out.append(current.joined(separator: " ")) }
+        return out.isEmpty ? [clause] : out
+    }
 
     public static func split(_ text: String) -> [String] {
         var clauses: [String] = [], current: [String] = []

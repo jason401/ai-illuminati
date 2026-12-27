@@ -83,6 +83,19 @@ func testEyeIntent() {
     expect(EyeIntents.parse("가장 최신 메일 열어", isApp: isApp).map(\.intent.code) == ["model"], "opening what is not an app is for the model")
     expect(EyeIntents.parse("메일 열고 최신 메일 찾아서 답장 눌러", isApp: isApp).map(\.intent.code) == ["open:메일", "model"],
            "from the first clause the rules do not know, the model gets the rest")
+    // A negation ends at its sentence and stays in the model's goal as a limit (the bench's browser-10 lost both).
+    let limited = "현재 연습 페이지 안에서만 작업해. 다른 앱은 열지 마. 다크 모드를 켜고 음량을 30으로 맞춘 다음 저장해."
+    let limitedGoal = EyeIntents.parse(limited, isApp: isApp).compactMap { if case .model(let g) = $0.intent { return g }; return nil }
+    expect(limitedGoal.count == 1 && ["연습 페이지 안에서만", "열지 마", "다크 모드를 켜", "음량을 30"].allSatisfy(limitedGoal[0].contains),
+           "a negated sentence keeps its neighbors and stays in the goal: \(limitedGoal)")
+    let later = EyeIntents.parse("다른 앱은 열지 마. 최신 메일 찾아서 답장 눌러", isApp: isApp)
+    expect(later.map(\.intent.code) == ["model"] && later.first?.intent == .model("다른 앱은 열지 마. 최신 메일 찾아서 답장 눌러"),
+           "a negation before the model's clause is part of its goal: \(later)")
+    let codes = { (said: String) in EyeIntents.parse(said, isApp: isApp).map(\.intent.code) }
+    expect(codes("다른 앱은 열지 마. 다운로드 폴더 열어") == ["model"], "a rule after a limit goes to the model, which can keep it")
+    expect(codes("Don't open Safari. Find the latest email") == ["model"], "an apostrophe does not hide the next sentence")
+    expect(codes("사파리 열지 마. 크롬 열지 마.") == ["declined"], "only negations: still declined, nothing done")
+    expect(codes("type Hello. Close tab").count == 1, "a sentence inside text to type is never a command")
     expect(EyeIntents.compact("사파리 좀 열어 주세요.") == "사파리열어", "spacing and polite endings")
     expect(EyeIntents.clickLabel("Click the Refresh button") == "refresh" && EyeIntents.clickLabel("검색 버튼 눌러") == "검색"
            && EyeIntents.clickLabel("로그인 버튼을 눌러줘") == "로그인" && EyeIntents.clickLabel("사파리 열어") == nil, "click labels")

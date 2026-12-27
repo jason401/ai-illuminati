@@ -22,7 +22,8 @@ class Browser:
                   "os.dup2(os.open(os.devnull,os.O_RDONLY),0); os.execv(sys.argv[1],sys.argv[1:])")
         flags = ["--no-first-run", "--no-default-browser-check", "--disable-background-networking",
                  "--disable-sync", "--disable-extensions", "--remote-debugging-pipe",
-                 "--window-size=1280,900", "--force-device-scale-factor=1", "--use-mock-keychain",
+                 # On the main display, the one Eye watches by default; else Chrome may open on another monitor.
+                 "--window-position=0,40", "--window-size=1280,900", "--force-device-scale-factor=1", "--use-mock-keychain",
                  "--user-data-dir=" + str(self.profile)]
         if self.headless:
             flags += ["--headless=new", "--disable-gpu"]

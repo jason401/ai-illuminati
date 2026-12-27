@@ -1,0 +1,32 @@
+#!/bin/zsh
+# One model's runs for docs/eye-baseline.md: the smoke tasks first (every kind once), then the full runs.
+#   zsh tools/bench/eye_tasks/baseline.sh <label> <results folder> [runs, default 2; 0 = the smoke run only]
+# Eye on, the model picked in its menu, the inbox named to the app (eyeBenchInbox). Each run writes <label>-<n>.json
+# after every task. A smoke run that stops or has a runner error ends here (fix that before spending an hour);
+# a full run that stops ends the series, since Eye may still be acting (exit 3). Task failures never stop it; runner
+# errors in a full run (exit 4) do not either, and are the script's exit code at the end.
+set -u
+(( $# >= 2 )) || { print -u2 "use: baseline.sh <label> <results folder> [runs]"; exit 2 }
+label=$1 out=$2 runs=${3:-2}
+inbox=$(defaults read local.aiilluminati eyeBenchInbox 2>/dev/null) || { print -u2 "no eyeBenchInbox named to the app"; exit 2 }
+cd "${0:A:h}/../../.." || exit 2
+mkdir -p "$out" || exit 2
+run() { python3 -B tools/bench/eye_tasks/run.py --inbox "$inbox" "$@" > /dev/null }
+
+run --smoke --label "$label-smoke" --grace 60 --out "$out/$label-smoke.json"
+rc=$?
+print "$label-smoke: exit $rc ($out/$label-smoke.json)"
+(( rc == 0 )) || exit $rc
+files=() worst=0
+for (( n = 1; n <= runs; n++ )); do
+  run --label "$label" --out "$out/$label-$n.json"
+  rc=$?
+  print "$label-$n: exit $rc"
+  files+=("$out/$label-$n.json")
+  (( rc == 3 )) && exit 3
+  (( rc > worst )) && worst=$rc   # 4: runner errors in that run (listed by the table, not counted)
+done
+if (( ${#files} )); then
+  python3 -B tools/bench/eye_tasks/report.py table $files || exit 1
+fi
+exit $worst

@@ -21,18 +21,23 @@ cd /tmp/eye-baseline && zsh tools/build_app.sh --stage
 # 2. Start the candidate, turn Eye on, pick the model in Eye's menu (Haiku first), agree to the screen for that account.
 # 3. An empty folder of your own as the runner's inbox, named to the app (the runner never writes the app's settings):
 mkdir -m 700 /tmp/eye-inbox /tmp/eye-results && defaults write local.aiilluminati eyeBenchInbox /tmp/eye-inbox
-# 4. All 40 tasks, twice, per model (Korean requests; --lang en for English):
-python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox > /tmp/eye-results/haiku-1.json
-python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox > /tmp/eye-results/haiku-2.json
-#    then Sonnet and Terra in Eye's menu, the same two commands each (sonnet-1.json …: the file name is the model).
+# 4. Per model: the smoke run (each kind's first task) and then all 40 tasks twice; haiku-1.json, haiku-2.json, each
+#    rewritten after every task. No chat answer may use the Mac tools meanwhile: one holds the mouse until it ends.
+zsh tools/bench/eye_tasks/baseline.sh haiku /tmp/eye-results
+#    then Sonnet and Terra in Eye's menu, the same command each (sonnet, terra). One run by hand:
+#    python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox --label haiku --out /tmp/eye-results/haiku-1.json
 # 5. Afterwards:
 defaults delete local.aiilluminati eyeBenchInbox
 # 6. The table below, with main's report tool (from the main checkout; --labels for the causes read from traces):
-python3 -B tools/bench/eye_tasks/report.py table /tmp/eye-results/*.json [--labels /tmp/eye-causes.json]
+python3 -B tools/bench/eye_tasks/report.py table /tmp/eye-results/*-[0-9].json [--labels /tmp/eye-causes.json]   # not the smoke files
 ```
 
-The runner stops at the first runner error (the previous Eye action may still be running); that file then has fewer
-than 40 measured tasks, which the table lists under "Still missing". Each file counts as one run, so run it again whole.
+A task whose setup or end state the runner could not handle is a runner error and the run goes on. Another answer
+holding the screen, or Eye not taking the request, is retried from a fresh start (`--busy-wait`, `--busy-limit`); a reply
+after `--timeout` counts as slow and is still awaited (`--grace`). Only no reply at all stops the run (exit 3: Eye may still
+be acting); that file then has fewer than 40 measured tasks, which the table lists under "Still missing". Each file
+counts as one run, so run it again whole. A task that changed the Mac's own appearance, Dock, scrolling, clock or volume
+fails, and the runner puts the old value back.
 `report.py diff before.json after.json` lists the tasks whose result changed, e.g. the baseline against `main`, and
 the tasks measured in only one of them (then the comparison is incomplete and it exits 1).
 
@@ -58,7 +63,7 @@ never counted, with or without a label:
 | Repeats | the same action again without a change, or the goal's call limit |
 | Misread | the model's line names a control or text that is not on the screen |
 | Blocked | a card, a sign-in or a dialog the task did not expect |
-| Slow | the task's time limit (`timeout`) with steps still going |
+| Slow | the reply came after the runner's `--timeout` (no reply at all stops the run and is a runner error) |
 
 Report per model: right / 80, the cause counts, false done over the runs Eye called finished, and from eye.jsonl the p50 of decision, settle,
 capture, marks, the call's launch/first/result/exit and execution (M2 fields), and for the 7 voice tasks speech end →

@@ -35,7 +35,15 @@ class Browser:
         return self
 
     def __exit__(self, *_):
-        self.proc.stdin.close()
+        try:   # asks Chrome to quit now rather than when it notices the closed pipe
+            self.proc.stdin.write(json.dumps(dict(id=self.serial + 1, method="Browser.close")).encode() + b"\0")
+            self.proc.stdin.flush()
+        except OSError:
+            pass
+        try:   # a Chrome that already quit: the unsent bytes fail again here, and must not replace the run's own error
+            self.proc.stdin.close()
+        except OSError:
+            pass
         try:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:

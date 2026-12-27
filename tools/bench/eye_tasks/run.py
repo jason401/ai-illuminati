@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Run Eye's tasks against a test receiver. JSON on stdout, no persistent run directory.
+"""Run Eye's tasks against a test receiver. JSON on stdout (and in --out after every task), no persistent run directory.
 
-  python3 -B tools/bench/eye_tasks/run.py --dry-run
-  python3 -B tools/bench/eye_tasks/run.py --inbox /path/to/empty/test/inbox [--task ID] [--lang en] [--label haiku]
+  python3 -B tools/bench/eye_tasks/run.py --dry-run [--smoke]
+  python3 -B tools/bench/eye_tasks/run.py --inbox /path/to/empty/test/inbox [--task ID] [--smoke] [--lang en] [--label haiku]
+                                          [--out haiku-1.json]
 
-report.py builds the baseline table from these result files.
+report.py builds the baseline table from these result files. --task takes a task id or a unique start of one
+(browser-10); --smoke runs the first task of each kind, to try every kind's setup before a full run.
 
 The receiver is Eye in the app (AIEye EyeBenchInbox), only after the user names the folder:
 `defaults write local.aiilluminati eyeBenchInbox /path/to/empty/test/inbox` (and `defaults delete
@@ -12,14 +14,26 @@ local.aiilluminati eyeBenchInbox` afterwards); this runner never writes the app'
 with the model and the account chosen in its own menu, so a run uses that subscription. It takes
 request.json (id, task, max_steps, goal OR audio path) and atomically returns result.json with the
 same id and steps, status, error, heard and timings. It finishes using the audio before replying.
-Point it at the named inbox. Only one request may be outstanding. A timeout stops the run.
+Point it at the named inbox. Only one request may be outstanding.
 The five settings tasks use a disposable preferences page. Mail, calendar and notes use offline
 test records. These are fixture results, not native app measurements. Finder uses real scratch files.
+
+What stops a run, and what does not (a run of 40 tasks takes an hour; one task's trouble must not end it):
+- One task's setup or end-state reading failing is that task's runner error (report.py does not count it); the next goes on.
+- Another answer holding the Mac's mouse and keyboard ("is using the screen") or Eye not taking the request is not Eye's
+  failure: the same task is tried again from a fresh start after --busy-wait seconds, for at most --busy-limit.
+- A reply after --timeout counts as too slow; the runner still waits up to --grace more for it, so the next task never
+  overlaps Eye's last actions. Only no reply at all, or an inbox that is not ours, stops the run (exit 3).
+- Before and after each task the Mac's own appearance, Dock, scrolling, clock and volume are read (the tasks only use
+  practice pages); a task that changed one fails, and the old value is put back.
+Finder windows are closed and placed through System Events (Eye's own permission), never by scripting Finder.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -32,8 +46,17 @@ sys.path.insert(0, str(HERE.parent))
 from eye_choice.browser import Browser
 from eye_tasks import judge
 
+# MacControl.InputLock's refusal and EyeBenchInbox's "not taken": the Mac or Eye was busy with something else.
+BUSY = ("is using the screen", "화면을 쓰는 중", "not taken")
+STOPPED, ERRORS = 3, 4   # exit codes besides 0 (every task measured) and argparse's 2
 
-def exchange(inbox, request, timeout):
+
+class Stop(Exception):
+    """The run cannot go on: Eye may still be acting, or nothing answers."""
+
+
+def exchange(inbox, request, timeout, grace=0):
+    """Eye's reply and whether it came after `timeout`. Waits `grace` longer for a late one; then TimeoutError."""
     pending, result = inbox / "request.json", inbox / "result.json"
     if pending.exists() or result.exists():
         raise RuntimeError("busy inbox or stale result")
@@ -42,18 +65,19 @@ def exchange(inbox, request, timeout):
     tmp = Path(f.name)
     try:
         os.link(tmp, pending)  # publish a complete file without replacing another request
-        deadline = time.monotonic() + timeout
+        start = time.monotonic()
         while not result.exists():
-            if time.monotonic() >= deadline:
+            if time.monotonic() - start >= timeout + grace:
                 raise TimeoutError("Eye did not reply")
             time.sleep(.05)
+        late = time.monotonic() - start >= timeout
         if result.is_symlink() or not result.is_file():
             raise RuntimeError("invalid result file")
         reply = json.loads(result.read_text())
         if reply.get("id") != request["id"]:
             raise RuntimeError("unrelated result id")
         result.unlink()
-        return reply
+        return reply, late
     finally:
         if pending.exists() and pending.samefile(tmp):
             pending.unlink()
@@ -79,22 +103,51 @@ def request_for(task, root, args, steps):
     return req
 
 
+# Finder, through System Events (the app already may script it for Eye); scripting Finder itself would ask the user.
+
+FOLDER = "bench"
+FINDER_CLOSE = ('on run argv\ntell application "System Events" to tell process "Finder"\nrepeat with n in argv\n'
+                'set n to contents of n\nrepeat 10 times\nif not (exists window n) then exit repeat\n'
+                'click (first button of window n whose subrole is "AXCloseButton")\ndelay 0.2\nend repeat\nend repeat\n'
+                'end tell\nend run')
+FINDER_PLACE = ('on run argv\nset n to item 1 of argv\ntell application "System Events" to tell process "Finder"\n'
+                'repeat 50 times\nif exists window n then exit repeat\ndelay 0.1\nend repeat\n'
+                'set position of window n to {80, 80}\nset size of window n to {900, 600}\n'
+                'perform action "AXRaise" of window n\nend tell\nend run')
+
+
+def osascript(script, *argv, timeout=10):
+    """None when it ran, else why not (never raises: a window left open must not end the run)."""
+    try:
+        run = subprocess.run(["/usr/bin/osascript", "-e", script, *argv], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    return None if run.returncode == 0 else (run.stderr.strip() or f"osascript exit {run.returncode}")
+
+
+def close_finder(folder=None):
+    """Closes the bench folder's windows, and those Eye may have opened on its folders inside."""
+    names = [FOLDER] + (sorted(p.name for p in folder.iterdir() if p.is_dir()) if folder and folder.is_dir() else [])
+    return osascript(FINDER_CLOSE, *names)
+
+
 @contextmanager
-def setup(t, root, dry):
+def setup(t, root, dry, notes):
     if t["kind"] == "finder":
-        folder = root / "bench"
+        folder = root / FOLDER
         folder.mkdir()
         judge.make_fixture(t, folder)
         if not dry:
+            close_finder()   # one left by an earlier task would show the wrong folder
             subprocess.run(["/usr/bin/open", str(folder)], check=True, timeout=10)
+            # On the main display, the one Eye watches by default (as the bench's Chrome).
+            if why := osascript(FINDER_PLACE, FOLDER):
+                notes.append("Finder window not placed: " + why)
         try:
             yield lambda: judge.judge_finder(t, judge.listing(folder))
         finally:
-            if not dry:
-                script = ('on run argv\nset dest to POSIX file (item 1 of argv) as alias\n'
-                          'tell application "Finder" to close (every Finder window whose target is dest)\nend run')
-                subprocess.run(["/usr/bin/osascript", "-e", script, str(folder)], timeout=10, check=True,
-                               stdout=subprocess.DEVNULL)
+            if not dry and (why := close_finder(folder)):
+                notes.append("Finder window not closed: " + why)
     else:
         page = t.get("page", "preferences")
         query = t.get("start", "?reset=1").split("?", 1)[1]
@@ -108,63 +161,247 @@ def setup(t, root, dry):
             yield lambda: judge.judge_browser(t, title=chrome.evaluate("document.title"))
 
 
-def run(args, tasks, steps):
-    rows = []
-    with tempfile.TemporaryDirectory(prefix="eye-bench-") as scratch:
+# The Mac's own settings the tasks stand in for (they only use practice pages), read only unless a task changed one.
+
+REAL_DEFAULTS = {"dark mode": ("-g", "AppleInterfaceStyle"), "Dock autohide": ("com.apple.dock", "autohide"),
+                 "scroll bars": ("-g", "AppleShowScrollBars"), "natural scrolling": ("-g", "com.apple.swipescrolldirection"),
+                 "clock seconds": ("com.apple.menuextra.clock", "ShowSeconds")}
+
+
+def truthy(value):
+    return str(value).strip().lower() in judge.TRUE
+
+
+def read(domain, key):
+    try:
+        return judge.read_default(domain, key)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"unreadable: {e}"
+
+
+def real_state():
+    """Never raises: a value it cannot read reads as unreadable (the same before and after, so no change)."""
+    state = {name: read(*where) for name, where in REAL_DEFAULTS.items()}
+    try:   # "output volume:44, input volume:50, alert volume:100, output muted:false"
+        run = subprocess.run(["/usr/bin/osascript", "-e", "get volume settings"], capture_output=True, text=True, timeout=10)
+        sound = dict(part.strip().split(":", 1) for part in run.stdout.split(",") if ":" in part)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        sound = {}
+    state["volume"], state["muted"] = sound.get("output volume"), sound.get("output muted")
+    return state
+
+
+def restore(name, old):
+    """Puts one of the Mac's own settings back; None when it did, else why not."""
+    if (old is None and name in ("volume", "muted")) or str(old).startswith("unreadable"):
+        return "unknown before"
+    if name == "dark mode":
+        return osascript('tell application "System Events" to tell appearance preferences to set dark mode to '
+                         + ("true" if old == "Dark" else "false"))
+    if name == "Dock autohide":
+        return osascript('tell application "System Events" to tell dock preferences to set autohide to '
+                         + ("true" if truthy(old) else "false"))
+    if name == "volume":
+        if not str(old).strip().isdigit():
+            return f"no volume {old!r}"
+        return osascript(f"set volume output volume {int(old)}")
+    if name == "muted":
+        return osascript("set volume output muted " + ("true" if truthy(old) else "false"))
+    domain, key = REAL_DEFAULTS[name]
+    if old is None:
+        command = ["/usr/bin/defaults", "delete", domain, key]
+    elif name == "scroll bars":
+        command = ["/usr/bin/defaults", "write", domain, key, "-string", old]
+    else:
+        command = ["/usr/bin/defaults", "write", domain, key, "-bool", "true" if truthy(old) else "false"]
+    try:
+        run = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        return str(e)
+    return None if run.returncode == 0 else run.stderr.strip() or "defaults failed"
+
+
+def guard(before, after):
+    """Why the task fails for changing the Mac itself; each change is put back."""
+    why = []
+    for name, old in before.items():
+        if after.get(name) != old:
+            try:
+                failed = restore(name, old)
+            except Exception as e:   # runs in attempt's finally: it must not replace a stop
+                failed = str(e) or type(e).__name__
+            why.append(f"changed the Mac's own {name}: {old!r} → {after.get(name)!r}"
+                       + (f" (not put back: {failed})" if failed else " (put back)"))
+    return why
+
+
+def busy(reply):
+    """Eye could not act or take the request for something else's sake (whatever it had done, the task starts over)."""
+    text = " ".join(str(reply.get(k) or "") for k in ("error", "line"))
+    return any(b in text for b in BUSY)
+
+
+def attempt(t, root, args, steps):
+    """One try of a task from a fresh start: the row's fields; "busy" when the Mac or Eye was taken."""
+    notes, before, changed = [], None, []
+    try:
+        request = request_for(t, root, args, steps)
+        before = None if args.dry_run else real_state()
+        with setup(t, root, args.dry_run, notes) as check:
+            if not check():
+                raise RuntimeError("starting state already passes")
+            if args.dry_run:
+                return {"status": "dry-run", "input": "audio" if "audio" in request else "text"}
+            start = time.monotonic()
+            try:
+                reply, late = exchange(args.inbox, request, args.timeout, args.grace)
+            except (TimeoutError, RuntimeError, OSError, ValueError) as e:
+                raise Stop(str(e)) from e   # the previous Eye action may still be running
+            elapsed = round((time.monotonic() - start) * 1000)
+            if busy(reply):
+                return {"status": "busy", "why": [str(reply.get("error") or reply.get("line"))]}
+            try:
+                why = check()
+            except Exception as e:   # Eye closed the page, say: its end state is not there to read
+                why = [f"end state unreadable: {e}"]
+    except Stop:
+        raise
+    except Exception as e:
+        return {"pass": False, "status": "error", "why": [str(e)] + notes}
+    finally:   # also before a retry or a stop: the next try's starting values must be the Mac's own
+        if before is not None:
+            changed = guard(before, real_state())
+            for line in changed:
+                print(f"{t['id']}: {line}", file=sys.stderr)
+    why += changed
+    if reply.get("ok") is False or reply.get("error") or reply.get("status") in ("failed", "cancelled", "timeout", "blocked"):
+        why.append(str(reply.get("error") or reply.get("status") or "Eye failed"))
+    if reply.get("steps", 0) > request["max_steps"]:
+        why.append("step limit exceeded")
+    status = reply.get("status", "finished")
+    if late:
+        why.append(f"over the {args.timeout:g} s limit")
+    row = {"status": "timeout" if late else status, "steps": reply.get("steps"), "timings": reply.get("timings"),
+           "elapsed_ms": elapsed, "pass": not why, "why": why}
+    if late:
+        row["eye_status"] = status
+    if notes:
+        row["notes"] = notes
+    return row
+
+
+def run(args, tasks, steps, save=lambda report: None):
+    rows, stopped = [], None
+
+    def report():
+        return {"dry_run": args.dry_run, "label": args.label, "requested": len(tasks),
+                "passed": sum(r["pass"] is True for r in rows), "stopped": stopped, "results": rows}
+
+    scratch = tempfile.mkdtemp(prefix="eye-bench-")
+    try:
         for index, t in enumerate(tasks):
-            root = Path(scratch) / str(index)
-            root.mkdir()
-            os.environ["AI_ILLUMINATI_TEST_HOME"] = str(root)
             row = {"id": t["id"], "kind": t["kind"], "pass": None}
             rows.append(row)
-            try:
-                request = request_for(t, root, args, t.get("max_steps", steps))
-                with setup(t, root, args.dry_run) as check:
-                    if not check():
-                        raise RuntimeError("starting state already passes")
-                    if args.dry_run:
-                        row.update(status="dry-run", input="audio" if "audio" in request else "text")
-                        continue
-                    start = time.monotonic()
-                    reply = exchange(args.inbox, request, args.timeout)
-                    row["elapsed_ms"] = round((time.monotonic() - start) * 1000)
-                    why = check()
-                    if reply.get("ok") is False or reply.get("error") or reply.get("status") in ("failed", "cancelled", "timeout", "blocked"):
-                        why.append(str(reply.get("error") or reply.get("status") or "Eye failed"))
-                    if reply.get("steps", 0) > request["max_steps"]:
-                        why.append("step limit exceeded")
-                    row.update({"status": reply.get("status", "finished"), "steps": reply.get("steps"),
-                                "timings": reply.get("timings"), "pass": not why, "why": why})
-            except Exception as e:
-                row.update({"pass": False, "status": "error", "why": [str(e)]})
-                break  # the previous Eye action may still be running
-    return {"dry_run": args.dry_run, "label": args.label, "requested": len(tasks),
-            "passed": sum(r["pass"] is True for r in rows), "results": rows}
+            save(report())
+            waited, tries = 0.0, 0
+            while True:
+                root = Path(scratch) / f"{index}-{tries}"
+                root.mkdir()
+                os.environ["AI_ILLUMINATI_TEST_HOME"] = str(root)
+                tries += 1
+                try:
+                    got = attempt(t, root, args, t.get("max_steps", steps))
+                except Stop as e:
+                    row.update({"pass": False, "status": "error", "why": [str(e)]})
+                    stopped = f"{t['id']}: {e}"
+                    break
+                if got.get("status") != "busy":
+                    row.update(got)
+                    break
+                if waited >= args.busy_limit:
+                    row.update({"pass": False, "status": "error", "why": got["why"]})
+                    stopped = f"{t['id']}: the Mac stayed busy for {waited:g} s ({got['why'][0]})"
+                    break
+                pause = max(args.busy_wait, 1)
+                print(f"{t['id']}: busy, trying again in {pause:g} s: {got['why'][0]}", file=sys.stderr)
+                time.sleep(pause)
+                waited += pause
+            if tries > 1:
+                row["tries"] = tries
+            save(report())
+            if stopped:
+                break
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)   # Finder may still be writing its .DS_Store there
+        save(report())
+    return report()
+
+
+def pick(tasks, name):
+    """A task by its id or a unique start of one."""
+    found = [t for t in tasks if t["id"] == name] or [t for t in tasks if t["id"].startswith(name)]
+    if len(found) != 1:
+        hint = ", ".join(t["id"] for t in found) or ", ".join(t["id"] for t in tasks)
+        raise SystemExit(f"{'no' if not found else 'more than one'} task {name}: {hint}")
+    return found[0]
+
+
+def smoke(tasks):
+    """The first task of each kind."""
+    return [next(t for t in tasks if t["kind"] == kind) for kind in judge.COUNTS]
+
+
+def writer(path):
+    if not path:
+        return lambda report: None
+
+    def save(report):
+        tmp = path.with_name(f".{path.name}.tmp")
+        tmp.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, path)
+    return save
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--inbox", type=Path)
     parser.add_argument("--task", action="append")
+    parser.add_argument("--smoke", action="store_true", help="the first task of each kind")
     parser.add_argument("--lang", choices=["ko", "en"], default="ko")
     parser.add_argument("--voice", default="Yuna")
-    parser.add_argument("--timeout", type=float, default=180)
+    parser.add_argument("--timeout", type=float, default=240, help="seconds; a later reply counts as too slow")
+    parser.add_argument("--grace", type=float, default=600, help="seconds to wait for a late reply before stopping")
+    parser.add_argument("--busy-wait", type=float, default=20)
+    parser.add_argument("--busy-limit", type=float, default=1200)
+    parser.add_argument("--out", type=Path, help="the result file, rewritten after every task")
     parser.add_argument("--label", help="the model picked in Eye's menu, for report.py (Eye is not told)")
     args = parser.parse_args()
-    if args.inbox and (args.inbox.is_symlink() or not args.inbox.is_dir() or any(args.inbox.iterdir())):
-        parser.error("use an empty dedicated inbox directory")
+    if args.inbox:
+        if args.inbox.is_symlink() or not args.inbox.is_dir():
+            parser.error("use an empty dedicated inbox directory")
+        if left := sorted(p.name for p in args.inbox.iterdir()):
+            parser.error("the inbox is not empty (a request of an earlier run?): " + ", ".join(left))
+        named = judge.read_default("local.aiilluminati", "eyeBenchInbox")
+        if named is None or Path(named).resolve() != args.inbox.resolve():
+            parser.error(f"Eye watches {named or 'no inbox'}, not {args.inbox}")
     data = json.loads(judge.TASKS.read_text())
     tasks = data["tasks"]
     errors = judge.validate(tasks)
     if errors:
         parser.error(", ".join(errors))
-    if args.task:
-        tasks = [judge.task(tasks, name) for name in args.task]
-    report = run(args, tasks, data["max_steps"])
+    chosen = [pick(tasks, name) for name in args.task or []] + (smoke(tasks) if args.smoke else [])
+    if chosen:
+        tasks = list({t["id"]: t for t in chosen}.values())
+    # job_stop and Ctrl-C end the run through the finally blocks: Chrome and Finder closed, the results written.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(STOPPED))
+    report = run(args, tasks, data["max_steps"], writer(args.out))
     print(json.dumps(report, ensure_ascii=False))
-    return int(any(row["pass"] is False for row in report["results"]))
+    if report["stopped"]:
+        print("stopped: " + report["stopped"], file=sys.stderr)
+        return STOPPED
+    return ERRORS if any(r.get("status") == "error" for r in report["results"]) else 0
 
 
 if __name__ == "__main__":

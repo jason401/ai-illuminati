@@ -112,6 +112,8 @@ def listing(root):
         for name in dirnames:
             out[str((Path(dirpath) / name).relative_to(root))] = {"dir": True, "text": None, "zip": None}
         for name in filenames:
+            if name == ".DS_Store":   # Finder's own, written while its window shows the folder
+                continue
             path = Path(dirpath) / name
             entry = {"dir": False, "text": None, "zip": None}
             if path.is_symlink() or not path.is_file():

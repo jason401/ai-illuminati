@@ -11,6 +11,7 @@ runs in headless Chrome with a throwaway profile, and the judge must pass its en
 """
 import html
 import importlib.util
+import io
 import json
 import os
 import re
@@ -162,7 +163,10 @@ def inbox():
             expect(json.loads((root / "request.json").read_text()) == req, "complete request")
             (root / "result.json").write_text(json.dumps({"id": "one", "steps": 3}))
         with patch.object(runner.time, "sleep", respond):
-            expect(runner.exchange(root, req, 1)["steps"] == 3 and not list(root.iterdir()), "matched reply and cleanup")
+            reply, late = runner.exchange(root, req, 1)
+            expect(reply["steps"] == 3 and not late and not list(root.iterdir()), "matched reply and cleanup")
+            reply, late = runner.exchange(root, req, 0, grace=5)
+            expect(reply["steps"] == 3 and late and not list(root.iterdir()), "a reply after the limit, within the grace, is late")
         try:
             runner.exchange(root, req, 0)
             expect(False, "missing response should time out")
@@ -176,6 +180,149 @@ def inbox():
             expect((root / "result.json").is_file(), "stale response untouched")
 
 
+def runner():
+    """The run loop with Eye, the pages and the Mac replaced: one task's trouble never ends a run of 40, nothing is lost."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    run = load("bench_runner_loop", TASKS / "run.py")
+    task = lambda i: {"id": i, "kind": "browser", "goal_ko": i, "goal_en": i}
+    busy_line = "Could not · ② Click · Another AI (Claude (학교)) is using the screen. Try again after its answer ends."
+    expect(run.busy({"status": "failed", "error": busy_line}) and run.busy({"status": "failed", "error": "다른 AI(Claude)가 화면을 쓰는 중이에요."})
+           and run.busy({"status": "failed", "error": "not taken"}) and not run.busy({"status": "failed", "error": "Out of time (3 min)."}),
+           "another answer holding the screen, or Eye not taking the request, is not Eye's failure")
+    all_tasks = json.loads((TASKS / "tasks.json").read_text())["tasks"]
+    expect(run.pick(all_tasks, "browser-10")["id"] == "browser-10-settings", "a unique start of an id picks the task")
+    for name in ("voice-0", "nothing"):
+        try:
+            run.pick(all_tasks, name)
+            expect(False, f"{name} picks no single task")
+        except SystemExit as e:
+            expect("voice-01-chat" in str(e), f"the refusal lists the candidates: {e}")
+    expect([t["kind"] for t in run.smoke(all_tasks)] == list(tasks_judge.COUNTS), "the smoke run tries every kind once")
+
+    def go(tasks, replies, ends=None, state=None, busy_limit=60):
+        """run() over fake tasks: replies[id] lists Eye's replies (or an exception) in order; ends[id] the end state's misses."""
+        replies = {k: list(v) for k, v in replies.items()}
+        ends, calls, saved, put_back, acted = ends or {}, [], [], [], []
+        reads = iter((state or {}).get("reads", []))
+
+        @contextmanager
+        def setup(t, root, dry, notes):
+            if t["id"] == "broken-setup":
+                raise RuntimeError("Chrome did not start")
+            locked = root / "locked"   # a folder the clean-up cannot empty, as Finder's late .DS_Store
+            locked.mkdir()
+            (locked / ".DS_Store").write_text("x")
+            locked.chmod(0o500)
+            acted.clear()
+            def check():
+                if not acted:
+                    return ["not yet"]
+                end = ends.get(t["id"], [])
+                if isinstance(end, Exception):
+                    raise end
+                return list(end)
+            yield check
+            if t["id"] == "noted":
+                notes.append("Finder window not closed: test")
+
+        def exchange(inbox, request, timeout, grace=0):
+            calls.append(request["task"])
+            reply = replies[request["task"]].pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            acted.append(1)
+            reply = dict(reply, id=request["id"])
+            return reply, bool(reply.pop("late", False))
+
+        args = SimpleNamespace(dry_run=False, inbox=Path("/nonexistent"), timeout=1, grace=0, busy_wait=1,
+                               busy_limit=busy_limit, label="test", lang="ko", voice="Yuna")
+        make = tempfile.mkdtemp
+        with tempfile.TemporaryDirectory() as work:
+            out = Path(work) / "out.json"
+            save = run.writer(out)
+            def saving(report):
+                save(report)
+                saved.append(json.loads(out.read_text()))
+            with patch.object(run, "setup", setup), patch.object(run, "exchange", exchange), \
+                    patch.object(run.tempfile, "mkdtemp", lambda prefix: make(prefix=prefix, dir=work)), \
+                    patch.object(run, "real_state", lambda: next(reads, {"volume": "20"})), \
+                    patch.object(run, "restore", lambda name, old: put_back.append((name, old))), \
+                    patch.object(run.time, "sleep", lambda s: None), patch.object(run.sys, "stderr", io.StringIO()):
+                report = run.run(args, tasks, 15, saving)
+            on_disk = json.loads(out.read_text())
+            for left in Path(work).glob("eye-bench-*/*/locked"):
+                left.chmod(0o700)   # left by the run as Finder's file would be; the test removes its own
+        return report, on_disk, saved, calls, put_back
+
+    ok = {"status": "finished", "steps": 2}
+    tasks = [task("busy-then-ok"), task("broken-setup"), task("page-gone"), task("slow"), task("noted"), task("last")]
+    report, on_disk, saved, calls, _ = go(tasks, {
+        "busy-then-ok": [{"status": "failed", "error": busy_line, "steps": 1}, ok],
+        "page-gone": [ok], "slow": [dict(ok, late=True)], "noted": [ok], "last": [ok]},
+        ends={"page-gone": RuntimeError("Chrome closed the DevTools pipe")})
+    rows = {r["id"]: r for r in report["results"]}
+    expect(report["stopped"] is None and len(rows) == 6 and calls[:2] == ["busy-then-ok", "busy-then-ok"],
+           f"the run goes through every task: {report}")
+    expect(rows["busy-then-ok"]["pass"] is True and rows["busy-then-ok"]["tries"] == 2, f"a busy screen: the same task again: {rows['busy-then-ok']}")
+    expect(rows["broken-setup"]["status"] == "error" and rows["broken-setup"]["why"] == ["Chrome did not start"],
+           f"a setup failure is that task's runner error only: {rows['broken-setup']}")
+    expect(rows["page-gone"]["pass"] is False and rows["page-gone"]["status"] == "finished"
+           and "end state unreadable" in rows["page-gone"]["why"][0], f"an end state that cannot be read fails the task: {rows['page-gone']}")
+    expect(rows["slow"]["status"] == "timeout" and rows["slow"]["eye_status"] == "finished" and not rows["slow"]["pass"],
+           f"a late reply is slow, and the run waits for it: {rows['slow']}")
+    expect(rows["noted"]["pass"] is True and rows["noted"]["notes"] == ["Finder window not closed: test"], f"notes kept: {rows['noted']}")
+    expect(on_disk == report and len(saved) >= 12 and saved[1]["results"][0]["pass"] is True,
+           "the result file is rewritten after every task (a crash keeps what was measured)")
+    tool = load("bench_report_runner", TASKS / "report.py")
+    with tempfile.TemporaryDirectory() as work:
+        path = Path(work) / "haiku-1.json"
+        path.write_text(json.dumps(report))
+        measured = tool.runs([path])[0]
+        expect(len(measured["rows"]) == 5 and [r["id"] for r in measured["broken"]] == ["broken-setup"],
+               f"report.py counts only what Eye did: {measured}")
+
+    report, on_disk, _, calls, _ = go([task("first"), task("stuck"), task("never")],
+                                      {"first": [ok], "stuck": [TimeoutError("Eye did not reply")], "never": [ok]})
+    expect(report["stopped"] == "stuck: Eye did not reply" and [r["id"] for r in on_disk["results"]] == ["first", "stuck"]
+           and calls == ["first", "stuck"] and on_disk["results"][0]["pass"] is True,
+           f"no reply stops the run (Eye may still act), what was measured is kept: {on_disk}")
+
+    report, _, _, calls, _ = go([task("held"), task("after")], {"held": [{"status": "failed", "error": busy_line}] * 5, "after": [ok]},
+                                busy_limit=2)
+    expect(report["stopped"] and "stayed busy" in report["stopped"] and calls == ["held"] * 3,
+           f"a screen held past --busy-limit stops the run: {report}")
+
+    report, _, _, _, put_back = go([task("mac")], {"mac": [ok]},
+                                   state={"reads": [{"dark mode": None, "volume": "20"}, {"dark mode": "Dark", "volume": "20"}]})
+    row = report["results"][0]
+    expect(row["pass"] is False and "changed the Mac's own dark mode: None → 'Dark' (put back)" in row["why"]
+           and put_back == [("dark mode", None)], f"a task that changed the Mac itself fails and the setting goes back: {row} {put_back}")
+    why = run.guard({"volume": "20", "muted": "false"}, {"volume": "20", "muted": "false"})
+    expect(why == [], "an unchanged Mac passes the guard")
+
+    # The Mac changed during a busy try or before a stop: put back at once, so the next try starts from the Mac's own value.
+    report, _, _, _, put_back = go([task("busy-changed")], {"busy-changed": [{"status": "failed", "error": busy_line}, ok]},
+                                   state={"reads": [{"dark mode": None}, {"dark mode": "Dark"}, {"dark mode": None}, {"dark mode": None}]})
+    expect(report["results"][0]["pass"] is True and put_back == [("dark mode", None)],
+           f"a busy try's change is put back before the next try: {report} {put_back}")
+    report, _, _, _, put_back = go([task("stop-changed")], {"stop-changed": [TimeoutError("Eye did not reply")]},
+                                   state={"reads": [{"volume": "20"}, {"volume": "70"}]})
+    expect(report["stopped"] and put_back == [("volume", "20")], f"and before a stop: {report} {put_back}")
+
+    def broken_read(*_):
+        raise subprocess.TimeoutExpired("defaults", 10)
+    def broken_run(*_, **__):
+        raise OSError("no osascript")
+    with patch.object(run.judge, "read_default", broken_read), patch.object(run.subprocess, "run", broken_run):
+        state = run.real_state()
+        expect(state["volume"] is None and all(str(state[k]).startswith("unreadable") for k in run.REAL_DEFAULTS),
+               f"settings that cannot be read never end the run: {state}")
+        expect(run.guard(state, run.real_state()) == [] and run.restore("volume", "missing value") == "no volume 'missing value'"
+               and run.restore("dark mode", "unreadable: x") == "unknown before", "and are never written back")
+
+
 def report():
     """M10 table from made-up result files: causes by rule and by a person's label, what is not counted, what is missing."""
     tool = load("bench_report", TASKS / "report.py")
@@ -185,7 +332,8 @@ def report():
         "haiku-1": {"results": [row("a", True, "finished"), row("b", False, "finished"), row("c", False, "blocked"),
                                 row("d", False, "error", why=["Eye did not reply"]), row("e", False, "failed", kind="voice"),
                                 row("f", False, "failed", why=["step limit exceeded"]),
-                                row("g", False, "error", why=["missing practice page"]), {"id": "h", "kind": "browser", "pass": None}]},
+                                row("g", False, "error", why=["missing practice page"]), {"id": "h", "kind": "browser", "pass": None},
+                                row("i", False, "timeout", why=["over the 240 s limit"])]},
         "haiku-2": {"label": "haiku", "results": [row("a", True, "unverified", ms=3000), row("b", True, "finished")]},
         "sonnet-1": {"dry_run": True, "results": [row("a", None, "dry-run")]},
     }
@@ -197,8 +345,8 @@ def report():
         out = tool.table(tool.runs(paths, {"haiku-1|e": "input_lost", "haiku-1|g": "wrong_target"}))
         h = out["models"].get("haiku", {})
         expect(list(out["models"]) == ["haiku"] and h["runs"] == 2, f"one model from label and file name, dry run left out: {out['models']}")
-        expect(h["right"] == 3 and h["measured"] == 8 and h["broken"] == 1 and h["causes"]["wrong_target"] == 0,
-               f"runner errors (even labelled) and unreached tasks not measured: {h}")
+        expect(h["right"] == 3 and h["measured"] == 8 and h["broken"] == 2 and h["causes"]["wrong_target"] == 0,
+               f"runner errors (even labelled), no reply at all and unreached tasks not measured: {h}")
         expect(h["causes"]["false_done"] == 1 and h["causes"]["blocked"] == 1 and h["causes"]["slow"] == 1
                and h["causes"]["repeats"] == 1 and h["causes"]["input_lost"] == 1 and h["causes"]["unclassified"] == 0,
                f"causes by rule and label: {h['causes']}")
@@ -208,7 +356,7 @@ def report():
         expect("Dry runs (not counted): sonnet-1" in out["markdown"] and "missing practice page" in out["markdown"],
                "the markdown lists what it did not count")
         before, after, dry = tool.runs(paths)
-        expect(tool.diff(before, after) == {"worse": [], "better": ["b"], "only_before": ["c", "d", "e", "f"], "only_after": []},
+        expect(tool.diff(before, after) == {"worse": [], "better": ["b"], "only_before": ["c", "e", "f", "i"], "only_after": []},
                f"diff by task, and what only one run measured: {tool.diff(before, after)}")
         flagged = subprocess.run([sys.executable, "-B", str(TASKS / "report.py"), "diff", str(paths[1]), str(paths[2])],
                                  capture_output=True, text=True, timeout=30)
@@ -388,6 +536,7 @@ page_files()
 all_tasks = task_list()
 added_tasks(all_tasks)
 inbox()
+runner()
 report()
 choice_set()
 model_metrics()

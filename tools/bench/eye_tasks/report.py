@@ -34,8 +34,8 @@ def cause(row):
     """The doc's first cause that a result row alone shows; None when the runner (not Eye) broke."""
     why = " ".join(row.get("why") or [])
     status = row.get("status")
-    if status == "error":
-        return "slow" if "Eye did not reply" in why else None
+    if status == "error":   # no reply at all (Eye off or stuck; run.py stops) is not a speed: runner errors
+        return None
     if status == "finished":
         return "false_done"
     if status == "blocked":

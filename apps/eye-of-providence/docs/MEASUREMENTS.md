@@ -51,8 +51,37 @@ AI Illuminati had no `modelhub.sock` yet (the installed AI Illuminati predates t
   has no Team ID, so "Always Allow" is tied to the build's code hash and every rebuild asks again (AI Illuminati's
   `HANDOFF-history.md` notes the same). Answer once per install with the password and **Always Allow**.
 
-## Still to do on the real device
+## 2026-12-27 · after reinstall
 
-1. After the keychain password and Always Allow: the four permissions still "Allowed" after `--install` (rebuild).
-2. A goal end to end; bench smoke (`Bench/eye_tasks/run.py --smoke`) against the in-app Eye's earlier numbers; working
-   memory (RSS); 15 idle minutes quit; AI Illuminati quit → "not running" → reopen → reconnect.
+The installed app reconnected to ModelHub. Its settings window reported Screen Recording, Accessibility,
+Microphone, Speech Recognition and Notifications all allowed after replacement and Keychain confirmation.
+The Mac mini had no input device at the time of the post-split check. Microphone authorization alone does
+not verify speech input.
+
+The standalone Haiku smoke run used a separate inbox. Notes completed in eight steps (16.26 s elapsed).
+The other six tasks ended without authorization. The app reported either refusal or no answer within
+60 seconds. Those elapsed times include the approval wait and cannot be used as inference timings.
+
+| Task | Steps | Wall time (s) | Outcome |
+|---|---:|---:|---|
+| Browser | 0 | 64.00 | Click not authorized |
+| Finder | 2 | 64.23 | Return not authorized |
+| Settings | 0 | 61.40 | Click not authorized |
+| Mail | 0 | 79.73 | Click not authorized |
+| Calendar | 0 | 64.80 | Click not authorized |
+| Notes | 8 | 16.26 | Passed |
+| Voice chat task | 0 | 62.61 | Click not authorized |
+
+RSS during the run (212 samples, about two seconds apart) ranged from 147.5 to 255.5 MiB,
+with a median of 218.2 MiB. The earlier embedded run stopped on its first request without a reply.
+There is no matched baseline for a speed comparison. Keep the approval checks enabled for a supervised rerun.
+
+The prior app process terminated normally at 12:55:39 after the last recorded inbox heartbeat at 12:38:00.
+The precise idle start was not recorded. The independent clock test checks the 15-minute threshold.
+
+## Remaining device checks
+
+After updating AI Illuminati, remove its microphone and speech permissions, then verify spoken input
+with an audio source, protected-window behavior, chat controls with the standalone app closed, idle exit
+and reconnection across a host restart. The host's isolated build and tests ran with the entire apps
+directory absent. The replacement-client test uses an injected peer identity over a real Unix socket.

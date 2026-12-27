@@ -11,7 +11,9 @@ label=$1 out=$2 runs=${3:-2}
 inbox=$(defaults read local.aiilluminati eyeBenchInbox 2>/dev/null) || { print -u2 "no eyeBenchInbox named to the app"; exit 2 }
 cd "${0:A:h}/../../.." || exit 2
 mkdir -p "$out" || exit 2
-run() { python3 -B tools/bench/eye_tasks/run.py --inbox "$inbox" "$@" > /dev/null }
+# caffeinate: no display sleep or screen saver meanwhile (a locked screen is waited out, up to 12 hours: unlocking is
+# the user's). The JSON is in --out; stderr keeps the runner's waits and stops.
+run() { caffeinate -di python3 -B tools/bench/eye_tasks/run.py --inbox "$inbox" --unlock-limit 43200 "$@" > /dev/null }
 
 run --smoke --label "$label-smoke" --grace 60 --out "$out/$label-smoke.json"
 rc=$?

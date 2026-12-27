@@ -206,6 +206,7 @@ def runner():
         replies = {k: list(v) for k, v in replies.items()}
         ends, calls, saved, put_back, acted = ends or {}, [], [], [], []
         reads = iter((state or {}).get("reads", []))
+        locks = iter((state or {}).get("locked", []))
 
         @contextmanager
         def setup(t, root, dry, notes):
@@ -237,7 +238,7 @@ def runner():
             return reply, bool(reply.pop("late", False))
 
         args = SimpleNamespace(dry_run=False, inbox=Path("/nonexistent"), timeout=1, grace=0, busy_wait=1,
-                               busy_limit=busy_limit, label="test", lang="ko", voice="Yuna")
+                               busy_limit=busy_limit, unlock_limit=30, label="test", lang="ko", voice="Yuna")
         make = tempfile.mkdtemp
         with tempfile.TemporaryDirectory() as work:
             out = Path(work) / "out.json"
@@ -249,6 +250,7 @@ def runner():
                     patch.object(run.tempfile, "mkdtemp", lambda prefix: make(prefix=prefix, dir=work)), \
                     patch.object(run, "real_state", lambda: next(reads, {"volume": "20"})), \
                     patch.object(run, "restore", lambda name, old: put_back.append((name, old))), \
+                    patch.object(run, "locked", lambda: next(locks, False)), \
                     patch.object(run.time, "sleep", lambda s: None), patch.object(run.sys, "stderr", io.StringIO()):
                 report = run.run(args, tasks, 15, saving)
             on_disk = json.loads(out.read_text())
@@ -256,7 +258,7 @@ def runner():
                 left.chmod(0o700)   # left by the run as Finder's file would be; the test removes its own
         return report, on_disk, saved, calls, put_back
 
-    ok = {"status": "finished", "steps": 2}
+    ok = {"status": "finished", "steps": 2, "model": "claude-haiku"}
     tasks = [task("busy-then-ok"), task("broken-setup"), task("page-gone"), task("slow"), task("noted"), task("last")]
     report, on_disk, saved, calls, _ = go(tasks, {
         "busy-then-ok": [{"status": "failed", "error": busy_line, "steps": 1}, ok],
@@ -265,7 +267,8 @@ def runner():
     rows = {r["id"]: r for r in report["results"]}
     expect(report["stopped"] is None and len(rows) == 6 and calls[:2] == ["busy-then-ok", "busy-then-ok"],
            f"the run goes through every task: {report}")
-    expect(rows["busy-then-ok"]["pass"] is True and rows["busy-then-ok"]["tries"] == 2, f"a busy screen: the same task again: {rows['busy-then-ok']}")
+    expect(rows["busy-then-ok"]["pass"] is True and rows["busy-then-ok"]["tries"] == 2 and rows["busy-then-ok"]["model"] == "claude-haiku",
+           f"a busy screen: the same task again (and the row names Eye's model): {rows['busy-then-ok']}")
     expect(rows["broken-setup"]["status"] == "error" and rows["broken-setup"]["why"] == ["Chrome did not start"],
            f"a setup failure is that task's runner error only: {rows['broken-setup']}")
     expect(rows["page-gone"]["pass"] is False and rows["page-gone"]["status"] == "finished"
@@ -310,6 +313,16 @@ def runner():
     report, _, _, _, put_back = go([task("stop-changed")], {"stop-changed": [TimeoutError("Eye did not reply")]},
                                    state={"reads": [{"volume": "20"}, {"volume": "70"}]})
     expect(report["stopped"] and put_back == [("volume", "20")], f"and before a stop: {report} {put_back}")
+
+    # A locked screen: waited out before a try (no request sent), and a lock during a task tries it again.
+    report, _, _, calls, _ = go([task("after-unlock")], {"after-unlock": [ok, ok]}, state={"locked": [True, True, False, True, False]})
+    row = report["results"][0]
+    expect(row["pass"] is True and row["tries"] == 2 and calls == ["after-unlock"] * 2,
+           f"waits for the unlock, and a lock during the task means another try: {row} {calls}")
+    report, _, _, calls, _ = go([task("never-unlocked"), task("next")], {"never-unlocked": [ok], "next": [ok]},
+                                state={"locked": [True] * 5})
+    expect(report["stopped"] == "never-unlocked: the screen stayed locked for 30 s" and calls == [],
+           f"a screen locked past --unlock-limit stops the run before any request: {report}")
 
     def broken_read(*_):
         raise subprocess.TimeoutExpired("defaults", 10)

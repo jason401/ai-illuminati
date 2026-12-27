@@ -20,8 +20,9 @@ test records. These are fixture results, not native app measurements. Finder use
 
 What stops a run, and what does not (a run of 40 tasks takes an hour; one task's trouble must not end it):
 - One task's setup or end-state reading failing is that task's runner error (report.py does not count it); the next goes on.
-- Another answer holding the Mac's mouse and keyboard ("is using the screen") or Eye not taking the request is not Eye's
-  failure: the same task is tried again from a fresh start after --busy-wait seconds, for at most --busy-limit.
+- Another answer holding the Mac's mouse and keyboard ("is using the screen"), Eye not taking the request, or the screen
+  locking during a task is not Eye's failure: the same task is tried again from a fresh start after --busy-wait seconds,
+  for at most --busy-limit. A locked screen is waited out before a task starts (--unlock-limit); unlocking takes the user.
 - A reply after --timeout counts as too slow; the runner still waits up to --grace more for it, so the next task never
   overlaps Eye's last actions. Only no reply at all, or an inbox that is not ours, stops the run (exit 3).
 - Before and after each task the Mac's own appearance, Dock, scrolling, clock and volume are read (the tasks only use
@@ -126,8 +127,12 @@ def osascript(script, *argv, timeout=10):
 
 
 def close_finder(folder=None):
-    """Closes the bench folder's windows, and those Eye may have opened on its folders inside."""
-    names = [FOLDER] + (sorted(p.name for p in folder.iterdir() if p.is_dir()) if folder and folder.is_dir() else [])
+    """Closes the bench folder's windows, and those Eye may have opened on its folders inside or above (the try's and
+    the run's scratch folders, where Finder then keeps writing .DS_Store)."""
+    names = [FOLDER]
+    if folder:
+        names += [folder.parent.name, folder.parent.parent.name]
+        names += sorted(p.name for p in folder.iterdir() if p.is_dir()) if folder.is_dir() else []
     return osascript(FINDER_CLOSE, *names)
 
 
@@ -235,6 +240,17 @@ def guard(before, after):
     return why
 
 
+def locked():
+    """The login window or the screen saver in front: Eye can neither see nor touch the task."""
+    try:
+        front = subprocess.run(["/usr/bin/lsappinfo", "front"], capture_output=True, text=True, timeout=5).stdout.strip()
+        info = subprocess.run(["/usr/bin/lsappinfo", "info", "-only", "bundleid", front],
+                              capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return any(b in info for b in ("com.apple.loginwindow", "com.apple.ScreenSaver.Engine"))
+
+
 def busy(reply):
     """Eye could not act or take the request for something else's sake (whatever it had done, the task starts over)."""
     text = " ".join(str(reply.get(k) or "") for k in ("error", "line"))
@@ -260,6 +276,8 @@ def attempt(t, root, args, steps):
             elapsed = round((time.monotonic() - start) * 1000)
             if busy(reply):
                 return {"status": "busy", "why": [str(reply.get("error") or reply.get("line"))]}
+            if locked():
+                return {"status": "busy", "why": ["the screen locked during the task"]}
             try:
                 why = check()
             except Exception as e:   # Eye closed the page, say: its end state is not there to read
@@ -285,6 +303,8 @@ def attempt(t, root, args, steps):
            "elapsed_ms": elapsed, "pass": not why, "why": why}
     if late:
         row["eye_status"] = status
+    if reply.get("model"):   # the model Eye's menu really had, against --label
+        row["model"] = reply["model"]
     if notes:
         row["notes"] = notes
     return row
@@ -303,8 +323,18 @@ def run(args, tasks, steps, save=lambda report: None):
             row = {"id": t["id"], "kind": t["kind"], "pass": None}
             rows.append(row)
             save(report())
-            waited, tries = 0.0, 0
+            waited, locked_for, tries = 0.0, 0.0, 0
             while True:
+                if not args.dry_run and locked():   # nothing to try: wait for the user to unlock the Mac
+                    if locked_for >= args.unlock_limit:
+                        row.update({"pass": False, "status": "error", "why": ["the screen is locked"]})
+                        stopped = f"{t['id']}: the screen stayed locked for {locked_for:g} s"
+                        break
+                    if not locked_for:
+                        print(f"{t['id']}: the screen is locked; waiting for it to be unlocked", file=sys.stderr)
+                    time.sleep(15)
+                    locked_for += 15
+                    continue
                 root = Path(scratch) / f"{index}-{tries}"
                 root.mkdir()
                 os.environ["AI_ILLUMINATI_TEST_HOME"] = str(root)
@@ -375,6 +405,7 @@ def main():
     parser.add_argument("--grace", type=float, default=600, help="seconds to wait for a late reply before stopping")
     parser.add_argument("--busy-wait", type=float, default=20)
     parser.add_argument("--busy-limit", type=float, default=1200)
+    parser.add_argument("--unlock-limit", type=float, default=1200, help="seconds to wait for a locked screen")
     parser.add_argument("--out", type=Path, help="the result file, rewritten after every task")
     parser.add_argument("--label", help="the model picked in Eye's menu, for report.py (Eye is not told)")
     args = parser.parse_args()

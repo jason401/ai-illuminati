@@ -74,6 +74,8 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - **(Beta)** Assistant web: it searches and reads pages without a card; where a link came from and whether the turn read private writing decide direct read, a clean web run (web tools only, a checked 600-character goal) or skip; 5 searches and 6 reads a turn, 3 and 3 alone (docs/ASSISTANT.md "Web").
 
 ### iPhone and Macs
+- **(Beta)** iPhone 권한 screen: tap the Mac's name at the top for what runs without cards (with Off and Turn all off), auto-approval, Eye's hands, Settings by AI and the macOS permissions (to look at). Only the iPhone you pair by typing its 6 digits on the Mac may change them; widening asks once more, and every change is logged and announced (permission-changes.jsonl).
+- **(Beta)** Permission switches are sealed: one changed outside the app (defaults write, the settings file) reads as off until you set it again, and an AI's command that would change them always waits for you, even with auto-approve Everything. The phone page's key moved to the Keychain (phones keep working).
 - iPhone page through Tailscale: chats, photos, approvals, Inbox, usage, Project info (read only), update this Mac.
 - **(Beta)** iPhone: pick a chat's account, model and thinking; Return sends.
 - Chats from other Macs through iCloud Drive, read only, continued as a new chat.

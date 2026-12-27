@@ -112,8 +112,11 @@ public enum SealedSettings {
 
     // The Keychain's secret; the first time (none there) it is made and what is stored now is sealed. nil: the Keychain
     // could not be read (locked): every sealed value reads broken until it can, never a new secret over the old one.
+    private static var failedAt: Date?
     private static func secret(_ defaults: UserDefaults) -> SymmetricKey? {
         if let cachedSecret { return cachedSecret }
+        // A Keychain that refused is asked again after a minute, not on every read (it may show a prompt each time).
+        if let failedAt, Date().timeIntervalSince(failedAt) < 60 { return nil }
         if !usesRealKeychain {
             if memorySecret == nil { memorySecret = SymmetricKey(size: .bits256); migrate(defaults, memorySecret!) }
             return memorySecret
@@ -123,19 +126,29 @@ public enum SealedSettings {
                                     kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
         switch SecItemCopyMatching(query as CFDictionary, &out) {
         case errSecSuccess:
-            guard let data = out as? Data, data.count == 32 else { return nil }
+            guard let data = out as? Data, data.count == 32 else { return refused() }
             cachedSecret = SymmetricKey(data: data)
         case errSecItemNotFound:
             let made = SymmetricKey(size: .bits256)
             let data = made.withUnsafeBytes { Data($0) }
             let add: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account,
                                       kSecValueData as String: data, kSecAttrLabel as String: service]
-            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { return nil }
+            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { return refused() }
             cachedSecret = made
             migrate(defaults, made)
-        default: return nil
+        default: return refused()
         }
         return cachedSecret
+    }
+    // Every switch reads off meanwhile; the user hears it once (as a broken seal of the list itself).
+    private static func refused() -> SymmetricKey? {
+        failedAt = Date()
+        if !reported.contains(sealKey) {
+            reported.insert(sealKey)
+            let tell = onBroken
+            DispatchQueue.main.async { tell?(sealKey) }
+        }
+        return nil
     }
 
     // The first run: what is stored now is the user's (an older version kept it unsealed).

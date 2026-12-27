@@ -293,6 +293,7 @@ final class PhonePermissions {
         case AutoApproval.scopeKey: return L("자동 승인 범위", "Auto-approve scope")
         case AutoApproval.waitKey: return L("자동 승인 기다림", "Auto-approve wait")
         case "eyeHandsFull": return L("Eye 전권", "Eye full access")
+        case SealedSettings.sealKey: return L("권한 봉인 (키체인을 읽지 못해 모든 스위치를 꺼진 것으로 봐요)", "The permission seal (the Keychain could not be read: every switch reads off)")
         default:
             let parts = key.split(separator: ".").map(String.init)   // aiCapabilities.<capability>.<account id>
             guard parts.count >= 3, let c = AICapability(rawValue: parts[1]) else { return key }

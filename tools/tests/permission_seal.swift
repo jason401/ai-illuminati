@@ -15,11 +15,14 @@ func testPermissionSeal() {
                   "defaults write ~/Library/Preferences/local.aiilluminati.plist autoApprovalScope all", "x=1; defaults write \"local.aiilluminati\" phone.key x",
                   "plutil -replace eyeHandsFull -bool YES ~/Library/Preferences/local.aiilluminati.plist",
                   "/usr/libexec/PlistBuddy -c 'Set :autoApprovalScope all' $HOME/Library/Preferences/local.aiilluminati.plist",
-                  "cp /tmp/p.plist ~/Library/Preferences//local.aiilluminati.plist", "defaults write local.aiilluminati permissionSeal -dict"] {
+                  "cp /tmp/p.plist ~/Library/Preferences//local.aiilluminati.plist", "defaults write local.aiilluminati permissionSeal -dict",
+                  "defaults write local.aiilluminati '{eyeHandsFull = 1;}'", "k=eyeHandsFull; defaults write local.aiilluminati \"$k\" 1",
+                  "cd ~/Library/Preferences && plutil -replace eyeHandsFull -bool YES local.aiilluminati.plist"] {
         expect(AutoApproval.floor(floor) && AutoApproval.userOnly(floor), "\(floor) is the floor")
     }
     for not in ["defaults write local.aiilluminati eyeBenchInbox /tmp/bench", "defaults read local.aiilluminati eyeHandsFull",
-                "defaults write com.example.other eyeHandsFull -bool true", "defaults delete local.aiilluminati eyeBenchInbox", "echo local.aiilluminati"] {
+                "defaults write com.example.other eyeHandsFull -bool true", "defaults delete local.aiilluminati eyeBenchInbox", "echo local.aiilluminati",
+                "defaults write local.aiilluminati eyeBenchInbox $HOME/bench"] {
         expect(!AutoApproval.floor(not), "\(not) is not the floor")
     }
     expect(AutoApproval.userOnly("defaults write local.aiilluminati eyeBenchInbox /tmp/bench"), "other settings stay user-only (scope all may allow them)")
@@ -72,6 +75,14 @@ func testPermissionSeal() {
     expect(AICapabilities.rule(account, .screen) == .off, "a removed seal list too")
     AICapabilities.set(.on, for: account, .screen)
     expect(AICapabilities.rule(account, .screen) == .on && AICapabilities.rule(other, .screen) == .off, "set again: that one holds, the others stay off")
+    expect(AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(other, .web) == .off,
+           "after a changed list, a switch deleted with it (and one never set) stays off instead of its default")
+    AutoApproval.stop()
+    expect(!AutoApproval.active() && !SealedSettings.read(AutoApproval.untilKey).broken, "a value the app removes is sealed as removed")
+    SealedSettings.refuseForTests = true
+    expect(AICapabilities.rule(account, .screen) == .off && AutoApproval.wait == 300 && SealedSettings.read(AutoApproval.scopeKey).broken,
+           "no Keychain: every switch reads off, the set ones too")
+    SealedSettings.resetForTests()
 
     // Leave the test home as a sealed one for the tests after this.
     for key in [AICapabilities.key(account, .screen), AICapabilities.key(account, .terminal), AICapabilities.key(other, .screen),
@@ -157,8 +168,9 @@ func testPhonePermissions() {
     let log = (try? String(contentsOf: PhonePermissions.logFile, encoding: .utf8)) ?? ""
     expect(log.contains("\"who\":\"phone\"") && log.contains("eyeHandsFull") && log.contains("\"wider\":true") && !log.contains(phoneKey)
            && !log.contains(PhonePermissions.hash(phoneKey)), "each change is one log line, never a key")
-    expect(banners.contains { $0.hasPrefix(L("iPhone에서 권한을 바꿨어요", "Permissions changed on the iPhone")) } && pushes.isEmpty,
-           "a change from the phone is a Mac banner, not a push back: \(banners) \(pushes)")
+    expect(banners.contains { $0.hasPrefix(L("iPhone에서 권한을 바꿨어요", "Permissions changed on the iPhone")) }
+           && pushes.contains { $0.contains(L("Eye 전권", "Eye full access")) },
+           "a change from the phone is a Mac banner, and a widening a push too (every phone that gets alerts): \(banners) \(pushes)")
     AutoApproval.setScope(.safe); settle(); pushes = []
     AutoApproval.setScope(.all)
     settle()

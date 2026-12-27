@@ -64,8 +64,7 @@ final class PhonePermissions {
         case ("POST", ["pair"]): return pair(request, now: now)
         case ("POST", ["unpair"]):
             guard authorized(request) else { return .json(["error": L("이 iPhone은 권한을 바꿀 수 없어요.", "This iPhone cannot change permissions."), "pair": true], status: 403) }
-            PhoneKeychain.set(PhoneKeychain.permission, nil)
-            return .json(["ok": true])
+            return unpair() ? .json(["ok": true]) : .error(409, Self.unpairProblem)
         default: return .error(404, "not found")
         }
     }
@@ -103,7 +102,14 @@ final class PhonePermissions {
         return nil
     }
     var paired: Bool { PhoneKeychain.get(PhoneKeychain.permission) != nil }
-    func unpair() { PhoneKeychain.set(PhoneKeychain.permission, nil); pending.removeAll() }
+    // false: the Keychain kept it (the paired phone still may change permissions).
+    @discardableResult func unpair() -> Bool {
+        pending.removeAll()
+        guard PhoneKeychain.set(PhoneKeychain.permission, nil) else { return false }
+        log(["who": "mac", "what": "pairing", "after": "unpaired"])
+        return true
+    }
+    static let unpairProblem = L("키체인에서 지우지 못해 연결을 끊지 못했어요.", "Could not disconnect: the Keychain kept the key.")
 
     private func authorized(_ request: RemoteRequest) -> Bool {
         guard let given = request.headers["x-perm-key"], given.count == 64, let saved = PhoneKeychain.get(PhoneKeychain.permission) else { return false }
@@ -335,7 +341,7 @@ final class PhonePermissions {
                 }
             }
         }
-        guard wide, !phone else { return }
+        guard wide else { return }   // from the phone too: every phone that gets alerts hears of it
         widened.append(line)
         guard widened.count == 1 else { return }
         DispatchQueue.main.async {

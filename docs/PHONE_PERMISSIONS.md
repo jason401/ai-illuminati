@@ -85,7 +85,7 @@ The page keeps the key (`localStorage.permKey`), shows the digits with "Mac의 i
 reads `GET /api/perm` with the key every 2 s until `canChange` is true.
 
 ## POST /api/perm/unpair (header `x-perm-key`)
-Forgets the paired key → 200 `{"ok": true}`.
+Forgets the paired key → 200 `{"ok": true}`; 409 `{"error"}` when the Keychain kept it (still paired).
 
 ## Push
 A widening sends `title` "권한이 넓어졌어요", `body` what changed, `open` `#perm`: the page opens `#perm` for that hash

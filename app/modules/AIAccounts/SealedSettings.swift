@@ -4,9 +4,11 @@ import Security
 
 // The permission switches (auto-approval, Eye's full access, Settings by AI) carry a seal (2026-12-27): an AI allowed to
 // run commands could otherwise widen what it may do with `defaults write` or by editing the plist, around every card.
-// Each sealed value has an HMAC (a secret in the login Keychain, made once) in `permissionSeal`, and that list has its
-// own ("*"), so a value written, deleted or added outside the app reads `broken`: its owner takes its narrowest value
-// until the user sets it again in the app. The first run of this version seals what is there (the user's settings).
+// Each sealed value has an HMAC (a secret in the login Keychain, made once) in `permissionSeal`, a value the app removed
+// too, and that list has its own ("*"), so a value written, deleted or added outside the app reads `broken`: its owner
+// takes its narrowest value until the user sets it again in the app. A list found changed starts again strict ("~"):
+// every switch not set since reads broken, so deleting a switch together with the list never brings back its default.
+// No Keychain: every switch reads broken. The first run of this version seals what is there (the user's settings).
 // Tests and previews keep the secret in memory (never the real Keychain), as the settings themselves.
 public enum SealedSettings {
     public static let sealKey = "permissionSeal"
@@ -34,10 +36,10 @@ public enum SealedSettings {
         lock.lock(); defer { lock.unlock() }
         let value = defaults.object(forKey: key)
         if writing.contains(key) { return Read(value: value, broken: false) }
-        guard let secret = secret(defaults) else { return Read(value: value, broken: value != nil) }
+        guard let secret = secret(defaults) else { return Read(value: nil, broken: true) }
         let broken: Bool
         if let seals = verified(defaults, secret) {
-            if let seal = seals[key] { broken = value.map { mac(secret, key, $0) != seal } ?? true } else { broken = value != nil }
+            if let seal = seals[key] { broken = mac(secret, key, value) != seal } else { broken = value != nil || seals[strict] != nil }
         } else { broken = true }
         if broken, !reported.contains(key) {
             reported.insert(key)
@@ -56,9 +58,9 @@ public enum SealedSettings {
         writing.insert(key)
         if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
         if sealed(key), let secret = secret(defaults) {
-            var seals = verified(defaults, secret) ?? [:]
+            var seals = verified(defaults, secret) ?? [strict: "1"]
             // Read back: a Bool comes back as the same CFBoolean, a Double as its number, so the seal is of what is stored.
-            seals[key] = defaults.object(forKey: key).map { mac(secret, key, $0) }
+            seals[key] = mac(secret, key, defaults.object(forKey: key))
             save(seals, defaults, secret)
             reported.remove(key)
         }
@@ -84,8 +86,10 @@ public enum SealedSettings {
         if let text = value as? String { return "s:" + text }
         return "x:" + String(describing: value)
     }
-    static func mac(_ secret: SymmetricKey, _ key: String, _ value: Any) -> String {
-        Data(HMAC<SHA256>.authenticationCode(for: Data((key + "\u{0}" + canonical(value)).utf8), using: secret)).base64EncodedString()
+    static let strict = "~"
+    // nil: removed by the app (so a value put back around it reads broken too).
+    static func mac(_ secret: SymmetricKey, _ key: String, _ value: Any?) -> String {
+        Data(HMAC<SHA256>.authenticationCode(for: Data((key + "\u{0}" + (value.map(canonical) ?? "-")).utf8), using: secret)).base64EncodedString()
     }
     private static func listMAC(_ seals: [String: String], _ secret: SymmetricKey) -> String {
         let lines = seals.filter { $0.key != "*" }.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "\n")
@@ -113,11 +117,13 @@ public enum SealedSettings {
     // The Keychain's secret; the first time (none there) it is made and what is stored now is sealed. nil: the Keychain
     // could not be read (locked): every sealed value reads broken until it can, never a new secret over the old one.
     private static var failedAt: Date?
+    static var refuseForTests = false   // tests: a Keychain that cannot be read
     private static func secret(_ defaults: UserDefaults) -> SymmetricKey? {
         if let cachedSecret { return cachedSecret }
         // A Keychain that refused is asked again after a minute, not on every read (it may show a prompt each time).
         if let failedAt, Date().timeIntervalSince(failedAt) < 60 { return nil }
         if !usesRealKeychain {
+            if refuseForTests { return refused() }
             if memorySecret == nil { memorySecret = SymmetricKey(size: .bits256); migrate(defaults, memorySecret!) }
             return memorySecret
         }
@@ -164,6 +170,6 @@ public enum SealedSettings {
     static func resetForTests() {
         lock.lock(); defer { lock.unlock() }
         precondition(!usesRealKeychain)
-        memorySecret = nil; reported = []; lastList = nil
+        memorySecret = nil; reported = []; lastList = nil; failedAt = nil; refuseForTests = false
     }
 }

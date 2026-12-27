@@ -258,13 +258,25 @@ final class PhoneServer: ObservableObject {
     }
 
     // The page's key lives in the Keychain (2026-12-27): in the settings any AI could read it and so answer its own cards.
-    // An older version's key moves over unchanged, so a phone that scanned it keeps working.
+    // An older version's key moves over unchanged, so a phone that scanned it keeps working (where the Keychain refuses,
+    // it stays where that version kept it). A new key is never written in the settings: refused, it lasts this run only.
+    private var unsavedKey: String?
     var key: String {
         if let key = PhoneKeychain.get(PhoneKeychain.page) { return key }
-        let key = UserDefaults.app.string(forKey: Self.keyKey).flatMap { $0.isEmpty ? nil : $0 } ?? RemoteHTTP.newKey()
-        if PhoneKeychain.set(PhoneKeychain.page, key) { UserDefaults.app.removeObject(forKey: Self.keyKey) } else { UserDefaults.app.set(key, forKey: Self.keyKey) }
+        if let old = UserDefaults.app.string(forKey: Self.keyKey), !old.isEmpty {
+            if PhoneKeychain.set(PhoneKeychain.page, old) { UserDefaults.app.removeObject(forKey: Self.keyKey) }
+            return old
+        }
+        if let unsavedKey { return unsavedKey }
+        let key = RemoteHTTP.newKey()
+        if !PhoneKeychain.set(PhoneKeychain.page, key) {
+            unsavedKey = key
+            DispatchQueue.main.async { self.problem = Self.keychainProblem }
+        }
         return key
     }
+    static let keychainProblem = L("폰 페이지 키를 키체인에 저장하지 못했어요. 앱을 다시 켜면 QR을 다시 찍어야 해요.",
+                                   "Could not save the phone page's key in the Keychain. After a restart, scan the QR again.")
     func address(_ status: TailnetStatus) -> String? { status.url.map { $0.absoluteString + "?k=" + key } }
 
     // After each Tailscale check: which other Macs are online, and what this Mac's page offers them (DeviceSync
@@ -314,10 +326,11 @@ final class PhoneServer: ObservableObject {
     }
 
     func newKey() {
-        let key = RemoteHTTP.newKey()
-        if PhoneKeychain.set(PhoneKeychain.page, key) { UserDefaults.app.removeObject(forKey: Self.keyKey) } else { UserDefaults.app.set(key, forKey: Self.keyKey) }
+        // Refused by the Keychain: nothing changes and the window says so (the old key would still be read from there).
+        guard PhoneKeychain.set(PhoneKeychain.page, RemoteHTTP.newKey()) else { problem = Self.keychainProblem; return }
+        UserDefaults.app.removeObject(forKey: Self.keyKey); unsavedKey = nil
         push.removeAll()   // the phones that subscribed with the old key are locked out too
-        PhonePermissions.shared.unpair()   // and the one that could change permissions
+        if !PhonePermissions.shared.unpair() { problem = PhonePermissions.unpairProblem }   // and the one that could change permissions
         if running { server?.stop(); server = nil; running = false; listen() }
         PhoneAccess.shared.refresh()   // the other Macs get the new address
     }
@@ -844,7 +857,9 @@ struct PhonePairingSection: View {
                 SecureField(L("6자리", "6 digits"), text: $draft.code).frame(width: 110).onSubmit(confirm)
                 Button(L("연결", "Connect"), action: confirm).disabled(draft.code.filter(\.isNumber).count != 6)
                 if draft.paired {
-                    Button(L("연결 끊기", "Disconnect")) { PhonePermissions.shared.unpair(); draft.paired = false }
+                    Button(L("연결 끊기", "Disconnect")) {
+                        if PhonePermissions.shared.unpair() { draft.paired = false } else { draft.problem = PhonePermissions.unpairProblem }
+                    }
                 }
             }
             .controlSize(.small)

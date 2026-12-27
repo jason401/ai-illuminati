@@ -11,9 +11,17 @@ public final class DebateCancellation {
     private var cancelled = false
     private var processes: [Process] = []
     private var children: [DebateCancellation] = []
+    private var handlers: [() -> Void] = []
     public init() {}
 
     public var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    func onCancel(_ handler: @escaping () -> Void) {
+        lock.lock()
+        let stop = cancelled
+        if !stop { handlers.append(handler) }
+        lock.unlock()
+        if stop { handler() }
+    }
     // A token that stops with this one (a meeting an answer convened stops with that answer), or on its own.
     public func child() -> DebateCancellation {
         let token = DebateCancellation()
@@ -27,8 +35,10 @@ public final class DebateCancellation {
     }
     public func detach(_ process: Process) { lock.lock(); processes.removeAll { $0 === process }; lock.unlock() }
     public func cancel() {
-        lock.lock(); cancelled = true; let active = processes, followers = children; children = []; lock.unlock()
+        lock.lock(); cancelled = true; let active = processes, followers = children, callbacks = handlers
+        children = []; handlers = []; lock.unlock()
         followers.forEach { $0.cancel() }
+        callbacks.forEach { $0() }
         active.forEach(Self.end)
     }
     public static func end(_ process: Process) {

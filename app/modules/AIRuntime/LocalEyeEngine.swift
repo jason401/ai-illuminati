@@ -223,33 +223,51 @@ public enum EyeEngine {
     public static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280,
                                 priority: Priority = .normal, instructions: String = "",
                                 saveCheckpoint: String? = nil) -> Result<Fed, Failure> {
+        keyframe(png: png, screen: screen, note: note, budget: budget, priority: priority, instructions: instructions,
+                 saveCheckpoint: saveCheckpoint, cancel: nil)
+    }
+    static func keyframe(png: Data, screen: CGSize, note: String = "", budget: Int = 1280,
+                         priority: Priority = .normal, instructions: String = "",
+                         saveCheckpoint: String? = nil, cancel: DebateCancellation?) -> Result<Fed, Failure> {
         var body: [String: Any] = ["image": png.base64EncodedString(), "screen": [screen.width, screen.height],
                                    "note": note, "budget": budget, "priority": priority.rawValue]
         if !instructions.isEmpty { body["instructions"] = instructions }
         if let saveCheckpoint { body["save_checkpoint"] = saveCheckpoint }
-        return post("/eye/keyframe", body, timeout: 60).map(fed)
+        return post("/eye/keyframe", body, timeout: 60, cancel: cancel).map(fed)
     }
     /// Parts that changed (PNGs at points and their rectangles on the screen, top-left origin).
     public static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "",
                              priority: Priority = .normal, budget: Int = 640, allowMulti: Bool = false,
                              saveCheckpoint: String? = nil) -> Result<Fed, Failure> {
+        delta(crops, note: note, priority: priority, budget: budget, allowMulti: allowMulti, saveCheckpoint: saveCheckpoint, cancel: nil)
+    }
+    static func delta(_ crops: [(png: Data, rect: CGRect)], note: String = "",
+                      priority: Priority = .normal, budget: Int = 640, allowMulti: Bool = false,
+                      saveCheckpoint: String? = nil, cancel: DebateCancellation?) -> Result<Fed, Failure> {
         let list = crops.map { ["image": $0.png.base64EncodedString(), "rect": [$0.rect.minX, $0.rect.minY, $0.rect.width, $0.rect.height]] as [String: Any] }
         var body: [String: Any] = ["crops": list, "note": note, "priority": priority.rawValue,
                                    "budget": budget, "allow_multi": allowMulti]
         if let saveCheckpoint { body["save_checkpoint"] = saveCheckpoint }
-        return post("/eye/delta", body, timeout: 30).map(fed)
+        return post("/eye/delta", body, timeout: 30, cancel: cancel).map(fed)
     }
     public static func decide(goal: String?, note: String = "", maxTokens: Int = 64,
                               fromCheckpoint: String? = nil, restoreAfter: Bool = false) -> Result<Answer, Failure> {
+        decide(goal: goal, note: note, maxTokens: maxTokens, fromCheckpoint: fromCheckpoint, restoreAfter: restoreAfter, cancel: nil)
+    }
+    static func decide(goal: String?, note: String = "", maxTokens: Int = 64,
+                       fromCheckpoint: String? = nil, restoreAfter: Bool = false,
+                       cancel: DebateCancellation?) -> Result<Answer, Failure> {
         var body: [String: Any] = ["goal": goal ?? "", "note": note, "max_tokens": maxTokens, "restore_after": restoreAfter]
         if let fromCheckpoint { body["from_checkpoint"] = fromCheckpoint }
-        return post("/eye/decide", body, timeout: 30).map(Answer.from)
+        return post("/eye/decide", body, timeout: 30, cancel: cancel).map(Answer.from)
     }
-    public static func checkpoint(_ name: String = "clean") -> Result<Int, Failure> {
-        post("/eye/checkpoint", ["name": name], timeout: 10).map { ($0["tokens"] as? NSNumber)?.intValue ?? 0 }
+    public static func checkpoint(_ name: String = "clean") -> Result<Int, Failure> { checkpoint(name, cancel: nil) }
+    static func checkpoint(_ name: String = "clean", cancel: DebateCancellation?) -> Result<Int, Failure> {
+        post("/eye/checkpoint", ["name": name], timeout: 10, cancel: cancel).map { ($0["tokens"] as? NSNumber)?.intValue ?? 0 }
     }
-    public static func restore(_ name: String = "clean") -> Result<Int, Failure> {
-        post("/eye/restore", ["name": name], timeout: 10).map { ($0["tokens"] as? NSNumber)?.intValue ?? 0 }
+    public static func restore(_ name: String = "clean") -> Result<Int, Failure> { restore(name, cancel: nil) }
+    static func restore(_ name: String = "clean", cancel: DebateCancellation?) -> Result<Int, Failure> {
+        post("/eye/restore", ["name": name], timeout: 10, cancel: cancel).map { ($0["tokens"] as? NSNumber)?.intValue ?? 0 }
     }
     public static func reset() { _ = post("/eye/reset", [:], timeout: 5) }
 
@@ -259,7 +277,9 @@ public enum EyeEngine {
             needKeyframe: json["need_keyframe"] as? Bool ?? false, skipped: json["skipped"] as? Bool ?? false)
     }
 
-    static func post(_ path: String, _ body: [String: Any], timeout: TimeInterval) -> Result<[String: Any], Failure> {
+    static func post(_ path: String, _ body: [String: Any], timeout: TimeInterval,
+                     cancel: DebateCancellation? = nil) -> Result<[String: Any], Failure> {
+        if cancel?.isCancelled == true { return .failure(Failure(message: "Cancelled")) }
         guard let url = URL(string: address + path), let data = try? JSONSerialization.data(withJSONObject: body) else {
             return .failure(Failure(message: "bad request"))
         }
@@ -280,8 +300,10 @@ public enum EyeEngine {
             let message = (json?["error"] as? [String: Any])?["message"] as? String ?? error?.localizedDescription
             result = .failure(Failure(message: message ?? "HTTP \(status)"))
         }
+        cancel?.onCancel { task.cancel() }
         task.resume()
         if done.wait(timeout: .now() + timeout + 1) == .timedOut { task.cancel(); done.wait() }   // a cancel calls back at once
+        if cancel?.isCancelled == true { return .failure(Failure(message: "Cancelled")) }
         return result
     }
 }

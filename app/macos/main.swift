@@ -179,6 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         model.updater.start()
         // The bridge's tool socket first, then the outside servers (Settings → MCP, and mcp.json's: AI Face's Connect writes there).
         ToolHub.shared.start()
+        ModelHubApp.shared.start()
         ExternalMCP.keepRunningServers()
         ExternalMCP.shared.start()
         ExternalMCPInbox.start()
@@ -220,6 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         TodoScheduler.shared?.closeClocks()
         discussion.cancelAll()
         discussion.saveDrafts()   // unsent message boxes and their pictures wait for the next launch
+        ModelHubApp.shared.stop()
         ExternalMCP.shared.stopAll()
         if EyeEngine.isOn { EyeEngine.stop() }   // also ends with stopAll below; first so the menu and panel agree
         LocalServer.stopAll(quitting: true)   // a local server the app started (it would also stop itself within 2 s)

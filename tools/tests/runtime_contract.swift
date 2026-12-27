@@ -1617,3 +1617,422 @@ let unsure = ScreenYesNo(yes: 0.6, prefillMS: 0, totalMS: 0)
 expect(unsure.answer(sure: 0.8) == nil && unsure.answer(sure: 0.55) == true && ScreenYesNo(yes: 0.1, prefillMS: 0, totalMS: 0).answer(sure: 0.8) == false,
        "unsure is nil, so the next lane decides")
 print("PASS: screen multiple choice (unsupported engines, scores in order, shares, yes/no, unsure)")
+
+// MARK: - ModelHub API v1 (modelhub.sock: wire framing, LOCAL_PEERTOKEN, auth, infer.*, screen.session.*, cleanup)
+do {
+    // 1. Wire framing & DTO boundary tests (Item #1)
+    if case .failure(let e) = ModelHubWire.decodeRequest(Data()) {
+        expect(e.code == ModelHubErrorCode.invalidRequest, "empty request fails invalid_request")
+    } else { expect(false, "empty request must fail") }
+    if case .failure(let e) = ModelHubWire.decodeRequest(Data("{\"id\":\"1\"".utf8)) {
+        expect(e.code == ModelHubErrorCode.invalidRequest, "truncated JSON fails invalid_request")
+    } else { expect(false, "truncated JSON must fail") }
+    if case .failure(let e) = ModelHubWire.decodeRequest(Data(repeating: 0x41, count: ModelHubWire.maxRequestBytes + 1)) {
+        expect(e.code == ModelHubErrorCode.frameTooLarge, "oversized request fails frame_too_large")
+    } else { expect(false, "oversized request must fail") }
+    if case .success(let decoded) = ModelHubWire.decodeRequest(Data(#"{"id":"r1","op":"status","params":{"x":1}}"#.utf8)) {
+        expect(decoded.id == "r1" && decoded.op == "status" && decoded.params?["x"]?.intValue == 1, "valid request decodes cleanly")
+    } else { expect(false, "valid request should decode") }
+    // Double -> Int boundary safety (2^63 rounds from Double(Int.max) and must NEVER trap!).
+    expect(ModelHubJSON.double(9223372036854775808.0).intValue == nil, "2^63 double must return nil, not trap")
+    expect(ModelHubJSON.double(-1e19).intValue == nil, "below Int.min double must return nil")
+    expect(ModelHubJSON.double(-9223372036854775808.0).intValue == Int.min, "exact Int.min double converts cleanly")
+    expect(ModelHubJSON.double(.infinity).intValue == nil && ModelHubJSON.double(.nan).intValue == nil, "inf/nan double must return nil")
+    expect(ModelHubJSON.double(42.0).intValue == 42 && ModelHubJSON.double(1.5).intValue == nil, "exact integral double converts cleanly")
+
+    // DTO round-trips
+    let sampleRef = ModelRef.cloud(accountID: "acc-1", model: "claude-haiku", effort: "low")
+    expect(ModelRefDTO(sampleRef).modelRef == sampleRef, "cloud ModelRefDTO round-trip")
+    let localRef = ModelRef.local(recordID: "eye:mlx-community/Qwen3.5-2B-4bit")
+    expect(ModelRefDTO(localRef).modelRef == localRef, "local ModelRefDTO round-trip")
+    let choiceDTO = ModelHubChoiceDTO(.auto(.medium))
+    expect(choiceDTO.modelChoice == .auto(.medium), "auto ModelHubChoiceDTO round-trip")
+    expect(ModelHubChoiceDTO(.localOnly).modelChoice == .localOnly, "localOnly ModelHubChoiceDTO round-trip")
+    let feedDTO = ScreenFeedDTO(ScreenFeed(tokens: 42, visionMS: 10, prefillMS: 20, unitPoints: 14.0, needKeyframe: false, skipped: false))
+    let feedJSON = try! ModelHubJSON.from(feedDTO)
+    expect((try? feedJSON.decode(ScreenFeedDTO.self)) == feedDTO, "ScreenFeedDTO round-trip")
+    let ansDTO = ScreenAnswerDTO(ScreenAnswer(action: "click", mark: 3, x: 100, y: 200, point: CGPoint(x: 50, y: 60),
+                                              destination: nil, direction: nil, keys: nil, text: nil, url: nil, valid: true,
+                                              raw: "click 3", prefillMS: 5, decodeMS: 6, totalMS: 11, needKeyframe: false))
+    expect((try? ModelHubJSON.from(ansDTO).decode(ScreenAnswerDTO.self)) == ansDTO, "ScreenAnswerDTO round-trip")
+    let scoresDTO = ScreenScoresDTO(ScreenScores(scores: [ScreenScore(candidate: "yes", logProb: -0.1), ScreenScore(candidate: "no", logProb: -2.0)], prefillMS: 2, totalMS: 5))
+    expect((try? ModelHubJSON.from(scoresDTO).decode(ScreenScoresDTO.self)) == scoresDTO && scoresDTO.shares.count == 2, "ScreenScoresDTO round-trip")
+
+    // Image input validation: peer-owned regular file, symlink rejection, '..' rejection, inline base64
+    let imgDir = URL(fileURLWithPath: home).appendingPathComponent("mh-img")
+    try! fm.createDirectory(at: imgDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let imgFile = imgDir.appendingPathComponent("ok.png")
+    let pngStub = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4])
+    try! pngStub.write(to: imgFile)
+    if case .success(let loaded) = ModelHubWire.loadImage(ModelHubImageInput(path: imgFile.path), peerUID: geteuid()) {
+        expect(loaded == pngStub, "owned regular image file loads")
+    } else { expect(false, "owned regular image file should load") }
+    let symFile = imgDir.appendingPathComponent("link.png")
+    try? fm.removeItem(at: symFile)
+    try! fm.createSymbolicLink(at: symFile, withDestinationURL: imgFile)
+    if case .failure(let e) = ModelHubWire.loadImage(ModelHubImageInput(path: symFile.path), peerUID: geteuid()) {
+        expect(e.code == ModelHubErrorCode.invalidRequest, "symlink image rejected: \(e)")
+    } else { expect(false, "symlink image must be rejected") }
+    if case .failure(let e) = ModelHubWire.loadImage(ModelHubImageInput(path: imgDir.path + "/../mh-img/ok.png"), peerUID: geteuid()) {
+        expect(e.code == ModelHubErrorCode.invalidRequest, "'..' path rejected")
+    } else { expect(false, "'..' path must be rejected") }
+    if case .failure(let e) = ModelHubWire.loadImage(ModelHubImageInput(path: imgFile.path), peerUID: geteuid() &+ 1) {
+        expect(e.code == ModelHubErrorCode.forbidden, "wrong owner UID rejected")
+    } else { expect(false, "wrong owner UID must be rejected") }
+    if case .success(let b64) = ModelHubWire.loadImage(ModelHubImageInput(base64: pngStub.base64EncodedString()), peerUID: geteuid()) {
+        expect(b64 == pngStub, "valid inline base64 image loads")
+    } else { expect(false, "valid inline base64 image should load") }
+    let bigB64 = Data(repeating: 0x42, count: ModelHubWire.maxInlineImageBytes + 16).base64EncodedString()
+    if case .failure(let e) = ModelHubWire.loadImage(ModelHubImageInput(base64: bigB64), peerUID: geteuid()) {
+        expect(e.code == ModelHubErrorCode.frameTooLarge, "oversized inline base64 rejected")
+    } else { expect(false, "oversized inline base64 must be rejected") }
+
+    // 2. Real macOS LOCAL_PEERTOKEN kernel syscall verification over a real AF_UNIX socketpair!
+    var pairFDs: [Int32] = [-1, -1]
+    expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pairFDs) == 0, "socketpair created")
+    defer { close(pairFDs[0]); close(pairFDs[1]) }
+    let audit = KernelPeerVerifier.readAuditToken(fd: pairFDs[0])
+    expect(audit?.pid == getpid() && audit?.euid == geteuid(), "LOCAL_PEERTOKEN returns our real pid and euid: \(String(describing: audit))")
+    // Production KernelPeerVerifier must reject this unsigned/ad-hoc test binary!
+    if case .failure(let e) = KernelPeerVerifier().verify(fd: pairFDs[0]) {
+        expect(e.code == ModelHubErrorCode.unauthorized, "KernelPeerVerifier rejects unsigned test binary: \(e.message)")
+    } else { expect(false, "KernelPeerVerifier must reject unsigned test binary") }
+
+    // 3. Full ModelHubServer end-to-end tests over a temp UDS (Items #2 & #3)
+    final class StubVerifier: ModelHubPeerVerifier, @unchecked Sendable {
+        let lock = NSLock()
+        var allow = true
+        var peer = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: "local.test.app", signingCertSHA256: "cert123")
+        func verify(fd: Int32) -> Result<ModelHubPeer, ModelHubWireError> {
+            lock.withLock {
+                allow ? .success(peer) : .failure(ModelHubWireError(ModelHubErrorCode.unauthorized, "unsigned peer"))
+            }
+        }
+    }
+    final class StubAuthorizer: ModelHubAuthorizer, @unchecked Sendable {
+        let lock = NSLock()
+        let validToken = "tok-secret-1234"
+        var revokedIDs: Set<String> = []
+        let client = ModelHubClientRecord(id: "cli-eye-1", displayName: "Test Eye", bundleID: "local.test.app",
+                                          signingCertSHA256: "cert123", tokenHash: ModelHubCrypto.sha256Hex("tok-secret-1234"))
+        func authenticate(peer: ModelHubPeer, appName: String, token: String?, cancel: RunCancellation) -> ModelHubAuthResult {
+            if token == validToken { return .approved(client: client, issuedToken: nil) }
+            if token == nil { return .approved(client: client, issuedToken: validToken) }
+            return .denied(code: ModelHubErrorCode.unauthorized, message: "bad token")
+        }
+        func isRevoked(clientID: String) -> Bool { lock.withLock { revokedIDs.contains(clientID) } }
+        func allowedForScreen(_ account: Account) -> Bool { !account.isSchool }
+    }
+    final class TrackingCaller: ScreenCloudCall, @unchecked Sendable {
+        let ref: ModelRef
+        let run: RunConditions
+        let lock = NSLock()
+        var warmed = 0, sent = 0, cancelled = 0
+        var sleepSec: Double = 0
+        init(ref: ModelRef, run: RunConditions) { self.ref = ref; self.run = run }
+        func warm() { lock.withLock { warmed += 1 } }
+        func send(prompt: String, images: [Data], timeout: TimeInterval, cancel: RunCancellation,
+                  event: @escaping (String) -> Void, onText: ((String) -> Void)?) throws -> Result<String, ModelFailure> {
+            lock.withLock { sent += 1 }
+            // Verify server stripped privileged fields and stamped external client usageKind!
+            expect(run.folders == nil && run.screenTools == nil && run.permission == nil && run.steering == nil && run.hands == nil,
+                   "server RunConditions has zero privileged fields")
+            expect(run.usageKind == "external:cli-eye-1", "server stamped external:<clientId> usageKind: \(String(describing: run.usageKind))")
+            event("launch")
+            onText?("Hel")
+            event("first")
+            if sleepSec > 0 {
+                let end = Date().addingTimeInterval(sleepSec)
+                while Date() < end {
+                    if cancel.isCancelled { return .failure(.failed("Cancelled")) }
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+            }
+            onText?("Hello world")
+            event("result")
+            event("exit")
+            return .success("Hello world")
+        }
+        func cancel() { lock.withLock { cancelled += 1 } }
+    }
+    final class FakeScreenSession: ScreenModelSession, @unchecked Sendable {
+        let lock = NSLock()
+        var isOn: Bool { lock.withLock { _on } }
+        private var _on = false
+        var stoppedCount = 0
+        var lastKeyframeBytes = 0
+        var profile: ScreenProfile { ScreenProfile(budget: 960, contextCrop: true, rekeyShare: 0.35, measured: true) }
+        func start(cancel: RunCancellation?, progress: ((String) -> Void)?) -> String? {
+            progress?("loading")
+            lock.withLock { _on = true }
+            return nil
+        }
+        func stop() { lock.withLock { _on = false; stoppedCount += 1 } }
+        func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String,
+                      saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> {
+            lock.withLock { lastKeyframeBytes = png.count }
+            return .success(ScreenFeed(tokens: 100, visionMS: 12, prefillMS: 18, unitPoints: 14, needKeyframe: false, skipped: false))
+        }
+        func delta(_ crops: [(png: Data, rect: CGRect)], priority: ScreenPriority, budget: Int, allowMulti: Bool,
+                   saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> {
+            .success(ScreenFeed(tokens: 112, visionMS: 4, prefillMS: 6, unitPoints: nil, needKeyframe: false, skipped: false))
+        }
+        func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<ScreenAnswer, ScreenFailure> {
+            .success(ScreenAnswer(action: "click", mark: 2, x: 500, y: 300, point: CGPoint(x: 400, y: 200),
+                                  destination: nil, direction: nil, keys: nil, text: nil, url: nil, valid: true,
+                                  raw: "click #2", prefillMS: 5, decodeMS: 7, totalMS: 12, needKeyframe: false))
+        }
+        func checkpoint(_ name: String) -> Result<Int, ScreenFailure> { .success(100) }
+        func restore(_ name: String) -> Result<Int, ScreenFailure> { .success(100) }
+        func reset() {}
+        func score(_ candidates: [String], question: String, fromCheckpoint: String?) -> Result<ScreenScores, ScreenFailure> {
+            .success(ScreenScores(scores: candidates.enumerated().map { ScreenScore(candidate: $1, logProb: $0 == 0 ? -0.1 : -3.0) }, prefillMS: 2, totalMS: 4))
+        }
+    }
+
+    let verifier = StubVerifier()
+    let auth = StubAuthorizer()
+    // Dedicated 0700 temp directory (never chmod shared /tmp!).
+    let sockDir = "/tmp/mh-rt-\(UUID().uuidString.prefix(8))"
+    let sockPath = sockDir + "/s.sock"
+    defer { try? fm.removeItem(atPath: sockDir) }
+    let server = ModelHubServer(socketPath: sockPath, peerVerifier: verifier, authorizer: auth)
+    var createdCallers: [TrackingCaller] = []
+    let callerLock = NSLock()
+    var nextSleep: Double = 0
+    server.screenCallerFactory = { ref, run in
+        let c = TrackingCaller(ref: ref, run: run)
+        callerLock.withLock { c.sleepSec = nextSleep; createdCallers.append(c) }
+        return c
+    }
+    let fakeSession = FakeScreenSession()
+    server.screenSessionFactory = { _ in fakeSession }
+
+    let personalClaude = Account(id: "mh-personal", provider: .claude, name: "Personal", dir: AccountStore.accountsDir + "/mh-personal", school: false)
+    let schoolClaude = Account(id: "mh-school", provider: .claude, name: "Stanford", dir: AccountStore.accountsDir + "/mh-school", school: true)
+    ModelHub.update(accounts: [personalClaude, schoolClaude], usage: [:])
+
+    try! server.start()
+    defer { server.stop() }
+    var sockStat = stat()
+    expect(stat(sockPath, &sockStat) == 0 && (sockStat.st_mode & 0o777) == 0o600, "modelhub.sock has 0600 permissions")
+
+    func openClient() -> Int32 {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        expect(fd >= 0, "socket() ok")
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(sockPath.utf8)
+        withUnsafeMutableBytes(of: &addr.sun_path) { raw in raw.copyBytes(from: bytes); raw[bytes.count] = 0 }
+        let rc = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        expect(rc == 0, "connect() ok")
+        var tv = timeval(tv_sec: 5, tv_usec: 0)
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        return fd
+    }
+    func sendJSON(_ fd: Int32, _ req: ModelHubRequest) {
+        var data = try! JSONEncoder().encode(req)
+        data.append(0x0A)
+        data.withUnsafeBytes { raw in _ = write(fd, raw.baseAddress!, raw.count) }
+    }
+    func readMsg(_ fd: Int32) -> ModelHubServerMessage? {
+        var buf = Data(), b: UInt8 = 0
+        while read(fd, &b, 1) == 1 {
+            if b == 0x0A { break }
+            buf.append(b)
+        }
+        return buf.isEmpty ? nil : try? JSONDecoder().decode(ModelHubServerMessage.self, from: buf)
+    }
+    func readUntilFinal(_ fd: Int32, id: String) -> [ModelHubServerMessage] {
+        var out: [ModelHubServerMessage] = []
+        while let m = readMsg(fd) {
+            out.append(m)
+            if m.id == id && (m.type == "ok" || m.type == "error") { break }
+        }
+        return out
+    }
+
+    // 3a. Failing peer verifier -> fail-closed unauthorized error and disconnect.
+    verifier.lock.withLock { verifier.allow = false }
+    let badPeerFD = openClient()
+    let badPeerMsg = readMsg(badPeerFD)
+    expect(badPeerMsg?.type == "error" && badPeerMsg?.code == ModelHubErrorCode.unauthorized, "unsigned peer rejected on accept")
+    close(badPeerFD)
+    verifier.lock.withLock { verifier.allow = true }
+
+    // 3b. Unauthenticated request before hello -> unauthorized; overflow protocol -> invalid_request; wrong protocol -> protocol_mismatch.
+    let c1 = openClient()
+    sendJSON(c1, ModelHubRequest(id: "u1", op: "status"))
+    let unauth = readMsg(c1)
+    expect(unauth?.type == "error" && unauth?.code == ModelHubErrorCode.unauthorized, "op before hello rejected")
+    let rawOverflow = Data("{\"id\":\"h-ov\",\"op\":\"hello\",\"params\":{\"protocol\":9223372036854775808.0,\"appName\":\"Eye\"}}\n".utf8)
+    rawOverflow.withUnsafeBytes { raw in _ = write(c1, raw.baseAddress!, raw.count) }
+    let ovReply = readMsg(c1)
+    expect(ovReply?.type == "error" && ovReply?.code == ModelHubErrorCode.invalidRequest, "2^63 protocol returns invalid_request without crashing")
+    sendJSON(c1, ModelHubRequest(id: "h-bad", op: "hello", params: ["protocol": .int(99), "appName": .string("Eye")]))
+    let mismatch = readMsg(c1)
+    expect(mismatch?.type == "error" && mismatch?.code == ModelHubErrorCode.protocolMismatch, "wrong protocol returns protocol_mismatch")
+    sendJSON(c1, ModelHubRequest(id: "h-ok", op: "hello", params: ["protocol": .int(1), "appName": .string("Eye"), "token": .string(auth.validToken)]))
+    let helloOK = readMsg(c1)
+    expect(helloOK?.type == "ok" && helloOK?.data?.objectValue?["clientId"]?.stringValue == "cli-eye-1", "valid hello succeeds")
+
+    // 3c. status & models.list & models.pick (school excluded for ALL purposes: screen AND chat/text!)
+    sendJSON(c1, ModelHubRequest(id: "st", op: "status"))
+    let st = readMsg(c1)
+    expect(st?.type == "ok" && st?.data?.objectValue?["online"] != nil, "status returns online & defaultScreenModel")
+
+    sendJSON(c1, ModelHubRequest(id: "ml", op: "models.list", params: ["purpose": .string("screen")]))
+    let ml = readMsg(c1)
+    let excluded = ml?.data?.objectValue?["excluded"]?.arrayValue ?? []
+    expect(ml?.type == "ok" && excluded.contains(where: { $0.objectValue?["accountId"]?.stringValue == "mh-school" }),
+           "models.list(screen) excludes school account")
+
+    sendJSON(c1, ModelHubRequest(id: "ml-chat", op: "models.list", params: ["purpose": .string("chat")]))
+    let mlChat = readMsg(c1)
+    let excludedChat = mlChat?.data?.objectValue?["excluded"]?.arrayValue ?? []
+    let modelsChat = mlChat?.data?.objectValue?["models"]?.arrayValue ?? []
+    expect(mlChat?.type == "ok"
+           && excludedChat.contains(where: { $0.objectValue?["accountId"]?.stringValue == "mh-school" })
+           && !modelsChat.contains(where: { $0.objectValue?["ref"]?.objectValue?["accountId"]?.stringValue == "mh-school" }),
+           "models.list(chat) also excludes school account")
+
+    // 3d. School account MUST be forbidden for BOTH screen AND text infer.run!
+    let schoolRef = try! ModelHubJSON.from(ModelRefDTO(.cloud(accountID: "mh-school", model: "claude-haiku", effort: nil)))
+    sendJSON(c1, ModelHubRequest(id: "inf-school", op: "infer.run", params: [
+        "ref": schoolRef, "prompt": .string("click"), "purpose": .string("screen"),
+        "images": try! ModelHubJSON.from([ModelHubImageInput(base64: pngStub.base64EncodedString())])
+    ]))
+    let schoolRes = readMsg(c1)
+    expect(schoolRes?.type == "error" && schoolRes?.code == ModelHubErrorCode.forbidden, "school account blocked on infer.run(screen)")
+
+    sendJSON(c1, ModelHubRequest(id: "inf-school-text", op: "infer.run", params: [
+        "ref": schoolRef, "prompt": .string("hello"), "purpose": .string("text")
+    ]))
+    let schoolTextRes = readMsg(c1)
+    expect(schoolTextRes?.type == "error" && schoolTextRes?.code == ModelHubErrorCode.forbidden, "school account blocked on infer.run(text)")
+
+    // 3e. infer.warm + infer.run streaming + warm caller reuse!
+    let personalRef = try! ModelHubJSON.from(ModelRefDTO(.cloud(accountID: "mh-personal", model: "claude-haiku", effort: nil)))
+    sendJSON(c1, ModelHubRequest(id: "w1", op: "infer.warm", params: ["callerId": .string("slot-1"), "ref": personalRef, "purpose": .string("screen")]))
+    expect(readMsg(c1)?.type == "ok", "infer.warm succeeds")
+    expect(callerLock.withLock { createdCallers.count == 1 && createdCallers[0].warmed == 1 }, "warm() called once")
+
+    sendJSON(c1, ModelHubRequest(id: "r1", op: "infer.run", params: [
+        "callerId": .string("slot-1"), "ref": personalRef, "prompt": .string("what is on screen?"),
+        "purpose": .string("screen"), "ephemeral": .bool(true), "stream": .bool(true),
+        "images": try! ModelHubJSON.from([ModelHubImageInput(path: imgFile.path)])
+    ]))
+    let streamMsgs = readUntilFinal(c1, id: "r1")
+    expect(streamMsgs.contains(where: { $0.type == "event" && $0.name == "first" }), "stream sent first event")
+    expect(streamMsgs.contains(where: { $0.type == "chunk" && $0.text == "Hel" }), "stream sent chunk")
+    expect(streamMsgs.last?.type == "ok" && streamMsgs.last?.data?.objectValue?["text"]?.stringValue == "Hello world", "stream finished with ok text")
+    expect(callerLock.withLock { createdCallers.count == 1 && createdCallers[0].sent == 1 }, "warm caller reused without recreating")
+
+    // 3f. Mid-stream cancel interrupts in-flight infer.run immediately!
+    callerLock.withLock { nextSleep = 10.0 }
+    sendJSON(c1, ModelHubRequest(id: "w2", op: "infer.warm", params: ["callerId": .string("slot-slow"), "ref": personalRef]))
+    expect(readMsg(c1)?.type == "ok", "slow caller warmed")
+    sendJSON(c1, ModelHubRequest(id: "r-slow", op: "infer.run", params: [
+        "callerId": .string("slot-slow"), "ref": personalRef, "prompt": .string("slow"),
+        "images": try! ModelHubJSON.from([ModelHubImageInput(base64: pngStub.base64EncodedString())])
+    ]))
+    // Wait until first event confirms worker is running, then send cancel on the SAME persistent connection!
+    var sawLaunch = false
+    while let m = readMsg(c1) {
+        if m.id == "r-slow" && m.type == "event" && m.name == "first" { sawLaunch = true; break }
+    }
+    expect(sawLaunch, "slow call started streaming")
+    sendJSON(c1, ModelHubRequest(id: "c-slow", op: "cancel", params: ["target": .string("r-slow")]))
+    var gotCancelOK = false, gotSlowCancelled = false
+    let cancelDeadline = Date().addingTimeInterval(3)
+    while Date() < cancelDeadline && (!gotCancelOK || !gotSlowCancelled) {
+        guard let m = readMsg(c1) else { break }
+        if m.id == "c-slow" && m.type == "ok" && m.data?.objectValue?["cancelled"]?.boolValue == true { gotCancelOK = true }
+        if m.id == "r-slow" && m.type == "error" && m.code == ModelHubErrorCode.cancelled { gotSlowCancelled = true }
+    }
+    expect(gotCancelOK && gotSlowCancelled, "cancel interrupted slow infer.run immediately on persistent connection")
+    callerLock.withLock { nextSleep = 0 }
+
+    // 3g. Local screen session full round-trip: start -> keyframe -> delta -> decide -> checkpoint -> restore -> score -> reset
+    sendJSON(c1, ModelHubRequest(id: "ss-start", op: "screen.session.start", params: ["sessionId": .string("s1")]))
+    let ssStart = readUntilFinal(c1, id: "ss-start")
+    expect(ssStart.contains(where: { $0.type == "progress" && $0.text == "loading" }) && ssStart.last?.type == "ok",
+           "screen.session.start streamed progress and returned profile")
+    sendJSON(c1, ModelHubRequest(id: "ss-kf", op: "screen.session.keyframe", params: [
+        "sessionId": .string("s1"), "image": try! ModelHubJSON.from(ModelHubImageInput(path: imgFile.path)),
+        "screen": .object(["w": .double(1440), "h": .double(900)]), "budget": .int(960), "priority": .string("normal")
+    ]))
+    expect(readMsg(c1)?.data?.objectValue?["tokens"]?.intValue == 100 && fakeSession.lastKeyframeBytes == pngStub.count, "keyframe round-trip")
+    sendJSON(c1, ModelHubRequest(id: "ss-delta", op: "screen.session.delta", params: [
+        "sessionId": .string("s1"),
+        "crops": try! ModelHubJSON.from([ModelHubCropInput(image: ModelHubImageInput(base64: pngStub.base64EncodedString()), rect: ScreenRectDTO(x: 0, y: 0, w: 100, h: 100))]),
+        "budget": .int(200)
+    ]))
+    expect(readMsg(c1)?.data?.objectValue?["tokens"]?.intValue == 112, "delta round-trip")
+    // delta rejects > maxImagesPerRequest (3) crops
+    let fourCrops = Array(repeating: ModelHubCropInput(image: ModelHubImageInput(base64: pngStub.base64EncodedString()), rect: ScreenRectDTO(x: 0, y: 0, w: 10, h: 10)), count: 4)
+    sendJSON(c1, ModelHubRequest(id: "ss-delta-4", op: "screen.session.delta", params: [
+        "sessionId": .string("s1"), "crops": try! ModelHubJSON.from(fourCrops), "budget": .int(200)
+    ]))
+    expect(readMsg(c1)?.code == ModelHubErrorCode.invalidRequest, "delta enforces maxImagesPerRequest = 3")
+    sendJSON(c1, ModelHubRequest(id: "ss-dec", op: "screen.session.decide", params: ["sessionId": .string("s1"), "goal": .string("open settings")]))
+    expect(readMsg(c1)?.data?.objectValue?["action"]?.stringValue == "click", "decide round-trip")
+    sendJSON(c1, ModelHubRequest(id: "ss-cp", op: "screen.session.checkpoint", params: ["sessionId": .string("s1"), "name": .string("clean")]))
+    expect(readMsg(c1)?.data?.objectValue?["tokens"]?.intValue == 100, "checkpoint round-trip")
+    sendJSON(c1, ModelHubRequest(id: "ss-rs", op: "screen.session.restore", params: ["sessionId": .string("s1"), "name": .string("clean")]))
+    expect(readMsg(c1)?.data?.objectValue?["tokens"]?.intValue == 100, "restore round-trip")
+    sendJSON(c1, ModelHubRequest(id: "ss-sc", op: "screen.session.score", params: [
+        "sessionId": .string("s1"), "candidates": .array([.string("yes"), .string("no")]), "question": .string("done?")
+    ]))
+    let scMsg = readMsg(c1)
+    expect(scMsg?.type == "ok" && (scMsg?.data?.objectValue?["shares"]?.arrayValue?.first?.doubleValue ?? 0) > 0.9, "score round-trip")
+    sendJSON(c1, ModelHubRequest(id: "ss-rst", op: "screen.session.reset", params: ["sessionId": .string("s1")]))
+    expect(readMsg(c1)?.type == "ok", "reset round-trip")
+
+    // 3g-2. Real fake-CLI subprocess test via ModelHub.stream (NO screenCallerFactory mock!)
+    let savedFactory = server.screenCallerFactory
+    server.screenCallerFactory = nil
+    let realStreamLines = [
+        #"{"type":"system","subtype":"init","model":"claude-haiku-test"}"#,
+        #"{"type":"stream_event","event":{"type":"message_start"}}"#,
+        #"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Real "}}}"#,
+        #"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"CLI!"}}}"#,
+        #"{"type":"stream_event","event":{"type":"message_stop"}}"#,
+        #"{"type":"result","result":"Real CLI!","is_error":false}"#,
+    ].joined(separator: "\n") + "\n"
+    try! realStreamLines.write(to: fake.appendingPathComponent("stream.jsonl"), atomically: true, encoding: .utf8)
+    setenv("FAKE_MODE", "stream", 1); setenv("FAKE_DIR", fake.path, 1)
+    defer { unsetenv("FAKE_MODE"); unsetenv("FAKE_DIR"); server.screenCallerFactory = savedFactory }
+    sendJSON(c1, ModelHubRequest(id: "r-real-cli", op: "infer.run", params: [
+        "ref": personalRef, "prompt": .string("say hi"), "purpose": .string("text"),
+        "ephemeral": .bool(true), "stream": .bool(true)
+    ]))
+    let realCliMsgs = readUntilFinal(c1, id: "r-real-cli")
+    expect(realCliMsgs.contains(where: { $0.type == "chunk" && ($0.text?.contains("Real") == true) })
+           && realCliMsgs.last?.type == "ok" && realCliMsgs.last?.data?.objectValue?["text"]?.stringValue == "Real CLI!",
+           "real fake-CLI subprocess streams chunks and finishes over modelhub.sock: \(realCliMsgs)")
+    unsetenv("FAKE_MODE"); unsetenv("FAKE_DIR")
+    server.screenCallerFactory = savedFactory
+
+    // 3g-3. Concurrent second client stays healthy while first client closes!
+    let c2 = openClient()
+    defer { close(c2) }
+    sendJSON(c2, ModelHubRequest(id: "h2", op: "hello", params: ["protocol": .int(1), "appName": .string("Skyfall"), "token": .string(auth.validToken)]))
+    expect(readMsg(c2)?.type == "ok", "second concurrent client authenticated")
+    expect(server.activeConnectionCount == 2, "two simultaneous connections active")
+
+    // 3h. Client 1 EOF automatically cancels its active callers and stops its local screen session, leaving Client 2 intact!
+    close(c1)
+    let cleanupDeadline = Date().addingTimeInterval(3)
+    while Date() < cleanupDeadline && (fakeSession.isOn || server.activeConnectionCount > 1) {
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    expect(!fakeSession.isOn && fakeSession.stoppedCount == 1, "disconnect automatically stops local screen session")
+    expect(callerLock.withLock { createdCallers.allSatisfy { $0.cancelled >= 1 } }, "disconnect automatically cancels warm callers")
+    expect(server.activeConnectionCount == 1, "closing client 1 leaves client 2 active")
+    sendJSON(c2, ModelHubRequest(id: "st2", op: "status"))
+    expect(readMsg(c2)?.type == "ok", "client 2 still responds after client 1 disconnected")
+    print("PASS: ModelHub API v1 (framing, Double->Int boundary, DTOs, image guards, LOCAL_PEERTOKEN, auth, streaming, real CLI, cancel, school block all purposes, screen.session.*, concurrent clients, EOF cleanup)")
+}

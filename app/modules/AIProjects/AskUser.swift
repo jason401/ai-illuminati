@@ -103,7 +103,7 @@ public enum AutoApproval {
     // deleting or importing the whole domain, or naming its plist file in any command by any path (plutil, PlistBuddy, cp,
     // a script). A key the floor cannot see (built in a script) still reads off: SealedSettings. Other keys
     // (eyeBenchInbox) stay as before: user-only, so only scope "all" allows them by itself.
-    static let switchKeys = #"(autoApproval\w*|eyeHandsFull|aiCapabilities\.[\w.-]*|phone\.[\w.-]*|permissionSeal\w*)"#
+    static let switchKeys = #"(autoApproval\w*|eyeHandsFull|modelHubClients|aiCapabilities\.[\w.-]*|phone\.[\w.-]*|permissionSeal\w*)"#
     static func switches(_ command: String) -> Bool {
         let domain = #"["']?(\S*/)?local\.aiilluminati(\.plist)?["']?"#
         // A switch's key, a whole-domain dictionary ({…}) or a key made at run time ($k, `…`).

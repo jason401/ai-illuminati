@@ -299,6 +299,7 @@ final class PhonePermissions {
         case AutoApproval.scopeKey: return L("자동 승인 범위", "Auto-approve scope")
         case AutoApproval.waitKey: return L("자동 승인 기다림", "Auto-approve wait")
         case "eyeHandsFull": return L("Eye 전권", "Eye full access")
+        case ModelHubClientsStore.settingsKey: return L("ModelHub 외부 앱", "ModelHub external apps")
         case SealedSettings.sealKey: return L("권한 봉인 (키체인을 읽지 못해 모든 스위치를 꺼진 것으로 봐요)", "The permission seal (the Keychain could not be read: every switch reads off)")
         default:
             let parts = key.split(separator: ".").map(String.init)   // aiCapabilities.<capability>.<account id>
@@ -317,6 +318,7 @@ final class PhonePermissions {
         case AutoApproval.scopeKey: return after as? String == "all" && before as? String != "all"
         case AutoApproval.waitKey: return (number(after) ?? 300) < (number(before) ?? 300)
         case "eyeHandsFull": return after as? Bool == true && before as? Bool != true
+        case ModelHubClientsStore.settingsKey: return ModelHubClientsStore.activeCount(in: after) > ModelHubClientsStore.activeCount(in: before)
         default:
             let parts = key.split(separator: ".")
             guard parts.count >= 3, let c = AICapability(rawValue: String(parts[1])) else { return false }
@@ -352,6 +354,10 @@ final class PhonePermissions {
 
     static func shown(_ key: String, _ value: Any?) -> String {
         guard let value else { return "—" }
+        if key == ModelHubClientsStore.settingsKey {
+            let count = ModelHubClientsStore.activeCount(in: value)
+            return L("\(count)개 허용", "\(count) allowed")
+        }
         if key == AutoApproval.untilKey, let n = (value as? NSNumber)?.doubleValue {
             return AutoApproval.endless(n) ? "∞" : ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: n))
         }

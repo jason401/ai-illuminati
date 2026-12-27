@@ -264,6 +264,10 @@ ImageEngine.preferredEdit | static var preferredEdit: String? { get set }
 ImageEngine.pull(_:cancellation:progress:) | static func pull(_ repo: String, cancellation: DebateCancellation, progress: @escaping (String, Double?) -> Void) -> String?
 ImageEngine.remove(_:) | static func remove(_ repo: String) -> String?
 ImageEngine.startingPicture(_:) | static func startingPicture(_ request: String) -> String?
+KernelPeerVerifier | struct KernelPeerVerifier
+KernelPeerVerifier.init() | init()
+KernelPeerVerifier.readAuditToken(fd:) | static func readAuditToken(fd: Int32) -> (pid: pid_t, euid: uid_t, token: audit_token_t)?
+KernelPeerVerifier.verify(fd:) | func verify(fd: Int32) -> Result<ModelHubPeer, ModelHubWireError>
 LocalAgent | enum LocalAgent
 LocalAgent.Bridge | typealias Bridge = (String, [String : Any]) -> LocalAgent.Output
 LocalAgent.Event | enum Event
@@ -337,6 +341,26 @@ LocalHands.ollamaSend(model:context:) | static func ollamaSend(model: String, co
 LocalHands.sendForTests | static var sendForTests: LocalAgent.Send?
 LocalHands.set(_:for:defaults:) | static func set(_ on: Bool, for account: Account, defaults: UserDefaults = .app)
 LocalHands.usable(_:defaults:) | static func usable(_ account: Account, defaults: UserDefaults = .app) -> Bool
+LocalLoadDTO | struct LocalLoadDTO
+LocalLoadDTO.MemoryDTO | struct MemoryDTO
+LocalLoadDTO.MemoryDTO.free | let free: Int64
+LocalLoadDTO.MemoryDTO.init(_:) | init(_ m: LocalLoad.Memory)
+LocalLoadDTO.MemoryDTO.init(from:) | init(from decoder: any Decoder) throws
+LocalLoadDTO.MemoryDTO.model | let model: Int64
+LocalLoadDTO.MemoryDTO.pressure | let pressure: Int
+LocalLoadDTO.MemoryDTO.swap | let swap: Int64
+LocalLoadDTO.MemoryDTO.total | let total: Int64
+LocalLoadDTO.MemoryDTO.used | let used: Int64
+LocalLoadDTO.accountId | let accountId: String?
+LocalLoadDTO.answering | let answering: Bool
+LocalLoadDTO.engine | let engine: String?
+LocalLoadDTO.init(_:) | init(_ load: LocalLoad)
+LocalLoadDTO.init(from:) | init(from decoder: any Decoder) throws
+LocalLoadDTO.memory | let memory: LocalLoadDTO.MemoryDTO?
+LocalLoadDTO.model | let model: String?
+LocalLoadDTO.pair | let pair: Bool
+LocalLoadDTO.title | let title: String?
+LocalLoadDTO.until | let until: Double?
 LocalModel | enum LocalModel
 LocalModel.Budget | struct Budget
 LocalModel.Budget.answer | let answer: Int
@@ -667,6 +691,14 @@ MLXCluster.unpair() | static func unpair()
 MLXCluster.update(progress:) | static func update(progress: @escaping (String) -> Void) -> (done: Bool, summary: String)
 MLXCluster.validRepo(_:) | static func validRepo(_ repo: String) -> Bool
 MLXCluster.versionName(_:) | static func versionName(_ venv: String) -> String
+ModelAccountDTO | struct ModelAccountDTO
+ModelAccountDTO.id | let id: String
+ModelAccountDTO.init(_:) | init(_ account: Account)
+ModelAccountDTO.init(from:) | init(from decoder: any Decoder) throws
+ModelAccountDTO.isLocal | let isLocal: Bool
+ModelAccountDTO.isSchool | let isSchool: Bool
+ModelAccountDTO.name | let name: String
+ModelAccountDTO.provider | let provider: String
 ModelCatalogEntry | typealias ModelCatalogEntry = ImageEngine.Entry
 ModelFailure | enum ModelFailure
 ModelFailure.failed(_:) | case failed(String)
@@ -766,7 +798,167 @@ ModelHub.watchLocalLoad(_:) | static func watchLocalLoad(_ changed: @escaping ()
 ModelHub.webSearch(_:query:run:found:) | static func webSearch(_ account: Account, query: String, run: RunConditions, found: (([(title: String, url: String)]) -> Int)? = nil) -> LocalAgent.Output
 ModelHub.wholeAnswer(_:stream:from:to:) | static func wholeAnswer(_ answer: String, stream: String, from: Int, to: Int) -> String
 ModelHub.withTemporaryImage(_:prefix:name:_:) | static func withTemporaryImage<T>(_ data: Data, prefix: String = "eye", name: String = "screen.png", _ body: (URL) throws -> T) throws -> T
+ModelHubAuthResult | enum ModelHubAuthResult
+ModelHubAuthResult.approved(client:issuedToken:) | case approved(client: ModelHubClientRecord, issuedToken: String?)
+ModelHubAuthResult.denied(code:message:) | case denied(code: String, message: String)
+ModelHubAuthorizer | protocol ModelHubAuthorizer : AnyObject, Sendable
+ModelHubAuthorizer.allowedForScreen(_:) | func allowedForScreen(_ account: Account) -> Bool
+ModelHubAuthorizer.authenticate(peer:appName:token:cancel:) | func authenticate(peer: ModelHubPeer, appName: String, token: String?, cancel: RunCancellation) -> ModelHubAuthResult
+ModelHubAuthorizer.extraPrefix(for:) | func extraPrefix(for account: Account) -> [String]
+ModelHubAuthorizer.isRevoked(clientID:) | func isRevoked(clientID: String) -> Bool
+ModelHubChoiceDTO | struct ModelHubChoiceDTO
+ModelHubChoiceDTO.init(_:) | init(_ choice: ModelChoice)
+ModelHubChoiceDTO.init(from:) | init(from decoder: any Decoder) throws
+ModelHubChoiceDTO.init(kind:tier:ref:) | init(kind: String, tier: String? = nil, ref: ModelRefDTO? = nil)
+ModelHubChoiceDTO.kind | let kind: String
+ModelHubChoiceDTO.modelChoice | var modelChoice: ModelChoice? { get }
+ModelHubChoiceDTO.ref | let ref: ModelRefDTO?
+ModelHubChoiceDTO.tier | let tier: String?
+ModelHubClientRecord | struct ModelHubClientRecord
+ModelHubClientRecord.bundleID | var bundleID: String
+ModelHubClientRecord.createdAt | var createdAt: Date
+ModelHubClientRecord.displayName | var displayName: String
+ModelHubClientRecord.id | var id: String
+ModelHubClientRecord.init(from:) | init(from decoder: any Decoder) throws
+ModelHubClientRecord.init(id:displayName:bundleID:signingCertSHA256:tokenHash:scopes:createdAt:revoked:) | init(id: String = UUID().uuidString, displayName: String, bundleID: String, signingCertSHA256: String, tokenHash: String, scopes: [String] = ModelHubWire.defaultScopes, createdAt: Date = Date(), revoked: Bool = false)
+ModelHubClientRecord.revoked | var revoked: Bool
+ModelHubClientRecord.scopes | var scopes: [String]
+ModelHubClientRecord.signingCertSHA256 | var signingCertSHA256: String
+ModelHubClientRecord.tokenHash | var tokenHash: String
+ModelHubCropInput | struct ModelHubCropInput
+ModelHubCropInput.image | let image: ModelHubImageInput
+ModelHubCropInput.init(from:) | init(from decoder: any Decoder) throws
+ModelHubCropInput.init(image:rect:) | init(image: ModelHubImageInput, rect: ScreenRectDTO)
+ModelHubCropInput.rect | let rect: ScreenRectDTO
+ModelHubCrypto | enum ModelHubCrypto
+ModelHubCrypto.constantTimeEqual(_:_:) | static func constantTimeEqual(_ a: String, _ b: String) -> Bool
+ModelHubCrypto.randomTokenHex(byteCount:) | static func randomTokenHex(byteCount: Int = 32) -> String?
+ModelHubCrypto.sha256Hex(_:) | static func sha256Hex(_ data: Data) -> String
+ModelHubCrypto.sha256Hex(_:) | static func sha256Hex(_ text: String) -> String
+ModelHubErrorCode | enum ModelHubErrorCode
+ModelHubErrorCode.approvalRequired | static let approvalRequired: String
+ModelHubErrorCode.cancelled | static let cancelled: String
+ModelHubErrorCode.denied | static let denied: String
+ModelHubErrorCode.failed | static let failed: String
+ModelHubErrorCode.forbidden | static let forbidden: String
+ModelHubErrorCode.frameTooLarge | static let frameTooLarge: String
+ModelHubErrorCode.invalidRequest | static let invalidRequest: String
+ModelHubErrorCode.notFound | static let notFound: String
+ModelHubErrorCode.protocolMismatch | static let protocolMismatch: String
+ModelHubErrorCode.timeout | static let timeout: String
+ModelHubErrorCode.unauthorized | static let unauthorized: String
+ModelHubErrorCode.unavailable | static let unavailable: String
+ModelHubErrorCode.unsupported | static let unsupported: String
+ModelHubImageInput | struct ModelHubImageInput
+ModelHubImageInput.base64 | let base64: String?
+ModelHubImageInput.init(from:) | init(from decoder: any Decoder) throws
+ModelHubImageInput.init(path:base64:mime:) | init(path: String? = nil, base64: String? = nil, mime: String? = nil)
+ModelHubImageInput.mime | let mime: String?
+ModelHubImageInput.path | let path: String?
+ModelHubJSON | enum ModelHubJSON
+ModelHubJSON.array(_:) | case array([ModelHubJSON])
+ModelHubJSON.arrayValue | var arrayValue: [ModelHubJSON]? { get }
+ModelHubJSON.bool(_:) | case bool(Bool)
+ModelHubJSON.boolValue | var boolValue: Bool? { get }
+ModelHubJSON.decode(_:) | func decode<T>(_ type: T.Type) throws -> T where T : Decodable
+ModelHubJSON.double(_:) | case double(Double)
+ModelHubJSON.doubleValue | var doubleValue: Double? { get }
+ModelHubJSON.encode(to:) | func encode(to encoder: any Encoder) throws
+ModelHubJSON.from(_:) | static func from<T>(_ value: T) throws -> ModelHubJSON where T : Encodable
+ModelHubJSON.init(from:) | init(from decoder: any Decoder) throws
+ModelHubJSON.int(_:) | case int(Int)
+ModelHubJSON.intValue | var intValue: Int? { get }
+ModelHubJSON.null | case null
+ModelHubJSON.object(_:) | case object([String : ModelHubJSON])
+ModelHubJSON.objectValue | var objectValue: [String : ModelHubJSON]? { get }
+ModelHubJSON.string(_:) | case string(String)
+ModelHubJSON.stringValue | var stringValue: String? { get }
+ModelHubPeer | struct ModelHubPeer
+ModelHubPeer.bundleID | let bundleID: String
+ModelHubPeer.init(pid:uid:bundleID:signingCertSHA256:) | init(pid: pid_t, uid: uid_t, bundleID: String, signingCertSHA256: String)
+ModelHubPeer.pid | let pid: pid_t
+ModelHubPeer.signingCertSHA256 | let signingCertSHA256: String
+ModelHubPeer.uid | let uid: uid_t
+ModelHubPeerVerifier | protocol ModelHubPeerVerifier : Sendable
+ModelHubPeerVerifier.verify(fd:) | func verify(fd: Int32) -> Result<ModelHubPeer, ModelHubWireError>
+ModelHubRequest | struct ModelHubRequest
+ModelHubRequest.id | let id: String
+ModelHubRequest.init(from:) | init(from decoder: any Decoder) throws
+ModelHubRequest.init(id:op:params:) | init(id: String, op: String, params: [String : ModelHubJSON]? = nil)
+ModelHubRequest.op | let op: String
+ModelHubRequest.params | let params: [String : ModelHubJSON]?
+ModelHubServer | final class ModelHubServer
+ModelHubServer.activeConnectionCount | var activeConnectionCount: Int { get }
+ModelHubServer.disconnect(clientID:) | func disconnect(clientID: String)
+ModelHubServer.init(socketPath:peerVerifier:authorizer:) | init(socketPath: String = ModelHubWire.defaultSocketPath, peerVerifier: any ModelHubPeerVerifier = KernelPeerVerifier(), authorizer: any ModelHubAuthorizer)
+ModelHubServer.isRunning | var isRunning: Bool { get }
+ModelHubServer.screenCallerFactory | var screenCallerFactory: ((ModelRef, RunConditions) -> any ScreenCloudCall)?
+ModelHubServer.screenSessionFactory | var screenSessionFactory: ((ModelRef) -> (any ScreenModelSession)?)?
+ModelHubServer.socketPath | let socketPath: String
+ModelHubServer.start() | func start() throws
+ModelHubServer.stop() | func stop()
+ModelHubServerMessage | struct ModelHubServerMessage
+ModelHubServerMessage.chunk(id:text:) | static func chunk(id: String, text: String) -> ModelHubServerMessage
+ModelHubServerMessage.code | let code: String?
+ModelHubServerMessage.data | let data: ModelHubJSON?
+ModelHubServerMessage.error(id:code:message:) | static func error(id: String, code: String, message: String) -> ModelHubServerMessage
+ModelHubServerMessage.event(id:name:) | static func event(id: String, name: String) -> ModelHubServerMessage
+ModelHubServerMessage.fraction | let fraction: Double?
+ModelHubServerMessage.id | let id: String
+ModelHubServerMessage.init(from:) | init(from decoder: any Decoder) throws
+ModelHubServerMessage.init(id:type:name:text:fraction:data:code:message:) | init(id: String, type: String, name: String? = nil, text: String? = nil, fraction: Double? = nil, data: ModelHubJSON? = nil, code: String? = nil, message: String? = nil)
+ModelHubServerMessage.message | let message: String?
+ModelHubServerMessage.name | let name: String?
+ModelHubServerMessage.ok(id:data:) | static func ok(id: String, data: ModelHubJSON = .object([:])) -> ModelHubServerMessage
+ModelHubServerMessage.progress(id:text:fraction:) | static func progress(id: String, text: String? = nil, fraction: Double? = nil) -> ModelHubServerMessage
+ModelHubServerMessage.text | let text: String?
+ModelHubServerMessage.type | let type: String
+ModelHubWire | enum ModelHubWire
+ModelHubWire.decodeRequest(_:) | static func decodeRequest(_ line: Data) -> Result<ModelHubRequest, ModelHubWireError>
+ModelHubWire.defaultScopes | static let defaultScopes: [String]
+ModelHubWire.defaultSocketPath | static var defaultSocketPath: String { get }
+ModelHubWire.encodeMessage(_:) | static func encodeMessage(_ message: ModelHubServerMessage) throws -> Data
+ModelHubWire.loadImage(_:peerUID:) | static func loadImage(_ input: ModelHubImageInput, peerUID: uid_t) -> Result<Data, ModelHubWireError>
+ModelHubWire.maxImageBytes | static let maxImageBytes: Int
+ModelHubWire.maxImagesPerRequest | static let maxImagesPerRequest: Int
+ModelHubWire.maxInlineImageBytes | static let maxInlineImageBytes: Int
+ModelHubWire.maxRequestBytes | static let maxRequestBytes: Int
+ModelHubWire.maxResponseBytes | static let maxResponseBytes: Int
+ModelHubWire.protocolVersion | static let protocolVersion: Int
+ModelHubWire.serverVersion | static let serverVersion: String
+ModelHubWireError | struct ModelHubWireError
+ModelHubWireError.code | let code: String
+ModelHubWireError.init(_:_:) | init(_ code: String, _ message: String)
+ModelHubWireError.message | let message: String
+ModelInfoDTO | struct ModelInfoDTO
+ModelInfoDTO.abilities | let abilities: [String]
+ModelInfoDTO.abilityString(_:) | static func abilityString(_ ability: ModelAbility) -> String
+ModelInfoDTO.company | let company: String
+ModelInfoDTO.init(_:) | init(_ info: ModelInfo)
+ModelInfoDTO.init(from:) | init(from decoder: any Decoder) throws
+ModelInfoDTO.kind | let kind: String
+ModelInfoDTO.pair | let pair: Bool
+ModelInfoDTO.parseAbility(_:) | static func parseAbility(_ raw: String) -> ModelAbility?
+ModelInfoDTO.parseTier(_:) | static func parseTier(_ raw: String) -> ModelTier?
+ModelInfoDTO.personal | let personal: Bool
+ModelInfoDTO.promptBudget | let promptBudget: Int?
+ModelInfoDTO.ref | let ref: ModelRefDTO
+ModelInfoDTO.shortTitle | let shortTitle: String
+ModelInfoDTO.tier | let tier: String
+ModelInfoDTO.tierString(_:) | static func tierString(_ tier: ModelTier) -> String
+ModelInfoDTO.title | let title: String
+ModelInfoDTO.unusable | let unusable: String?
 ModelPicture | typealias ModelPicture = ModelPicture
+ModelRefDTO | struct ModelRefDTO
+ModelRefDTO.accountId | let accountId: String?
+ModelRefDTO.effort | let effort: String?
+ModelRefDTO.init(_:) | init(_ ref: ModelRef)
+ModelRefDTO.init(from:) | init(from decoder: any Decoder) throws
+ModelRefDTO.init(kind:accountId:model:effort:recordId:) | init(kind: String, accountId: String? = nil, model: String? = nil, effort: String? = nil, recordId: String? = nil)
+ModelRefDTO.kind | let kind: String
+ModelRefDTO.model | let model: String?
+ModelRefDTO.modelRef | var modelRef: ModelRef? { get }
+ModelRefDTO.recordId | let recordId: String?
 ModelRequest | struct ModelRequest
 ModelRequest.ephemeral | var ephemeral: Bool
 ModelRequest.images | var images: [URL]
@@ -883,11 +1075,39 @@ RunConditions.thinkingHarder(_:) | func thinkingHarder(_ on: Bool = true) -> Run
 RunConditions.usageKind | var usageKind: String?
 RunConditions.wrapper | var wrapper: [String]?
 RunProgress | typealias RunProgress = AnswerProgress
+ScreenAnswerDTO | struct ScreenAnswerDTO
+ScreenAnswerDTO.action | let action: String
+ScreenAnswerDTO.decodeMS | let decodeMS: Int
+ScreenAnswerDTO.destination | let destination: ScreenPointDTO?
+ScreenAnswerDTO.direction | let direction: String?
+ScreenAnswerDTO.init(_:) | init(_ a: ScreenAnswer)
+ScreenAnswerDTO.init(from:) | init(from decoder: any Decoder) throws
+ScreenAnswerDTO.keys | let keys: String?
+ScreenAnswerDTO.mark | let mark: Int?
+ScreenAnswerDTO.needKeyframe | let needKeyframe: Bool
+ScreenAnswerDTO.point | let point: ScreenPointDTO?
+ScreenAnswerDTO.prefillMS | let prefillMS: Int
+ScreenAnswerDTO.raw | let raw: String
+ScreenAnswerDTO.text | let text: String?
+ScreenAnswerDTO.totalMS | let totalMS: Int
+ScreenAnswerDTO.url | let url: String?
+ScreenAnswerDTO.valid | let valid: Bool
+ScreenAnswerDTO.x | let x: Double?
+ScreenAnswerDTO.y | let y: Double?
 ScreenCloudCall | protocol ScreenCloudCall : AnyObject, Sendable
 ScreenCloudCall.cancel() | func cancel()
 ScreenCloudCall.ref | var ref: ModelRef { get }
 ScreenCloudCall.send(prompt:images:timeout:cancel:event:onText:) | func send(prompt: String, images: [Data], timeout: TimeInterval, cancel: RunCancellation, event: @escaping (String) -> Void, onText: ((String) -> Void)?) throws -> Result<String, ModelFailure>
 ScreenCloudCall.warm() | func warm()
+ScreenFeedDTO | struct ScreenFeedDTO
+ScreenFeedDTO.init(_:) | init(_ f: ScreenFeed)
+ScreenFeedDTO.init(from:) | init(from decoder: any Decoder) throws
+ScreenFeedDTO.needKeyframe | let needKeyframe: Bool
+ScreenFeedDTO.prefillMS | let prefillMS: Int
+ScreenFeedDTO.skipped | let skipped: Bool
+ScreenFeedDTO.tokens | let tokens: Int
+ScreenFeedDTO.unitPoints | let unitPoints: Double?
+ScreenFeedDTO.visionMS | let visionMS: Int
 ScreenModelSession | protocol ScreenModelSession : Sendable
 ScreenModelSession.checkpoint(_:) | func checkpoint(_ name: String) -> Result<Int, ScreenFailure>
 ScreenModelSession.decide(goal:note:maxTokens:fromCheckpoint:restoreAfter:) | func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<ScreenAnswer, ScreenFailure>
@@ -901,6 +1121,46 @@ ScreenModelSession.score(_:question:fromCheckpoint:) | func score(_ candidates: 
 ScreenModelSession.start(cancel:progress:) | func start(cancel: RunCancellation?, progress: ((String) -> Void)?) -> String?
 ScreenModelSession.stop() | func stop()
 ScreenModelSession.yesNo(_:fromCheckpoint:) | func yesNo(_ question: String, fromCheckpoint: String?) -> Result<ScreenYesNo, ScreenFailure>
+ScreenPointDTO | struct ScreenPointDTO
+ScreenPointDTO.cgPoint | var cgPoint: CGPoint { get }
+ScreenPointDTO.init(_:) | init(_ p: CGPoint)
+ScreenPointDTO.init(from:) | init(from decoder: any Decoder) throws
+ScreenPointDTO.init(x:y:) | init(x: Double, y: Double)
+ScreenPointDTO.x | let x: Double
+ScreenPointDTO.y | let y: Double
+ScreenProfileDTO | struct ScreenProfileDTO
+ScreenProfileDTO.budget | let budget: Int
+ScreenProfileDTO.contextCrop | let contextCrop: Bool
+ScreenProfileDTO.init(_:) | init(_ p: ScreenProfile)
+ScreenProfileDTO.init(from:) | init(from decoder: any Decoder) throws
+ScreenProfileDTO.measured | let measured: Bool
+ScreenProfileDTO.rekeyShare | let rekeyShare: Double
+ScreenRectDTO | struct ScreenRectDTO
+ScreenRectDTO.cgRect | var cgRect: CGRect { get }
+ScreenRectDTO.h | let h: Double
+ScreenRectDTO.init(from:) | init(from decoder: any Decoder) throws
+ScreenRectDTO.init(x:y:w:h:) | init(x: Double, y: Double, w: Double, h: Double)
+ScreenRectDTO.w | let w: Double
+ScreenRectDTO.x | let x: Double
+ScreenRectDTO.y | let y: Double
+ScreenScoreDTO | struct ScreenScoreDTO
+ScreenScoreDTO.candidate | let candidate: String
+ScreenScoreDTO.init(_:) | init(_ s: ScreenScore)
+ScreenScoreDTO.init(from:) | init(from decoder: any Decoder) throws
+ScreenScoreDTO.logProb | let logProb: Double
+ScreenScoresDTO | struct ScreenScoresDTO
+ScreenScoresDTO.init(_:) | init(_ s: ScreenScores)
+ScreenScoresDTO.init(from:) | init(from decoder: any Decoder) throws
+ScreenScoresDTO.prefillMS | let prefillMS: Int
+ScreenScoresDTO.scores | let scores: [ScreenScoreDTO]
+ScreenScoresDTO.shares | let shares: [Double]
+ScreenScoresDTO.totalMS | let totalMS: Int
+ScreenSizeDTO | struct ScreenSizeDTO
+ScreenSizeDTO.cgSize | var cgSize: CGSize { get }
+ScreenSizeDTO.h | let h: Double
+ScreenSizeDTO.init(from:) | init(from decoder: any Decoder) throws
+ScreenSizeDTO.init(w:h:) | init(w: Double, h: Double)
+ScreenSizeDTO.w | let w: Double
 SearXNG | enum SearXNG
 SearXNG.address | static var address: String { get }
 SearXNG.ensure(cancellation:) | static func ensure(cancellation: DebateCancellation? = nil) -> String?

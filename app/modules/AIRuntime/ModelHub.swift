@@ -14,6 +14,7 @@ public enum ModelHub {
 
     /// An account of the menu's latest list (`update`), for a call by reference.
     static func account(_ id: String) -> Account? { lock.withLock { latest.accounts.first { $0.id == id } } }
+    static func snapshot() -> (accounts: [Account], usage: [String: AIUsage]) { lock.withLock { latest } }
 
     public static func choice(_ role: ModelRole) -> ModelChoice { ModelStore.choice(for: role) }
     public static func set(_ role: ModelRole, _ choice: ModelChoice) { ModelStore.set(role, choice: choice) }

@@ -1203,6 +1203,7 @@ struct AccountsSettingsTab: View {
                    "Adding opens Terminal for browser sign-in. Add each ChatGPT account only once."))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             AssistantSummaryCard(model: model)
+            ModelHubClientsCard(store: ModelHubApp.shared.store)
             LocalModelsSettings(model: model, store: .shared, mlx: .shared)
     }
 }

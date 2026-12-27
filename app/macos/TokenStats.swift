@@ -276,6 +276,10 @@ final class TokenStatsModel: ObservableObject {
         case "ask_ai"?: return L("다른 AI에게 묻기", "Ask another AI")
         case "space"?: return L("Spaces", "Spaces")
         case "eye"?: return "Eye of Providence"
+        case let tag? where tag.hasPrefix("external:"):
+            let id = String(tag.dropFirst("external:".count))
+            let name = ModelHubApp.shared.store.displayName(for: id) ?? String(id.prefix(8))
+            return L("외부 앱 · ", "External app · ") + name
         default: return L("채팅", "Chat")
         }
     }

@@ -423,7 +423,7 @@ Guard changes (run_mode2's module block, guard files) are recorded with date and
 | New account: private (0700) folder, Codex login in a file there, one Gemini entry | Settings `AppModel.add` | contract: new accounts | none |
 | `EnterpriseLock` (a stored value only; the rules stay in Enterprise.swift): here so `SpaceManifest` can keep it | Enterprise, Discussion, Solo, Todo, SpaceView, AISpaces | none | "an Enterprise Space is changed only by its organization", Enterprise lock |
 | Capability choices are saved in `UserDefaults.app` per account ID and capability. Missing or unknown choices use defaults (terminal, outside-the-sandbox requests and web on, the others off). | Settings by AI | contract: defaults, account and capability isolation, fresh process read | none |
-| Sealed permission switches (2026-12-27, `SealedSettings`): `aiCapabilities.*`, `autoApprovalUntil`/`Wait`/`Scope` and `eyeHandsFull` carry an HMAC (a secret in the login Keychain, in memory for tests) in `permissionSeal`, the list sealed too; a value written, deleted or added around the app reads `broken` and its owner takes its narrowest value (a capability off, auto-approval off, safe, 5 minutes, no full access) until the app sets it again; a changed list starts again strict (a switch not set since reads broken); no Keychain: every switch reads broken; the first run seals what is there | AICapabilities, AutoApproval, EyeHands, LocalIlluminati, PhonePermissions | none (needs the app's Keychain) | `permission_seal.swift` testPermissionSeal, testPhonePermissions |
+| Sealed permission switches (2026-12-27, `SealedSettings`): `aiCapabilities.*`, `autoApprovalUntil`/`Wait`/`Scope`, `eyeHandsFull` and `modelHubClients` carry an HMAC (a secret in the login Keychain, in memory for tests) in `permissionSeal`, the list sealed too; a value written, deleted or added around the app reads `broken` and its owner takes its narrowest value (a capability off, auto-approval off, safe, 5 minutes, no full access, no external clients) until the app sets it again; a changed list starts again strict (a switch not set since reads broken); no Keychain: every switch reads broken; the first run seals what is there | AICapabilities, AutoApproval, EyeHands, LocalIlluminati, PhonePermissions, ModelHubApp | none (needs the app's Keychain) | `permission_seal.swift` testPermissionSeal, testPhonePermissions, testModelHubAPI |
 | `Account.Provider.traits` (2026-12-25, A1): one table of what each provider does (kind, streams, searchOnly, pictures, effort, sessions, ephemeral, userSettings, catalog, maxPromptBytes, paints, youtube); the only `switch` over the provider for these questions; `Account.isCloud`/`isLocal` read its kind | Answerer, EyeCloud, CloudModels, Local, LocalHands, LocalServer, ModelSources, AICapabilities | contract: provider traits | testEye (EyeCloud.allowed: Enterprise, screen off, Gemini, local never), every Answerer path per provider |
 
 `AICapability` and `CapabilityRule` are public so Settings by AI can list the choices and AIRuntime and AIWorkspace
@@ -910,6 +910,21 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   never; `listed`: the engines list also drops a Codex not installed), `assistantArguments(_:_:)` (Codex's
   `--ignore-user-config --ignore-rules` after `exec`) and `assistantPrefix(_:mcpOff:)` (Codex's prefix; `mcpOff` is
   CodexMCP's from AIIntegrations, which AIRuntime may not import). Tested in testModelHubRun and the tool hub tests.
+  ModelHub local API v1 (2026-12-27, `ModelHubAPI.swift`, `ModelHubServer.swift`, `ModelHubServerOps.swift`):
+  `ModelHubServer` exposes ModelHub over a `0700/0600` Unix domain socket (`modelhub.sock`) with persistent NDJSON
+  framing so independent external apps (Eye of Providence, Skyfall, etc.) request model inference without sharing Swift
+  modules or requiring AI Illuminati code changes. Public API: `ModelHubWire`, `ModelHubJSON`, `ModelHubRequest`,
+  `ModelHubServerMessage`, `ModelHubErrorCode`, `ModelHubWireError`, the wire DTOs (`ModelRefDTO`, `ModelInfoDTO`,
+  `ModelAccountDTO`, `ModelHubChoiceDTO`, `LocalLoadDTO`, `ScreenPointDTO`, `ScreenSizeDTO`, `ScreenRectDTO`,
+  `ScreenProfileDTO`, `ScreenFeedDTO`, `ScreenAnswerDTO`, `ScreenScoreDTO`, `ScreenScoresDTO`, `ModelHubImageInput`,
+  `ModelHubCropInput`), `ModelHubPeer`, `ModelHubPeerVerifier`, `KernelPeerVerifier` (`LOCAL_PEERTOKEN` + `SecCode`
+  verification rejecting ad-hoc/unsigned/Apple CLI binaries), `ModelHubCrypto`, `ModelHubClientRecord`,
+  `ModelHubAuthResult`, `ModelHubAuthorizer` (keeps approval policy and `SealedSettings` in App's `ModelHubApp.swift` so
+  AIRuntime decides no permission), and `ModelHubServer` (dispatches `hello`, `cancel`, `status`, `models.list/refresh/pick`,
+  `infer.warm/run/dropCaller`, `screen.session.*`, `screen.engine.install`, `screen.model.pull`, enforces server-only
+  `RunConditions` with no tools/folders/web, blocks school accounts for screen calls, tags usage as `external:<clientId>`,
+  and releases active cancellations, warm spares and local screen sessions on disconnect). Tested in `runtime_contract.swift`
+  and `testModelHubAPI` (`model_hub_api.swift`).
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
   `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
   ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's

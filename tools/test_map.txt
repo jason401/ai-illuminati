@@ -26,6 +26,8 @@ tools/tests/eye_look.swift	testEye testEyeCloudCLI
 tools/tests/eye.swift	testEye testEyeCloudCLI testEyeRecovery
 tools/tests/models_app.swift	testModelHub testModelHubList testModelSources
 tools/tests/model_hub_run.swift	testModelHubRun testModelHubLocal testModelHubChat
+tools/tests/model_hub_api.swift	testModelHubAPI testPermissionSeal testTokenStats
+app/macos/ModelHubApp.swift	testModelHubAPI testPermissionSeal testPhonePermissions testTokenStats
 tools/tests/eye_intent.swift	testEyeIntent testEyeToolText
 app/macos/ExternalMCPTools.swift	testToolHub testExternalMCP testRemoteMCP testMCPFiles
 app/macos/MendeleyTools.swift	testToolHub testMendeley testMendeleySave testMendeleyFolders testMendeleyDocuments testMendeleyAnnotations testMendeleyReference

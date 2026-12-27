@@ -12,7 +12,7 @@ import Security
 // Tests and previews keep the secret in memory (never the real Keychain), as the settings themselves.
 public enum SealedSettings {
     public static let sealKey = "permissionSeal"
-    static let names: Set<String> = ["autoApprovalUntil", "autoApprovalWait", "autoApprovalScope", "eyeHandsFull"]
+    static let names: Set<String> = ["autoApprovalUntil", "autoApprovalWait", "autoApprovalScope", "eyeHandsFull", "modelHubClients"]
     static let prefixes = ["aiCapabilities."]
     public static func sealed(_ key: String) -> Bool { names.contains(key) || prefixes.contains { key.hasPrefix($0) } }
 

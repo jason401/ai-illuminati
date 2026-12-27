@@ -22,7 +22,7 @@ extension ModelHub {
                                   timeout: TimeInterval, cancel: RunCancellation,
                                   event: @escaping (String) -> Void, onText: ((String) -> Void)?) throws -> Result<String, ModelFailure> {
         precondition((1...3).contains(images.count))
-        var conditions = run.tagged("eye")
+        var conditions = run.usageKind == nil ? run.tagged("eye") : run
         conditions.screenEvent = event
         func send(_ urls: [URL]) throws -> Result<String, ModelFailure> {
             if urls.count < images.count {
@@ -170,7 +170,7 @@ final class ClaudeScreenCall: ScreenCloudCall, @unchecked Sendable {
     private func makeSpare(tool: String?) -> ClaudeSpare? {
         guard !lock.withLock({ cancelled }), case .cloud(let id, let model, let effort) = ref,
               let account = ModelHub.account(id), account.provider.traits.toolRules == .flags, !account.isSchool else { return nil }
-        var conditions = run.tagged("eye").picking(model: model, effort: effort)
+        var conditions = (run.usageKind == nil ? run.tagged("eye") : run).picking(model: model, effort: effort)
         // Take the ordinary launch path up to process.run(), with no screen data and no usage record.
         var next: ClaudeSpare?
         conditions.prepareScreen = { [weak self] process in

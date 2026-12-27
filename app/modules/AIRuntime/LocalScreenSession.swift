@@ -104,8 +104,22 @@ extension ModelHub {
     }
 }
 
+/// Internal cancellation extension for LocalScreenSession so ModelHubServer aborts in-flight HTTP calls without
+/// widening the public ScreenModelSession protocol.
+protocol CancellableScreenModelSession: ScreenModelSession {
+    func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String,
+                  saveCheckpoint: String?, cancel: RunCancellation?) -> Result<ScreenFeed, ScreenFailure>
+    func delta(_ crops: [(png: Data, rect: CGRect)], priority: ScreenPriority, budget: Int, allowMulti: Bool,
+               saveCheckpoint: String?, cancel: RunCancellation?) -> Result<ScreenFeed, ScreenFailure>
+    func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool,
+                cancel: RunCancellation?) -> Result<ScreenAnswer, ScreenFailure>
+    func checkpoint(_ name: String, cancel: RunCancellation?) -> Result<Int, ScreenFailure>
+    func restore(_ name: String, cancel: RunCancellation?) -> Result<Int, ScreenFailure>
+    func score(_ candidates: [String], question: String, fromCheckpoint: String?, cancel: RunCancellation?) -> Result<ScreenScores, ScreenFailure>
+}
+
 /// EyeEngine as a ScreenModelSession, the part of App's LocalEyeBrain that hands EyeEngine's values on as they are.
-struct LocalScreenSession: ScreenModelSession {
+struct LocalScreenSession: CancellableScreenModelSession {
     let repo: String
 
     var isOn: Bool { EyeEngine.isOn }
@@ -123,25 +137,46 @@ struct LocalScreenSession: ScreenModelSession {
 
     func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String,
                   saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> {
+        keyframe(png: png, screen: screen, budget: budget, priority: priority, instructions: instructions, saveCheckpoint: saveCheckpoint, cancel: nil)
+    }
+    func keyframe(png: Data, screen: CGSize, budget: Int, priority: ScreenPriority, instructions: String,
+                  saveCheckpoint: String?, cancel: RunCancellation?) -> Result<ScreenFeed, ScreenFailure> {
         EyeEngine.keyframe(png: png, screen: screen, budget: budget, priority: Self.priority(priority), instructions: instructions,
-                           saveCheckpoint: saveCheckpoint).map(Self.feed).mapError(Self.failure)
+                           saveCheckpoint: saveCheckpoint, cancel: cancel).map(Self.feed).mapError(Self.failure)
     }
     func delta(_ crops: [(png: Data, rect: CGRect)], priority: ScreenPriority, budget: Int, allowMulti: Bool,
                saveCheckpoint: String?) -> Result<ScreenFeed, ScreenFailure> {
+        delta(crops, priority: priority, budget: budget, allowMulti: allowMulti, saveCheckpoint: saveCheckpoint, cancel: nil)
+    }
+    func delta(_ crops: [(png: Data, rect: CGRect)], priority: ScreenPriority, budget: Int, allowMulti: Bool,
+               saveCheckpoint: String?, cancel: RunCancellation?) -> Result<ScreenFeed, ScreenFailure> {
         EyeEngine.delta(crops, priority: Self.priority(priority), budget: budget, allowMulti: allowMulti,
-                        saveCheckpoint: saveCheckpoint).map(Self.feed).mapError(Self.failure)
+                        saveCheckpoint: saveCheckpoint, cancel: cancel).map(Self.feed).mapError(Self.failure)
     }
     func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool) -> Result<ScreenAnswer, ScreenFailure> {
-        EyeEngine.decide(goal: goal, note: note, maxTokens: maxTokens, fromCheckpoint: fromCheckpoint,
-                         restoreAfter: restoreAfter).map(Self.answer).mapError(Self.failure)
+        decide(goal: goal, note: note, maxTokens: maxTokens, fromCheckpoint: fromCheckpoint, restoreAfter: restoreAfter, cancel: nil)
     }
-    func checkpoint(_ name: String) -> Result<Int, ScreenFailure> { EyeEngine.checkpoint(name).mapError(Self.failure) }
-    func restore(_ name: String) -> Result<Int, ScreenFailure> { EyeEngine.restore(name).mapError(Self.failure) }
+    func decide(goal: String, note: String, maxTokens: Int, fromCheckpoint: String?, restoreAfter: Bool,
+                cancel: RunCancellation?) -> Result<ScreenAnswer, ScreenFailure> {
+        EyeEngine.decide(goal: goal, note: note, maxTokens: maxTokens, fromCheckpoint: fromCheckpoint,
+                         restoreAfter: restoreAfter, cancel: cancel).map(Self.answer).mapError(Self.failure)
+    }
+    func checkpoint(_ name: String) -> Result<Int, ScreenFailure> { checkpoint(name, cancel: nil) }
+    func checkpoint(_ name: String, cancel: RunCancellation?) -> Result<Int, ScreenFailure> {
+        EyeEngine.checkpoint(name, cancel: cancel).mapError(Self.failure)
+    }
+    func restore(_ name: String) -> Result<Int, ScreenFailure> { restore(name, cancel: nil) }
+    func restore(_ name: String, cancel: RunCancellation?) -> Result<Int, ScreenFailure> {
+        EyeEngine.restore(name, cancel: cancel).mapError(Self.failure)
+    }
     func reset() { EyeEngine.reset() }
     func score(_ candidates: [String], question: String, fromCheckpoint: String?) -> Result<ScreenScores, ScreenFailure> {
+        score(candidates, question: question, fromCheckpoint: fromCheckpoint, cancel: nil)
+    }
+    func score(_ candidates: [String], question: String, fromCheckpoint: String?, cancel: RunCancellation?) -> Result<ScreenScores, ScreenFailure> {
         guard !candidates.isEmpty else { return .failure(ScreenFailure(L("고를 후보가 없어요.", "No candidates to choose from."))) }
         let reply = EyeEngine.post("/eye/score", ScreenScoring.body(candidates, question: question, fromCheckpoint: fromCheckpoint),
-                                   timeout: 30).mapError(Self.failure)
+                                   timeout: 30, cancel: cancel).mapError(Self.failure)
         return ScreenScoring.scores(reply, candidates: candidates)
     }
 

@@ -345,11 +345,19 @@ enum EyeConsent {
             run.start()
             return
         }
-        let found = brainPick(), pick = cloud(of: found)
-        if let why = stopped(found) { state = .failed(why); say(why); return }
-        if pick == nil, isAuto, !localReady { state = .failed(cloudMissing); say(cloudMissing); return }
-        cloud = pick
+        if let why = pickForTurnOn() { state = .failed(why); say(why); return }
         run.start()
+    }
+
+    /// turnOn's pick before the loop starts: asks for consent when only that is missing, then sets `cloud` (nil:
+    /// the local model). Gives why it cannot start.
+    func pickForTurnOn() -> String? {
+        if needsConsent { _ = agree(to: choice) }
+        let found = brainPick(), pick = cloud(of: found)
+        if let why = stopped(found) { return why }
+        if pick == nil, isAuto, !localReady { return cloudMissing }
+        cloud = pick
+        return nil
     }
 
     func turnOff(why: String? = nil) {
@@ -523,6 +531,10 @@ enum EyeConsent {
             return L("AI Illuminati가 꺼져 있어 ModelHub에 연결되지 않았어요. AI Illuminati를 열어 주세요.",
                      "AI Illuminati is not running, so ModelHub is disconnected. Open AI Illuminati.")
         }
+        if needsConsent {
+            return L("개인 계정으로 화면을 보내는 데 아직 동의하지 않았고 로컬 화면 모델도 없어요. 켜서 동의하거나 판단 모델을 다시 골라 주세요.",
+                     "You have not agreed to send the screen to a personal account, and no local screen model is installed. Turn on and agree, or pick the model again.")
+        }
         return client.hubStatus.online
             ? L("화면을 볼 수 있는 개인 Claude·ChatGPT 계정이 없고 로컬 화면 모델도 없어요. AI Illuminati에서 계정을 연결하거나 화면 모델을 받아 주세요.",
                 "No personal Claude or ChatGPT account is available for screen access, and no local screen model is installed. Configure an account or install a screen model in AI Illuminati.")
@@ -537,6 +549,7 @@ enum EyeConsent {
         if let pick = cloudPick() { return L("켜면 사용: ", "When on: ") + title(pick) + goes + stopsLine }
         if let why = pickedProblem { return L("지금 못 씀: ", "Cannot use now: ") + why + stopsLine }
         let local = L("로컬: ", "Local: ") + ModelRecord.shortTitle(currentScreenRepo()) + (localReady ? "" : L(" (받지 않음)", " (not installed)"))
+        if needsConsent { return local + " · " + L("클라우드 동의 필요: 켜면 물어봐요", "cloud consent needed: asked when you turn on") }
         return isAuto ? local + " · " + (client.hubStatus.online ? L("사용 가능한 개인 클라우드 계정이 없어요", "no personal cloud account available") : L("오프라인", "offline"))
             : local + L(" · 화면이 이 Mac 밖으로 나가지 않아요", " · screen never leaves this Mac")
     }
@@ -636,17 +649,40 @@ enum EyeConsent {
         let missing = neededAccounts.filter { !EyeConsent.covers(consent, $0.id, any: any) }
         guard !missing.isEmpty else { return true }
         let names = missing.map(Self.who).joined(separator: ", ")
-        let alert = NSAlert()
-        alert.messageText = L("화면을 클라우드 AI로 보낼까요?", "Send the screen to a cloud AI?")
-        alert.informativeText = L(
+        let info = L(
             "The Eye가 모델이 필요한 단계마다 화면 전체와 버튼 이름을 아래 계정의 \(modelLabel)로 보내요. 한 목표에 최대 \(Self.cloudLimit)번 보내고, 끝났는지 확인할 때도 보내요. 기록을 남기지 않는 방식으로 호출하고 임시 사진은 바로 지워요. 학교·회사 계정은 제외돼요.\n\n계정: \(names)",
             "Each step of The Eye that needs a model sends the screen and button labels to \(modelLabel) on the accounts below: up to \(Self.cloudLimit) times per goal plus a completion check. Calls keep no transcript and temporary images are deleted immediately. School and work accounts are excluded.\n\nAccounts: \(names)"
         )
-        alert.addButton(withTitle: L("동의하고 사용", "Agree and Use"))
-        alert.addButton(withTitle: L("취소", "Cancel"))
-        guard alert.runModal() == .alertFirstButtonReturn else { return false }
+        guard confirmConsent(info) else { return false }
         EyeConsent.agree(missing.map(\.id), any: any)
         return true
+    }
+
+    /// The consent question; tests answer it instead of a modal alert.
+    var confirmConsent: (String) -> Bool = { info in
+        let alert = NSAlert()
+        alert.messageText = L("화면을 클라우드 AI로 보낼까요?", "Send the screen to a cloud AI?")
+        alert.informativeText = info
+        alert.addButton(withTitle: L("동의하고 사용", "Agree and Use"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Auto finds no cloud model only because this app has no screen consent yet (the in-app Eye's is not copied):
+    /// Eye of Providence must say so and ask, not claim there is no account.
+    var needsConsent: Bool {
+        guard case .auto(let tier) = choice, client.isConnected, client.hubStatus.online else { return false }
+        let consent = EyeConsent.read(), any = tier != .small, snap = client.snapshot
+        // Not through brainPick(): its "none" message (cloudMissing) asks this.
+        let rows = snap.models.filter { row in
+            guard case .cloud(let aid, let m?, _) = row.ref, row.unusable == nil, row.tier == tier, broken["\(aid)|\(m)"] == nil,
+                  let acc = snap.accounts.first(where: { $0.id == aid }), !acc.isSchool else { return false }
+            return true
+        }
+        return !rows.isEmpty && !rows.contains { row in
+            if case .cloud(let aid, _, _) = row.ref { return EyeConsent.covers(consent, aid, any: any) }
+            return false
+        }
     }
 
     // MARK: Cloud Inference via ModelHubClient (infer.warm / infer.run / infer.dropCaller)

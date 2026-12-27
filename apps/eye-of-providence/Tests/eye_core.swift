@@ -1229,6 +1229,34 @@ func eyeKeepChoice() -> () -> Void {
     expect(eye.cloud?.account.id == codex && movedTo?.contains(" → ") == true && eye.modelTitle.contains(" → "), "Haiku out: ChatGPT, with a note: \(movedTo ?? "")")
     // Accurate needs the wider agreement: small ones are not enough, so nothing is picked without asking.
     expect(EyeConsent.covers(EyeConsent.read(), codex, any: true) == false, "small consent does not cover accurate")
+    // No consent yet (a new install: the in-app Eye's is never copied): Auto · fast says consent is missing, never
+    // "no personal account", and turning on asks once; a no sends nothing.
+    catalog()
+    var asked = 0
+    eye.confirmConsent = { _ in asked += 1; return false }
+    eye.turnOff()
+    eyeConsent([:])
+    expect(eye.choice == .auto(.small) && eye.needsConsent && eye.cloudPick() == nil
+           && eye.brainLine.contains(L("클라우드 동의 필요", "cloud consent needed")) && eye.cloudMissing.contains(L("동의하지 않았", "not agreed")),
+           "no consent: the panel asks for consent instead of saying no account exists: \(eye.brainLine)")
+    eye.turnOn()
+    expect(asked == 1 && EyeConsent.read().isEmpty && eye.cloud == nil && eye.state != .off, "turning on asks once; a no sends nothing")
+    eye.turnOff()
+    // Consent for Claude only, and its Haiku failed (needs credits): ChatGPT still has none, so it asks again.
+    eyeConsent([claude: "small"])
+    expect(eye.selectCloud() != nil && eye.cloud?.model == "haiku" && !eye.needsConsent, "Claude agreed: Haiku, nothing to ask")
+    expect(!eye.cloudFailed("Haiku requires usage credits") && eye.cloudPick() == nil && eye.needsConsent,
+           "the agreed account's only fast model failed and ChatGPT is not agreed: consent is needed, not \"no account\"")
+    eye.turnOff()
+    // A yes on turning on (a fresh Eye: nothing failed): the same pick turnOn uses, before its loop starts.
+    eyeConsent([:])
+    let fresh = hub.makeEye()
+    defer { fresh.turnOff() }
+    fresh.confirmConsent = { _ in asked += 1; return true }
+    expect(fresh.pickForTurnOn() == nil && asked == 2 && EyeConsent.covers(EyeConsent.read(), claude, any: false)
+           && !fresh.needsConsent && fresh.cloud?.model == "haiku", "a yes on turning on: consent saved, Haiku picked for the run")
+    fresh.setChoice(.auto(.small))
+    expect(asked == 2, "agreed once: picking Auto · fast again asks nothing")
     eye.setChoice(.localOnly)
     expect(eye.choice == .localOnly && eye.cloudPick() == nil, "back to local: nothing is picked")
     print("PASS: Eye model menu (saved choice, Auto orders on the hub's list, unusable, menu rows, consent)")

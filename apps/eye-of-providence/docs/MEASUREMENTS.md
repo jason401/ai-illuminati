@@ -36,11 +36,23 @@ designated requirement and the microphone entitlement on the installed bundle), 
 AI Illuminati had no `modelhub.sock` yet (the installed AI Illuminati predates the API): no crash, idle RSS 65 MB,
 0 % CPU; the first start copied only non-sensitive settings (`eyeMigrated`, no `eyeBenchInbox`, no `eyeHandsFull`).
 
-## Still to do on the real device (needs the user)
+## 2026-12-27 · real device, first part
 
-1. Update AI Illuminati (beta channel) so it has the ModelHub API, open `/Applications/Eye of Providence.app`, allow the
-   card in AI Illuminati.
-2. System Settings: Screen Recording, Accessibility, Microphone, Speech Recognition for Eye of Providence.
-3. Then: rebuild + `--install` keeps the four permissions; a goal end to end; bench smoke (`Bench/eye_tasks/run.py
-   --smoke`) against the in-app Eye's earlier numbers; idle and working memory (RSS); 15 idle minutes quit; AI
-   Illuminati quit → "not running" → reopen → reconnect.
+- Approval: the card in AI Illuminati (37dc67e) was allowed at 12:14:45 with no hang; the client list is sealed again
+  (`1 allowed`), Eye of Providence holds one `modelhub.sock` connection and its token is in the Keychain.
+- Settings window read through Accessibility: Screen Recording, Accessibility, Microphone, Speech Recognition and
+  Notifications all "Allowed"; ModelHub connected.
+- An unsigned Python client on `modelhub.sock`: `unauthorized` ("Peer must be a signed application bundle") in 8 ms,
+  then closed; no card, the client list unchanged.
+- Found: Auto said "no personal cloud account available" although the personal Claude and ChatGPT accounts were
+  there. The cause was the missing screen consent (the in-app Eye's `eyeCloudConsent` is not copied, on purpose).
+  Now the panel says consent is needed and turning on asks once (`EyeController.needsConsent`).
+- Found: after `--install` macOS asks for the login keychain password for "Eye of Providence permission seal". The app
+  has no Team ID, so "Always Allow" is tied to the build's code hash and every rebuild asks again (AI Illuminati's
+  `HANDOFF-history.md` notes the same). Answer once per install with the password and **Always Allow**.
+
+## Still to do on the real device
+
+1. After the keychain password and Always Allow: the four permissions still "Allowed" after `--install` (rebuild).
+2. A goal end to end; bench smoke (`Bench/eye_tasks/run.py --smoke`) against the in-app Eye's earlier numbers; working
+   memory (RSS); 15 idle minutes quit; AI Illuminati quit → "not running" → reopen → reconnect.

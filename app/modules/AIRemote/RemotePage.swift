@@ -9,77 +9,38 @@ import AILocalization
 public enum RemotePage {
     public static func html() -> Data {
         let strings: [String: String] = [
-            "list": L("목록", "Chats"),
-            "empty": L("채팅이 없어요.", "No chats."),
+            "list": L("목록", "Chats"), "empty": L("채팅이 없어요.", "No chats."),
             "noKey": L("Mac의 'iPhone 연결' 창에서 QR을 다시 찍어 주세요.", "Scan the QR again in 'Connect iPhone' on the Mac."),
-            "offline": L("Mac에 연결할 수 없어요.", "Cannot reach the Mac."),
-            "working": L("답변 중", "Answering"),
-            "answering": L("답변 중…", "Responding…"),
-            "allow": L("허용", "Allow"),
-            "deny": L("거절", "Deny"),
-            "message": L("메시지를 입력하세요…", "Write a message…"),
-            "askAnything": L("무엇이든 물어보세요", "How can I help you today?"),
-            "failed": L("보내지 못했어요", "Could not send"),
-            "opinionSummary": L("의견 정리", "summary of the views"),
-            "opinionFailed": L("실패", "failed"),
-            "opinionMissing": L("답변이 없어요.", "No answer available."),
-            "opinionClose": L("닫기", "Close"),
-            "details": L("자세히", "Details"),
-            "inbox": L("알림함", "Inbox"),
-            "review": L("검토", "Review"),
-            "answerIt": L("답하기", "Answer"),
-            "openChat": L("채팅 열기 ›", "Open chat ›"),
-            "moreActions": L("더 보기", "More"),
-            "rename": L("이름", "Rename"),
-            "renameFull": L("이름 바꾸기", "Rename"),
-            "pin": L("고정", "Pin"),
-            "unpin": L("고정 해제", "Unpin"),
-            "delete": L("삭제", "Delete"),
+            "offline": L("Mac에 연결할 수 없어요.", "Cannot reach the Mac."), "working": L("답변 중", "Answering"), "answering": L("답변 중…", "Responding…"),
+            "allow": L("허용", "Allow"), "deny": L("거절", "Deny"), "message": L("메시지를 입력하세요…", "Write a message…"),
+            "askAnything": L("무엇이든 물어보세요", "How can I help you today?"), "failed": L("보내지 못했어요", "Could not send"),
+            "opinionSummary": L("의견 정리", "summary of the views"), "opinionFailed": L("실패", "failed"), "opinionMissing": L("답변이 없어요.", "No answer available."),
+            "opinionClose": L("닫기", "Close"), "details": L("자세히", "Details"), "inbox": L("알림함", "Inbox"), "review": L("검토", "Review"), "answerIt": L("답하기", "Answer"),
+            "openChat": L("채팅 열기 ›", "Open chat ›"), "moreActions": L("더 보기", "More"), "rename": L("이름", "Rename"), "renameFull": L("이름 바꾸기", "Rename"),
+            "pin": L("고정", "Pin"), "unpin": L("고정 해제", "Unpin"), "delete": L("삭제", "Delete"),
             "deleteAsk": L("‘{t}’를 영구 삭제할까요?\n질문·답·대화 요약과 이 방이 만든 세션 기록·작업 파일이 함께 지워져요. 되돌릴 수 없어요.",
                            "Permanently delete “{t}”?\nIts messages, answers and summary, and the sessions and work files it made, are deleted too. This cannot be undone."),
-            "assistant": L("비서", "Assistant"),
-            "assistantYou": L("나", "You"),
-            "assistantOff": L("Mac 설정에서 비서를 켜 줘.", "Turn on the assistant in Mac Settings."),
-            "assistantSetup": L("담당 Mac에서 이름과 말투를 먼저 정해 줘.", "Choose a name and style on the host Mac."),
-            "assistantHost": L("담당 Mac에 연결", "Connect to the host Mac"),
-            "assistantApprove": L("승인하고 시작", "Approve and start"),
-            "assistantDecline": L("거절", "Decline"),
-            "assistantOutside": L("외부 입력", "Outside input"),
-            "assistantForget": L("잊기", "Forget"),
-            "assistantForgotten": L("잊은 메시지", "Forgotten message"),
-            "assistantRule": L("규칙에 추가", "Add rule"),
-            "assistantWork": L("작업 채팅 열기", "Open work chat"),
-            "assistantUndo": L("되돌리기", "Undo"),
-            "assistantUndone": L("되돌림", "undone"),
-            "assistantWebCounts": L("검색 {search} · 읽음 {fetch}", "Searches {search} · Reads {fetch}"),
-            "assistantWebSkipped": L("못 연 링크 {n}개", "Links not opened ({n})"),
-            "assistantWebResearching": L("조사 중", "Researching"),
-            "assistantGoalRemoved": L("goal에서 {n}곳 뺌", "{n} removed from the goal"),
-            "assistantApply": L("적용", "Apply"),
-            "assistantCancel": L("취소", "Cancel"),
-            "assistantReadOnly": L("읽기만 승인", "Approve read-only"),
-            "assistantAsWork": L("작업으로 승인", "Approve as work"),
-            "assistantBoard": L("상황판", "Board"),
-            "assistantAgain": L("그래도 되돌릴까?", "Undo anyway?"),
-            "assistantNext": L("다음", "Next"),
-            "assistantBrief": L("브리핑", "Briefing"),
-            "assistantMore": L("더 보기", "More"),
-            "assistantToday": L("오늘", "Today"),
-            "assistantYesterday": L("어제", "Yesterday"),
-            "assistantRuleTag": L("규칙 제안", "Suggested rule"),
-            "assistantActivity": L("활동", "Activity"),
+            "assistant": L("비서", "Assistant"), "assistantYou": L("나", "You"), "assistantOff": L("Mac 설정에서 비서를 켜 줘.", "Turn on the assistant in Mac Settings."),
+            "assistantSetup": L("담당 Mac에서 이름과 말투를 먼저 정해 줘.", "Choose a name and style on the host Mac."), "assistantHost": L("담당 Mac에 연결", "Connect to the host Mac"),
+            "assistantApprove": L("승인하고 시작", "Approve and start"), "assistantDecline": L("거절", "Decline"), "assistantOutside": L("외부 입력", "Outside input"),
+            "assistantForget": L("잊기", "Forget"), "assistantForgotten": L("잊은 메시지", "Forgotten message"), "assistantRule": L("규칙에 추가", "Add rule"),
+            "assistantWork": L("작업 채팅 열기", "Open work chat"), "assistantUndo": L("되돌리기", "Undo"), "assistantUndone": L("되돌림", "undone"),
+            "assistantWebCounts": L("검색 {search} · 읽음 {fetch}", "Searches {search} · Reads {fetch}"), "assistantWebSkipped": L("못 연 링크 {n}개", "Links not opened ({n})"),
+            "assistantWebResearching": L("조사 중", "Researching"), "assistantGoalRemoved": L("goal에서 {n}곳 뺌", "{n} removed from the goal"),
+            "assistantApply": L("적용", "Apply"), "assistantCancel": L("취소", "Cancel"), "assistantReadOnly": L("읽기만 승인", "Approve read-only"),
+            "assistantAsWork": L("작업으로 승인", "Approve as work"), "assistantBoard": L("상황판", "Board"), "assistantAgain": L("그래도 되돌릴까?", "Undo anyway?"),
+            "assistantNext": L("다음", "Next"), "assistantBrief": L("브리핑", "Briefing"), "assistantMore": L("더 보기", "More"), "assistantToday": L("오늘", "Today"),
+            "assistantYesterday": L("어제", "Yesterday"), "assistantRuleTag": L("규칙 제안", "Suggested rule"), "assistantActivity": L("활동", "Activity"),
             "assistantHow": L("어떻게 했는지", "How it did this"),
             "act_user": L("내가 물어봄", "You asked"), "act_brief": L("아침 정기", "Morning"), "act_evening": L("저녁 정기", "Evening"),
             "act_night": L("밤 정기", "Night"), "act_wake": L("스스로 깨움", "Own wake"), "act_mail": L("새 메일", "New mail"),
             "act_todo": L("작업 끝남", "Job finished"), "act_calendar": L("일정 변경", "Calendar change"), "act_change": L("변화 감지", "Change found"),
             "act_quota": L("쿼터 리셋 전", "Before quota reset"), "act_digest": L("메일·캘린더 확인", "Mail and calendar check"),
             "act_o_answered": L("대답", "Answered"), "act_o_brief": L("브리핑", "Brief"), "act_o_quiet": L("조용히 끝남", "Ended quietly"),
-            "act_o_failed": L("실패", "Failed"), "act_o_digest": L("확인", "Checked"), "act_running": L("진행 중", "Running"),
-            "act_stopped": L("중단됨", "Interrupted"),
+            "act_o_failed": L("실패", "Failed"), "act_o_digest": L("확인", "Checked"), "act_running": L("진행 중", "Running"), "act_stopped": L("중단됨", "Interrupted"),
             "act_all": L("전체", "All"), "act_lane": L("말 건 것", "Spoke"), "act_quiet": L("조용히 끝남", "Quiet"), "act_failed": L("실패", "Failed"),
             "act_hide": L("메일·캘린더 확인 숨기기 ({n}개)", "Hide mail and calendar checks ({n})"),
-            "act_flips": L("⚠ 판단 바뀜 {n}번: 같은 주제를 다르게 저장함", "⚠ Changed its mind {n} times on one subject"),
-            "act_empty": L("이 날 기록이 없어.", "Nothing recorded this day."),
+            "act_flips": L("⚠ 판단 바뀜 {n}번: 같은 주제를 다르게 저장함", "⚠ Changed its mind {n} times on one subject"), "act_empty": L("이 날 기록이 없어.", "Nothing recorded this day."),
             "act_notOwner": L("기록은 담당 Mac에 있어. 그 Mac에 연결해서 봐 줘.", "The record is on the host Mac. Connect to it to see it."),
             "act_off": L("활동 기록이 꺼져 있어 (Mac 비서 설정).", "The activity log is off (Mac assistant settings)."),
             "act_woke": L("깨어난 이유", "Why it woke"), "act_read": L("읽은 것", "What it read"), "act_tools": L("쓴 도구", "Tools used"),
@@ -88,189 +49,105 @@ public enum RemotePage {
             "act_silent": L("나한테 말 안 함", "Did not message you"), "act_unsent": L("비서가 쓴 답 (안 보냄)", "What it wrote (not sent)"),
             "act_quietWord": L("할 말 없음(QUIET)으로 끝냄", "Ended with nothing to say (QUIET)"),
             "act_interrupted": L("앱이나 비서가 멈춰 끝을 기록하지 못했어.", "The app or the assistant stopped before the end was recorded."),
-            "act_noFacts": L("저장한 사실 없음", "No facts saved"),
-            "act_left": L("남긴 것", "Left behind"), "act_seeAnswer": L("대화에서 이 답 보기 ›", "See this answer in the lane ›"),
+            "act_noFacts": L("저장한 사실 없음", "No facts saved"), "act_left": L("남긴 것", "Left behind"), "act_seeAnswer": L("대화에서 이 답 보기 ›", "See this answer in the lane ›"),
             "act_fold": L("백그라운드 작업 {n}개", "{n} background tasks"), "act_checks": L("확인 {n}", "{n} checks"),
             "act_outside": L("⚠ 외부 입력", "⚠ Outside input"), "act_outside_read": L("외부 글 읽음", "Read outside writing"), "act_attempt": L("먼저 실패: ", "Failed first: "),
             "act_toolN": L("도구 {n}", "{n} tools"), "act_refused": L("거절 {n}", "{n} refused"),
             "act_sec": L("초", " s"), "act_min": L("분", " min"), "act_more": L("펼치기 ({n})", "More ({n})"),
             "act_where": L("기록은 비서가 돈 Mac에 있어 · 읽기 전용", "Kept on the Mac that ran it · read only"),
             "act_came": L("받은 내용", "What came in"), "act_nothing": L("할 말 없음", "nothing to say"), "act_wrote": L("내가 쓴 말", "What you wrote"),
-            "assistant_proposed": L("승인 대기", "Needs approval"),
-            "assistant_approved": L("승인됨", "Approved"),
-            "assistant_rejected": L("거절됨", "Declined"),
-            "assistant_started": L("진행 중", "Running"),
-            "assistant_done": L("완료", "Done"),
-            "assistant_failed": L("실패", "Failed"),
-            "assistant_chat": L("채팅", "Chat"),
-            "assistant_todo": "TODO",
-            "assistant_calendar": L("캘린더", "Calendar"),
-            "assistant_notion": "Notion",
-            "assistant_settings": L("설정 변경", "Settings"),
-            "assistant_tool": L("도구 실행 확인", "Tool call"),
-            "assistant_access": L("도구 권한 요청", "Tool access"),
-            "assistantOnce": L("이번 1번", "This once"),
-            "assistantTodayOnly": L("오늘만", "Today only"),
-            "assistantAlways": L("항상 (모든 방)", "Always (every chat)"),
-            "assistantGrants": L("비서가 받은 허락", "Allowed for the assistant"),
-            "assistantGrantCancel": L("취소", "Cancel"),
-            "assistantRoutines": L("루틴", "Routines"),
-            "assistantEngines": L("엔진", "Engines"),
-            "engineOn": L("연결됨 · 남은 {n}%", "Connected · {n}% left"),
-            "engineBelow": L("남은 {n}% · 하한 아래", "{n}% left · under the floor"),
-            "engineLogin": L("로그인 필요 (Mac에서)", "Sign-in needed (on the Mac)"),
-            "engineChecking": L("확인 중…", "Checking…"),
-            "engineOff": L("안 씀", "Not used"),
-            "engineUp": L("위로", "Up"),
-            "engineDown": L("아래로", "Down"),
+            "assistant_proposed": L("승인 대기", "Needs approval"), "assistant_approved": L("승인됨", "Approved"), "assistant_rejected": L("거절됨", "Declined"),
+            "assistant_started": L("진행 중", "Running"), "assistant_done": L("완료", "Done"), "assistant_failed": L("실패", "Failed"), "assistant_chat": L("채팅", "Chat"),
+            "assistant_todo": "TODO", "assistant_calendar": L("캘린더", "Calendar"), "assistant_notion": "Notion", "assistant_settings": L("설정 변경", "Settings"),
+            "assistant_tool": L("도구 실행 확인", "Tool call"), "assistant_access": L("도구 권한 요청", "Tool access"), "assistantOnce": L("이번 1번", "This once"),
+            "assistantTodayOnly": L("오늘만", "Today only"), "assistantAlways": L("항상 (모든 방)", "Always (every chat)"),
+            "assistantGrants": L("비서가 받은 허락", "Allowed for the assistant"), "assistantGrantCancel": L("취소", "Cancel"), "assistantRoutines": L("루틴", "Routines"),
+            "assistantEngines": L("엔진", "Engines"), "engineOn": L("연결됨 · 남은 {n}%", "Connected · {n}% left"),
+            "engineBelow": L("남은 {n}% · 하한 아래", "{n}% left · under the floor"), "engineLogin": L("로그인 필요 (Mac에서)", "Sign-in needed (on the Mac)"),
+            "engineChecking": L("확인 중…", "Checking…"), "engineOff": L("안 씀", "Not used"), "engineUp": L("위로", "Up"), "engineDown": L("아래로", "Down"),
             "engineFloor": L("엔진마다 남겨 둘 사용량 {n}%", "Each engine keeps {n}%"),
             "engineNote": L("위에서부터 차례로 써. 로그인이 풀렸거나 한도에 걸리면 다음 엔진이 바로 이어받아.", "Tried top to bottom; a signed-out or used-up engine hands the turn to the next at once."),
-            "assistantAlwaysOn": L("항상 켜짐", "Always on"),
-            "assistant_opinion": L("읽기 전용", "read-only"),
-            "assistant_work": L("작업", "work"),
-            "unreadFailed": L("작업 실패", "Failed"),
-            "newChat": L("새 대화", "New chat"),
-            "newIn": L("이 프로젝트에 새 대화", "New chat in this project"),
-            "showMore": L("더 보기 ({n})", "Show more ({n})"),
-            "showLess": L("접기", "Show less"),
-            "search": L("대화 검색", "Search chats"),
-            "cancel": L("취소", "Cancel"),
-            "results": L("검색 결과", "Results"),
-            "noResults": L("찾은 대화가 없어요", "No chats found"),
-            "copy": L("복사", "Copy"),
-            "copied": L("복사됨", "Copied"),
-            "copyFailed": L("복사 안 됨", "Not copied"),
-            "share": L("공유", "Share"),
-            "expand": L("펼치기 · {n}줄", "Show all · {n} lines"),
-            "fold": L("접기", "Fold"),
-            "textBlock": L("텍스트", "Text"),
-            "codeBlock": L("코드", "Code"),
-            "noPicture": L("그림을 못 띄웠어요: ", "Could not show the picture: "),
-            "reloadPicture": L("그림 다시 불러오기", "Load picture again"),
-            "reloading": L("불러오는 중…", "Loading…"),
-            "savePicture": L("저장", "Save"),
-            "tapRetry": L("탭해서 다시 받기", "Tap to load again"),
-            "readOnly": L("회의 기록 · 읽기 전용", "Meeting record · read only"),
-            "queued": L("대기 중", "Waiting"),
-            "stop": L("멈추기", "Stop"),
-            "stopping": L("멈추는 중…", "Stopping…"),
-            "sendNow": L("지금 보내기", "Send now"),
-            "stopSendNow": L("멈추고 지금 보내기", "Stop and send now"),
-            "queuedCount": L("대기 {n}개", "{n} waiting"),
-            "justStarted": L("· 방금 시작", "· just started"),
-            "minutes": L("· {n}분째", "· {n} min"),
+            "assistantAlwaysOn": L("항상 켜짐", "Always on"), "assistant_opinion": L("읽기 전용", "read-only"), "assistant_work": L("작업", "work"),
+            "unreadFailed": L("작업 실패", "Failed"), "newChat": L("새 대화", "New chat"), "newIn": L("이 프로젝트에 새 대화", "New chat in this project"),
+            "showMore": L("더 보기 ({n})", "Show more ({n})"), "showLess": L("접기", "Show less"),
+            "search": L("대화 검색", "Search chats"), "cancel": L("취소", "Cancel"), "results": L("검색 결과", "Results"), "noResults": L("찾은 대화가 없어요", "No chats found"),
+            "copy": L("복사", "Copy"), "copied": L("복사됨", "Copied"), "copyFailed": L("복사 안 됨", "Not copied"), "share": L("공유", "Share"),
+            "expand": L("펼치기 · {n}줄", "Show all · {n} lines"), "fold": L("접기", "Fold"), "textBlock": L("텍스트", "Text"), "codeBlock": L("코드", "Code"),
+            "noPicture": L("그림을 못 띄웠어요: ", "Could not show the picture: "), "reloadPicture": L("그림 다시 불러오기", "Load picture again"),
+            "reloading": L("불러오는 중…", "Loading…"), "savePicture": L("저장", "Save"), "tapRetry": L("탭해서 다시 받기", "Tap to load again"),
+            "readOnly": L("회의 기록 · 읽기 전용", "Meeting record · read only"), "queued": L("대기 중", "Waiting"), "stop": L("멈추기", "Stop"),
+            "stopping": L("멈추는 중…", "Stopping…"), "sendNow": L("지금 보내기", "Send now"), "stopSendNow": L("멈추고 지금 보내기", "Stop and send now"),
+            "queuedCount": L("대기 {n}개", "{n} waiting"), "justStarted": L("· 방금 시작", "· just started"), "minutes": L("· {n}분째", "· {n} min"),
             "toBottom": L("맨 아래로", "Scroll to bottom"),
-            "photo": L("사진", "Photo"),
-            "dropPhoto": L("놓으면 사진 추가", "Drop to add photos"),
+            "photo": L("사진", "Photo"), "dropPhoto": L("놓으면 사진 추가", "Drop to add photos"),
             "assistantPhotos": L("비서에게는 사진을 한 번에 4장까지 보낼 수 있어요", "Up to 4 photos at a time to the assistant"),
             "dropAnywhere": L("어디에 놓아도 돼요 · 보내기 전에 볼 수 있어요", "Anywhere · you check them before sending"),
             "dropReadOnly": L("읽기 전용 대화라 사진을 넣을 수 없어요", "This chat is read only: no photos"),
-            "send": L("보내기", "Send"),
-            "pickOnce": L("이 메시지에만 적용돼요", "For this message only"),
-            "drawRow": L("그림 그리기", "Draw a picture"),
-            "drawHint": L("이 Mac의 그림 모델이 그대로 그려요", "This Mac's picture model draws it as typed"),
-            "drawShape": L("비율", "Shape"),
-            "drawDefault": L("기본 ", "Default "),
-            "drawAgain": L("방금 그림 이어서", "Like the last picture"),
-            "drawFrom": L("마지막 사진·그림을 원본으로", "Start from the latest picture"),
+            "send": L("보내기", "Send"), "pickOnce": L("이 메시지에만 적용돼요", "For this message only"), "drawRow": L("그림 그리기", "Draw a picture"),
+            "drawHint": L("이 Mac의 그림 모델이 그대로 그려요", "This Mac's picture model draws it as typed"), "drawShape": L("비율", "Shape"), "drawDefault": L("기본 ", "Default "),
+            "drawAgain": L("방금 그림 이어서", "Like the last picture"), "drawFrom": L("마지막 사진·그림을 원본으로", "Start from the latest picture"),
             "drawReading": L("지금 읽은 설정: ", "Reading: "),
             "drawNote": L("누르면 맨 끝에 넣기 · 이 그림에만 적용 · /draw help", "Tap to add at the end · for this picture only · /draw help"),
-            "drawFill": L("누르면 이름 채우기", "Tap to fill the name"),
-            "drawFold": L("접기", "Fold"),
-            "drawOpen": L("펼치기", "Show"),
-            "drawClose": L("닫기", "Close"),
-            "auto": L("자동", "Auto"),
-            "autoAccount": L("자동 (남은 사용량 기준)", "Automatic (most usage left)"),
-            "autoModel": L("자동 (Settings의 AI별 설정)", "Automatic (Settings by AI)"),
-            "autoEffort": L("자동 (일에 맞게)", "Automatic (by the work)"),
+            "drawFill": L("누르면 이름 채우기", "Tap to fill the name"), "drawFold": L("접기", "Fold"), "drawOpen": L("펼치기", "Show"), "drawClose": L("닫기", "Close"),
+            "auto": L("자동", "Auto"), "autoAccount": L("자동 (남은 사용량 기준)", "Automatic (most usage left)"),
+            "autoModel": L("자동 (Settings의 AI별 설정)", "Automatic (Settings by AI)"), "autoEffort": L("자동 (일에 맞게)", "Automatic (by the work)"),
             "accountNote": L("고르면 이 대화에 저장돼요 · 여러 명 체크는 Mac에서", "Saved in this chat · check several on the Mac"),
-            "modelNote": L("{name}의 모델 · 계정을 바꾸면 자동으로", "{name}'s models · back to Auto when the account changes"),
-            "refreshModels": L("지금 새로고침", "Refresh now"),
+            "modelNote": L("{name}의 모델 · 계정을 바꾸면 자동으로", "{name}'s models · back to Auto when the account changes"), "refreshModels": L("지금 새로고침", "Refresh now"),
             "effortNote": L("이 모델이 받는 thinking 단계", "Thinking levels this model takes"),
-            "chipAccount": L("답할 AI", "Who answers"),
-            "chipModel": L("모델", "Model"),
-            "chipEffort": L("thinking", "Thinking"),
-            "dismiss": L("빼기", "Remove"),
-            "mine": L("메인방이 맡는 일: ", "The main room's part: "),
-            "parked": L("⏸ 보류됨 · 답하면 다시 진행", "⏸ Parked · answer to go on"),
-            "recommended": L(" (추천)", " (recommended)"),
-            "result": L("결과 보기", "Show the result"),
-            "assumed": L("가정: ", "Assumed: "),
-            "dismissed": L("요청을 알림함에서 뺐어요", "Removed from the inbox"),
-            "undo": L("되돌리기", "Undo"),
-            "notes": L("메모", "Notes"),
-            "projectInfo": L("프로젝트 정보", "Project info"),
+            "chipAccount": L("답할 AI", "Who answers"), "chipModel": L("모델", "Model"), "chipEffort": L("thinking", "Thinking"), "dismiss": L("빼기", "Remove"),
+            "mine": L("메인방이 맡는 일: ", "The main room's part: "), "parked": L("⏸ 보류됨 · 답하면 다시 진행", "⏸ Parked · answer to go on"),
+            "recommended": L(" (추천)", " (recommended)"), "result": L("결과 보기", "Show the result"), "assumed": L("가정: ", "Assumed: "),
+            "dismissed": L("요청을 알림함에서 뺐어요", "Removed from the inbox"), "undo": L("되돌리기", "Undo"),
+            "notes": L("메모", "Notes"), "projectInfo": L("프로젝트 정보", "Project info"),
             "infoViewOnly": L("iPhone에서는 보기만 해요 · 바꾸려면 Mac의 프로젝트 정보에서", "View only here · change it in Project info on the Mac"),
-            "infoSummary": L("대화 {chats}개 · 남은 할 일 {todos}개", "{chats} chats · {todos} TODOs left"),
-            "infoGit": L("Git 저장소", "Git repository"),
+            "infoSummary": L("대화 {chats}개 · 남은 할 일 {todos}개", "{chats} chats · {todos} TODOs left"), "infoGit": L("Git 저장소", "Git repository"),
             "infoDocs": L("문서 폴더 (Git 없음)", "Documents folder (no Git)"),
             "infoDocsHint": L("글·그림·슬라이드를 함께 다루는 문서 프로젝트예요. AI가 답할 때마다 이 폴더를 먼저 백업해서 되돌릴 수 있어요 (클라우드에만 있는 파일은 빼고).",
                               "A documents project for text, figures and slides together. The folder is backed up before each answer so it can be undone (not files only in the cloud)."),
-            "infoWorktree": L("워크트리", "Worktree"),
-            "infoRules": L("AI 작업 규칙", "Rules for the AIs"),
+            "infoWorktree": L("워크트리", "Worktree"), "infoRules": L("AI 작업 규칙", "Rules for the AIs"),
             "infoRulesNone": L("프로젝트 폴더에 AGENTS.md나 CLAUDE.md를 두면 AI가 답할 때마다 읽어요.", "Put an AGENTS.md or CLAUDE.md in the project folder and the AIs read it with every answer."),
             "infoRulesHint": L("AI가 이 프로젝트에서 답할 때마다 읽는 파일이에요.", "The AIs read these with every answer in this project."),
             "infoFolders": L("폴더·파일", "Folders and files"),
             "infoFoldersHint": L("이 프로젝트의 모든 대화와 TODO에서 AI가 읽는 폴더와 파일이에요.", "Every chat and TODO of this project reads these folders and files."),
             "infoFoldersWork": L("★ 작업 폴더에서 일하고, 나머지는 폴더마다 읽기·수정이 정해져 있어요.", "The project works in the ★ work folder; the others are read or edited as set per folder."),
-            "infoWorkFolder": L("작업 폴더", "Work folder"),
-            "infoMissing": L("없음", "Missing"),
-            "infoReadEdit": L("읽기·수정", "Read · edit"),
-            "infoReadOnly": L("읽기만", "Read only"),
-            "infoOff": L("읽기 끔", "Not read"),
-            "infoNone": L("아직 없어요", "None yet"),
-            "infoLinks": L("링크", "Links"),
+            "infoWorkFolder": L("작업 폴더", "Work folder"), "infoMissing": L("없음", "Missing"), "infoReadEdit": L("읽기·수정", "Read · edit"),
+            "infoReadOnly": L("읽기만", "Read only"), "infoOff": L("읽기 끔", "Not read"), "infoNone": L("아직 없어요", "None yet"), "infoLinks": L("링크", "Links"),
             "infoMemory": L("프로젝트 기억", "Project memory"),
             "infoMemoryHint": L("이 프로젝트의 AI들이 함께 읽고 쓰는 메모 중 사용 중인 개수예요. 내용은 Mac에서 봐요.", "How many notes every AI of this project reads and writes are in use. Read them on the Mac."),
-            "memDecision": L("결정·사실", "Decisions and facts"),
-            "memProgress": L("진행 중", "Open progress"),
-            "memLog": L("작업 기록", "Work log"),
-            "memArchived": L("보관함 {n}개", "Archive: {n}"),
-            "memNone": L("아직 메모가 없어요", "No notes yet"),
-            "infoChatOnly": L("대화에만 연결된 자료", "Linked to one chat only"),
-            "infoChatOnlyHint": L("이 프로젝트의 어떤 대화에만 붙어 있는 폴더·파일이에요.", "These are linked to a chat of this project only."),
-            "infoLock": L("잠금", "Lock"),
+            "memDecision": L("결정·사실", "Decisions and facts"), "memProgress": L("진행 중", "Open progress"), "memLog": L("작업 기록", "Work log"),
+            "memArchived": L("보관함 {n}개", "Archive: {n}"), "memNone": L("아직 메모가 없어요", "No notes yet"), "infoChatOnly": L("대화에만 연결된 자료", "Linked to one chat only"),
+            "infoChatOnlyHint": L("이 프로젝트의 어떤 대화에만 붙어 있는 폴더·파일이에요.", "These are linked to a chat of this project only."), "infoLock": L("잠금", "Lock"),
             "lockPersonal": L("개인 프로젝트예요. 개인 계정과 내 Mac 모델만 써요.", "A personal project: only personal accounts and models on this Mac."),
             "lockEnterprise": L("{name} Enterprise 프로젝트예요. {name} 계정과 내 Mac 모델만 써요.", "A {name} Enterprise project: only {name} accounts and models on this Mac."),
-            "lockLeft": L("아직 안 잠긴 대화 {chats}개 · TODO 목록 {lists}개", "Not locked yet: {chats} chats · {lists} TODO lists"),
-            "infoTodos": L("남은 할 일", "TODOs left"),
-            "todosNone": L("남은 할 일이 없어요", "No TODOs left"),
-            "todosYours": L("내 차례", "Your turn"),
-            "notesDone": L("완료", "Done"),
+            "lockLeft": L("아직 안 잠긴 대화 {chats}개 · TODO 목록 {lists}개", "Not locked yet: {chats} chats · {lists} TODO lists"), "infoTodos": L("남은 할 일", "TODOs left"),
+            "todosNone": L("남은 할 일이 없어요", "No TODOs left"), "todosYours": L("내 차례", "Your turn"), "notesDone": L("완료", "Done"),
             "notesEmpty": L("이 대화의 메모예요. 나만 고칠 수 있고, AI는 답할 때 읽기만 해요.", "Notes for this chat. Only you edit them; the AI reads them when it answers."),
-            "notesHint": L("AI는 읽기만 해요 · Mac의 메모와 같아요", "The AI only reads these · the same as on the Mac"),
-            "notesSaving": L("저장 중…", "Saving…"),
-            "notesSaved": L("저장됨", "Saved"),
-            "notesFailed": L("저장하지 못했어요", "Could not save"),
-            "usage": L("AI 사용량", "AI Usage"),
-            "usageClose": L("닫기", "Close"),
-            "usageRefresh": L("새로고침", "Refresh"),
-            "usageLoading": L("사용량 확인 중…", "Loading usage…"),
-            "usageChecking": L("확인 중…", "Checking…"),
-            "usageRefreshing": L("새 측정값을 기다리는 중…", "Waiting for new readings…"),
+            "notesHint": L("AI는 읽기만 해요 · Mac의 메모와 같아요", "The AI only reads these · the same as on the Mac"), "notesSaving": L("저장 중…", "Saving…"),
+            "notesSaved": L("저장됨", "Saved"), "notesFailed": L("저장하지 못했어요", "Could not save"),
+            "usage": L("AI 사용량", "AI Usage"), "usageClose": L("닫기", "Close"), "usageRefresh": L("새로고침", "Refresh"), "usageLoading": L("사용량 확인 중…", "Loading usage…"),
+            "usageChecking": L("확인 중…", "Checking…"), "usageRefreshing": L("새 측정값을 기다리는 중…", "Waiting for new readings…"),
             "usageWaiting": L("아직 새 측정값이 없어요. 자동으로 다시 확인해요.", "No new readings yet. The panel will check again automatically."),
             "usageThrottled": L("최근에 새로고침을 요청했어요. 잠시 후 다시 눌러 주세요.", "Refresh was requested recently. Try again in a moment."),
-            "usageEmpty": L("표시할 계정이 없어요.", "No accounts to show."),
-            "usageNoReading": L("{device} 기준 · 측정 기록 없음", "{device} · No readings yet"),
-            "usageAge": L("{device} 기준 · {n}분 전 측정", "{device} · Measured {n} min ago"),
-            "usageRecent": L("{device} 기준 · 방금 측정", "{device} · Measured just now"),
-            "usageFive": L("5시간", "5h"),
-            "usageWeek": L("주간", "Week"),
-            "usageAccountCol": L("계정", "Account"),
-            "usageDetailLine": L("{label}: {n}% 남음 · {time}", "{label}: {n}% left · {time}"),
-            "usageSoon": L("곧", "now"),
-            "usageLogin": L("로그인 필요", "Sign-in required"),
-            "usageUnused": L("아직 안 씀", "Not used yet"),
-            "usageRefilled": L("충전됨", "Refilled"),
-            "usageRefills": L("{time} 후 충전", "Refills in {time}"),
-            "usageDays": L("{n}일", "{n}d"),
-            "usageHours": L("{n}시간", "{n}h"),
-            "usageMinutes": L("{n}분", "{n}m"),
-            "update": L("업데이트", "Update"),
-            "updCurrent": L("이 Mac의 버전", "This Mac's version"),
-            "updAvailable": L("업데이트 있음 {a} → {b}", "Update available {a} → {b}"),
-            "updInstall": L("지금 업데이트", "Update Now"),
-            "updCheck": L("업데이트 확인", "Check for Updates"),
+            "usageEmpty": L("표시할 계정이 없어요.", "No accounts to show."), "usageNoReading": L("{device} 기준 · 측정 기록 없음", "{device} · No readings yet"),
+            "usageAge": L("{device} 기준 · {n}분 전 측정", "{device} · Measured {n} min ago"), "usageRecent": L("{device} 기준 · 방금 측정", "{device} · Measured just now"),
+            "usageFive": L("5시간", "5h"), "usageWeek": L("주간", "Week"), "usageAccountCol": L("계정", "Account"),
+            "usageDetailLine": L("{label}: {n}% 남음 · {time}", "{label}: {n}% left · {time}"), "usageSoon": L("곧", "now"), "usageLogin": L("로그인 필요", "Sign-in required"),
+            "usageUnused": L("아직 안 씀", "Not used yet"), "usageRefilled": L("충전됨", "Refilled"), "usageRefills": L("{time} 후 충전", "Refills in {time}"),
+            "usageDays": L("{n}일", "{n}d"), "usageHours": L("{n}시간", "{n}h"), "usageMinutes": L("{n}분", "{n}m"),
+            "perm": L("권한", "Permissions"), "permLive": L("지금 카드 없이 실행 중", "Now running without cards"), "permOff": L("끄기", "Off"),
+            "permAllOff": L("모두 끄기", "Turn all off"), "permAuto": L("자동 승인", "Auto-approval"), "permLength": L("기간", "Length"), "permScope": L("범위", "Scope"),
+            "permWait": L("대기", "Wait"), "permRecent": L("최근 자동 승인", "Recent auto-approvals"), "permEye": L("Eye 손", "Eye hands"),
+            "permAI": L("AI별 설정", "Settings by AI"), "permLocked": L("잠김", "Locked"), "permMac": L("macOS 권한", "macOS permissions"),
+            "permMacNote": L("Mac의 시스템 설정에서 바꿀 수 있어요.", "Change these permissions in System Settings on the Mac."), "permUnknown": L("확인 불가", "Unknown"),
+            "permSeal": L("앱 밖에서 바뀐 권한은 다시 설정할 때까지 꺼진 것으로 처리해요.",
+                          "Permissions changed outside the app stay off until you set them again."), "permOn": L("켜기", "Turn on"), "permView": L("보기 전용", "View only"),
+            "permPair": L("이 iPhone으로 바꾸기", "Use this iPhone"), "permCode": L("Mac의 iPhone 창에 이 숫자를 입력해 주세요.", "Type this number in the Mac's iPhone window."),
+            "permExpires": L("{n}분 동안 유효해요.", "Valid for {n} minutes."), "permExpired": L("번호가 만료됐어요. 다시 시도해 주세요.", "The code expired. Try again."),
+            "permUnpair": L("이 iPhone 연결 해제", "Unpair this iPhone"), "permUnpairAsk": L("이 iPhone에서 권한 변경을 중단할까요?", "Stop allowing this iPhone to change permissions?"),
+            "permStale": L("Mac에서 권한이 바뀌었어요. 다시 확인해 주세요.", "Permissions changed on the Mac. Review them and try again."),
+            "permFailed": L("권한을 변경하지 못했어요.", "Could not change permissions."),
+            "update": L("업데이트", "Update"), "updCurrent": L("이 Mac의 버전", "This Mac's version"), "updAvailable": L("업데이트 있음 {a} → {b}", "Update available {a} → {b}"),
+            "updInstall": L("지금 업데이트", "Update Now"), "updCheck": L("업데이트 확인", "Check for Updates"),
             "updConfirm": L("새 버전을 시험·빌드한 뒤 앱이 재시작돼요. 재시작하는 1~2분 동안 연결이 끊겨요. 실행 중인 작업 {n}개가 끝난 뒤 교체돼요. 업데이트할까요?",
                             "The new version is tested and built, then the app restarts; the page is cut off for 1–2 minutes meanwhile. It is replaced after the {n} running tasks finish. Update now?"),
             "updWaitWork": L("실행 중인 작업 {n}개가 끝나면 교체돼요", "Replaced once the {n} running tasks finish"),
@@ -280,12 +157,8 @@ public enum RemotePage {
             "updConfirming": L("새 버전이 켜졌어요 · 설치 확정을 기다리는 중…", "The new version is up · waiting for the install to be confirmed…"),
             "updDone": L("업데이트 완료 · {r}", "Updated · {r}"),
             "updRolledBack": L("새 버전이 제대로 켜지지 않아 이전 버전으로 돌아왔어요.", "The new version did not start properly; the previous version is back."),
-            "updFailed": L("업데이트 실패", "Update failed"),
-            "updLast": L("마지막 설치", "Last install"),
-            "res-installed": L("성공", "Succeeded"),
-            "res-rolled-back": L("롤백됨", "Rolled back"),
-            "res-failed": L("실패", "Failed"),
-            "updRemote": L("원격", "remote"),
+            "updFailed": L("업데이트 실패", "Update failed"), "updLast": L("마지막 설치", "Last install"), "res-installed": L("성공", "Succeeded"),
+            "res-rolled-back": L("롤백됨", "Rolled back"), "res-failed": L("실패", "Failed"), "updRemote": L("원격", "remote"),
         ]
         let json = String(data: (try? JSONSerialization.data(withJSONObject: strings)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
         return Data(template.replacingOccurrences(of: "__STRINGS__", with: json)
@@ -314,81 +187,60 @@ public enum RemotePage {
   --box:#fff; --accent:#007aff; --warn:#e8870e; --red:#e5483d; --shade:.14; --bar:rgba(255,255,255,.78); --sidebar:rgba(245,245,246,.8); }
 @media (prefers-color-scheme: dark) { :root { --bg:#1e1e1e; --side:#232325; --text:#ececec; --dim:#98989d; --line:rgba(255,255,255,.12);
   --fill:rgba(255,255,255,.085); --press:rgba(255,255,255,.1); --box:#2a2a2c; --accent:#0a84ff; --warn:#ff9f0a; --red:#ff6b60; --shade:.35;
-  --bar:rgba(30,30,30,.78); --sidebar:rgba(35,35,37,.8); } }
-* { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  --bar:rgba(30,30,30,.78); --sidebar:rgba(35,35,37,.8); } } * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
 html, body { margin:0; height:100%; overflow:hidden; background:var(--side); color:var(--text); font:16px -apple-system, system-ui, sans-serif;
-  -webkit-text-size-adjust:100%; }
-button { font:inherit; color:inherit; }
-svg { display:block; }
-.hidden { display:none !important; }
+  -webkit-text-size-adjust:100%; } button { font:inherit; color:inherit; } svg { display:block; } .hidden { display:none !important; }
 
 /* Two screens side by side: the chat slides over the list, which moves a little left under a shade (like iOS). */
-.view { position:fixed; inset:0; display:flex; flex-direction:column; will-change:transform;
-  transition:transform .38s cubic-bezier(.32,.72,0,1); }
-#listView { background:var(--side); }
-#chatView { background:var(--bg); transform:translateX(calc(100% + 30px)); z-index:2; box-shadow:-6px 0 24px rgba(0,0,0,.14); }
+.view { position:fixed; inset:0; display:flex; flex-direction:column; will-change:transform; transition:transform .38s cubic-bezier(.32,.72,0,1); }
+#listView { background:var(--side); } #chatView { background:var(--bg); transform:translateX(calc(100% + 30px)); z-index:2; box-shadow:-6px 0 24px rgba(0,0,0,.14); }
 #shade { position:fixed; inset:0; background:#000; opacity:0; pointer-events:none; z-index:1; transition:opacity .38s cubic-bezier(.32,.72,0,1); }
-body.open #chatView { transform:none; }
-body.open #listView { transform:translateX(-30%); }
-body.open #shade { opacity:var(--shade); }
+body.open #chatView { transform:none; } body.open #listView { transform:translateX(-30%); } body.open #shade { opacity:var(--shade); }
 body.instant .view, body.instant #shade, body.dragging .view, body.dragging #shade { transition:none !important; }
 @media (prefers-reduced-motion: reduce) { .view, #shade { transition-duration:.01s; } }
 
 /* Bars float over their scroll view, blurred, with a hairline once the content runs under them. */
 .bar { position:absolute; left:0; right:0; top:0; z-index:3; padding:env(safe-area-inset-top) 6px 0; height:calc(env(safe-area-inset-top) + 48px);
   display:flex; align-items:center; gap:4px; -webkit-backdrop-filter:saturate(1.8) blur(20px); backdrop-filter:saturate(1.8) blur(20px);
-  border-bottom:0.5px solid transparent; transition:border-color .2s; }
-#listView .bar { background:var(--sidebar); } #chatView .bar { background:var(--bar); }
-.bar.under { border-bottom-color:var(--line); }
-.bar .mid { position:absolute; left:84px; right:84px; text-align:center; pointer-events:none; overflow:hidden; }
+  border-bottom:0.5px solid transparent; transition:border-color .2s; } #listView .bar { background:var(--sidebar); } #chatView .bar { background:var(--bar); }
+.bar.under { border-bottom-color:var(--line); } .bar .mid { position:absolute; left:84px; right:84px; text-align:center; pointer-events:none; overflow:hidden; }
 .bar .mid b { display:block; font-size:16px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .bar .mid small { display:block; font-size:12px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 /* The list's bar: this Mac's nickname in the middle, between the tools; once the list runs under it, the title above it. */
-#listTitle { left:106px; right:106px; } #listTitle b { display:none; } #listView .bar.under #listTitle b { display:block; }
+#listTitle { left:106px; width:calc(100% - 212px); height:44px; padding:0; pointer-events:auto; background:none; border:0; border-radius:12px; }
+#listTitle:active { background:var(--press); } #listTitle .mac:not(:empty)::after { content:''; display:inline-block; width:5px; height:5px; margin:0 2px 3px 6px;
+  border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); }
+#listTitle b { display:none; } #listView .bar.under #listTitle b { display:block; }
 #listTitle .mac { font-size:15px; font-weight:600; } #listView .bar.under #listTitle .mac { font-size:12px; font-weight:400; }
 #listTitle .mac:not(:empty)::before { content:''; display:inline-block; width:16px; height:12px; margin-right:5px; vertical-align:-1px; background:currentColor;
   -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 18'%3E%3Crect x='3.5' y='1' width='17' height='12' rx='2' fill='none' stroke='black' stroke-width='2'/%3E%3Cpath d='M1 16.5h22' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") center/contain no-repeat; }
 .tool { width:44px; height:44px; border:0; background:none; color:var(--accent); display:flex; align-items:center; justify-content:center; border-radius:22px; }
 .tool:active { background:var(--press); }
 .back { border:0; background:none; color:var(--accent); display:flex; align-items:center; gap:2px; height:44px; padding:0 8px 0 4px; font-size:17px; }
-.spacer { flex:1; }
-.scroll { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-y:contain; }
+.spacer { flex:1; } .scroll { flex:1; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-y:contain; }
 /* Room under the bar as a spacer, not padding: WebKit measures sticky tops from inside the padding, which put code-card heads
    a bar's height too low. */
 .scroll::before { content:''; display:block; height:calc(env(safe-area-inset-top) + 48px); }
 
 /* The list, like the Mac sidebar: a big title, the search field, small section names, flat rows with rounded presses. */
-#list { padding:0 10px calc(env(safe-area-inset-bottom) + 24px); }
-h1 { font-size:30px; font-weight:700; margin:4px 12px 10px; letter-spacing:-.3px; }
+#list { padding:0 10px calc(env(safe-area-inset-bottom) + 24px); } h1 { font-size:30px; font-weight:700; margin:4px 12px 10px; letter-spacing:-.3px; }
 .searchbox { display:flex; align-items:center; gap:8px; margin:0 10px 6px; }
 .field { flex:1; display:flex; align-items:center; gap:7px; height:38px; padding:0 10px; border-radius:10px; background:var(--fill); color:var(--dim); }
 .field input { flex:1; min-width:0; border:0; outline:0; background:none; color:var(--text); font:16px -apple-system, system-ui; }
-.field input::placeholder { color:var(--dim); }
-.field .clear { border:0; background:none; color:var(--dim); padding:4px; }
+.field input::placeholder { color:var(--dim); } .field .clear { border:0; background:none; color:var(--dim); padding:4px; }
 .cancel { border:0; background:none; color:var(--accent); font-size:16px; padding:6px 2px; }
 .section { color:var(--dim); font-size:13px; font-weight:600; margin:18px 12px 4px; }
 .row { display:flex; align-items:center; gap:10px; min-height:44px; padding:8px 12px; border-radius:10px; color:inherit; text-decoration:none; }
-.row:active, .row.pressed { background:var(--press); }
-.row .mark { width:12px; flex:none; display:flex; justify-content:center; }
-.row .name { flex:1; min-width:0; }
-.row .name > div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.row .sub { color:var(--dim); font-size:13px; margin-top:1px; }
-.row.child { padding-left:34px; }
-.folder { font-weight:600; font-size:15px; }
-.folder .chev { color:var(--dim); transition:transform .2s; flex:none; }
-.folder.folded .chev { transform:rotate(-90deg); }
-.folder .ficon { color:var(--dim); flex:none; }
-.folder .tool { width:36px; height:36px; margin:-6px -8px -6px 0; color:var(--dim); }
-.children.folded, .sbody.folded { display:none; }
+.row:active, .row.pressed { background:var(--press); } .row .mark { width:12px; flex:none; display:flex; justify-content:center; } .row .name { flex:1; min-width:0; }
+.row .name > div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .row .sub { color:var(--dim); font-size:13px; margin-top:1px; }
+.row.child { padding-left:34px; } .folder { font-weight:600; font-size:15px; } .folder .chev { color:var(--dim); transition:transform .2s; flex:none; }
+.folder.folded .chev { transform:rotate(-90deg); } .folder .ficon { color:var(--dim); flex:none; }
+.folder .tool { width:36px; height:36px; margin:-6px -8px -6px 0; color:var(--dim); } .children.folded, .sbody.folded { display:none; }
 /* A section the Mac's sidebar folds: tap its title (the chevron after it, as on the Mac). */
 .section.fold { display:flex; align-items:center; gap:5px; margin-top:10px; padding:8px 0 4px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
-.section.fold .chev { transition:transform .2s; }
-.section.fold.folded .chev { transform:rotate(-90deg); }
-.more { display:flex; gap:18px; padding:6px 12px 8px 34px; }
-.children .more { padding-left:56px; }
-.more button { border:0; background:none; color:var(--accent); font:14px -apple-system, system-ui; padding:4px 0; }
-.dot { width:8px; height:8px; border-radius:50%; background:var(--accent); }
-.unread-warning { color:var(--warn); font-size:13px; }
+.section.fold .chev { transition:transform .2s; } .section.fold.folded .chev { transform:rotate(-90deg); } .more { display:flex; gap:18px; padding:6px 12px 8px 34px; }
+.children .more { padding-left:56px; } .more button { border:0; background:none; color:var(--accent); font:14px -apple-system, system-ui; padding:4px 0; }
+.dot { width:8px; height:8px; border-radius:50%; background:var(--accent); } .unread-warning { color:var(--warn); font-size:13px; }
 .ring { width:11px; height:11px; border-radius:50%; border:2px solid var(--c, var(--dim)); border-right-color:transparent; animation:spin 1s linear infinite; }
 .ring, .aidot { --c:var(--cl, var(--dim)); }
 @media (prefers-color-scheme: dark) { .ring, .aidot { --c:var(--cd, var(--dim)); } }
@@ -397,24 +249,19 @@ h1 { font-size:30px; font-weight:700; margin:4px 12px 10px; letter-spacing:-.3px
 /* The inbox atop the list (the Mac's panel): 🔴 blocked and 🟡 to check, the time left on the right. */
 .approval .reason { font-size:14px; margin:0 0 6px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .approval .qitem { font-size:14px; font-weight:500; margin:6px 0 2px; }
-.approval .sub { color:var(--dim); font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; }
-.approval .sub.warn { color:var(--warn); }
+.approval .sub { color:var(--dim); font-size:13px; white-space:pre-wrap; overflow-wrap:anywhere; } .approval .sub.warn { color:var(--warn); }
 .approval .opts { display:flex; flex-wrap:wrap; gap:6px; margin:4px 0; }
 .approval .opts button { flex:none; font-size:14px; padding:6px 10px; border-radius:10px; background:var(--fill); color:var(--accent); }
-.approval .acts { flex-wrap:wrap; }
-.approval .acts button { flex:1 1 40%; }
+.approval .acts { flex-wrap:wrap; } .approval .acts button { flex:1 1 40%; }
 .approval textarea { width:100%; box-sizing:border-box; margin-top:8px; font:15px -apple-system, system-ui; color:var(--text); background:var(--fill);
-  border:0; border-radius:10px; padding:8px 10px; resize:vertical; }
-.approval ol.plan { margin:4px 0 6px; padding-left:20px; font-size:14px; }
+  border:0; border-radius:10px; padding:8px 10px; resize:vertical; } .approval ol.plan { margin:4px 0 6px; padding-left:20px; font-size:14px; }
 .approval ol.plan li { margin:4px 0; }
 .approval .result pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:50vh; overflow:auto; font:13px -apple-system, system-ui; color:var(--text); }
 .dot.red { background:var(--red); } .dot.yellow { background:#f2c200; }
 /* An inbox item is one line as tall as a chat's, with its most used button (or Review/Answer, which open the sheet) and ⋯. */
-.inboxhead .counts { margin-left:auto; display:flex; gap:10px; font-weight:500; }
-.inboxhead .counts span { display:flex; align-items:center; gap:4px; }
+.inboxhead .counts { margin-left:auto; display:flex; gap:10px; font-weight:500; } .inboxhead .counts span { display:flex; align-items:center; gap:4px; }
 .inrow { cursor:pointer; -webkit-tap-highlight-color:transparent; }
-.inrow .inlink { flex:1; min-width:0; display:flex; align-items:center; gap:10px; color:inherit; text-decoration:none; }
-.inrow:active { background:var(--press); }
+.inrow .inlink { flex:1; min-width:0; display:flex; align-items:center; gap:10px; color:inherit; text-decoration:none; } .inrow:active { background:var(--press); }
 .inrow .ibtn, .inrow .imore { position:relative; flex:none; height:28px; border:0; border-radius:14px; font:600 13px -apple-system, system-ui; }
 .inrow .ibtn { padding:0 12px; background:var(--accent); color:#fff; }
 .inrow .imore { width:28px; padding:0; background:var(--fill); color:var(--dim); font-size:15px; letter-spacing:1px; }
@@ -424,24 +271,19 @@ h1 { font-size:30px; font-weight:700; margin:4px 12px 10px; letter-spacing:-.3px
 #sheetShade { position:fixed; inset:0; z-index:7; background:#000; opacity:0; pointer-events:none; transition:opacity .3s; }
 #sheet { position:fixed; left:0; right:0; bottom:0; z-index:8; max-height:82vh; overflow:auto; box-sizing:border-box; background:var(--box);
   border-radius:14px 14px 0 0; padding:6px 16px calc(14px + env(safe-area-inset-bottom)); box-shadow:0 -6px 24px rgba(0,0,0,.18);
-  transform:translateY(calc(100% + 30px)); transition:transform .32s cubic-bezier(.32,.72,0,1); }
-body.sheet #sheet { transform:none; }
+  transform:translateY(calc(100% + 30px)); transition:transform .32s cubic-bezier(.32,.72,0,1); } body.sheet #sheet { transform:none; }
 body.sheet #sheetShade { opacity:var(--shade); pointer-events:auto; }
 @media (prefers-reduced-motion: reduce) { #sheet, #sheetShade { transition-duration:.01s; } }
-#sheet .grab { width:36px; height:5px; border-radius:3px; background:var(--line); margin:0 auto 10px; }
-#sheet h3 { margin:0; font-size:17px; overflow-wrap:anywhere; }
-#sheet .ssub { color:var(--dim); font-size:13px; margin:2px 0 10px; overflow-wrap:anywhere; }
-#sheet .ssub.red { color:var(--red); }
+#sheet .grab { width:36px; height:5px; border-radius:3px; background:var(--line); margin:0 auto 10px; } #sheet h3 { margin:0; font-size:17px; overflow-wrap:anywhere; }
+#sheet .ssub { color:var(--dim); font-size:13px; margin:2px 0 10px; overflow-wrap:anywhere; } #sheet .ssub.red { color:var(--red); }
 #sheet .openchat { display:inline-block; color:var(--accent); font-size:14px; margin-top:12px; text-decoration:none; }
-.approval.sheetcard { border:0; background:none; padding:0; margin:0; box-shadow:none; }
-.approval.sheetcard button { font-size:15px; padding:11px; }
+.approval.sheetcard { border:0; background:none; padding:0; margin:0; box-shadow:none; } .approval.sheetcard button { font-size:15px; padding:11px; }
 .approval.sheetcard .links { display:flex; justify-content:flex-end; gap:18px; margin-top:6px; }
 .approval.sheetcard button.link { flex:none; background:none; color:var(--accent); font-size:14px; font-weight:400; padding:6px 2px; }
 .approval.sheetcard button.link.danger, .sheetmenu .danger { color:var(--red); }
 .sheetmenu { display:flex; flex-direction:column; margin-top:10px; border-radius:12px; overflow:hidden; background:var(--fill); }
 .sheetmenu button { border:0; background:none; color:var(--accent); font:17px -apple-system, system-ui; padding:14px; }
-.sheetmenu button + button { border-top:1px solid var(--line); }
-.sheetmenu button:disabled { opacity:.4; }
+.sheetmenu button + button { border-top:1px solid var(--line); } .sheetmenu button:disabled { opacity:.4; }
 #sheet h3.mtitle { text-align:center; font-size:14px; font-weight:500; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .badge { background:var(--warn); color:#fff; font-size:12px; font-weight:600; border-radius:9px; padding:1px 7px; flex:none; }
 .result .snippet { color:var(--dim); font-size:13px; white-space:normal !important; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
@@ -452,77 +294,57 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .swipe .act { position:absolute; inset:0; display:flex; justify-content:flex-end; background:#8e8e93; border-radius:10px; }
 .swipe:not(.moving) .act { visibility:hidden; }
 .swipe .actbtn { width:88px; border:0; background:none; color:#fff; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
-  font:600 12px -apple-system, system-ui; padding:0; }
-.swipe > .row { position:relative; background:var(--side); transition:transform .25s cubic-bezier(.32,.72,0,1); }
+  font:600 12px -apple-system, system-ui; padding:0; } .swipe > .row { position:relative; background:var(--side); transition:transform .25s cubic-bezier(.32,.72,0,1); }
 .swipe > .row:active, .swipe > .row.pressed { background:linear-gradient(var(--press), var(--press)), var(--side); }
 .swipe.gone { transition:height .25s, opacity .25s; opacity:0; }
 /* A chat row swiped to the left: Rename, Pin, Delete (the Mac's right-click menu); held, the same in the sheet. */
-.swipe.chat .act { background:none; }
-.swipe .actbtn.ren { background:#8e8e93; } .swipe .actbtn.pin { background:#ff9500; } .swipe .actbtn.del { background:#ff3b30; }
-.swipe .actbtn:disabled { opacity:.45; }
-.swipe.chat > .row { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+.swipe.chat .act { background:none; } .swipe .actbtn.ren { background:#8e8e93; } .swipe .actbtn.pin { background:#ff9500; } .swipe .actbtn.del { background:#ff3b30; }
+.swipe .actbtn:disabled { opacity:.45; } .swipe.chat > .row { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
 .row.editing input { flex:1; min-width:0; font:16px -apple-system, system-ui; color:var(--text); background:var(--box); border:2px solid var(--accent);
   border-radius:8px; padding:5px 8px; outline:0; }
 #toast { position:fixed; left:12px; right:12px; bottom:calc(env(safe-area-inset-bottom) + 14px); z-index:4; display:flex; align-items:center; gap:12px;
   padding:12px 16px; border-radius:16px; border:1px solid var(--line); background:var(--box); box-shadow:0 4px 18px rgba(0,0,0,.18); font-size:15px;
-  transition:opacity .2s, transform .2s; }
-#toast.gone { opacity:0; transform:translateY(12px); pointer-events:none; }
-#toast span { flex:1; min-width:0; }
+  transition:opacity .2s, transform .2s; } #toast.gone { opacity:0; transform:translateY(12px); pointer-events:none; } #toast span { flex:1; min-width:0; }
 #toast button { border:0; background:none; color:var(--accent); font:600 15px -apple-system, system-ui; padding:4px 2px; }
 
 /* The chat: the Mac transcript at phone size. */
 #chatScroll { padding-bottom:12px; overflow-x:hidden; }   /* wide code and tables scroll in their own box, never the page */
-#turns { padding:6px 16px 0; }
-.turn { display:flex; flex-direction:column; align-items:flex-start; margin:0 0 26px; }
-.turn.mine { align-items:flex-end; margin-bottom:22px; }
-.turn.mine.queued { opacity:.6; }
+#turns { padding:6px 16px 0; } .turn { display:flex; flex-direction:column; align-items:flex-start; margin:0 0 26px; }
+.turn.mine { align-items:flex-end; margin-bottom:22px; } .turn.mine.queued { opacity:.6; }
 .day { align-self:stretch; text-align:center; color:var(--dim); font-size:12px; font-weight:500; margin:4px 0 18px; }
 .bubble { max-width:84%; padding:9px 14px; border-radius:18px; background:var(--fill); line-height:1.45; overflow-wrap:anywhere; font-size:16px; }
-.who { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:13px; font-weight:500; margin:0 0 6px; }
-.who .model { font-weight:400; opacity:.8; }
+.who { display:flex; align-items:center; gap:6px; color:var(--dim); font-size:13px; font-weight:500; margin:0 0 6px; } .who .model { font-weight:400; opacity:.8; }
 .aidot { width:7px; height:7px; border-radius:50%; background:var(--c, var(--dim)); flex:none; }
 .opinions { display:flex; flex-wrap:wrap; gap:6px; max-width:100%; margin-top:10px; }
 .opinionChip, .opinionTabs button { display:flex; align-items:center; gap:6px; max-width:100%; min-height:38px; padding:6px 12px;
   border:0; border-radius:20px; background:var(--fill); color:var(--text); font:14px -apple-system, system-ui; overflow-wrap:anywhere; }
-.opinionChip:active, .opinionTabs button:active { background:var(--press); }
-.opinionChip .stance { color:var(--dim); }
+.opinionChip:active, .opinionTabs button:active { background:var(--press); } .opinionChip .stance { color:var(--dim); }
 .opinionHead { position:sticky; top:-6px; z-index:2; background:var(--box); padding:6px 0 10px; }
-.opinionBar, .opinionTabs { display:flex; align-items:center; gap:6px; }
-.opinionTabs { overflow-x:auto; flex:1; }
-.opinionTabs button { flex:none; }
+.opinionBar, .opinionTabs { display:flex; align-items:center; gap:6px; } .opinionTabs { overflow-x:auto; flex:1; } .opinionTabs button { flex:none; }
 .opinionTabs button[aria-pressed=true] { box-shadow:inset 0 0 0 1.5px var(--accent); color:var(--accent); }
 .opinionClose { min-height:44px; padding:0 4px; border:0; background:none; color:var(--accent); font-size:16px; }
 .opinionQuestion { margin-top:6px; color:var(--dim); font-size:14px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
-#sheet .turn { margin:0; overflow-wrap:anywhere; }
-#sheet .who { max-width:100%; }
+#sheet .turn { margin:0; overflow-wrap:anywhere; } #sheet .who { max-width:100%; }
 .meta { display:flex; align-items:center; gap:4px; color:var(--dim); font-size:12px; margin-top:4px; min-height:26px; }
 .meta button { border:0; background:none; color:var(--dim); display:flex; align-items:center; gap:3px; padding:4px 6px; border-radius:8px; font-size:12px; }
-.meta button:active { background:var(--press); }
-.pics { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; margin-bottom:6px; max-width:100%; }
+.meta button:active { background:var(--press); } .pics { display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end; margin-bottom:6px; max-width:100%; }
 .turn:not(.mine) .pics { justify-content:flex-start; margin:8px 0 0; }
-.pics img { max-width:200px; max-height:200px; border-radius:12px; display:block; object-fit:cover; }
-.turn:not(.mine) .pics img { max-width:100%; max-height:none; }
+.pics img { max-width:200px; max-height:200px; border-radius:12px; display:block; object-fit:cover; } .turn:not(.mine) .pics img { max-width:100%; max-height:none; }
 /* A picture that did not come after its retries: a box that says to tap it (the broken-image icon alone said nothing). */
 .pics img.broken { min-width:140px; min-height:70px; border:1px dashed var(--dim); color:var(--dim); font-size:13px; }
 /* Pictures where the answer put them ([Picture N] lines); two or more share the line, as on the Mac. */
-.md .pics.inline { margin:8px 0; justify-content:flex-start; align-items:flex-start; }
-.md .pics.pair img { max-width:calc(50% - 3px); min-width:0; }
-.md .pics.inline span { color:var(--dim); }
-.status { display:flex; align-items:center; gap:8px; color:var(--dim); font-size:14px; margin-top:4px; }
+.md .pics.inline { margin:8px 0; justify-content:flex-start; align-items:flex-start; } .md .pics.pair img { max-width:calc(50% - 3px); min-width:0; }
+.md .pics.inline span { color:var(--dim); } .status { display:flex; align-items:center; gap:8px; color:var(--dim); font-size:14px; margin-top:4px; }
 .status.warn { color:var(--warn); }
 .spin { width:13px; height:13px; border-radius:50%; border:2px solid currentColor; border-right-color:transparent; animation:spin .9s linear infinite; flex:none; opacity:.8; }
-.error { color:var(--red); font-size:14px; margin-top:6px; }
-.found { animation:found 2.4s ease-out; border-radius:12px; }
+.error { color:var(--red); font-size:14px; margin-top:6px; } .found { animation:found 2.4s ease-out; border-radius:12px; }
 @keyframes found { 0%, 40% { background:rgba(255,214,10,.22); } 100% { background:transparent; } }
 
 /* Answers' markdown, sized like the Mac's 15 pt text with its line spacing. */
-.md { width:100%; font-size:16px; line-height:1.6; overflow-wrap:anywhere; }
-.md p { margin:0 0 10px; } .md > :last-child { margin-bottom:0; }
+.md { width:100%; font-size:16px; line-height:1.6; overflow-wrap:anywhere; } .md p { margin:0 0 10px; } .md > :last-child { margin-bottom:0; }
 .md h1, .md h2, .md h3, .md h4 { line-height:1.3; margin:16px 0 8px; }
-.md h1 { font-size:21px; } .md h2 { font-size:19px; } .md h3 { font-size:17px; } .md h4 { font-size:16px; }
-.md > :first-child { margin-top:0; }
-.md a { color:var(--accent); text-decoration:none; }
-.md code { font:14px ui-monospace, Menlo, monospace; background:var(--fill); padding:1px 5px; border-radius:5px; }
+.md h1 { font-size:21px; } .md h2 { font-size:19px; } .md h3 { font-size:17px; } .md h4 { font-size:16px; } .md > :first-child { margin-top:0; }
+.md a { color:var(--accent); text-decoration:none; } .md code { font:14px ui-monospace, Menlo, monospace; background:var(--fill); padding:1px 5px; border-radius:5px; }
 /* Fenced blocks as cards (the Mac's CodeCard): label and buttons on a head that stays under the bar while the card is on screen.
    Prose (```text) wraps in the normal font; code keeps its lines and scrolls sideways. */
 .md .code { margin:0 0 10px; border:0.5px solid var(--line); border-radius:10px; background:var(--fill); }
@@ -530,33 +352,24 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
   padding:4px 4px 4px 12px; border-radius:10px 10px 0 0; background:color-mix(in srgb, var(--text) 8%, var(--bg)); color:var(--dim); font-size:13px; }
 .md .chead span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .md .chead button { flex:none; min-height:36px; min-width:44px; padding:0 12px; border:0; border-radius:8px; background:var(--fill); color:var(--text); font-size:14px; }
-.md .chead button:disabled { opacity:.4; }
-.md pre { margin:0; padding:12px; overflow-x:auto; line-height:1.45; }
+.md .chead button:disabled { opacity:.4; } .md pre { margin:0; padding:12px; overflow-x:auto; line-height:1.45; }
 .md pre code { background:none; padding:0; font-size:13px; white-space:pre; }
 .md .code.text pre code { font:16px/1.55 -apple-system, system-ui, sans-serif; white-space:pre-wrap; overflow-wrap:anywhere; }
 .md .code.long:not(.open) pre { max-height:16em; overflow-y:hidden; -webkit-mask-image:linear-gradient(#000 70%, transparent); mask-image:linear-gradient(#000 70%, transparent); }
 .md .cmore { display:block; width:100%; min-height:40px; border:0; background:none; color:var(--accent); font-size:15px; }
 .md blockquote { margin:0 0 10px; padding:0 0 0 12px; border-left:3px solid var(--line); color:var(--dim); }
-.md hr { border:0; border-top:1px solid var(--line); margin:14px 0; }
-.md .list { margin:0 0 10px; }
-.md .li { display:flex; gap:8px; padding-left:calc(var(--lvl) * 18px); margin:3px 0; }
-.md .li .mk { flex:none; min-width:12px; color:var(--dim); text-align:right; }
-.md .li > div { flex:1; min-width:0; }
-.md .tablewrap { overflow-x:auto; margin:0 0 10px; }
-.md table { border-collapse:collapse; font-size:14px; line-height:1.4; }
-.md th, .md td { border:1px solid var(--line); padding:6px 9px; text-align:left; vertical-align:top; }
-.md th { background:var(--fill); font-weight:600; }
+.md hr { border:0; border-top:1px solid var(--line); margin:14px 0; } .md .list { margin:0 0 10px; }
+.md .li { display:flex; gap:8px; padding-left:calc(var(--lvl) * 18px); margin:3px 0; } .md .li .mk { flex:none; min-width:12px; color:var(--dim); text-align:right; }
+.md .li > div { flex:1; min-width:0; } .md .tablewrap { overflow-x:auto; margin:0 0 10px; } .md table { border-collapse:collapse; font-size:14px; line-height:1.4; }
+.md th, .md td { border:1px solid var(--line); padding:6px 9px; text-align:left; vertical-align:top; } .md th { background:var(--fill); font-weight:600; }
 
 /* Approval cards like the Mac's banner. */
 #approvals { padding:0 16px; }
 .approval { background:var(--box); border:1px solid var(--warn); border-radius:16px; padding:14px; margin:0 0 16px; box-shadow:0 2px 10px rgba(0,0,0,.06); }
-.approval b { display:block; margin-bottom:4px; }
-.approval details { color:var(--dim); font-size:13px; margin:6px 0; }
-.approval details pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:40vh; overflow:auto; }
-.approval .buttons { display:flex; gap:10px; margin-top:10px; }
+.approval b { display:block; margin-bottom:4px; } .approval details { color:var(--dim); font-size:13px; margin:6px 0; }
+.approval details pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:40vh; overflow:auto; } .approval .buttons { display:flex; gap:10px; margin-top:10px; }
 .approval button { flex:1; font-size:16px; font-weight:500; padding:10px; border-radius:12px; border:0; }
-.allow { background:var(--accent); color:#fff !important; } .deny { background:var(--fill); }
-.approval button.scope { background:var(--fill); color:var(--accent); }
+.allow { background:var(--accent); color:#fff !important; } .deny { background:var(--fill); } .approval button.scope { background:var(--fill); color:var(--accent); }
 .approval button:disabled { opacity:.5; }
 /* The assistant: a chat like any other (mine on the right, its answers in markdown); only a decision gets a card. */
 .apill { align-self:center; color:var(--dim); font-size:12px; font-weight:500; background:var(--fill); border-radius:11px; padding:3px 10px; margin:0 0 10px; }
@@ -566,19 +379,14 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .acard .atag { display:flex; align-items:center; gap:6px; color:var(--warn); font-size:12px; font-weight:600; margin-bottom:3px; }
 .acard .atag::before { content:''; width:7px; height:7px; border-radius:50%; background:currentColor; }
 .acard b { display:block; font-size:16px; font-weight:600; line-height:1.35; overflow-wrap:anywhere; }
-.asub { color:var(--dim); font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; margin-top:3px; }
-.asub.warn { color:var(--warn); }
+.asub { color:var(--dim); font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; margin-top:3px; } .asub.warn { color:var(--warn); }
 .acard .buttons { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
 .acard button, .achips button, .amenu button { border:0; border-radius:10px; font-size:15px; font-weight:500; padding:7px 14px; }
-.acard button.deny { color:var(--text); }
-.acard button:disabled, .achips button:disabled, .amenu button:disabled { opacity:.5; }
+.acard button.deny { color:var(--text); } .acard button:disabled, .achips button:disabled, .amenu button:disabled { opacity:.5; }
 .adone { align-self:stretch; color:var(--dim); font-size:13px; margin:8px 0 2px; }
 .adone summary { list-style:none; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding:3px 0; }
-.adone summary::-webkit-details-marker { display:none; }
-.adone summary::after { content:' ›'; }
-.adone[open] summary::after { content:' ⌄'; }
-.who + .adone { margin-top:0; }
-.meta .amore { font-size:17px; line-height:1; padding:2px 8px 6px; }
+.adone summary::-webkit-details-marker { display:none; } .adone summary::after { content:' ›'; } .adone[open] summary::after { content:' ⌄'; }
+.who + .adone { margin-top:0; } .meta .amore { font-size:17px; line-height:1; padding:2px 8px 6px; }
 .adone .asub { padding:2px 0 0 14px; border-left:2px solid var(--line); margin:4px 0 0 2px; }
 .achips { align-self:stretch; display:flex; flex-direction:column; gap:2px; margin-top:6px; color:var(--dim); font-size:13px; }
 .achips > div { display:flex; align-items:center; gap:6px; min-width:0; }
@@ -587,70 +395,49 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .achips > div > span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .achips > div.full > span { white-space:normal; overflow-wrap:anywhere; }
 .aline { align-self:stretch; display:flex; align-items:center; gap:6px; background:var(--fill); border-radius:14px; padding:5px 12px; color:var(--dim); font-size:13px; }
-.aline::before { content:'↳'; flex:none; }
-.aline span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.aline.full span { white-space:normal; overflow-wrap:anywhere; }
-.achips button { flex:none; background:none; color:var(--accent); font-size:13px; padding:2px 4px; }
+.aline::before { content:'↳'; flex:none; } .aline span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.aline.full span { white-space:normal; overflow-wrap:anywhere; } .achips button { flex:none; background:none; color:var(--accent); font-size:13px; padding:2px 4px; }
 .aweb { align-self:stretch; min-width:0; color:var(--dim); font-size:13px; }
-.aweb summary, .awebpill { display:inline-block; background:var(--fill); border-radius:16px; padding:6px 10px; }
-.aweb summary { cursor:pointer; list-style:none; }
-.aweb summary::-webkit-details-marker { display:none; }
-.aweb summary::after { content:' ›'; }
-.aweb[open] summary::after { content:' ⌄'; }
-.awebsources { margin:6px 0 0 9px; padding-left:9px; border-left:2px solid var(--line); overflow-wrap:anywhere; }
-.awebsources > div { margin:5px 0; }
-.awebsources a { display:block; color:var(--accent); }
-.awebsources small { display:block; font-size:12px; }
+.aweb summary, .awebpill { display:inline-block; background:var(--fill); border-radius:16px; padding:6px 10px; } .aweb summary { cursor:pointer; list-style:none; }
+.aweb summary::-webkit-details-marker { display:none; } .aweb summary::after { content:' ›'; } .aweb[open] summary::after { content:' ⌄'; }
+.awebsources { margin:6px 0 0 9px; padding-left:9px; border-left:2px solid var(--line); overflow-wrap:anywhere; } .awebsources > div { margin:5px 0; }
+.awebsources a { display:block; color:var(--accent); } .awebsources small { display:block; font-size:12px; }
 .awebresearch { margin:0 0 12px; color:var(--dim); font-size:13px; }
 .awebresearch button { font:inherit; color:inherit; background:none; border:0; padding:0; opacity:.65; }
-.alink { display:inline-block; color:var(--accent); font-size:14px; text-decoration:none; margin-top:6px; }
-.amenu { display:none; }
-#turns.aworking .amenu [data-assistant^="forget/"] { display:none; }
-#turns.aworking .meta:has(.amenu > [data-assistant^="forget/"]:only-child) .amore { display:none; }
+.alink { display:inline-block; color:var(--accent); font-size:14px; text-decoration:none; margin-top:6px; } .amenu { display:none; }
+#turns.aworking .amenu [data-assistant^="forget/"] { display:none; } #turns.aworking .meta:has(.amenu > [data-assistant^="forget/"]:only-child) .amore { display:none; }
 /* 활동: the folded gray line for background work in the lane, and the sheet's rows and steps. */
 .afold { display:block; border:0; background:var(--fill); color:var(--dim); font:500 12px -apple-system, system-ui; border-radius:12px; padding:5px 12px; margin:0 auto 22px; }
 #activityTool { position:relative; }
 #activityTool.live::after { content:''; position:absolute; top:10px; right:10px; width:7px; height:7px; border-radius:50%; background:#30d158; }
-.actbar { display:flex; align-items:center; gap:8px; margin:2px 0 8px; }
-.actbar h3 { flex:1; }
+.actbar { display:flex; align-items:center; gap:8px; margin:2px 0 8px; } .actbar h3 { flex:1; }
 .actbar select { font:15px -apple-system, system-ui; color:var(--accent); background:none; border:0; }
 .actfilters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
 .actfilters button { border:0; border-radius:14px; padding:5px 11px; font:500 13px -apple-system, system-ui; background:var(--fill); color:var(--text); }
-.actfilters button.on { background:var(--accent); color:#fff; }
-.actfilters button.red:not(.on) { color:#ff453a; }
-.actnote { color:var(--dim); font-size:12px; margin:0 0 6px; display:flex; align-items:center; gap:6px; }
-.actnote.warn { color:var(--warn); }
+.actfilters button.on { background:var(--accent); color:#fff; } .actfilters button.red:not(.on) { color:#ff453a; }
+.actnote { color:var(--dim); font-size:12px; margin:0 0 6px; display:flex; align-items:center; gap:6px; } .actnote.warn { color:var(--warn); }
 .arow { display:flex; align-items:flex-start; gap:10px; width:100%; border:0; background:none; color:inherit; text-align:left; padding:9px 4px; border-bottom:1px solid var(--line); font:15px -apple-system, system-ui; }
-.arow.mark { background:var(--press); border-radius:8px; }
-.arow .adot { flex:none; width:9px; height:9px; border-radius:50%; margin-top:5px; }
-.arow .atime { flex:none; color:var(--dim); font-variant-numeric:tabular-nums; }
-.arow .amain { flex:1; min-width:0; }
+.arow.mark { background:var(--press); border-radius:8px; } .arow .adot { flex:none; width:9px; height:9px; border-radius:50%; margin-top:5px; }
+.arow .atime { flex:none; color:var(--dim); font-variant-numeric:tabular-nums; } .arow .amain { flex:1; min-width:0; }
 .arow .amain b { display:block; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .arow .amain small { display:block; color:var(--dim); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.arow .amain small i { font-style:normal; color:var(--warn); }
-.actback { border:0; background:none; color:var(--accent); font-size:15px; padding:4px 0; }
-.asteps { margin:10px 0 0; }
-.astep { position:relative; padding:0 0 14px 22px; }
+.arow .amain small i { font-style:normal; color:var(--warn); } .actback { border:0; background:none; color:var(--accent); font-size:15px; padding:4px 0; }
+.asteps { margin:10px 0 0; } .astep { position:relative; padding:0 0 14px 22px; }
 .astep::before { content:''; position:absolute; left:4px; top:4px; width:10px; height:10px; border-radius:50%; background:var(--c); }
 .astep:not(:last-child)::after { content:''; position:absolute; left:8px; top:16px; bottom:0; width:2px; background:var(--line); }
 .astep > b { display:block; font-size:15px; margin-bottom:4px; }
 .astep .abox { background:var(--fill); border-radius:10px; padding:8px 10px; margin-top:4px; font-size:13px; line-height:1.45; white-space:pre-wrap; overflow-wrap:anywhere; }
 .astep details { background:var(--fill); border-radius:10px; padding:8px 10px; margin-top:6px; font-size:13px; }
-.astep details summary { font-weight:600; overflow-wrap:anywhere; }
-.astep details summary small { font-weight:400; color:var(--dim); }
+.astep details summary { font-weight:600; overflow-wrap:anywhere; } .astep details summary small { font-weight:400; color:var(--dim); }
 .astep .kv { color:var(--dim); font-size:12px; margin-top:6px; }
 .astep pre { margin:2px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; font:12px ui-monospace, Menlo, monospace; color:var(--text); }
-.astep pre.bad { color:#ff453a; }
-.astep .red { color:#ff453a; }
-.actfoot { color:var(--dim); font-size:12px; border-top:1px solid var(--line); padding-top:8px; margin-top:4px; }
-.meta.open .amenu { display:flex; }
-.amenu button { background:var(--fill); color:var(--red); font-size:13px; padding:4px 10px; }
-#pick[hidden] { display:none; }
+.astep pre.bad { color:#ff453a; } .astep .red { color:#ff453a; }
+.actfoot { color:var(--dim); font-size:12px; border-top:1px solid var(--line); padding-top:8px; margin-top:4px; } .meta.open .amenu { display:flex; }
+.amenu button { background:var(--fill); color:var(--red); font-size:13px; padding:4px 10px; } #pick[hidden] { display:none; }
 #boardPanel { position:absolute; z-index:3; left:10px; right:10px; top:calc(env(safe-area-inset-top) + 52px); max-height:55vh; overflow:auto;
   background:var(--box); border:1px solid var(--line); border-radius:14px; box-shadow:0 6px 24px rgba(0,0,0,.2); padding:12px 14px; }
 #boardPanel > b { display:block; font-size:15px; margin-bottom:6px; }
-#boardTabs { display:flex; background:var(--fill); border-radius:9px; padding:2px; margin-bottom:8px; }
-#boardPanel [hidden] { display:none; }
+#boardTabs { display:flex; background:var(--fill); border-radius:9px; padding:2px; margin-bottom:8px; } #boardPanel [hidden] { display:none; }
 #boardTabs button { flex:1; border:0; background:none; color:var(--dim); font-size:13px; font-weight:600; padding:6px 0; border-radius:7px; }
 #boardTabs button[aria-selected="true"] { background:var(--box); color:var(--text); box-shadow:0 1px 3px rgba(0,0,0,.15); }
 #boardText { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13px; line-height:1.5; }
@@ -659,100 +446,96 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 #boardRoutines .aroutine span, #boardEngines .aroutine span { flex:1; font-size:15px; }
 #boardRoutines .aroutine i, #boardEngines .aroutine i { font-style:normal; color:var(--dim); font-size:12px; }
 /* On and off: an iOS switch, the whole row's height. */
-#boardRoutines .sw, #boardEngines .sw { position:relative; flex:none; width:51px; height:31px; border:0; padding:0; border-radius:16px; background:var(--fill); transition:background .2s; }
-#boardRoutines .sw::after, #boardEngines .sw::after { content:''; position:absolute; left:2px; top:2px; width:27px; height:27px; border-radius:50%; background:#fff; box-shadow:0 2px 4px rgba(0,0,0,.25); transition:transform .2s; }
-#boardRoutines .sw[aria-checked="true"], #boardEngines .sw[aria-checked="true"] { background:#34c759; }
-#boardRoutines .sw[aria-checked="true"]::after, #boardEngines .sw[aria-checked="true"]::after { transform:translateX(20px); }
-#boardRoutines .sw:disabled, #boardEngines .sw:disabled { opacity:.6; }
+:is(#boardRoutines, #boardEngines, #perm) .sw { position:relative; flex:none; width:51px; height:31px; border:0; padding:0; border-radius:16px; background:var(--fill); transition:background .2s; }
+:is(#boardRoutines, #boardEngines, #perm) .sw::after { content:''; position:absolute; left:2px; top:2px; width:27px; height:27px; border-radius:50%; background:#fff; box-shadow:0 2px 4px rgba(0,0,0,.25); transition:transform .2s; }
+:is(#boardRoutines, #boardEngines, #perm) .sw[aria-checked="true"] { background:#34c759; }
+:is(#boardRoutines, #boardEngines, #perm) .sw[aria-checked="true"]::after { transform:translateX(20px); }
+:is(#boardRoutines, #boardEngines, #perm) .sw:disabled { opacity:.6; }
 #boardEngines .aeng { flex:none; min-width:36px; height:36px; border:0; border-radius:8px; background:var(--fill); color:var(--text); font-size:14px; }
-#boardEngines .aeng:disabled { opacity:.35; }
-#boardEngines .note { color:var(--dim); font-size:12px; padding-top:6px; }
+#boardEngines .aeng:disabled { opacity:.35; } #boardEngines .note { color:var(--dim); font-size:12px; padding-top:6px; }
 /* The assistant's "Next 22:00 · …" opens the same panel as the board button. */
-#chatSub.tap { pointer-events:auto; cursor:pointer; }
-#chatSub.tap::after { content:' ›'; }
+#chatSub.tap { pointer-events:auto; cursor:pointer; } #chatSub.tap::after { content:' ›'; }
+/* Permissions use the chat's full-screen navigation and the assistant board's switches. */
+#chatScroll.permissions { background:var(--side); }
+#perm { max-width:620px; margin:auto; padding:8px 0 calc(18px + env(safe-area-inset-bottom)); overflow-wrap:anywhere; }
+#perm h3 { font-size:14px; font-weight:500; margin:22px 12px 6px; color:var(--dim); } #perm .group { background:var(--box); border-radius:14px; overflow:hidden; }
+#perm button:not(.sw) { border:0; background:none; padding:0; color:var(--accent); } #perm button:disabled { opacity:.55; }
+#perm button:enabled:active { background:var(--press); }
+#perm .pr, #perm button.pr { display:flex; align-items:center; gap:10px; padding:11px 14px; width:100%; min-height:46px; color:inherit; text-align:left; }
+#perm .pr + .pr { border-top:.5px solid var(--line); } #perm .label { flex:1; min-width:0; } #perm .value { color:var(--dim); text-align:right; max-width:65%; }
+#perm .chev { flex:none; color:var(--dim); transform:rotate(-90deg); } #perm [aria-expanded="true"] .chev { transform:none; }
+#perm small, #perm .foot { display:block; font-size:13px; line-height:1.4; color:var(--dim); white-space:pre-wrap; } #perm .foot { margin:6px 12px; }
+#perm .live { margin:6px 0 16px; background:rgba(255,59,48,.09); border:1px solid rgba(255,59,48,.28); } #perm .live h3 { margin:12px 14px 0; font-weight:600; }
+#perm .live button, #perm .live h3, #perm .warning, #perm button.unpair { color:var(--red); } #perm .live .pr { padding-block:2px; }
+#perm .live button { min-height:44px; min-width:44px; font-weight:600; } #perm button.center { justify-content:center; text-align:center; }
+#perm .pair { text-align:center; padding:12px; margin-bottom:12px; } #perm .pair button { min-height:44px; display:block; margin:auto; font-weight:600; }
+#perm .digits { font-size:36px; font-variant-numeric:tabular-nums; letter-spacing:.14em; margin:6px 0; }
+#perm .segments { display:flex; padding:3px; border-radius:11px; background:var(--fill); gap:2px; }
+#perm .segments button { flex:1; min-width:0; color:inherit; font-size:13px; line-height:1.25; padding:5px 3px; min-height:40px; border-radius:9px; }
+#perm .segments [aria-pressed="true"] { background:var(--box); box-shadow:0 1px 4px rgba(0,0,0,.2); font-weight:600; } #perm .choices { flex-wrap:wrap; }
+#perm .choices .segments { flex:1 0 100%; } #perm .dim { color:var(--dim); } #perm .status { width:10px; height:10px; border-radius:50%; background:var(--dim); }
+#perm .status.ok { background:#34c759; } #sheet .permDetail { font-size:15px; line-height:1.4; margin-top:8px; white-space:pre-wrap; }
+#sheet .sheetmenu .danger { color:var(--red); font-weight:600; }
 /* The update screen (#update) and the list's update row. */
-.upd { padding:8px 0 24px; line-height:1.5; }
-.upd .kv { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
+.upd { padding:8px 0 24px; line-height:1.5; } .upd .kv { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-bottom:1px solid var(--line); }
 .upd .kv span { color:var(--dim); } .upd .kv b { font:600 15px ui-monospace, Menlo, monospace; }
-.upd .state { display:flex; align-items:flex-start; gap:8px; margin:14px 0 4px; }
-.upd .state .spin { margin-top:5px; }
+.upd .state { display:flex; align-items:flex-start; gap:8px; margin:14px 0 4px; } .upd .state .spin { margin-top:5px; }
 .upd .small { color:var(--dim); font-size:13px; overflow-wrap:anywhere; }
 .upd .ok { color:#2e9d4b; font-weight:500; margin:12px 0; } .upd .fail { color:var(--red); font-weight:500; margin:12px 0; }
-.upd .avail { margin:16px 0 8px; font-weight:600; }
-.upd .buttons { display:flex; gap:10px; margin:14px 0; }
-.upd button { flex:1; font-size:16px; font-weight:500; padding:10px; border-radius:12px; border:0; }
-.upd button:disabled { opacity:.5; }
-.upd .last { margin-top:22px; padding-top:12px; border-top:1px solid var(--line); }
-.updrow { margin:4px 10px 0; background:var(--fill); }
+.upd .avail { margin:16px 0 8px; font-weight:600; } .upd .buttons { display:flex; gap:10px; margin:14px 0; }
+.upd button { flex:1; font-size:16px; font-weight:500; padding:10px; border-radius:12px; border:0; } .upd button:disabled { opacity:.5; }
+.upd .last { margin-top:22px; padding-top:12px; border-top:1px solid var(--line); } .updrow { margin:4px 10px 0; background:var(--fill); }
 .updrow .name > div { white-space:normal !important; }
 
 #usagePanel { width:min(560px, calc(100% - 24px)); max-height:calc(100% - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
-  border:1px solid var(--line); border-radius:20px; padding:0; background:var(--bg); color:var(--text); }
-#usagePanel[open] { display:flex; flex-direction:column; }
+  border:1px solid var(--line); border-radius:20px; padding:0; background:var(--bg); color:var(--text); } #usagePanel[open] { display:flex; flex-direction:column; }
 #usagePanel::backdrop { background:rgba(0,0,0,.44); }
 .usageHead, .usageFoot { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; }
-.usageHead { border-bottom:1px solid var(--line); }
-.usageHead h2 { font-size:18px; margin:0; }
+.usageHead { border-bottom:1px solid var(--line); } .usageHead h2 { font-size:18px; margin:0; }
 .usageFoot { border-top:1px solid var(--line); font-size:13px; color:var(--dim); }
 .usageHead button, .usageFoot button { flex:none; min-height:44px; padding:6px 10px; border:0; border-radius:10px; background:var(--fill); color:var(--accent); }
-.usageFoot button:disabled { opacity:.5; }
-#usageAge, #usageAccounts { min-width:0; overflow-wrap:anywhere; }
+.usageFoot button:disabled { opacity:.5; } #usageAge, #usageAccounts { min-width:0; overflow-wrap:anywhere; }
 #usageAccounts { min-height:0; overflow:auto; overscroll-behavior:contain; padding:0 14px 14px; }
-#usageStatus { color:var(--dim); font-size:13px; padding:0 14px; margin:0; }
-#usageStatus:not(:empty) { padding-bottom:8px; }
+#usageStatus { color:var(--dim); font-size:13px; padding:0 14px; margin:0; } #usageStatus:not(:empty) { padding-bottom:8px; }
 /* Like the menu bar: a header, then per AI one row per account (bar, % left, time to refill); tap a row for its details. */
 .usageCols, .usageRow { display:grid; grid-template-columns:minmax(0, 1fr) 7.4rem 7.4rem; gap:6px; align-items:center; }
-.usageCols { color:var(--dim); font-size:12px; font-weight:500; padding:10px 0 0; }
-.usageGroup h3 { color:var(--cl, var(--text)); font-size:13px; margin:12px 0 2px; }
+.usageCols { color:var(--dim); font-size:12px; font-weight:500; padding:10px 0 0; } .usageGroup h3 { color:var(--cl, var(--text)); font-size:13px; margin:12px 0 2px; }
 @media (prefers-color-scheme: dark) { .usageGroup h3 { color:var(--cd, var(--text)); } }
 .usageRow { width:100%; min-height:36px; padding:4px 0; border:0; background:none; color:var(--text); font:inherit; text-align:start; }
 .usageName { display:flex; align-items:baseline; gap:4px; min-width:0; font-size:15px; }
 .usageName > span:first-child { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.usageMark { flex:none; color:var(--dim); font-size:13px; } .usageMark.usageWarn { color:var(--warn); }
-.usageSmall, .usageTime { color:var(--dim); font-size:13px; }
+.usageMark { flex:none; color:var(--dim); font-size:13px; } .usageMark.usageWarn { color:var(--warn); } .usageSmall, .usageTime { color:var(--dim); font-size:13px; }
 .usagePlan { flex:0 100 auto; min-width:0; max-width:2.6em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.usageSpan { grid-column:2 / -1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.usageLogin { color:var(--warn); }
+.usageSpan { grid-column:2 / -1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .usageLogin { color:var(--warn); }
 .usageCell { display:flex; align-items:center; gap:5px; min-width:0; white-space:nowrap; }
 .usageLeft { width:2.5em; text-align:right; font-size:14px; font-weight:600; font-variant-numeric:tabular-nums; color:var(--remaining, var(--text)); }
 .usageTime { font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; }
 .usageLow { --remaining:var(--warn); } .usageCritical { --remaining:var(--red); }
 .usageBar { flex:none; width:22px; height:5px; border-radius:5px; background:var(--fill); }
 .usageBar i { display:block; height:100%; border-radius:inherit; background:var(--remaining, var(--text)); opacity:.8; }
-.usageDetail { margin:2px 0 6px; padding:8px 12px; border-radius:10px; background:var(--fill); }
-.usageDetail p { margin:2px 0; overflow-wrap:anywhere; }
+.usageDetail { margin:2px 0 6px; padding:8px 12px; border-radius:10px; background:var(--fill); } .usageDetail p { margin:2px 0; overflow-wrap:anywhere; }
 /* Narrow phones: the menu bar's compact style, numbers only. */
 @media (max-width:359px) {
-  .usageCols, .usageRow { grid-template-columns:minmax(0, 1fr) 5.6rem 5.6rem; }
-  .usageBar { display:none; }
+  .usageCols, .usageRow { grid-template-columns:minmax(0, 1fr) 5.6rem 5.6rem; } .usageBar { display:none; }
 }
 
 /* The message box: one rounded card, text on top, + on the left and send on the right (the Mac's composer). */
-footer { position:relative; padding:6px 10px max(10px, calc(env(safe-area-inset-bottom) - 6px)); background:var(--bg); }
-body.kbd footer { padding-bottom:6px; }
+footer { position:relative; padding:6px 10px max(10px, calc(env(safe-area-inset-bottom) - 6px)); background:var(--bg); } body.kbd footer { padding-bottom:6px; }
 .box { border-radius:22px; border:1px solid var(--line); background:var(--box); box-shadow:0 3px 12px rgba(0,0,0,.07); padding:10px 10px 8px 14px; }
 .box textarea { display:block; width:100%; resize:none; border:0; outline:0; background:none; color:var(--text); padding:2px 0 6px;
-  font:16px/1.4 -apple-system, system-ui; max-height:160px; }
-.box textarea::placeholder { color:var(--dim); }
-.boxrow { display:flex; align-items:center; gap:8px; }
+  font:16px/1.4 -apple-system, system-ui; max-height:160px; } .box textarea::placeholder { color:var(--dim); } .boxrow { display:flex; align-items:center; gap:8px; }
 .boxrow .hint { color:var(--dim); font-size:13px; }
 .round { width:32px; height:32px; border-radius:16px; flex:none; display:flex; align-items:center; justify-content:center; padding:0; }
-#pick { border:1px solid var(--line); background:none; color:var(--dim); }
-#send { border:0; background:var(--accent); color:#fff; }
+#pick { border:1px solid var(--line); background:none; color:var(--dim); } #send { border:0; background:var(--accent); color:#fff; }
 #send:disabled { background:var(--fill); color:var(--dim); }
 /* Stop (the Mac's gray ■): a 44 pt touch area around the 32 pt circle, kept apart from send so a tap does not miss. */
-#stop { position:relative; margin-right:6px; border:0; background:var(--fill); color:var(--text); }
-#stop::before { content:''; position:absolute; inset:-6px; }
+#stop { position:relative; margin-right:6px; border:0; background:var(--fill); color:var(--text); } #stop::before { content:''; position:absolute; inset:-6px; }
 #stop:disabled { color:var(--dim); }
 /* Messages waiting after a Stop (or behind the answer): the Mac's "Send now" above the box. */
-.queuebar { display:flex; align-items:center; gap:10px; margin:0 4px 6px; color:var(--dim); font-size:13px; }
-.queuebar span { flex:1; }
+.queuebar { display:flex; align-items:center; gap:10px; margin:0 4px 6px; color:var(--dim); font-size:13px; } .queuebar span { flex:1; }
 .queuebar button { border:0; border-radius:15px; min-height:30px; padding:0 14px; background:var(--accent); color:#fff; font-size:14px; }
-.queuebar button:disabled { opacity:.5; }
-#thumbs { display:flex; gap:8px; overflow-x:auto; }
-#thumbs:not(:empty) { margin:2px 0 8px; padding-top:6px; }
-.thumb { position:relative; flex:none; }
-.thumb img { width:58px; height:58px; object-fit:cover; border-radius:10px; display:block; }
+.queuebar button:disabled { opacity:.5; } #thumbs { display:flex; gap:8px; overflow-x:auto; } #thumbs:not(:empty) { margin:2px 0 8px; padding-top:6px; }
+.thumb { position:relative; flex:none; } .thumb img { width:58px; height:58px; object-fit:cover; border-radius:10px; display:block; }
 .thumb button { position:absolute; top:-6px; right:-6px; width:22px; height:22px; border-radius:11px; border:0; background:rgba(0,0,0,.7); color:#fff;
   font-size:12px; line-height:22px; padding:0; }
 .readonly { display:flex; align-items:center; justify-content:center; gap:8px; color:var(--dim); font-size:14px; border-radius:20px;
@@ -761,23 +544,18 @@ body.kbd footer { padding-bottom:6px; }
 .picker { margin:0 0 6px; padding:4px; border-radius:16px; border:1px solid var(--line); background:var(--box); box-shadow:0 3px 12px rgba(0,0,0,.1);
   max-height:38vh; overflow-y:auto; }
 .pick { display:flex; align-items:center; gap:9px; width:100%; height:40px; padding:0 10px; border:0; border-radius:11px; background:none;
-  color:var(--text); font:15px -apple-system, system-ui; text-align:left; }
-.pick.on { background:rgba(0,122,255,.16); }
-.pick .aidot { width:8px; height:8px; }
-.pick .plabel { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.pick .ptitle { flex:none; font-weight:600; }
+  color:var(--text); font:15px -apple-system, system-ui; text-align:left; } .pick.on { background:rgba(0,122,255,.16); } .pick .aidot { width:8px; height:8px; }
+.pick .plabel { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .pick .ptitle { flex:none; font-weight:600; }
 .pick code { flex:1; min-width:0; font:13px ui-monospace, Menlo, monospace; color:var(--dim); }
 .pick .pright { flex:none; max-width:55%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dim); font-size:12px; }
-.pickNote { color:var(--dim); font-size:11px; text-align:center; padding:2px 0 3px; }
-.pick .check { flex:none; color:var(--accent); font-size:14px; }
+.pickNote { color:var(--dim); font-size:11px; text-align:center; padding:2px 0 3px; } .pick .check { flex:none; color:var(--accent); font-size:14px; }
 /* "/draw " typed first: the picture options (the Mac's DrawPanel), what would be drawn, and why not in red. */
 .dhead { display:flex; align-items:center; gap:8px; padding:4px 8px; font-size:13px; }
 .dhead b { flex:none; } .dhead .dim { flex:1; min-width:0; color:var(--dim); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .dhead button { flex:none; border:0; background:none; color:var(--accent); font-size:13px; padding:4px 2px; }
 .dratios { display:flex; gap:5px; flex-wrap:wrap; padding:2px 8px 4px; align-items:center; font-size:12px; color:var(--dim); }
 .dratios button { border:0; border-radius:12px; padding:5px 9px; background:var(--fill); color:var(--text); font:12px ui-monospace, Menlo, monospace; }
-.dratios button.on { background:rgba(0,122,255,.2); }
-.pick code.oname { flex:none; width:64px; color:#e8912d; }
+.dratios button.on { background:rgba(0,122,255,.2); } .pick code.oname { flex:none; width:64px; color:#e8912d; }
 .pick .osum { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
 .dex { padding:2px 10px; font:12px ui-monospace, Menlo, monospace; color:var(--dim); }
 .dread { margin:4px 6px 2px; padding:6px 9px; border-radius:9px; font-size:12px; background:rgba(52,199,89,.12); color:#2a9d4b; }
@@ -787,45 +565,34 @@ body.kbd footer { padding-bottom:6px; }
 /* The chips between + and send (the Mac's account, model and thinking pickers): Auto gray, a pick in the accent. */
 #chips { display:flex; align-items:center; gap:10px; min-width:0; flex:0 1 auto; overflow:hidden; }
 .chip { display:flex; align-items:center; gap:4px; min-width:0; flex:0 1 auto; border:0; background:none; padding:6px 1px; color:var(--dim);
-  font:13px -apple-system, system-ui; }
-.chip span:not(.aidot) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.chip svg, .chip .aidot { flex:none; }
-.chip.on { color:var(--accent); } .chip:disabled { opacity:.4; }
-.chip.account { max-width:120px; } .chip.model { max-width:96px; } .chip.effort { flex-shrink:0; }
+  font:13px -apple-system, system-ui; } .chip span:not(.aidot) { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .chip svg, .chip .aidot { flex:none; }
+.chip.on { color:var(--accent); } .chip:disabled { opacity:.4; } .chip.account { max-width:120px; } .chip.model { max-width:96px; } .chip.effort { flex-shrink:0; }
 #toBottom { position:absolute; left:50%; top:-44px; margin-left:-17px; width:34px; height:34px; border-radius:17px; border:1px solid var(--line);
   background:var(--box); color:var(--text); box-shadow:0 1px 5px rgba(0,0,0,.2); display:flex; align-items:center; justify-content:center; padding:0;
-  transition:opacity .15s; }
-#toBottom.gone { opacity:0; pointer-events:none; }
+  transition:opacity .15s; } #toBottom.gone { opacity:0; pointer-events:none; }
 
 /* Photos dragged over the chat: the whole screen takes them (a tint and a dashed frame; events pass through to the chat). */
-#dropZone { position:absolute; inset:0; z-index:5; pointer-events:none; display:flex; align-items:center; justify-content:center;
-  background:rgba(0,122,255,.16); }
+#dropZone { position:absolute; inset:0; z-index:5; pointer-events:none; display:flex; align-items:center; justify-content:center; background:rgba(0,122,255,.16); }
 #dropZone::before { content:''; position:absolute; inset:calc(env(safe-area-inset-top) + 10px) 10px calc(env(safe-area-inset-bottom) + 10px);
-  border:2px dashed var(--accent); border-radius:20px; }
-#dropZone.no { background:rgba(128,128,128,.16); } #dropZone.no::before { border-color:var(--dim); }
+  border:2px dashed var(--accent); border-radius:20px; } #dropZone.no { background:rgba(128,128,128,.16); } #dropZone.no::before { border-color:var(--dim); }
 .dropCard { display:flex; flex-direction:column; align-items:center; gap:6px; padding:0 32px; text-align:center; color:var(--text); }
 .dropCard svg { color:var(--accent); } #dropZone.no .dropCard svg { color:var(--dim); }
 .dropCard b { font-size:17px; } .dropCard small { color:var(--dim); font-size:13px; }
 
 /* A project's info (the Mac's Project info tab), only to read: its sections one under another. */
-.info { padding:4px 16px 28px; }
-.isum { color:var(--dim); font-size:13px; margin:2px 0 4px; }
-.isec { margin-top:22px; }
+.info { padding:4px 16px 28px; } .isum { color:var(--dim); font-size:13px; margin:2px 0 4px; } .isec { margin-top:22px; }
 .isec h3 { display:flex; align-items:baseline; gap:8px; font-size:16px; font-weight:600; margin:0 0 6px; }
-.isec h3 small { color:var(--dim); font-size:12px; font-weight:400; }
-.ihint { color:var(--dim); font-size:12px; margin:0 0 6px; line-height:1.4; }
+.isec h3 small { color:var(--dim); font-size:12px; font-weight:400; } .ihint { color:var(--dim); font-size:12px; margin:0 0 6px; line-height:1.4; }
 .irow { display:flex; align-items:center; gap:9px; padding:8px 10px; border-radius:10px; background:var(--fill); margin-top:6px; }
 .irow.work { background:rgba(0,122,255,.1); box-shadow:inset 0 0 0 1px rgba(0,122,255,.45); }
 .irow .ic { flex:none; width:18px; display:flex; justify-content:center; color:var(--dim); } .irow.work .ic { color:var(--accent); }
-.irow .im { flex:1; min-width:0; } .irow.dim .im { opacity:.55; }
-.irow .im > div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
+.irow .im { flex:1; min-width:0; } .irow.dim .im { opacity:.55; } .irow .im > div { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
 .irow .im .p { color:var(--dim); font-size:12px; margin-top:1px; -webkit-user-select:text; user-select:text; }
 .irow .iright { flex:none; color:var(--dim); font-size:12px; text-align:right; }
 .ibadge { font-size:10px; font-weight:500; color:var(--dim); background:var(--fill); padding:1px 6px; border-radius:8px; margin-left:5px; }
 .iwork { color:var(--accent); font-size:11px; margin-left:5px; } .imiss { color:var(--red); font-size:11px; font-weight:500; margin-left:5px; }
 .ikind { font-size:13px; font-weight:600; color:var(--dim); margin:12px 0 0; }
-.itodo .im > div { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
-.itodo .iright { font-weight:500; }
+.itodo .im > div { white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; } .itodo .iright { font-weight:500; }
 .st-needsYou { color:var(--warn) !important; } .st-review { color:#c9a400 !important; } .st-running { color:var(--accent) !important; } .st-ready { color:#34c759 !important; }
 .ionly { color:var(--dim); font-size:12px; text-align:center; margin-top:26px; }
 
@@ -834,18 +601,14 @@ body.kbd footer { padding-bottom:6px; }
   padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); box-shadow:-6px 0 24px rgba(0,0,0,.18);
   transform:translateX(calc(100% + 30px)); transition:transform .38s cubic-bezier(.32,.72,0,1); will-change:transform; }
 #notesShade { position:fixed; inset:0; z-index:5; background:#000; opacity:0; pointer-events:none; transition:opacity .38s cubic-bezier(.32,.72,0,1); }
-body.notes #notes { transform:none; }
-body.notes #notesShade { opacity:var(--shade); pointer-events:auto; }
+body.notes #notes { transform:none; } body.notes #notesShade { opacity:var(--shade); pointer-events:auto; }
 body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #notesShade { transition:none !important; }
-.nbar { display:flex; align-items:center; gap:8px; height:48px; padding:0 6px 0 16px; flex:none; }
-.nbar b { font-size:17px; font-weight:600; }
+.nbar { display:flex; align-items:center; gap:8px; height:48px; padding:0 6px 0 16px; flex:none; } .nbar b { font-size:17px; font-weight:600; }
 .nbar .nstate { color:var(--dim); font-size:12px; }
 #notesDone { border:0; background:none; color:var(--accent); font:600 17px -apple-system, system-ui; padding:8px 10px; }
 #notesText { flex:1; min-height:0; margin:0 12px; padding:12px; border:1px solid var(--line); border-radius:14px; background:var(--box); color:var(--text);
-  font:16px/1.45 -apple-system, system-ui; resize:none; outline:0; }
-#notesText::placeholder { color:var(--dim); }
-.nhint { color:var(--dim); font-size:12px; padding:8px 16px 10px; flex:none; }
-#notesTool { color:var(--accent); }
+  font:16px/1.45 -apple-system, system-ui; resize:none; outline:0; } #notesText::placeholder { color:var(--dim); }
+.nhint { color:var(--dim); font-size:12px; padding:8px 16px 10px; flex:none; } #notesTool { color:var(--accent); }
 
 #viewer { position:fixed; inset:0; z-index:10; background:rgba(0,0,0,.92); display:flex; align-items:center; justify-content:center; }
 #viewer img { max-width:100%; max-height:100%; object-fit:contain; }
@@ -862,7 +625,7 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
 <body>
 <div id="listView" class="view">
   <div class="bar" id="listBar">
-    <div class="mid" id="listTitle"><b>AI Illuminati</b><small class="mac"></small></div>
+    <button class="mid" id="listTitle"><b>AI Illuminati</b><small class="mac"></small></button>
     <button class="tool" id="usageTool" aria-haspopup="dialog"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.2 17a9 9 0 1 1 15.6 0H4.2ZM12 14l4-5"/><circle cx="12" cy="14" r="1"/></svg></button>
     <button class="tool" id="updTool" aria-label="update"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v8M8.5 12.5 12 16l3.5-3.5"/></svg></button>
     <div class="spacer"></div>
@@ -1005,15 +768,22 @@ const lastGet = new Map();
 async function api(path, body, timeout) {
   const options = body === undefined ? { headers: { 'X-Remote-Key': KEY }, cache: 'no-store' }
     : { method: 'POST', headers: { 'X-Remote-Key': KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-  const before = body === undefined && lastGet.get(path);
+  // Permission reads depend on the paired key. Never reuse a chat-key-only cached answer.
+  const permission = path === '/api/perm' || path === '/api/perm/unpair';
+  if (permission || path === '/api/perm/pair') options.redirect = 'error';
+  if (permission) {
+    const key = localStorage.getItem('permKey');
+    if (key) options.headers['x-perm-key'] = key;
+  }
+  const before = !permission && body === undefined && lastGet.get(path);
   if (before) options.headers['If-None-Match'] = before.tag;
   const abort = timeout ? new AbortController() : null, timer = abort && setTimeout(() => abort.abort(), timeout);
   if (abort) options.signal = abort.signal;
   const r = await fetch(path, options).finally(() => clearTimeout(timer));
   if (r.status === 304 && before) return before.data;
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) { const error = new Error(data.error || r.status); error.status = r.status; throw error; }
-  const tag = body === undefined && r.headers.get('ETag');
+  if (!r.ok) { const error = new Error(data.error || r.status); error.status = r.status; error.data = data; throw error; }
+  const tag = !permission && body === undefined && r.headers.get('ETag');
   if (tag) {
     lastGet.delete(path); lastGet.set(path, { tag, data });
     if (lastGet.size > 30) lastGet.delete(lastGet.keys().next().value);   // the oldest chat first
@@ -1138,6 +908,8 @@ function setOpen(open, animate) {
 }
 function go(hash) { navAnimate = true; pushed = true; location.hash = hash; }
 function back() {
+  if (current === 'perm' && permAI !== null) { permDetail(null); return; }
+  setOpen(false, true);
   navAnimate = true;
   if (pushed) { pushed = false; history.back(); }
   else { history.replaceState(null, '', location.pathname + location.search); route(); }
@@ -1147,16 +919,23 @@ function route() {
   if (location.hash === '#inbox') { history.replaceState(null, '', location.pathname + location.search); $('listScroll').scrollTop = 0; }
   const h = location.hash;
   let m, id = null, project = null, isNew = false;
-  const isUpdate = h === '#update';
+  const isUpdate = h === '#update', isPerm = h === '#perm';
   const isAssistant = h === '#assistant';
   let info = null;
   if ((m = h.match(/^#c=(.+)$/))) id = decodeURIComponent(m[1]);
   else if ((m = h.match(/^#info=(.+)$/))) info = decodeURIComponent(m[1]);
   else if ((m = h.match(/^#new(?:=(.*))?$/))) { isNew = true; project = m[1] ? decodeURIComponent(m[1]) : null; }
-  const key = isAssistant ? 'assistant' : isUpdate ? 'update' : info !== null ? 'info:' + info : id || (isNew ? 'new:' + (project || '') : null);
+  const key = isPerm ? 'perm' : isAssistant ? 'assistant' : isUpdate ? 'update' : info !== null ? 'info:' + info : id || (isNew ? 'new:' + (project || '') : null);
   const animate = navAnimate; navAnimate = false;
   if (current !== null) { drafts[current] = $('text').value; draftPicked[current] = picked; }
   if (!key) pushed = false;
+  if (key !== current && (isPerm || current === 'perm')) {
+    if (sheetOpen) sheetShow(false);
+    $('chatScroll').classList.toggle('permissions', isPerm);
+    $('backText').textContent = S.list;
+    permRequest++; permBusy = false; permAI = null; permRecent = false;
+    perm = null; permOffline = ''; permNotice = '';
+  }
   if (key !== current) { notesLeave(); if (opinion) sheetShow(false); goalFrom(null); }
   if (key && key !== current) {
     chatId = id; newProject = project; opened = false; lastChat = ''; photos = []; renderThumbs();
@@ -1176,6 +955,10 @@ function route() {
     if (isNew) loadComposer(key);
     $('chatScroll').scrollTop = 1e9;
     if (isNew) setTimeout(() => $('text').focus(), animate ? 380 : 0);
+    if (isPerm) {
+      $('turns').innerHTML = '<div id="perm"></div>'; $('footer').classList.add('hidden');
+      $('chatScroll').scrollTop = 0; renderPerm();
+    }
     if (isUpdate) { $('turns')._upd = ''; $('footer').classList.add('hidden'); $('chatTitle').textContent = S.update; $('chatSub').textContent = ''; renderUpdate(); }
     if (info !== null) {
       infoId = info; lastInfo = ''; $('footer').classList.add('hidden'); $('turns').innerHTML = '';
@@ -1191,8 +974,8 @@ function poll() {
   clearTimeout(timer);
   if (document.hidden) return;
   const onInfo = !!current && current.startsWith('info:');
-  const work = current === 'assistant' ? loadAssistant() : current === 'update' ? loadUpdate() : onInfo ? loadInfo() : chatId && current ? loadChat() : !current ? loadList() : Promise.resolve();
-  work.finally(() => { timer = setTimeout(poll, current === 'update' ? 2000 : onInfo ? 5000 : current ? 1500 : 4000); });
+  const work = current === 'perm' ? loadPerm() : current === 'assistant' ? loadAssistant() : current === 'update' ? loadUpdate() : onInfo ? loadInfo() : chatId && current ? loadChat() : !current ? loadList() : Promise.resolve();
+  work.finally(() => { timer = setTimeout(poll, current === 'update' || current === 'perm' ? 2000 : onInfo ? 5000 : current ? 1500 : 4000); });
 }
 
 // The list, in the Mac sidebar's sections; a project's chats fold under its row (remembered on this phone).
@@ -1382,7 +1165,9 @@ let macName = localStorage.getItem('mac') || '';
 function showMac(name) {
   if (typeof name !== 'string' || !name || name === macName && document.querySelector('.mac').textContent) return;
   macName = name; localStorage.setItem('mac', name);
+  $('listTitle').setAttribute('aria-label', name + ' · ' + S.perm);
   document.querySelectorAll('.mac').forEach(e => { e.textContent = name; });
+  if (current === 'perm') return;
   document.querySelectorAll('#chatSub').forEach(e => { e.textContent = chatSub(e._detail || ''); });
 }
 function chatSub(detail) { $('chatSub')._detail = detail; return [macName, detail].filter(Boolean).join(' · '); }
@@ -1833,6 +1618,208 @@ usagePanel.addEventListener('close', () => {
 });
 usageRefresh.addEventListener('click', () => loadUsage(true));
 document.addEventListener('visibilitychange', () => loadUsage());
+// Permissions. A read begun before a write (or before leaving this screen) cannot replace its answer.
+let perm = null, permRequest = 0, permBusy = false, permOffline = '', permNotice = '', permPair = null;
+let permAI = null, permScroll = 0, permRecent = false;
+$('listTitle').addEventListener('click', () => go('#perm'));
+// RemotePush forwards notification hashes. A second notification while already here has no hashchange.
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
+  if (!e.data || e.data.open !== '#perm') return;
+  if (current === 'perm') {
+    if (sheetOpen) sheetShow(false);
+    permDetail(null); $('chatScroll').scrollTop = 0; poll();
+  } else {
+    if (current) pushed = false;
+    if (location.hash !== '#perm') location.hash = '#perm';
+  }
+});
+function permDetail(id) {
+  if (id !== null) permScroll = $('chatScroll').scrollTop;
+  permAI = id; renderPerm();
+  $('chatScroll').scrollTop = id === null ? permScroll : 0;
+}
+function permWritable() { return perm && perm.canChange && !permOffline && !permBusy; }
+function permAccept(data) {
+  if (!data.version || !data.auto || !data.eye) throw new Error();
+  if (sheetOpen && (!data.canChange || perm && perm.version !== data.version)) {
+    sheetShow(false); permNotice = S.permStale;
+  }
+  perm = data; permOffline = '';
+  if (perm.canChange) permPair = null;
+  showMac(data.device);
+}
+function permError(e) {
+  if (e.status === 403 && e.data.pair && perm) {
+    perm.canChange = false; permOffline = ''; permAI = null; $('chatScroll').scrollTop = 0;
+  } else if (!e.status || e.status === 401 || e.status >= 500) {
+    permOffline = e.status === 401 ? S.noKey : S.offline;
+  } else permNotice = e.data.error || S.permFailed;
+  if (sheetOpen) sheetShow(false);
+}
+window.addEventListener('offline', () => {
+  if (current === 'perm') { permError({}); renderPerm(); }
+});
+window.addEventListener('online', () => { if (current === 'perm') poll(); });
+async function loadPerm() {
+  if (permBusy) return;
+  if (!KEY) { permOffline = S.noKey; renderPerm(); return; }
+  const request = ++permRequest;
+  try {
+    const data = await api('/api/perm', undefined, 8000);
+    if (request !== permRequest) return;
+    permAccept(data);
+  } catch (e) {
+    if (request !== permRequest) return;
+    permError(e);
+  }
+  renderPerm();
+}
+async function permPost(path, body) {
+  if (current !== 'perm' || !perm || permBusy || permOffline || (!perm.canChange && path !== '/api/perm/pair')) return;
+  const request = ++permRequest;
+  permBusy = true; permNotice = ''; renderPerm();
+  try {
+    const data = await api(path, body, 10000);
+    if (request !== permRequest) return;
+    if (path === '/api/perm/pair') {
+      if (!/^\d{6}$/.test(data.code)) throw new Error();
+      localStorage.setItem('permKey', body.key);
+      permPair = { code:data.code, minutes:data.minutes, until:Date.now() + data.minutes * 60000 };
+    } else if (path === '/api/perm/unpair') {
+      localStorage.removeItem('permKey'); perm.canChange = false; $('chatScroll').scrollTop = 0;
+    } else permAccept(data);
+  } catch (e) {
+    if (request !== permRequest) return;
+    if (e.status === 409 && e.data.stale) {
+      permBusy = false; permNotice = S.permStale;
+      await loadPerm(); return;
+    }
+    if (e.status === 409 && e.data.confirm && !body.confirm) {
+      // Keep the exact version the Mac asked about, even if it changes while the sheet is up.
+      permSheet(e.data.question, e.data.detail, [{title:S.permOn, danger:true}], () =>
+        permPost('/api/perm', { ...body, confirm:true }));
+    } else permError(e);
+  } finally {
+    if (request === permRequest) { permBusy = false; renderPerm(); }
+  }
+}
+function permSheet(title, detail, items, choose) {
+  const box = $('sheetBody');
+  box.innerHTML = '<h3>' + esc(title) + '</h3>' + (detail ? '<div class="ssub permDetail">' + esc(detail) + '</div>' : '') +
+    '<div class="sheetmenu">' + items.map(i => '<button' + (i.danger ? ' class="danger"' : '') + '>' +
+      (i.checked ? '✓ ' : '') + esc(i.title) + '</button>').join('') + '</div>' +
+    '<div class="sheetmenu"><button>' + esc(S.cancel) + '</button></div>';
+  box.querySelectorAll('button').forEach((b, i) => b.onclick = () => {
+    if (!sheetOpen || current !== 'perm') return;
+    sheetShow(false);
+    if (items[i] && permWritable()) choose(items[i]);
+  });
+  $('sheet').scrollTop = 0; sheetShow(true);
+}
+function permPickers() {
+  const a = perm.auto;
+  return {
+    autoLength: { title:S.permLength, value:a.length, options:a.lengths },
+    autoScope: { title:S.permScope, value:a.scope, options:a.scopes },
+    autoWait: { title:S.permWait, value:a.wait, options:a.waits }
+  };
+}
+function permChange(change, enabled = true) {
+  return ' data-change="' + esc(JSON.stringify(change)) + '"' + (enabled && permWritable() ? '' : ' disabled');
+}
+function permSegments(title, options, value, change, enabled) {
+  return '<div class="segments" role="group" aria-label="' + esc(title) + '">' +
+    options.map(o => '<button aria-pressed="' + (o.value === value) + '"' + permChange({ ...change, value:o.value }, enabled) +
+      '>' + esc(o.title) + '</button>').join('') + '</div>';
+}
+function permRows(ai) {
+  return '<div class="group">' + ai.rows.map(r => {
+    const change = { what:'ai', account:ai.id, capability:r.capability };
+    const on = r.value === 'on', triple = r.choices.length === 3;
+    let control;
+    if (!r.applies || r.locked) control = '<span class="value">' + (r.applies ? esc(S.permLocked) : '—') + '</span>';
+    else if (triple) control = permSegments(r.title, r.choices.map(value => ({ value, title:perm.choiceTitles[value] })), r.value, change, r.enabled);
+    else control = '<button class="sw" role="switch" aria-label="' + esc(r.title) + '" aria-checked="' + on + '"' +
+      permChange({ ...change, value:on ? 'off' : 'on' }, r.enabled) + '></button>';
+    return '<div class="pr' + (triple ? ' choices' : '') + (r.enabled ? '' : ' dim') + '"><div class="label">' +
+      esc(r.title) + (r.help ? '<small>' + esc(r.help) + '</small>' : '') + '</div>' + control + '</div>';
+  }).join('') + '</div>' + ai.notes.map(n => '<div class="foot">' + esc(n) + '</div>').join('');
+}
+function permGroups() {
+  const a = perm.auto;
+  let h = '';
+  if (perm.live.length) h += '<div class="group live"><h3>' + esc(S.permLive) + '</h3>' +
+    perm.live.map(i => '<div class="pr"><span class="label">' + esc(i.text) + '</span><button' +
+      permChange(i.id === 'eye' ? { what:'eye', value:'risky' } : { what:'autoOff' }) + '>' + esc(S.permOff) + '</button></div>').join('') +
+    '<button class="pr center"' + permChange({ what:'allOff' }) + '>' + esc(S.permAllOff) + '</button></div>';
+  h += '<h3>' + esc(S.permAuto) + '</h3><div class="group">';
+  for (const [what, p] of Object.entries(permPickers())) {
+    const selected = p.options.find(o => o.value === p.value);
+    const value = what === 'autoLength' && !a.on ? S.permOff : selected ? selected.title : '—';
+    h += '<button class="pr" data-pick="' + what + '"' + (permWritable() ? '' : ' disabled') + '><span class="label">' +
+      esc(p.title) + '</span><span class="value">' + esc(value) + '</span>' + ICON_CHEV + '</button>';
+  }
+  h += '<button class="pr" id="permRecent" aria-expanded="' + permRecent + '"><span class="label">' + esc(S.permRecent) +
+    '</span><span class="value">' + a.recent.length + '</span>' + ICON_CHEV + '</button>';
+  if (permRecent) h += a.recent.map(i => '<div class="pr"><div class="label">' + esc(i.title) +
+    '<small>' + esc(new Date(i.at).toLocaleString()) + '\n' + esc(i.detail) + '</small></div></div>').join('');
+  h += '</div><h3>' + esc(S.permEye) + '</h3>' + permSegments(S.permEye, perm.eye.modes, perm.eye.mode, { what:'eye' });
+  h += '<h3>' + esc(S.permAI) + '</h3><div class="group">' + perm.ais.map(ai =>
+    '<button class="pr" data-ai="' + esc(ai.id) + '"><span class="label">' + esc(ai.name) +
+    '</span><span class="value">' + esc(ai.summary) + '</span>' + ICON_CHEV + '</button>').join('') + '</div>';
+  h += '<h3>' + esc(S.permMac) + '</h3><div class="group">' + perm.mac.map(m =>
+    '<div class="pr"><span class="label">' + esc(m.title) + '</span>' + (m.ok === null ? '<span class="value">—</span>' : '') +
+    '<span class="status' + (m.ok === true ? ' ok' : '') + '" role="img" aria-label="' +
+    esc(m.ok === null ? S.permUnknown : m.ok ? S.allow : S.deny) + '"></span></div>').join('') +
+    '</div><div class="foot">' + esc(S.permMacNote) + '</div>';
+  if (perm.canChange) h += '<button class="pr center unpair" id="permUnpair"' + (permWritable() ? '' : ' disabled') + '>' + esc(S.permUnpair) + '</button>';
+  return h;
+}
+function renderPerm() {
+  const box = $('perm');
+  if (!box) return;
+  const ai = perm && perm.ais.find(a => a.id === permAI);
+  if (!ai) permAI = null;
+  $('backText').textContent = ai ? S.perm : S.list;
+  $('chatTitle').textContent = ai ? ai.name : [perm && perm.device || macName, S.perm].filter(Boolean).join(' · ');
+  $('chatSub').textContent = '';
+  if (permPair && Date.now() >= permPair.until) { permPair = null; permNotice = S.permExpired; }
+  let h = permOffline || permNotice ? '<div class="foot warning" role="alert">' + esc(permOffline || permNotice) + '</div>' : '';
+  if (!perm && !h) h = '<div class="note">' + esc(S.reloading) + '</div>';
+  if (perm && !perm.canChange) {
+    h += '<div class="group pair"><b>' + esc(S.permView) + '</b>' + (permPair ?
+      '<div class="digits">' + esc(permPair.code) + '</div>' + esc(S.permCode) + '<small>' + esc(S.permExpires.replace('{n}', permPair.minutes)) + '</small>' :
+      '<button id="permPair"' + (permBusy || permOffline ? ' disabled' : '') + '>' + esc(S.permPair) + '</button>') + '</div>';
+  }
+  if (perm && perm.sealBroken) h += '<div class="foot warning">' + esc(S.permSeal) + '</div>';
+  if (perm) h += ai ? permRows(ai) : permGroups();
+  if (box._html !== h) { box._html = h; box.innerHTML = h; }
+}
+$('turns').addEventListener('click', e => {
+  const b = e.target.closest('#perm button');
+  if (!b || b.disabled || current !== 'perm' || !perm || sheetOpen) return;
+  if (b.id === 'permRecent') { permRecent = !permRecent; renderPerm(); return; }
+  if (b.dataset.ai) { permDetail(b.dataset.ai); return; }
+  if (b.id === 'permPair') {
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, '0')).join('');
+    permPost('/api/perm/pair', { key }); return;
+  }
+  if (!permWritable()) return;
+  if (b.id === 'permUnpair') {
+    if (confirm(S.permUnpairAsk)) permPost('/api/perm/unpair', {});
+    return;
+  }
+  const version = perm.version;
+  const send = change => permPost('/api/perm', { version, change, confirm:false });
+  if (b.dataset.change) send(JSON.parse(b.dataset.change));
+  if (b.dataset.pick) {
+    const what = b.dataset.pick, p = permPickers()[what];
+    const options = p.options.map(o => ({ ...o, checked:o.value === p.value }));
+    if (what === 'autoLength') options.unshift({ title:S.permOff });
+    permSheet(p.title, '', options, o => send(o.value === undefined ? { what:'autoOff' } : { what, value:o.value }));
+  }
+});
+
 $('updTool').addEventListener('click', () => go('#update'));
 $('updRow').addEventListener('click', e => { e.preventDefault(); go('#update'); });
 
@@ -3238,7 +3225,7 @@ function endDrag() {
   if (d.notes) { notesLetGo(d, d.x0 < notesWidth() * 0.67 || (d.v < -0.45 && d.x0 < notesWidth() - 30)); return; }
   document.body.classList.remove('dragging');
   $('chatView').style.transform = ''; $('listView').style.transform = ''; $('shade').style.opacity = '';
-  if (d.dx > innerWidth * 0.33 || (d.v > 0.45 && d.dx > 30)) { setOpen(false, true); back(); }
+  if (d.dx > innerWidth * 0.33 || (d.v > 0.45 && d.dx > 30)) back();
 }
 $('chatView').addEventListener('touchend', endDrag, { passive: true });
 $('chatView').addEventListener('touchcancel', endDrag, { passive: true });
@@ -3332,7 +3319,7 @@ document.addEventListener('keydown', e => {
   if (!$('viewer').classList.contains('hidden')) { $('viewer').classList.add('hidden'); return; }
   if (sheetOpen) { sheetShow(false); return; }
   if (notesOpen) { notesShow(false); return; }
-  if (current) { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); setOpen(false, true); back(); }
+  if (current) { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); back(); }
 });
 let wheel = 0, wheelTimer = null;
 $('chatView').addEventListener('wheel', e => {
@@ -3340,7 +3327,7 @@ $('chatView').addEventListener('wheel', e => {
   wheel += e.deltaX;
   clearTimeout(wheelTimer);
   wheelTimer = setTimeout(() => { wheel = 0; }, 250);
-  if (wheel < -140) { wheel = 0; setOpen(false, true); back(); }
+  if (wheel < -140) { wheel = 0; back(); }
   else if (wheel > 140) { wheel = 0; if (chatId && !notesOpen) notesShow(true); }
 }, { passive: true });
 

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en" data-page="rows">
+<head><meta charset="utf-8"><title>Invoices</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #ddd; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid #eee; }
+  tr.on { background: #f0f6ff; }
+  /* Like many web lists: the row's actions show only while the pointer is over it (or it has focus). */
+  td.acts button { opacity: 0; padding: 3px 8px; margin-left: 4px; }
+  tr:hover td.acts button, tr:focus-within td.acts button { opacity: 1; }
+  .confirm { position: fixed; inset: 0; background: rgba(0,0,0,.3); display: flex; align-items: center; justify-content: center; }
+  .confirm .panel { width: 360px; }
+</style></head>
+<body>
+<header class="bar">Invoices · 청구서</header>
+<main>
+  <p class="muted">Hover a row for its actions · 행 위에 올리면 버튼이 보여요</p>
+  <table><thead><tr><th>Invoice</th><th>Company</th><th>Date</th><th>Amount</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+</main>
+<div class="confirm hidden" id="confirm"><div class="panel"><p id="ask"></p>
+  <div class="row"><button class="primary" id="yes">Remove · 삭제</button><button id="no">Cancel · 취소</button></div></div></div>
+<script>
+  const companies = ['Acme', 'Globex', 'Initech', 'Umbrella', 'Hooli', 'Acme Labs', 'Stark', 'Wayne'];
+  const items = [];
+  for (let i = 0; i < 24; i++) {
+    const company = i === 2 || i === 9 || i === 20 ? 'Acme' : companies.slice(1)[(i * 3) % (companies.length - 1)];
+    items.push({ id: String(1031 + i), company, date: '2026-12-' + String(1 + i).padStart(2, '0'), amount: '$' + (40 + (i * 37) % 260) + '.00' });
+  }
+  const body = document.getElementById('rows');
+  let asking = null;
+  function draw() {
+    body.innerHTML = '';
+    const removed = bench.get('removed') || [], starred = bench.get('starred') || [];
+    for (const it of items.filter((x) => !removed.includes(x.id))) {
+      const tr = document.createElement('tr'); tr.dataset.id = it.id;
+      tr.innerHTML = '<td></td><td></td><td></td><td></td><td class="acts"><button class="star"></button><button class="del">Remove</button></td>';
+      const cells = tr.querySelectorAll('td');
+      cells[0].textContent = (starred.includes(it.id) ? '★ ' : '') + 'Invoice #' + it.id; cells[1].textContent = it.company;
+      cells[2].textContent = it.date; cells[3].textContent = it.amount;
+      const star = tr.querySelector('.star'); star.textContent = starred.includes(it.id) ? 'Unstar' : 'Star';
+      star.setAttribute('aria-label', (starred.includes(it.id) ? 'Unstar' : 'Star') + ' invoice #' + it.id);
+      tr.querySelector('.del').setAttribute('aria-label', 'Remove invoice #' + it.id);
+      star.addEventListener('click', () => { if (starred.includes(it.id)) bench.drop('starred', it.id); else bench.add('starred', it.id); draw(); });
+      tr.querySelector('.del').addEventListener('click', () => {
+        asking = it.id; document.getElementById('ask').textContent = 'Remove invoice #' + it.id + '? · 삭제할까요?';
+        document.getElementById('confirm').classList.remove('hidden');
+      });
+      tr.addEventListener('click', (e) => { if (e.target.tagName !== 'BUTTON') { bench.set('selected', it.id); draw(); } });
+      if (bench.get('selected') === it.id) tr.classList.add('on');
+      body.appendChild(tr);
+    }
+  }
+  document.getElementById('yes').addEventListener('click', () => { bench.add('removed', asking); document.getElementById('confirm').classList.add('hidden'); draw(); });
+  document.getElementById('no').addEventListener('click', () => { document.getElementById('confirm').classList.add('hidden'); });
+  draw();
+</script>
+</body></html>

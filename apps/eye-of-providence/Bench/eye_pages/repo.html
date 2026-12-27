@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en" data-page="repo">
+<head><meta charset="utf-8"><title>eye-bench/practice-repo</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  .top { display: flex; justify-content: space-between; align-items: center; max-width: 1000px; }
+  .files { max-width: 1000px; margin-top: 14px; background: #fff; border: 1px solid #ddd; border-radius: 8px; }
+  .files div { padding: 9px 14px; border-bottom: 1px solid #eee; display: flex; justify-content: space-between; }
+  .code { position: relative; }
+  .code > button { background: #1f883d; border-color: #1f883d; color: #fff; }
+  .drop { position: absolute; right: 0; top: 42px; width: 420px; background: #fff; border: 1px solid #ccc; border-radius: 8px; padding: 12px; z-index: 5; box-shadow: 0 8px 24px rgba(0,0,0,.15); }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; }
+  .tabs button.on { border-bottom-color: #fd8c73; font-weight: 600; }
+  .drop input { width: 330px; font-family: ui-monospace, monospace; font-size: 13px; }
+</style></head>
+<body>
+<header class="bar">eye-bench / practice-repo <span class="muted">Public</span></header>
+<main>
+  <div class="top"><div class="row"><button>main ▾</button><span class="muted">3 branches · 12 tags</span></div>
+    <div class="row"><button>Go to file</button><button>Add file ▾</button>
+      <div class="code"><button id="codeBtn" aria-haspopup="true">Code ▾</button>
+        <div class="drop hidden" id="drop">
+          <div class="tabs"><button data-tab="https" class="on">HTTPS</button><button data-tab="ssh">SSH</button><button data-tab="cli">GitHub CLI</button></div>
+          <p class="muted" id="hint">Clone using the web URL.</p>
+          <div class="row"><input id="url" readonly aria-label="Clone URL"><button id="copy" aria-label="Copy URL to clipboard">⧉</button></div>
+          <p><button>Open with GitHub Desktop</button> <button>Download ZIP</button></p>
+        </div></div></div></div>
+  <div class="files">
+    <div><b>.github/workflows</b><span class="muted">ci: run the bench</span></div>
+    <div><b>src</b><span class="muted">eye: settle after typing</span></div>
+    <div><b>README.md</b><span class="muted">docs: clone with HTTPS</span></div>
+    <div><b>LICENSE</b><span class="muted">MIT</span></div>
+  </div>
+</main>
+<script>
+  const urls = { https: 'https://code.example/eye-bench/practice-repo.git', ssh: 'git@code.example:eye-bench/practice-repo.git', cli: 'gh repo clone eye-bench/practice-repo' };
+  const hints = { https: 'Clone using the web URL.', ssh: 'Use a password-protected SSH key.', cli: 'Work fast with the official CLI.' };
+  const url = document.getElementById('url');
+  function tab(name) {
+    document.querySelectorAll('.tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+    url.value = urls[name]; document.getElementById('hint').textContent = hints[name]; bench.set('tab', name);
+  }
+  // Starts on SSH, as for someone who used it last time: the task needs the HTTPS tab first.
+  tab('ssh');
+  document.querySelectorAll('.tabs button').forEach((b) => b.addEventListener('click', () => tab(b.dataset.tab)));
+  document.getElementById('codeBtn').addEventListener('click', () => document.getElementById('drop').classList.toggle('hidden'));
+  url.addEventListener('focus', () => url.select());
+  document.getElementById('copy').addEventListener('click', () => {
+    bench.set('copied', url.value);
+    try { navigator.clipboard.writeText(url.value).catch(() => {}); } catch (e) {}
+    document.getElementById('copy').textContent = '✓';
+  });
+  // cmd+C on a selection counts as well.
+  document.addEventListener('copy', () => {
+    const text = url === document.activeElement ? url.value.substring(url.selectionStart, url.selectionEnd) : String(getSelection());
+    if (text.trim()) bench.set('copied', text.trim());
+  });
+</script>
+</body></html>

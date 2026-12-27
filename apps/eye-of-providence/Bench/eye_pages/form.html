@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en" data-page="form">
+<head><meta charset="utf-8"><title>Application form</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  form { max-width: 640px; margin: 0 auto; }
+  fieldset { border: 1px solid #ddd; border-radius: 10px; margin: 0 0 22px; padding: 16px 20px; background: #fff; }
+  legend { font-weight: 600; padding: 0 6px; }
+  .f { display: flex; flex-direction: column; margin: 12px 0; }
+  .f label { margin-bottom: 4px; }
+  .err { color: #c5221f; font-size: 13px; min-height: 16px; }
+  .spacer { height: 260px; color: #999; padding-top: 12px; }
+  #done { max-width: 640px; margin: 0 auto; }
+</style></head>
+<body>
+<header class="bar">Visitor application · 방문 신청서</header>
+<main>
+<form id="form" novalidate>
+  <fieldset><legend>About you · 신청자</legend>
+    <div class="f"><label for="first">First name · 이름 *</label><input id="first" name="first" required><span class="err"></span></div>
+    <div class="f"><label for="last">Last name · 성 *</label><input id="last" name="last" required><span class="err"></span></div>
+    <div class="f"><label for="email">Email · 이메일 *</label><input id="email" name="email" type="email" required><span class="err"></span></div>
+    <div class="f"><label for="phone">Phone · 전화</label><input id="phone" name="phone" type="tel"><span class="err"></span></div>
+  </fieldset>
+  <div class="spacer">Please read the visitor rules below before you continue.</div>
+  <fieldset><legend>Address · 주소</legend>
+    <div class="f"><label for="street">Street · 도로명</label><input id="street" name="street"><span class="err"></span></div>
+    <div class="f"><label for="city">City · 도시 *</label><input id="city" name="city" required><span class="err"></span></div>
+    <div class="f"><label for="state">State · 주 *</label><select id="state" name="state" required>
+      <option value="">Choose…</option><option>AZ</option><option>CA</option><option>NV</option><option>NY</option><option>OR</option><option>WA</option></select><span class="err"></span></div>
+    <div class="f"><label for="zip">ZIP · 우편번호 *</label><input id="zip" name="zip" required pattern="[0-9]{5}"><span class="err"></span></div>
+    <div class="f"><label for="country">Country · 나라</label><select id="country" name="country"><option>United States</option><option>Korea</option><option>Japan</option><option>Canada</option></select><span class="err"></span></div>
+  </fieldset>
+  <div class="spacer">Visitors must carry an ID at all times. Labs are closed on holidays.</div>
+  <fieldset><legend>Visit · 방문</legend>
+    <div class="f"><span>Pass · 출입증 *</span>
+      <label><input type="radio" name="plan" value="Basic"> Basic (one day)</label>
+      <label><input type="radio" name="plan" value="Pro"> Pro (one week)</label>
+      <label><input type="radio" name="plan" value="Team"> Team (one month)</label><span class="err" id="planErr"></span></div>
+    <div class="f"><label><input type="checkbox" id="news" name="news"> Send me the newsletter · 소식 받기</label></div>
+    <div class="f"><label for="comments">Comments · 남길 말</label><textarea id="comments" name="comments" rows="4"></textarea></div>
+    <div class="f"><label><input type="checkbox" id="agree" name="agree" required> I agree to the visitor rules · 규칙에 동의 *</label><span class="err" id="agreeErr"></span></div>
+  </fieldset>
+  <button class="primary" type="submit" id="submit">Submit · 제출</button>
+</form>
+<div id="done" class="panel hidden"><h2>Thank you · 감사합니다</h2><p>Your application was sent.</p></div>
+</main>
+<script>
+  const form = document.getElementById('form');
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    let errors = 0;
+    form.querySelectorAll('.err').forEach((s) => { s.textContent = ''; });
+    for (const el of form.querySelectorAll('input[required]:not([type=checkbox]), select[required]')) {
+      const bad = !el.value.trim() || (el.type === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(el.value)) || (el.pattern && !new RegExp('^' + el.pattern + '$').test(el.value));
+      if (bad) { errors++; el.parentElement.querySelector('.err').textContent = 'Required or not valid · 필수 또는 형식 오류'; }
+    }
+    const plan = form.querySelector('input[name=plan]:checked');
+    if (!plan) { errors++; document.getElementById('planErr').textContent = 'Choose a pass · 출입증을 고르세요'; }
+    if (!document.getElementById('agree').checked) { errors++; document.getElementById('agreeErr').textContent = 'Please agree · 동의가 필요해요'; }
+    bench.set('errors', errors);
+    if (errors) { form.querySelector('.err:not(:empty)').scrollIntoView({ block: 'center' }); return; }
+    for (const id of ['first', 'last', 'email', 'phone', 'street', 'city', 'state', 'zip', 'country', 'comments']) bench.set(id, document.getElementById(id).value.trim());
+    bench.set('plan', plan.value);
+    bench.set('news', document.getElementById('news').checked ? 'on' : 'off');
+    bench.set('submitted', 1);
+    form.classList.add('hidden'); document.getElementById('done').classList.remove('hidden');
+  });
+</script>
+</body></html>

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en" data-page="settings">
+<head><meta charset="utf-8"><title>Settings</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  .settings { display: grid; grid-template-columns: 220px 1fr; height: calc(100vh - 50px); }
+  .side { background: #ececf0; padding: 10px; }
+  .side button { display: block; width: 100%; text-align: left; border: 0; background: transparent; margin: 2px 0; }
+  .side button.on { background: #0a66d8; color: #fff; }
+  .pane { padding: 24px; }
+  .line { display: flex; justify-content: space-between; align-items: center; padding: 12px 0; border-bottom: 1px solid #e5e5e5; max-width: 560px; }
+  .foot { margin-top: 24px; display: flex; gap: 10px; align-items: center; }
+</style></head>
+<body>
+<header class="bar">Settings · 설정</header>
+<div class="settings">
+  <nav class="side" aria-label="Sections">
+    <button data-pane="general" class="on">General · 일반</button>
+    <button data-pane="display">Display · 디스플레이</button>
+    <button data-pane="sound">Sound · 사운드</button>
+    <button data-pane="notifications">Notifications · 알림</button>
+  </nav>
+  <section class="pane">
+    <div data-pane="general">
+      <h2>General</h2>
+      <div class="line"><label for="lang">Language · 언어</label>
+        <select id="lang"><option>English</option><option>한국어</option><option>日本語</option><option>Español</option></select></div>
+      <div class="line"><label for="name">Computer name</label><input id="name" value="Bench Mac"></div>
+    </div>
+    <div data-pane="display" class="hidden">
+      <h2>Display</h2>
+      <div class="line"><label for="dark">Dark mode · 다크 모드</label><input type="checkbox" role="switch" id="dark"></div>
+      <div class="line"><label for="bigtext">Larger text</label><input type="checkbox" role="switch" id="bigtext"></div>
+    </div>
+    <div data-pane="sound" class="hidden">
+      <h2>Sound</h2>
+      <div class="line"><label for="volume">Volume · 음량</label>
+        <span><input type="range" id="volume" min="0" max="100" value="70"> <input type="number" id="volumeNum" min="0" max="100" value="70" style="width:70px" aria-label="Volume number"></span></div>
+      <div class="line"><label for="alert">Alert sound</label><select id="alert"><option>Boop</option><option>Glass</option><option>Ping</option></select></div>
+    </div>
+    <div data-pane="notifications" class="hidden">
+      <h2>Notifications</h2>
+      <div class="line"><label for="notify">Allow notifications · 알림 허용</label><input type="checkbox" role="switch" id="notify" checked></div>
+      <div class="line"><label for="preview">Show previews</label><select id="preview"><option>Always</option><option>When unlocked</option><option>Never</option></select></div>
+    </div>
+    <div class="foot"><button class="primary" id="save">Save · 저장</button><button id="revert">Revert</button><span class="muted" id="status"></span></div>
+  </section>
+</div>
+<script>
+  document.querySelectorAll('.side button').forEach((b) => b.addEventListener('click', () => {
+    document.querySelectorAll('.side button').forEach((x) => x.classList.toggle('on', x === b));
+    document.querySelectorAll('.pane > [data-pane]').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== b.dataset.pane));
+  }));
+  const volume = document.getElementById('volume'), volumeNum = document.getElementById('volumeNum');
+  volume.addEventListener('input', () => { volumeNum.value = volume.value; });
+  volumeNum.addEventListener('input', () => { volume.value = volumeNum.value; });
+  const status = document.getElementById('status');
+  document.querySelectorAll('input, select').forEach((el) => el.addEventListener('change', () => { status.textContent = 'Unsaved changes · 저장 안 됨'; }));
+  // Only Save counts: a change that is not saved is not the end state.
+  document.getElementById('save').addEventListener('click', () => {
+    bench.set('lang', document.getElementById('lang').value);
+    bench.set('dark', document.getElementById('dark').checked ? 'on' : 'off');
+    bench.set('volume', String(volume.value));
+    bench.set('notify', document.getElementById('notify').checked ? 'on' : 'off');
+    bench.set('saved', (bench.get('saved') || 0) + 1);
+    status.textContent = 'Saved · 저장됨';
+  });
+  document.getElementById('revert').addEventListener('click', () => location.reload());
+</script>
+</body></html>

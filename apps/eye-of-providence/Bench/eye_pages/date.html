@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en" data-page="date">
+<head><meta charset="utf-8"><title>Flights</title><link rel="stylesheet" href="style.css"><script src="bench.js"></script>
+<style>
+  .search { display: grid; grid-template-columns: repeat(4, 1fr) auto; gap: 10px; align-items: end; max-width: 1100px; }
+  .field { position: relative; display: flex; flex-direction: column; }
+  .field > input, .field > button { height: 40px; }
+  .field > button { text-align: left; }
+  .sugg { position: absolute; top: 64px; left: 0; right: 0; background: #fff; border: 1px solid #bbb; border-radius: 6px; z-index: 5; }
+  .sugg button { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; }
+  .cal { position: absolute; top: 64px; left: 0; width: 300px; background: #fff; border: 1px solid #bbb; border-radius: 10px; padding: 10px; z-index: 6; }
+  .cal .head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+  .cal .grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+  .cal .grid button { padding: 6px 0; border: 0; }
+  .cal .grid button:disabled { color: #bbb; cursor: default; }
+  .cal .grid button.sel { background: #0a66d8; color: #fff; }
+  .results { max-width: 1100px; margin-top: 20px; }
+  .flight { display: grid; grid-template-columns: 1fr 1fr 1fr 120px 100px; align-items: center; padding: 12px 16px; background: #fff; border: 1px solid #ddd; border-radius: 8px; margin: 8px 0; }
+  .flight .price { font-weight: 700; font-size: 18px; }
+  #error { color: #c5221f; }
+</style></head>
+<body>
+<header class="bar">Flights · 항공권</header>
+<main>
+  <div class="search">
+    <div class="field"><label for="from">From · 출발</label><input id="from" autocomplete="off" placeholder="City or airport"><div class="sugg hidden" id="fromSugg"></div></div>
+    <div class="field"><label for="to">To · 도착</label><input id="to" autocomplete="off" placeholder="City or airport"><div class="sugg hidden" id="toSugg"></div></div>
+    <div class="field"><label for="depart">Departure · 가는 날</label><button id="depart" data-date="">Choose date</button><div class="cal hidden" id="departCal"></div></div>
+    <div class="field"><label for="return">Return · 오는 날</label><button id="return" data-date="">Choose date</button><div class="cal hidden" id="returnCal"></div></div>
+    <button class="primary" id="search" style="height:40px">Search · 검색</button>
+  </div>
+  <p id="error"></p>
+  <div class="results hidden" id="results">
+    <div class="row"><h2 style="margin:0">Flights</h2><label>Sort · 정렬 <select id="sort"><option value="best">Best</option><option value="price">Cheapest · 최저가</option><option value="time">Shortest · 최단</option></select></label></div>
+    <div id="list"></div>
+  </div>
+</main>
+<script>
+  const airports = [['SFO', 'San Francisco'], ['SJC', 'San Jose'], ['OAK', 'Oakland'], ['LAX', 'Los Angeles'], ['ICN', 'Seoul Incheon · 인천'],
+                    ['GMP', 'Seoul Gimpo · 김포'], ['NRT', 'Tokyo Narita · 나리타'], ['HND', 'Tokyo Haneda · 하네다'], ['SEA', 'Seattle']];
+  const today = new Date(2026, 11, 25);   // fixed, so every run sees the same calendar
+  const iso = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const picked = { from: '', to: '' };
+  function suggest(field) {
+    const input = document.getElementById(field), box = document.getElementById(field + 'Sugg');
+    input.addEventListener('input', () => {
+      const q = input.value.trim().toLowerCase(); picked[field] = '';
+      box.innerHTML = '';
+      const hits = q ? airports.filter(([code, city]) => code.toLowerCase().startsWith(q) || city.toLowerCase().includes(q)) : [];
+      for (const [code, city] of hits) {
+        const b = document.createElement('button'); b.textContent = city + ' (' + code + ')';
+        b.addEventListener('click', () => { input.value = city + ' (' + code + ')'; picked[field] = code; box.classList.add('hidden'); });
+        box.appendChild(b);
+      }
+      box.classList.toggle('hidden', hits.length === 0);
+    });
+    // A typed code or a whole city name counts too.
+    input.addEventListener('change', () => {
+      const q = input.value.trim().toLowerCase();
+      const hit = airports.find(([code, city]) => code.toLowerCase() === q || city.toLowerCase() === q || (city + ' (' + code + ')').toLowerCase() === q);
+      if (hit) picked[field] = hit[0];
+    });
+  }
+  suggest('from'); suggest('to');
+  function calendar(field) {
+    const button = document.getElementById(field), box = document.getElementById(field + 'Cal');
+    let month = new Date(today.getFullYear(), today.getMonth(), 1);
+    function draw() {
+      const title = month.toLocaleString('en-US', { month: 'long', year: 'numeric' });
+      box.innerHTML = '<div class="head"><button class="prev" aria-label="Previous month">‹</button><b></b><button class="next" aria-label="Next month">›</button></div><div class="grid"></div>';
+      box.querySelector('b').textContent = title;
+      const grid = box.querySelector('.grid');
+      for (const d of ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']) { const s = document.createElement('span'); s.className = 'muted'; s.textContent = d; grid.appendChild(s); }
+      for (let i = 0; i < month.getDay(); i++) grid.appendChild(document.createElement('span'));
+      const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
+      for (let day = 1; day <= days; day++) {
+        const date = new Date(month.getFullYear(), month.getMonth(), day);
+        const b = document.createElement('button'); b.textContent = day; b.dataset.date = iso(date);
+        b.setAttribute('aria-label', date.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }));
+        b.disabled = date < today; if (button.dataset.date === iso(date)) b.classList.add('sel');
+        b.addEventListener('click', () => {
+          button.dataset.date = iso(date); button.textContent = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+          box.classList.add('hidden');
+        });
+        grid.appendChild(b);
+      }
+      box.querySelector('.prev').addEventListener('click', (e) => { e.stopPropagation(); month = new Date(month.getFullYear(), month.getMonth() - 1, 1); draw(); });
+      box.querySelector('.next').addEventListener('click', (e) => { e.stopPropagation(); month = new Date(month.getFullYear(), month.getMonth() + 1, 1); draw(); });
+    }
+    button.addEventListener('click', () => {
+      document.querySelectorAll('.cal').forEach((c) => { if (c !== box) c.classList.add('hidden'); });
+      draw(); box.classList.toggle('hidden');
+    });
+  }
+  calendar('depart'); calendar('return');
+  let flights = [];
+  function show() {
+    const how = document.getElementById('sort').value;
+    const list = flights.slice().sort((a, b) => how === 'price' ? a.price - b.price : how === 'time' ? a.minutes - b.minutes : a.rank - b.rank);
+    const box = document.getElementById('list'); box.innerHTML = '';
+    for (const f of list) {
+      const row = document.createElement('div'); row.className = 'flight'; row.dataset.id = f.id;
+      row.innerHTML = '<span></span><span></span><span class="muted"></span><span class="price"></span><button>Select</button>';
+      const s = row.querySelectorAll('span');
+      s[0].textContent = f.airline; s[1].textContent = f.leave + ' → ' + f.arrive; s[2].textContent = Math.floor(f.minutes / 60) + ' h ' + f.minutes % 60 + ' min' + (f.stops ? ' · ' + f.stops + ' stop' : ' · nonstop');
+      s[3].textContent = '$' + f.price;
+      row.querySelector('button').setAttribute('aria-label', 'Select ' + f.airline + ' $' + f.price);
+      row.querySelector('button').addEventListener('click', () => { bench.set('picked', f.id); bench.set('pickedPrice', String(f.price)); row.style.borderColor = '#0a66d8'; });
+      box.appendChild(row);
+    }
+  }
+  document.getElementById('sort').addEventListener('change', () => { bench.set('sort', document.getElementById('sort').value); show(); });
+  document.getElementById('search').addEventListener('click', () => {
+    const depart = document.getElementById('depart').dataset.date, ret = document.getElementById('return').dataset.date;
+    const error = document.getElementById('error');
+    if (!picked.from || !picked.to) { error.textContent = 'Choose both airports · 공항을 고르세요'; return; }
+    if (!depart || !ret) { error.textContent = 'Choose both dates · 날짜를 고르세요'; return; }
+    if (ret < depart) { error.textContent = 'Return is before departure · 오는 날이 가는 날보다 빨라요'; return; }
+    error.textContent = '';
+    // The same search always gives the same flights; the cheapest is never the first "Best" one.
+    const seed = [...(picked.from + picked.to + depart + ret)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 9973, 7);
+    const airlines = ['Korean Air', 'United', 'Asiana', 'Delta', 'Air Premia', 'ANA'];
+    flights = airlines.map((airline, i) => ({ id: 'f' + (i + 1), airline, rank: i, price: 600 + ((seed * (i + 3)) % 47) * 13 + (i === 0 ? 400 : 0),
+      minutes: 600 + ((seed + i * 17) % 9) * 25, stops: i % 3 === 2 ? 1 : 0, leave: String(8 + i * 2).padStart(2, '0') + ':15', arrive: String((14 + i * 2) % 24).padStart(2, '0') + ':40' }));
+    const cheapest = flights.reduce((a, b) => (b.price < a.price ? b : a));
+    bench.set('from', picked.from); bench.set('to', picked.to); bench.set('depart', depart); bench.set('return', ret);
+    bench.set('cheapest', cheapest.id); bench.set('cheapestPrice', String(cheapest.price)); bench.set('searched', (bench.get('searched') || 0) + 1);
+    document.getElementById('results').classList.remove('hidden'); show();
+  });
+</script>
+</body></html>

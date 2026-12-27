@@ -138,16 +138,26 @@ if [[ "$MODE" == "--install" ]]; then
     exit 1
   fi
   BACKUP=""
+  # Put the old app back first, whatever else fails (also on Ctrl-C between the two moves).
+  restore() {
+    if [[ -n "$BACKUP" && -d "$BACKUP" ]]; then
+      rm -rf "$TARGET" 2>/dev/null || true
+      mv "$BACKUP" "$TARGET" || echo "Could not put the old app back; it is at $BACKUP" >&2
+    fi
+    rm -rf "$STAGING" 2>/dev/null || true
+  }
+  trap 'restore; exit 130' INT TERM HUP
   if [[ -d "$TARGET" ]]; then
     BACKUP="/Applications/.Eye of Providence.backup.$$.app"
     rm -rf "$BACKUP"
     mv "$TARGET" "$BACKUP"
   fi
   if mv "$STAGING" "$TARGET" && codesign --verify --strict --deep "$TARGET"; then
-    if [[ -n "$BACKUP" ]]; then rm -rf "$BACKUP"; fi
+    trap - INT TERM HUP
+    if [[ -n "$BACKUP" ]]; then rm -rf "$BACKUP" || true; fi
   else
-    rm -rf "$TARGET" "$STAGING"
-    if [[ -n "$BACKUP" ]]; then mv "$BACKUP" "$TARGET"; fi
+    restore
+    trap - INT TERM HUP
     echo "Install failed; the previous app is back in place." >&2
     exit 1
   fi

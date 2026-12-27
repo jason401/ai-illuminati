@@ -234,7 +234,12 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
         // A stuck AI Illuminati cannot hold a write (or a cancel from the main thread) for ever: after 5 s the write
         // fails and writeFrame drops the connection, since the frame may be half sent.
         var sendLimit = timeval(tv_sec: 5, tv_usec: 0)
-        _ = setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &sendLimit, socklen_t(MemoryLayout<timeval>.size))
+        guard setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &sendLimit, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+            close(sock)
+            let msg = L("로컬 소켓을 설정하지 못했어요", "Could not set up the local socket")
+            setState(.disconnected(msg))
+            return .failure(ModelHubClientError(ModelHubErrorCode.failed, msg))
+        }
         signal(SIGPIPE, SIG_IGN)
 
         var addr = sockaddr_un()
@@ -316,8 +321,10 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
         }
     }
 
-    func disconnect(reason: String = "", nextState: ConnectionState? = nil) {
-        let (sock, wasConnected, pendingList): (Int32, Bool, [PendingCall]) = stateLock.withLock {
+    /// `onlyGeneration`: the reader of that connection ending; a newer connection is left alone (checked under the lock).
+    func disconnect(reason: String = "", nextState: ConnectionState? = nil, onlyGeneration: Int? = nil) {
+        let taken: (sock: Int32, wasConnected: Bool, pending: [PendingCall])? = stateLock.withLock {
+            if let onlyGeneration, onlyGeneration != connGeneration || fd < 0 { return nil }
             let s = fd
             let connected = currentState.isConnected
             if s >= 0 { fd = -1 }
@@ -325,6 +332,7 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
             pending.removeAll()
             return (s, connected, list)
         }
+        guard let (sock, wasConnected, pendingList) = taken else { return }
         if sock >= 0 { _ = Darwin.shutdown(sock, SHUT_RDWR) }
         let err = ModelHubClientError(ModelHubErrorCode.disconnected,
                                       reason.isEmpty ? L("ModelHub 연결이 끊겼어요", "Disconnected from ModelHub") : reason)
@@ -341,10 +349,7 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
 
     private func readLoop(sock: Int32, generation: Int) {
         defer {
-            let stillActive: Bool = stateLock.withLock { connGeneration == generation && fd == sock }
-            if stillActive {
-                disconnect(reason: L("AI Illuminati와의 연결이 끊겼어요", "Connection to AI Illuminati closed"))
-            }
+            disconnect(reason: L("AI Illuminati와의 연결이 끊겼어요", "Connection to AI Illuminati closed"), onlyGeneration: generation)
             // Barrier until any in-flight write completes before returning sock to the kernel fd table.
             writeLock.withLock {}
             close(sock)
@@ -754,10 +759,7 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
     private func withTempImages<T>(_ images: [Data], _ body: ([ModelHubImageInput]) -> Result<T, ModelHubClientError>) -> Result<T, ModelHubClientError> {
         var files: [String] = []
         var inputs: [ModelHubImageInput] = []
-        defer {
-            let fm = FileManager.default
-            for f in files { try? fm.removeItem(atPath: f) }
-        }
+        defer { for f in files { unlink(f) } }
         let dir = EyeStore.tempImageDir
         for (i, png) in images.enumerated() {
             // Small PNGs (<= 256 KB) can travel inline base64 with zero disk I/O; larger frames use 0600 files.

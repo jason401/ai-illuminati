@@ -31,6 +31,11 @@ no token or picture reaches an impostor): with the client signed like this app, 
 (`local.aiilluminati`, same certificate, without hardened runtime as `build_app.sh` signs it) connects; the same
 certificate under another bundle ID and a plain compiled binary are refused.
 
+Installed app (`tools/build.sh --install`, twice: first install and replace; no backup or staging copy left; the
+designated requirement and the microphone entitlement on the installed bundle), opened in the background for 8 s while
+AI Illuminati had no `modelhub.sock` yet (the installed AI Illuminati predates the API): no crash, idle RSS 65 MB,
+0 % CPU; the first start copied only non-sensitive settings (`eyeMigrated`, no `eyeBenchInbox`, no `eyeHandsFull`).
+
 ## Still to do on the real device (needs the user)
 
 1. Update AI Illuminati (beta channel) so it has the ModelHub API, open `/Applications/Eye of Providence.app`, allow the

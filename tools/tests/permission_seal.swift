@@ -17,12 +17,17 @@ func testPermissionSeal() {
                   "/usr/libexec/PlistBuddy -c 'Set :autoApprovalScope all' $HOME/Library/Preferences/local.aiilluminati.plist",
                   "cp /tmp/p.plist ~/Library/Preferences//local.aiilluminati.plist", "defaults write local.aiilluminati permissionSeal -dict",
                   "defaults write local.aiilluminati '{eyeHandsFull = 1;}'", "k=eyeHandsFull; defaults write local.aiilluminati \"$k\" 1",
-                  "cd ~/Library/Preferences && plutil -replace eyeHandsFull -bool YES local.aiilluminati.plist"] {
+                  "cd ~/Library/Preferences && plutil -replace eyeHandsFull -bool YES local.aiilluminati.plist",
+                  // A sub-app's own domain (local.aiilluminati.<name>) gets the same floor.
+                  "defaults write local.aiilluminati.subapp eyeHandsFull -bool true", "defaults delete local.aiilluminati.sub-app",
+                  "defaults import local.aiilluminati.subapp /tmp/x.plist", "defaults write local.aiilluminati.subapp '{eyeHandsFull = 1;}'",
+                  "plutil -replace eyeHandsFull -bool YES ~/Library/Preferences/local.aiilluminati.subapp.plist"] {
         expect(AutoApproval.floor(floor) && AutoApproval.userOnly(floor), "\(floor) is the floor")
     }
     for not in ["defaults write local.aiilluminati eyeBenchInbox /tmp/bench", "defaults read local.aiilluminati eyeHandsFull",
                 "defaults write com.example.other eyeHandsFull -bool true", "defaults delete local.aiilluminati eyeBenchInbox", "echo local.aiilluminati",
-                "defaults write local.aiilluminati eyeBenchInbox $HOME/bench"] {
+                "defaults write local.aiilluminati eyeBenchInbox $HOME/bench", "defaults write local.aiilluminati.subapp eyeBenchInbox /tmp/bench",
+                "defaults read local.aiilluminati.subapp"] {
         expect(!AutoApproval.floor(not), "\(not) is not the floor")
     }
     expect(AutoApproval.userOnly("defaults write local.aiilluminati eyeBenchInbox /tmp/bench"), "other settings stay user-only (scope all may allow them)")

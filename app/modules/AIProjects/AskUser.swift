@@ -99,13 +99,13 @@ public enum AutoApproval {
         return programs(command).contains { names.contains($0) || $0.hasPrefix("newfs") }
             || rules.contains { command.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil } || switches(command)
     }
-    // The app's permission switches in its settings (local.aiilluminati): writing, deleting or renaming one of them, writing,
-    // deleting or importing the whole domain, or naming its plist file in any command by any path (plutil, PlistBuddy, cp,
-    // a script). A key the floor cannot see (built in a script) still reads off: SealedSettings. Other keys
-    // (eyeBenchInbox) stay as before: user-only, so only scope "all" allows them by itself.
+    // The app's permission switches in its settings (local.aiilluminati, and a sub-app's own local.aiilluminati.<name>):
+    // writing, deleting or renaming one of them, writing, deleting or importing the whole domain, or naming its plist file
+    // in any command by any path (plutil, PlistBuddy, cp, a script). A key the floor cannot see (built in a script) still
+    // reads off: SealedSettings. Other keys (eyeBenchInbox) stay as before: user-only, so only scope "all" allows them by itself.
     static let switchKeys = #"(autoApproval\w*|eyeHandsFull|modelHubClients|aiCapabilities\.[\w.-]*|phone\.[\w.-]*|permissionSeal\w*)"#
     static func switches(_ command: String) -> Bool {
-        let domain = #"["']?(\S*/)?local\.aiilluminati(\.plist)?["']?"#
+        let domain = #"["']?(\S*/)?local\.aiilluminati(\.[\w-]+)?(\.plist)?["']?"#
         // A switch's key, a whole-domain dictionary ({…}) or a key made at run time ($k, `…`).
         let rules = [#"defaults["']?\s+(\S+\s+)*(write|delete)\s+"# + domain + #"\s+["']?("# + switchKeys + #"|[{$`])"#,
                      #"defaults["']?\s+(\S+\s+)*(import|rename)\s+"# + domain,

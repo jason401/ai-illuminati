@@ -18,14 +18,20 @@ The same 240 runs on `main` afterwards show what v3 changed.
 # 1. Build the baseline candidate (the installed app is not touched; quit it before running the candidate).
 git worktree add /tmp/eye-baseline eye-baseline-01ed65e   # once; the branch is local
 cd /tmp/eye-baseline && zsh tools/build_app.sh --stage
-# 2. Start the candidate, turn Eye on, pick the model in Eye's menu (Haiku first), agree to the screen for that account.
+# 2. Start the candidate (Eye may stay off; EyeBenchInbox turns it on automatically once the user has granted Accessibility,
+#    Screen Recording and EyeConsent for the accounts once).
 # 3. An empty folder of your own as the runner's inbox, named to the app (the runner never writes the app's settings):
 mkdir -m 700 /tmp/eye-inbox /tmp/eye-results && defaults write local.aiilluminati eyeBenchInbox /tmp/eye-inbox
 # 4. Per model: the smoke run (each kind's first task) and then all 40 tasks twice; haiku-1.json, haiku-2.json, each
-#    rewritten after every task. No chat answer may use the Mac tools meanwhile: one holds the mouse until it ends.
+#    rewritten after every task. baseline.sh passes --model <label> in request.json without changing Eye's saved menu choice.
+#    No chat answer may use the Mac tools meanwhile: one holds the mouse until it ends. From a chat, start baseline.sh with
+#    `job_start(..., wake: true)` so the app wakes the AI when one model ends to read logs and start the next.
 zsh tools/bench/eye_tasks/baseline.sh haiku /tmp/eye-results
-#    then Sonnet and Terra in Eye's menu, the same command each (sonnet, terra). One run by hand:
-#    python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox --label haiku --out /tmp/eye-results/haiku-1.json
+#    then sonnet and terra with the same command (no menu switch needed):
+#    zsh tools/bench/eye_tasks/baseline.sh sonnet /tmp/eye-results
+#    zsh tools/bench/eye_tasks/baseline.sh terra /tmp/eye-results
+#    One run by hand:
+#    python3 -B tools/bench/eye_tasks/run.py --inbox /tmp/eye-inbox --model haiku --label haiku --out /tmp/eye-results/haiku-1.json
 # 5. Afterwards:
 defaults delete local.aiilluminati eyeBenchInbox
 # 6. The table below, with main's report tool (from the main checkout; --labels for the causes read from traces):
@@ -34,8 +40,10 @@ python3 -B tools/bench/eye_tasks/report.py table /tmp/eye-results/*-[0-9].json [
 
 A task whose setup or end state the runner could not handle is a runner error and the run goes on. Another answer
 holding the screen, or Eye not taking the request, is retried from a fresh start (`--busy-wait`, `--busy-limit`); a reply
-after `--timeout` counts as slow and is still awaited (`--grace`). Only no reply at all stops the run (exit 3: Eye may still
-be acting); that file then has fewer than 40 measured tasks, which the table lists under "Still missing". Each file
+after `--timeout` counts as slow and is still awaited (`--grace`). `run.py` reads Eye's `ready.json` (written every 1 s)
+and stops within ~10 s (`--ready-wait`, exit 3) if Eye is not watching the inbox or cannot start. Only no reply at all,
+or Eye failing to start, stops the run (exit 3: Eye may still be acting); that file then has fewer than 40 measured
+tasks, which the table lists under "Still missing". Each file
 counts as one run, so run it again whole. A task that changed the Mac's own appearance, Dock, scrolling, clock or volume
 fails, and the runner puts the old value back.
 `report.py diff before.json after.json` lists the tasks whose result changed, e.g. the baseline against `main`, and

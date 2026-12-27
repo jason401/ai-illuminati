@@ -178,6 +178,62 @@ def inbox():
             expect(False, "stale response must fail")
         except RuntimeError:
             expect((root / "result.json").is_file(), "stale response untouched")
+        (root / "result.json").unlink()
+
+        # ready.json: allowed by leftover(), parsed with freshness, fails fast when missing/stale/failed.
+        now = 1_700_000_000.0
+        ready_path = root / "ready.json"
+        ready_path.write_text(json.dumps({"at": "2023-11-14T22:13:19Z", "eye": "off", "state": "off", "model": "Haiku", "why": None, "busy": False}))
+        (root / ".ready-tmp.json").write_text("{}")
+        expect(runner.leftover(root) == [], f"ready.json and temp ready files are not leftover: {runner.leftover(root)}")
+        (root / "request.json").write_text("{}")
+        expect(runner.leftover(root) == ["request.json"], "stale request.json is still flagged")
+        (root / "request.json").unlink()
+        (root / ".ready-tmp.json").unlink()
+        parsed = runner.read_ready(root, now=now)
+        expect(parsed is not None and parsed[1] and parsed[0]["eye"] == "off", f"fresh ready.json parsed: {parsed}")
+        stale = runner.read_ready(root, now=now + 30)
+        expect(stale is not None and not stale[1], f"stale ready.json detected: {stale}")
+
+        # check_ready: fails fast when failed (without --model), allows off or failed-with-model, fails when missing.
+        fresh_at = runner.datetime.now(runner.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ready_path.write_text(json.dumps({"at": fresh_at, "eye": "off", "state": "off", "model": "Haiku", "why": None, "busy": False}))
+        expect(runner.check_ready(root, model=None, wait=0.5) is None, "eye off is ready (auto-on)")
+        ready_path.write_text(json.dumps({"at": fresh_at, "eye": "failed", "state": "failed", "model": None, "why": "no screen permission", "busy": False}))
+        why_failed = runner.check_ready(root, model=None, wait=0.5)
+        expect(why_failed and "no screen permission" in why_failed, f"failed eye without --model fails at once: {why_failed}")
+        expect(runner.check_ready(root, model="haiku", wait=0.5) is None, "failed eye with --model retries via request.json")
+        ready_path.unlink()
+        why_missing = runner.check_ready(root, model=None, wait=0.05)
+        expect(why_missing and "ready.json" in why_missing, f"missing ready.json fails fast: {why_missing}")
+
+        # exchange: fails fast when ready.json is missing past ready_wait, or when result.json + ready.json both report failed.
+        clock = [0.0]
+        def tick_sleep(dt):
+            clock[0] += dt
+        with patch.object(runner.time, "monotonic", lambda: clock[0]), patch.object(runner.time, "sleep", tick_sleep):
+            try:
+                runner.exchange(root, req, timeout=240, grace=600, ready_wait=10)
+                expect(False, "missing ready.json must fail within ready_wait, not timeout + grace")
+            except TimeoutError as e:
+                expect("ready.json" in str(e) and clock[0] < 15, f"failed fast at {clock[0]} s: {e}")
+
+        ready_path.write_text(json.dumps({"at": fresh_at, "eye": "failed", "state": "failed", "model": None, "why": "Screen Recording off", "busy": False}))
+        def respond_failed(_):
+            (root / "result.json").write_text(json.dumps({"id": "one", "status": "failed", "error": "Screen Recording off"}))
+        with patch.object(runner.time, "sleep", respond_failed):
+            try:
+                runner.exchange(root, req, timeout=240, grace=600, ready_wait=10)
+                expect(False, "failed startup reply with eye=failed must stop the run")
+            except TimeoutError as e:
+                expect("Screen Recording off" in str(e) and ready_path.is_file(), f"startup failure stops fast and preserves ready.json: {e}")
+
+        # request_for passes --model into request.json when provided and omits it when absent.
+        from types import SimpleNamespace
+        t = {"id": "browser-01-x", "kind": "browser", "goal_ko": "저장", "goal_en": "Save"}
+        with_model = runner.request_for(t, root, SimpleNamespace(dry_run=True, lang="en", voice="Yuna", model="sonnet"), 15)
+        without_model = runner.request_for(t, root, SimpleNamespace(dry_run=True, lang="en", voice="Yuna", model=None), 15)
+        expect(with_model.get("model") == "sonnet" and "model" not in without_model, f"--model passed into request.json: {with_model} / {without_model}")
 
 
 def runner():

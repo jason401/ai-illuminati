@@ -83,6 +83,8 @@ public final class Discussion: ObservableObject {
     @Published var splitPlanShown: Set<String> = []   // approved split cards unfolded by the user
     var splitWatch: NSObjectProtocol?
     var jobEnded: NSObjectProtocol?   // job_start's end, as a line in the chat (linkChatTools)
+    var wokenJobs: Set<String> = []   // job_start wake: sent once per job
+    var jobWakeWaiting: Set<UUID> = [] // chats whose wake turn waited for a free work slot
     weak var host: Discussion?
     private var workers: [UUID: Discussion] = [:]
     // For the open chat (a worker: always its own chat).
@@ -682,6 +684,7 @@ public final class Discussion: ObservableObject {
         noteFinished(room, stopped: stopped)
         afterRun(room, stopped: stopped)
         splitTurnEnded(room, stopped: stopped || cancelled)
+        drainJobWakes()
     }
 
     // An answer ended (main thread, right after its chat left runningRooms): what it did not read goes back to the front
@@ -2182,6 +2185,7 @@ public final class Discussion: ObservableObject {
             ChatStore.links.finished(self.conversations.first { $0.id == room })
             self.afterRun(room, stopped: stopped)
             self.splitTurnEnded(room, stopped: stopped)
+            self.drainJobWakes()
         }
     }
 

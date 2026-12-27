@@ -26,8 +26,17 @@ Before each action the chosen control is found again by label and role, and MacC
 | `EyeGoalState.swift`, `EyeRecovery.swift` | pure rules: limits, what the model reads next, what to retry |
 | `EyeHands.swift`, `MacControl.swift`, `MacElements.swift` | the hands, shared with the chat's `mac_*` tools |
 | `EyePrompt.swift`, `EyeCloudCall.swift` | the cloud prompt and its reply lines |
+| `EyeBenchInbox.swift` | automated bench inbox (`eyeBenchInbox`): watches even while Eye is off, writes `ready.json` every 1 s, auto-turns Eye on, per-request `model` override |
 
 The plan for what comes next is `docs/EYE_SKYFALL_PLAN.md`.
+
+## Bench inbox (`eyeBenchInbox`)
+
+When `defaults write local.aiilluminati eyeBenchInbox <folder>` names a real directory owned by the user that nobody else may write (`0700`, not a symlink), `EyeBenchInbox` watches it even while Eye is off. Nothing runs and no files are written when the setting is absent.
+
+- **`ready.json`**: rewritten atomically (`0600`) every 1 s and on state transitions: `{"at": ISO8601, "eye": "on"|"off"|"loading"|"failed", "state": text, "model": step model or null, "why": failure reason or null, "busy": bool}`. `tools/bench/eye_tasks/run.py` reads `ready.json` to fail within ~10 s when Eye is not watching or cannot start, instead of waiting out `--timeout` + `--grace`.
+- **Auto-on**: when `request.json` arrives while Eye is off (or `.failed`), Eye turns on without showing modal setup alerts and runs the request once ready. If Eye enters `.failed`, `EyeBenchInbox` writes `result.json` with `status: "failed"` and the reason at once.
+- **Per-request `model`**: `request.json` accepts an optional `"model"` string (`haiku`, `sonnet`, `terra`, or a full model id offered in Eye's menu; passed via `run.py --model`). It overrides only that task's step model without modifying `models.json` (`eye.step`). Models without `EyeConsent` or that cannot answer are rejected at once (`result.json` `status: "failed"` with `error`). `result.json`'s `model` always records the model actually used.
 
 ## Look and wait measurements (H11, V3, V4)
 

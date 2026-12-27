@@ -823,6 +823,7 @@ func testEye() {
     testEyeCloud()
     testEyeModelChoice()
     testEyeBrainMove()
+    testEyeBenchAutoOnAndModel()
     MainActor.assumeIsolated {
         // Headless check (no desktop NSPanel shown): off-state minimize stays hidden and turnOff clears overlays.
         let eye = EyeController.shared
@@ -836,6 +837,230 @@ func testEye() {
         expect(!EyePanel.shared.isMinimized && !EyePanel.shared.isVisible && EyeOverlay.shared.items.isEmpty,
                "explicit turnOff clears overlays and never leaves a pill")
     }
+}
+
+private func testEyeBenchAutoOnAndModel() {
+    typealias B = EyeBenchInbox
+    // 1) request.json optional `model` field parsing.
+    let withModel = B.request(Data(#"{"id":"m1","task":"browser-01","max_steps":15,"goal":"저장 눌러","model":"  sonnet  "}"#.utf8))
+    expect(withModel == B.Request(id: "m1", task: "browser-01", maxSteps: 15, goal: "저장 눌러", audio: nil, model: "sonnet"),
+           "request.json parses and trims optional model")
+    expect(B.request(Data(#"{"id":"m2","goal":"저장","model":null}"#.utf8))?.model == nil
+           && B.request(Data(#"{"id":"m3","goal":"저장","model":"   "}"#.utf8))?.model == nil,
+           "null or blank model becomes nil")
+    expect(B.request(Data(#"{"id":"m4","goal":"저장","model":42}"#.utf8)) == nil
+           && B.request(Data(#"{"id":"m5","goal":"저장","model":"\#(String(repeating: "a", count: 129))"}"#.utf8)) == nil,
+           "non-string or overly long model is rejected")
+
+    // 2) ready.json written every 1 s even while Eye is off (0600, atomic), nothing when setting is absent,
+    //    auto-turn-on when request.json arrives while off, and immediate failed result.json when Eye fails to start.
+    MainActor.assumeIsolated {
+        let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("bench-auto-\(UUID().uuidString)")
+        let inboxDir = root.appendingPathComponent("inbox")
+        try! FileManager.default.createDirectory(at: inboxDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let suite = UserDefaults(suiteName: root.path + "/defaults")!
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        var eyeState = "off", eyeText = "off", eyeModel: String? = "Haiku", eyeWhy: String? = nil, eyeBusy = false
+        var turnOnCalls = 0, turnOnMode = "loading-then-on"
+        var begunModels: [String] = [], endedModels = 0
+        var rejectModel: String? = nil
+        var submitted: [(String, Bool)] = []
+        var turns = EyeTurns()
+        var clock = Date(timeIntervalSince1970: 1_700_000_000)
+
+        let box = EyeBenchInbox(
+            status: { B.Status(eye: eyeState, state: eyeText, model: eyeModel, why: eyeWhy, busy: eyeBusy) },
+            turnOn: {
+                turnOnCalls += 1
+                switch turnOnMode {
+                case "loading-then-on": eyeState = "loading"; eyeText = "Starting"; eyeWhy = nil; eyeBusy = true
+                case "fail-sync": eyeState = "failed"; eyeText = "No screen permission"; eyeWhy = "No screen permission"; eyeBusy = false
+                case "loading-then-fail": eyeState = "loading"; eyeText = "Starting"; eyeWhy = nil; eyeBusy = true
+                default: break
+                }
+            },
+            beginModel: { name in
+                if let why = rejectModel { return why }
+                begunModels.append(name)
+                eyeModel = name == "sonnet" ? "Sonnet" : name
+                return nil
+            },
+            endModel: { endedModels += 1; eyeModel = "Haiku" },
+            submit: { text, voice in
+                submitted.append((text, voice))
+                let id = turns.begin(text, voice: voice)
+                if let m = eyeModel { turns.judged(id, m) }
+                return id
+            },
+            turn: { id in turns.turn(id) },
+            defaults: suite,
+            now: { clock }
+        )
+
+        // Setting absent: nothing written, Eye never turned on.
+        box.tick(forceReady: true)
+        expect(!FileManager.default.fileExists(atPath: inboxDir.appendingPathComponent("ready.json").path) && turnOnCalls == 0,
+               "absent eyeBenchInbox writes no ready.json and leaves Eye untouched")
+
+        // Setting present while Eye is off: ready.json written with 0600 permissions and exact schema.
+        suite.set(inboxDir.path, forKey: B.key)
+        box.tick(forceReady: false)
+        let readyURL = inboxDir.appendingPathComponent("ready.json")
+        let readyAttrs = try? FileManager.default.attributesOfItem(atPath: readyURL.path)
+        let readyJSON = (try? JSONSerialization.jsonObject(with: Data(contentsOf: readyURL))) as? [String: Any]
+        expect((readyAttrs?[.posixPermissions] as? NSNumber)?.intValue == 0o600, "ready.json mode is 0600")
+        expect(readyJSON?["eye"] as? String == "off" && readyJSON?["state"] as? String == "off"
+               && readyJSON?["model"] as? String == "Haiku" && readyJSON?["why"] is NSNull
+               && readyJSON?["busy"] as? Bool == false && (readyJSON?["at"] as? String)?.isEmpty == false,
+               "ready.json carries {at, eye, state, model, why, busy} while Eye is off: \(String(describing: readyJSON))")
+        let firstAt = readyJSON?["at"] as? String
+        clock = clock.addingTimeInterval(0.5)
+        box.tick(forceReady: false)
+        let sameAt = ((try? JSONSerialization.jsonObject(with: Data(contentsOf: readyURL))) as? [String: Any])?["at"] as? String
+        expect(sameAt == firstAt, "ready.json waits 1 s between periodic writes")
+        clock = clock.addingTimeInterval(0.6)
+        box.tick(forceReady: false)
+        let nextAt = ((try? JSONSerialization.jsonObject(with: Data(contentsOf: readyURL))) as? [String: Any])?["at"] as? String
+        expect(nextAt != firstAt, "ready.json refreshes after 1 s")
+
+        // Auto-on: request.json arrives while Eye is off -> turnOn called -> loading -> on -> submitted -> finished result.json.
+        let reqURL = inboxDir.appendingPathComponent("request.json")
+        let resURL = inboxDir.appendingPathComponent("result.json")
+        try! Data(#"{"id":"req-1","task":"browser-01","max_steps":10,"goal":"Save","model":"sonnet"}"#.utf8).write(to: reqURL)
+        box.tick(forceReady: false)
+        expect(turnOnCalls == 1 && begunModels == ["sonnet"] && submitted.isEmpty && !FileManager.default.fileExists(atPath: resURL.path),
+               "request while off turns Eye on and waits while loading")
+        let loadingReady = (try? JSONSerialization.jsonObject(with: Data(contentsOf: readyURL))) as? [String: Any]
+        expect(loadingReady?["eye"] as? String == "loading" && loadingReady?["busy"] as? Bool == true,
+               "ready.json reports loading and busy while turning on: \(String(describing: loadingReady))")
+
+        // Eye finishes starting -> request runs -> turn completes -> result.json written with model really used.
+        eyeState = "on"; eyeText = "Ready"; eyeBusy = false
+        box.tick(forceReady: true)
+        expect(submitted.count == 1 && submitted[0].0 == "Save" && turns.open.count == 1, "once Eye is ready, request is submitted")
+        let turnID = turns.open[0].id
+        _ = turns.finish(turnID, .done("Saved"))
+        box.tick(forceReady: false)
+        let res1 = (try? JSONSerialization.jsonObject(with: Data(contentsOf: resURL))) as? [String: Any]
+        expect(res1?["id"] as? String == "req-1" && res1?["status"] as? String == "finished"
+               && res1?["model"] as? String == "Sonnet" && endedModels == 1,
+               "result.json has finished status and model really used, and ends model override: \(String(describing: res1))")
+        try? FileManager.default.removeItem(at: resURL)
+
+        // Failed startup (synchronous): writes result.json failed with reason at once.
+        eyeState = "off"; eyeText = "off"; eyeWhy = nil; eyeBusy = false; turnOnMode = "fail-sync"
+        try! Data(#"{"id":"req-2","goal":"Click"}"#.utf8).write(to: reqURL)
+        box.tick(forceReady: false)
+        let res2 = (try? JSONSerialization.jsonObject(with: Data(contentsOf: resURL))) as? [String: Any]
+        let failReady = (try? JSONSerialization.jsonObject(with: Data(contentsOf: readyURL))) as? [String: Any]
+        expect(res2?["id"] as? String == "req-2" && res2?["status"] as? String == "failed"
+               && res2?["error"] as? String == "No screen permission"
+               && failReady?["eye"] as? String == "failed" && failReady?["why"] as? String == "No screen permission",
+               "synchronous start failure writes failed result.json and ready.json at once: \(String(describing: res2))")
+        try? FileManager.default.removeItem(at: resURL)
+
+        // Failed startup (async after loading): writes failed result.json with reason as soon as state becomes .failed.
+        eyeState = "off"; eyeText = "off"; eyeWhy = nil; eyeBusy = false; turnOnMode = "loading-then-fail"
+        try! Data(#"{"id":"req-3","goal":"Click"}"#.utf8).write(to: reqURL)
+        box.tick(forceReady: false)
+        expect(!FileManager.default.fileExists(atPath: resURL.path), "still loading: no result yet")
+        eyeState = "failed"; eyeText = "Capture denied"; eyeWhy = "Capture denied"; eyeBusy = false
+        box.tick(forceReady: true)
+        let res3 = (try? JSONSerialization.jsonObject(with: Data(contentsOf: resURL))) as? [String: Any]
+        expect(res3?["id"] as? String == "req-3" && res3?["status"] as? String == "failed"
+               && res3?["error"] as? String == "Capture denied",
+               "async start failure writes failed result.json at once: \(String(describing: res3))")
+        try? FileManager.default.removeItem(at: resURL)
+
+        // Rejected model (consent/unavailable): writes failed result.json without turning Eye on.
+        eyeState = "off"; eyeText = "off"; eyeWhy = nil; eyeBusy = false
+        let callsBeforeReject = turnOnCalls
+        rejectModel = "You have not agreed to send the screen to this account"
+        try! Data(#"{"id":"req-4","goal":"Click","model":"terra"}"#.utf8).write(to: reqURL)
+        box.tick(forceReady: false)
+        let res4 = (try? JSONSerialization.jsonObject(with: Data(contentsOf: resURL))) as? [String: Any]
+        expect(res4?["id"] as? String == "req-4" && res4?["status"] as? String == "failed"
+               && (res4?["error"] as? String)?.contains("agreed") == true && turnOnCalls == callsBeforeReject,
+               "unconsented/unavailable model fails at once without turning Eye on: \(String(describing: res4))")
+
+        // 3) EyeController model resolution (haiku / sonnet / terra / full id), EyeConsent enforcement,
+        //    and saved menu choice (models.json eye.step role) never changed.
+        let claude = Account(id: "eye-bench-c-\(UUID().uuidString)", provider: .claude, name: "개인")
+        let codex = Account(id: "eye-bench-x-\(UUID().uuidString)", provider: .codex, name: "개인")
+        let school = Account(id: "eye-bench-s-\(UUID().uuidString)", provider: .claude, name: "학교", school: true)
+        let gemini = Account(id: "eye-bench-g-\(UUID().uuidString)", provider: .gemini, name: "개인")
+        let accounts = [gemini, school, codex, claude]
+        let savedRules = accounts.map { ($0, AICapabilities.rule($0, .screen)) }
+        for a in accounts { AICapabilities.set(.ask, for: a, .screen) }
+        let catalogKey = "cloudModelCatalog.codex.\(codex.id)"
+        let codexCatalog = CloudModelCatalog.State(
+            entries: [.init(id: "gpt-6.1-terra", title: "GPT-6.1-Terra"), .init(id: "gpt-6-luna", title: "GPT-6-Luna")],
+            checked: Date(), attempted: Date(), scope: ""
+        )
+        UserDefaults.app.set(try! JSONEncoder().encode(codexCatalog), forKey: catalogKey)
+
+        let eye = EyeController.shared
+        let savedLink = eye.link
+        let savedChoice = ModelStore.choices.roles[ModelRole.eyeStep.id]
+        let savedConsent = UserDefaults.app.dictionary(forKey: EyeConsent.key)
+        var usage: [String: AIUsage] = [:]
+        defer {
+            eye.endBenchModel()
+            eye.turnOff()
+            eye.link = savedLink
+            ModelStore.change { $0.roles[ModelRole.eyeStep.id] = savedChoice }
+            UserDefaults.app.set(savedConsent, forKey: EyeConsent.key)
+            UserDefaults.app.removeObject(forKey: catalogKey)
+            for (a, rule) in savedRules { AICapabilities.set(rule, for: a, .screen) }
+        }
+        eye.link = TestEyeLink(source: { (accounts, usage) })
+        UserDefaults.app.set([claude.id: "any", codex.id: "any"], forKey: EyeConsent.key)
+        eye.setChoice(.localOnly)
+        let savedBefore = ModelHub.choice(.eyeStep)
+
+        // Bench names (haiku, sonnet, terra) and full model id resolve without changing saved choice.
+        expect(eye.beginBenchModel("haiku") == nil && eye.usingCloud && eye.modelTitle.lowercased().contains("haiku"),
+               "haiku resolves for task: \(eye.modelTitle)")
+        expect(eye.choice == .localOnly && ModelHub.choice(.eyeStep) == savedBefore, "haiku override does not alter saved menu choice")
+        eye.endBenchModel()
+        expect(!eye.usingCloud, "endBenchModel clears override")
+
+        expect(eye.beginBenchModel("sonnet") == nil && eye.selectCloud()?.lowercased().contains("sonnet") == true
+               && eye.modelTitle.lowercased().contains("sonnet"), "sonnet resolves and selectCloud uses it")
+        eye.endBenchModel()
+
+        expect(eye.beginBenchModel("terra") == nil && eye.benchModelTitle == "GPT-6.1-Terra",
+               "terra bench name resolves to Codex GPT-6.1-Terra: \(String(describing: eye.benchModelTitle))")
+        eye.endBenchModel()
+
+        expect(eye.beginBenchModel("gpt-6.1-terra") == nil && eye.benchModelTitle == "GPT-6.1-Terra",
+               "full model id resolves directly")
+        eye.endBenchModel()
+
+        // EyeConsent enforcement: no consent rejects all; small consent allows haiku only, rejects sonnet and terra.
+        UserDefaults.app.set([:] as [String: String], forKey: EyeConsent.key)
+        expect(eye.beginBenchModel("haiku") != nil && eye.beginBenchModel("sonnet") != nil && eye.beginBenchModel("terra") != nil,
+               "no EyeConsent rejects haiku, sonnet, and terra")
+        UserDefaults.app.set([claude.id: "small", codex.id: "small"], forKey: EyeConsent.key)
+        expect(eye.beginBenchModel("haiku") == nil, "small consent covers haiku")
+        eye.endBenchModel()
+        expect(eye.beginBenchModel("sonnet") != nil && eye.beginBenchModel("terra") != nil,
+               "small consent refuses sonnet and terra")
+
+        // Unusable models (out of usage, screen off, unknown) fail with why, never fall back.
+        UserDefaults.app.set([claude.id: "any", codex.id: "any"], forKey: EyeConsent.key)
+        var exhausted = AIUsage(name: "u"); exhausted.fiveHour = UsageWindow(usedPercent: 100, resetsAt: nil)
+        usage[claude.id] = exhausted
+        expect(eye.beginBenchModel("sonnet") != nil, "out-of-usage sonnet is refused, never falls back to terra")
+        usage = [:]
+        AICapabilities.set(.off, for: codex, .screen)
+        expect(eye.beginBenchModel("terra") != nil, "screen-off terra is refused")
+        expect(eye.beginBenchModel("no-such-model-xyz") != nil, "unknown model is refused")
+        expect(eye.choice == .localOnly && ModelHub.choice(.eyeStep) == savedBefore,
+               "saved eye.step choice in models.json remained untouched throughout")
+    }
+    print("PASS: Eye bench auto-on, ready.json, and per-request model override")
 }
 
 // Eye's model menu (the eye.step role's ModelChoice, EyeConsent, EyeCloud's pick, unusable and entries): the old settings move over

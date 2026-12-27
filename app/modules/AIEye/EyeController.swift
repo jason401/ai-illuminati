@@ -137,9 +137,13 @@ import AIModels
     public static let shared = EyeController()
     public typealias State = EyeRun.State
     private lazy var run = EyeRun(host: self, brain: LocalEyeBrain())
-    @Published public internal(set) var state = State.off { didSet { panel?.refresh(); updateEars(); link?.eyeChanged(on: isOn); bench.update(on: isOn); if !isOn { dropCaller() } } }
-    /// M8: the 40-task runner's folder, watched only while Eye is on and the user named one (EyeBenchInbox).
-    private lazy var bench = EyeBenchInbox(submit: { [weak self] text, voice in self?.submit(text, voice: voice) },
+    @Published public internal(set) var state = State.off { didSet { panel?.refresh(); updateEars(); link?.eyeChanged(on: isOn); bench.stateChanged(); if !isOn { dropCaller() } } }
+    /// M8: the 40-task runner's folder, watched even while Eye is off when `eyeBenchInbox` names a safe folder.
+    private lazy var bench = EyeBenchInbox(status: { [weak self] in self?.benchStatus ?? EyeBenchInbox.Status(eye: "off", state: "off", model: nil, why: nil, busy: false) },
+                                           turnOn: { [weak self] in self?.turnOn(askHands: false) },
+                                           beginModel: { [weak self] name in self?.beginBenchModel(name) },
+                                           endModel: { [weak self] in self?.endBenchModel() },
+                                           submit: { [weak self] text, voice in self?.submit(text, voice: voice) },
                                            turn: { [weak self] id in self?.run.turns.turn(id) })
     /// The app around Eye (set at start; nil in tests): accounts and usage, the chat record, chat busy, the models window.
     public var link: (any EyeAppLink<[String: AIUsage], RunConditions>)?
@@ -166,6 +170,9 @@ import AIModels
     }
     /// The cloud model this session's steps go to; nil: the local model.
     @Published private(set) var cloud: CloudStep?
+    /// Per-request bench step model override (never written to `choice` or `models.json`).
+    private var taskCloud: (step: CloudStep, tier: ModelTier)?
+    private var activeCloud: CloudStep? { taskCloud?.step ?? cloud }
     /// Models that refused a call this session ("<account id>|<model>" → why), grey in the menu (Fable's usage credits).
     @Published private(set) var broken: [String: String] = [:]
     private var cloudCancel: RunCancellation?
@@ -256,6 +263,7 @@ import AIModels
     private var controlSpaceRegistered = false
     private(set) var controlSpaceTaken = false
     public func installHotKey() {
+        bench.update(watch: true)
         guard hotKeys.isEmpty else { return }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         if handler == nil {
@@ -330,17 +338,98 @@ import AIModels
         run.submit(text, voice: voice, as: given)
     }
 
-    public func turnOn() {
+    public func turnOn() { turnOn(askHands: true) }
+
+    func turnOn(askHands: Bool) {
         guard state == .off || { if case .failed = state { return true }; return false }() else { return }
         guard !run.locked else { return say(L("잠금 해제 후 켜세요.", "Unlock the screen first.")) }
-        askHandsOnce()
+        if askHands { askHandsOnce() }
         guard #available(macOS 14.0, *) else { state = .failed(L("Eye of Providence는 macOS 14 이상에서 쓸 수 있어요.", "Eye of Providence needs macOS 14 or later.")); return }
+        if let task = taskCloud {
+            if let why = benchCloudProblem(task.step, tier: task.tier, consent: EyeConsent.read(accounts: source.accounts)) {
+                state = .failed(why); say(why); return
+            }
+            run.start()
+            return
+        }
         let found = brainPick(), pick = cloud(of: found)
         // A model the user picked that cannot answer: stop with why, never another account or the local model.
         if let why = stopped(found) { state = .failed(why); say(why); return }
         if pick == nil, isAuto, !localReady { state = .failed(cloudMissing); say(cloudMissing); return }
         cloud = pick
         run.start()
+    }
+
+    var benchStatus: EyeBenchInbox.Status {
+        let eye: String, why: String?
+        switch state {
+        case .off: eye = "off"; why = nil
+        case .loading: eye = "loading"; why = nil
+        case .idle, .working: eye = "on"; why = nil
+        case .failed(let reason): eye = "failed"; why = reason
+        }
+        return EyeBenchInbox.Status(eye: eye, state: status.isEmpty ? eye : status, model: benchModelTitle, why: why, busy: busy)
+    }
+
+    var benchModelTitle: String? {
+        if let pick = activeCloud { return Self.modelTitle(pick) }
+        if isOn { return ModelRecord.shortTitle(Self.screenRepo()) }
+        if let pick = cloudPick() { return Self.modelTitle(pick) }
+        if isFixedCloud || (isAuto && !localReady) { return nil }
+        return localReady ? ModelRecord.shortTitle(Self.screenRepo()) : nil
+    }
+
+    func resolveBenchModel(_ raw: String) -> Result<(step: CloudStep, tier: ModelTier), EyeFailure> {
+        let wanted = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !wanted.isEmpty else { return .failure(EyeFailure(L("모델 이름이 비어 있어요", "Model name is empty"))) }
+        let s = source, consent = EyeConsent.read(accounts: s.accounts)
+        let listed = ModelHub.candidates(.eyeStep, ModelAsk(need: [.vision, .ephemeral], skip: Set(broken.keys)),
+                                         accounts: s.accounts, usage: s.usage)
+        let wantedParts = EyeBench.parts(wanted)
+        struct Match { let exact: Bool; let step: CloudStep; let tier: ModelTier; let problem: String? }
+        var matches: [Match] = []
+        for row in listed {
+            guard case .cloud(let id, let model?, _) = row.ref,
+                  let account = s.accounts.first(where: { $0.id == id }) else { continue }
+            let exact = model.lowercased() == wanted
+            let word = !exact && wantedParts.count == 1 && EyeBench.parts(model).contains(wantedParts[0])
+            guard exact || word else { continue }
+            let step = CloudStep(account: account, model: model, effort: "low")
+            matches.append(Match(exact: exact, step: step, tier: row.tier, problem: benchCloudProblem(step, tier: row.tier, consent: consent)))
+        }
+        guard !matches.isEmpty else {
+            return .failure(EyeFailure(L("Eye 메뉴에 없는 모델이에요: \(raw)", "Model not available in Eye's menu: \(raw)")))
+        }
+        if let ok = matches.first(where: { $0.exact && $0.problem == nil }) ?? matches.first(where: { $0.problem == nil }) {
+            return .success((ok.step, ok.tier))
+        }
+        let best = matches.first(where: { $0.exact }) ?? matches[0]
+        return .failure(EyeFailure(best.problem ?? cloudMissing))
+    }
+
+    private func benchCloudProblem(_ step: CloudStep, tier: ModelTier, consent: [String: String]) -> String? {
+        let s = source, account = s.accounts.first { $0.id == step.account.id }
+        if let why = unusable(account, step.model ?? "") { return why }
+        if let account, !EyeConsent.covers(consent, account.id, any: tier != .small) {
+            return L("이 계정으로 화면을 보내는 데 동의하지 않았어요", "You have not agreed to send the screen to this account")
+        }
+        return nil
+    }
+
+    func beginBenchModel(_ raw: String) -> String? {
+        switch resolveBenchModel(raw) {
+        case .success(let resolved):
+            taskCloud = resolved
+            return nil
+        case .failure(let why):
+            return why.message
+        }
+    }
+
+    func endBenchModel() {
+        guard taskCloud != nil else { return }
+        taskCloud = nil
+        if isOn, cloud == nil, let pick = cloudPick() { cloud = pick }
     }
 
     // MARK: The brain
@@ -652,14 +741,18 @@ import AIModels
 
     // One stateless full-screen call per step through ModelHub.stream/ask, with EyePrompt's prompt and line reader.
     // Pick again before each paid request.
-    var usingCloud: Bool { cloud != nil }
-    var cloudTitle: String? { cloud.map { Self.title($0) } }
+    var usingCloud: Bool { activeCloud != nil }
+    var cloudTitle: String? { activeCloud.map { Self.title($0) } }
     var cloudMarks: Int { EyePrompt.marks }
     var cloudOnline: Bool { ModelHub.online }
     /// Who decides the next step: Auto picks again before each paid call (usage, sign-in, permission may have changed) and
     /// says when it moved on ("Haiku 못 씀(사용량 0) → Luna"); a picked model is checked again, never replaced.
     func selectCloud() -> String? {
         switched = nil
+        if let task = taskCloud {
+            guard benchCloudProblem(task.step, tier: task.tier, consent: EyeConsent.read(accounts: source.accounts)) == nil else { return nil }
+            return Self.title(task.step)
+        }
         guard let pick = cloudPick() else { return nil }
         let before = cloud
         cloud = pick
@@ -672,12 +765,15 @@ import AIModels
     /// Auto moved on at the last selectCloud: "Haiku 5.5 못 씀(사용량이 남지 않았어요) → GPT-6-Luna".
     private var switched: String?
     /// The model of this step, for the turn's result line ("Sonnet 5.5", "Qwen3.5 4B"), or Auto's move.
-    var modelTitle: String { switched ?? cloud.map(Self.modelTitle) ?? ModelRecord.shortTitle(Self.screenRepo()) }
+    var modelTitle: String {
+        if let task = taskCloud { return Self.modelTitle(task.step) }
+        return switched ?? cloud.map(Self.modelTitle) ?? ModelRecord.shortTitle(Self.screenRepo())
+    }
     /// 7/9: Claude's lines go to the loop as each is written (`ModelHub.stream`); ChatGPT's come whole at the end.
     func decideCloud(png: Data, screen: CGSize, goal: String, note: String, stepID: UUID = UUID()) -> AsyncStream<EyeCloudEvent> {
         var out: AsyncStream<EyeCloudEvent>.Continuation!
         let events = AsyncStream<EyeCloudEvent> { out = $0 }
-        guard let pick = cloud else { out.yield(.end(nil)); out.finish(); return events }
+        guard let pick = activeCloud else { out.yield(.end(nil)); out.finish(); return events }
         let token = RunCancellation()
         cloudCancel = token
         let run = Self.cloudRun(pick.account, base: link?.eyeRun(pick.account) ?? RunConditions())
@@ -699,7 +795,7 @@ import AIModels
     /// 9/9: the same account, model and run conditions look at the settled screen once more after a `done` (`ModelHub.ask`).
     func verifyCloud(png: Data, screen: CGSize, goal: String, done: String) async -> Result<EyeReached, EyeFailure>? {
         // Offline: no check (the done is believed, as before). Lost permission stops before this (verifyBlocked).
-        guard let pick = cloud, verifyBlocked() == nil, ModelHub.online else { return nil }   // Auto offline: believed
+        guard let pick = activeCloud, verifyBlocked() == nil, ModelHub.online else { return nil }   // Auto offline: believed
         let token = RunCancellation()
         cloudCancel = token
         let run = Self.cloudRun(pick.account, base: link?.eyeRun(pick.account) ?? RunConditions())
@@ -733,7 +829,7 @@ import AIModels
     /// B3: the panel opened or the user began to speak: the cloud model a step would ask now gets its next process ready.
     /// Nothing is sent; only a model the user agreed to send the screen to (cloudPick checks consent and the rule).
     func warmCloud() {
-        guard isOn, let pick = cloudPick() else { return }
+        guard isOn, let pick = taskCloud?.step ?? cloudPick() else { return }
         let run = Self.cloudRun(pick.account, base: link?.eyeRun(pick.account) ?? RunConditions())
         let call = cloudCaller(pick, run: run)
         Task.detached { call.warm() }
@@ -742,6 +838,9 @@ import AIModels
     /// 9/9: the step's model must check its own done; the account lost the screen since the step (its rule turned off,
     /// removed) or the user moved to the local model: why no check may run, so the done is not believed.
     func verifyBlocked() -> String? {
+        if let task = taskCloud {
+            return benchCloudProblem(task.step, tier: task.tier, consent: EyeConsent.read(accounts: source.accounts))
+        }
         guard let pick = cloud else { return L("클라우드 모델이 아니에요", "Not a cloud model") }
         // A picked model checks its own done or none does: offline, no usage or signed out ends here too.
         if isFixedCloud, let why = pickedProblem { return why }
@@ -759,14 +858,19 @@ import AIModels
     }
     /// A cloud call failed: a model that needs usage credits is greyed out. True when Auto has another model to try now.
     func cloudFailed(_ why: String) -> Bool {
-        guard Self.needsCredits(why), let pick = cloud, let model = pick.model else { return false }
+        guard Self.needsCredits(why), let pick = activeCloud, let model = pick.model else { return false }
         broken[pick.account.id + "|" + model] = L("usage credits가 필요해요", "Needs usage credits")
         panel?.refresh()
+        if taskCloud != nil { return false }
         return isAuto && cloudPick() != nil
     }
     /// The cloud brain cannot answer (offline, no account left). Auto: the local model takes over when installed. A
     /// model the user picked: it stops with why, nothing else is called. The words for the turn's result.
     func cloudUnavailable(_ why: String) -> String {
+        if let task = taskCloud {
+            let problem = benchCloudProblem(task.step, tier: task.tier, consent: EyeConsent.read(accounts: source.accounts))
+            return why + " · " + (problem ?? cloudMissing)
+        }
         if isFixedCloud {
             return why + " · " + (pickedProblem ?? cloudMissing) + " · "
                 + L("다른 계정·모델로 보내지 않았어. 패널의 모델 메뉴에서 [다시 확인]하거나 모델을 바꿔줘.", "Nothing was sent to another account or model. Use Check Again or pick another model in the panel's model menu.")
@@ -814,6 +918,7 @@ import AIModels
         let wasVisible = panel?.isVisible == true, wasMinimized = panel?.isMinimized == true
         overlay?.hideCursor()
         state = why.map { .failed($0) } ?? .off
+        if !bench.isBusy { taskCloud = nil }
         say(why ?? L("꺼짐", "Off"))
         if why == nil { _ = overlay?.clearAll() }
         panel?.finishTurnOff(wasVisible: wasVisible, wasMinimized: wasMinimized, failed: why != nil)

@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 import Security
 
-// The permission switches (auto-approval, Eye's full access, Settings by AI) carry a seal (2026-12-27): an AI allowed to
+// The permission switches (auto-approval, Settings by AI) carry a seal (2026-12-27): an AI allowed to
 // run commands could otherwise widen what it may do with `defaults write` or by editing the plist, around every card.
 // Each sealed value has an HMAC (a secret in the login Keychain, made once) in `permissionSeal`, a value the app removed
 // too, and that list has its own ("*"), so a value written, deleted or added outside the app reads `broken`: its owner
@@ -12,7 +12,7 @@ import Security
 // Tests and previews keep the secret in memory (never the real Keychain), as the settings themselves.
 public enum SealedSettings {
     public static let sealKey = "permissionSeal"
-    static let names: Set<String> = ["autoApprovalUntil", "autoApprovalWait", "autoApprovalScope", "eyeHandsFull", "modelHubClients"]
+    static let names: Set<String> = ["autoApprovalUntil", "autoApprovalWait", "autoApprovalScope", "modelHubClients"]
     static let prefixes = ["aiCapabilities."]
     public static func sealed(_ key: String) -> Bool { names.contains(key) || prefixes.contains { key.hasPrefix($0) } }
 

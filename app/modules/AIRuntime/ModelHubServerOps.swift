@@ -119,7 +119,7 @@ extension ModelHubServer {
         let accountsDTO = snap.accounts.map(ModelAccountDTO.init)
         let modelsDTO = candidates.map(ModelInfoDTO.init)
         let excluded: [ModelHubJSON] = screenPurpose
-            ? EyeCloud.excluded(snap.accounts).map { pair in
+            ? ScreenCloudPolicy.excluded(snap.accounts).map { pair in
                 .object(["accountId": .string(pair.account.id), "name": .string(pair.account.name), "why": .string(pair.why)])
             }
             : snap.accounts.filter(\.isSchool).map { acc in

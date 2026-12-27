@@ -1,4 +1,4 @@
-"""The one answer Eye of Providence's model may give each tick, and the check that keeps decoding inside it.
+"""The one answer The local screen model may give each tick, and the check that keeps decoding inside it.
 
 The answer is the JSON Qwen3-VL and Qwen3.5 already write for pointing ({"point_2d": [x, y]}, 0..1000 across and down
 the current image); a short line of our own ("click 2 512 300") made the 2B model point far worse on a real screen

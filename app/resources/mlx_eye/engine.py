@@ -1,4 +1,4 @@
-"""Eye of Providence's model session: one keyframe of the screen, then only the parts that changed, appended to the
+"""The local screen model session: one keyframe of the screen, then only the parts that changed, appended to the
 model's memory (KV cache and DeltaNet state) without computing the earlier ones again. `decide` closes the user's turn,
 reads one constrained action line and opens the next turn.
 

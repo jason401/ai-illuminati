@@ -13,6 +13,6 @@ AIProjects: AIAccounts AILocalization AIRuntime AIWorkspace AIModels*
 AIChatRecords: AIAccounts AILocalization AIRuntime AIWorkspace AIModels*
 AIChat: AIAccounts AILocalization AIRuntime AIWorkspace AIProjects AISpaces AIChatRecords AIModels*
 AIIntegrations: AIAccounts AILocalization AIRuntime* AIWorkspace AIModels*
-AIEye: AIAccounts AILocalization AIModels AIRuntime
+AIMacControl: AIAccounts AILocalization
 AIRemote: AILocalization
 AIAssistant: AIAccounts AILocalization AIRuntime* AIWorkspace AIModels*

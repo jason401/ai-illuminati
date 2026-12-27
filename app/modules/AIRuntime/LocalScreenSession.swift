@@ -41,7 +41,7 @@ extension ScreenModelSession {
 /// The multiple choice's wire and words (LocalScreenSession; tested in mode2 through a pretend server).
 enum ScreenScoring {
     static var unsupported: ScreenFailure {
-        ScreenFailure(L("이 Eye 엔진은 후보 점수를 아직 못 매겨요.", "This Eye engine cannot score candidates yet."), unsupported: true)
+        ScreenFailure(L("이 화면 모델 엔진은 후보 점수를 아직 못 매겨요.", "This screen model engine cannot score candidates yet."), unsupported: true)
     }
     /// POST /eye/score {"question", "candidates", "from_checkpoint"?} → {"scores": [log-probability per candidate, in order],
     /// "prefill_ms", "total_ms"} (mlx_eye adds it in F7). An engine without it answers 404 "not found", or 200 without
@@ -57,8 +57,8 @@ enum ScreenScoring {
         case .success(let json):
             guard let list = json["scores"] as? [NSNumber] else { return .failure(unsupported) }
             guard list.count == candidates.count else {
-                return .failure(ScreenFailure(L("Eye 엔진이 후보 \(candidates.count)개에 점수 \(list.count)개를 줬어요.",
-                                                "The Eye engine gave \(list.count) scores for \(candidates.count) candidates.")))
+                return .failure(ScreenFailure(L("화면 모델 엔진이 후보 \(candidates.count)개에 점수 \(list.count)개를 줬어요.",
+                                                "The screen model engine gave \(list.count) scores for \(candidates.count) candidates.")))
             }
             return .success(ScreenScores(scores: zip(candidates, list).map { ScreenScore(candidate: $0, logProb: $1.doubleValue) },
                                          prefillMS: (json["prefill_ms"] as? NSNumber)?.intValue ?? 0,
@@ -71,7 +71,7 @@ enum ScreenScoring {
 }
 
 extension ModelHub {
-    /// The screen session of an Eye model on this Mac (`eye:<repo>`); nil for any other model (a cloud model sees the
+    /// The screen session of a screen model on this Mac (`eye:<repo>`); nil for any other model (a cloud model sees the
     /// screen through `ask`/`stream`).
     public static func screenSession(_ ref: ModelRef) -> ScreenModelSession? {
         guard let repo = screenRepo(ref) else { return nil }
@@ -83,17 +83,17 @@ extension ModelHub {
         get { .local(recordID: ModelRecord.id(.eye, EyeEngine.model)) }
         set { if let repo = screenRepo(newValue) { EyeEngine.model = repo } }
     }
-    /// Whether the Eye engine server is currently running on this Mac (`EyeEngine.isOn`).
+    /// Whether the screen model engine server is currently running on this Mac (`EyeEngine.isOn`).
     public static var screenIsOn: Bool { EyeEngine.isOn }
-    /// Whether the Eye engine venv is installed on this Mac (`EyeEngine.engineReady`).
+    /// Whether the screen model engine venv is installed on this Mac (`EyeEngine.engineReady`).
     public static var screenEngineReady: Bool { EyeEngine.engineReady }
-    /// Whether an Eye model's files are complete on this Mac (`EyeEngine.modelReady`).
+    /// Whether a screen model's files are complete on this Mac (`EyeEngine.modelReady`).
     public static func screenModelReady(_ ref: ModelRef) -> Bool { screenRepo(ref).map(EyeEngine.modelReady) ?? false }
-    /// Installs the Eye engine venv (`EyeEngine.install`); nil when done, else why not.
+    /// Installs the screen model engine venv (`EyeEngine.install`); nil when done, else why not.
     public static func installScreenEngine(progress: @escaping (String) -> Void) -> String? { EyeEngine.install(progress: progress) }
-    /// Downloads an Eye model (`EyeEngine.pull`); nil when done, else why not.
+    /// Downloads a screen model (`EyeEngine.pull`); nil when done, else why not.
     public static func pullScreenModel(_ ref: ModelRef, cancel: RunCancellation, progress: @escaping (Double?) -> Void) -> String? {
-        guard let repo = screenRepo(ref) else { return L("Eye 모델이 아니에요.", "Not an Eye model.") }
+        guard let repo = screenRepo(ref) else { return L("화면 모델이 아니에요.", "Not a screen model.") }
         return EyeEngine.pull(repo, cancellation: cancel, progress: progress)
     }
 

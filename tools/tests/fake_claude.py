@@ -1,4 +1,4 @@
-"""A fake `claude` for Eye's cloud step (tools/tests/eye.swift testEyeCloudCLI), in place of the real CLI through
+"""A fake `claude` for ModelHub (tools/tests/model_hub_run.swift), in place of the real CLI through
 Answerer.toolForTests. Usage: fake_claude.py <dir> <claude arguments...>.
 
 <dir>/scenario.json is a list, one entry per call in order (the last one repeats): {"reply": text, "end": "finish" |
@@ -6,7 +6,7 @@ Answerer.toolForTests. Usage: fake_claude.py <dir> <claude arguments...>.
 --include-partial-messages each piece is a stream-json text delta at its time (7/9), else the pieces come whole at the end;
 "hang" after the pieces waits until stopped. Each call leaves <dir>/calls/<n>.json: its arguments, the prompt, how many
 pictures came, the account folder and home it was given, its working folder and the Eye picture files there with their
-modes (EyeCloud writes them before the call and removes them after), and its process id. It never reads or writes anything else.
+modes (The screen call writes them before the call and removes them after), and its process id. It never reads or writes anything else.
 """
 import glob, json, os, stat, sys, time
 

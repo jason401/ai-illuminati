@@ -39,7 +39,7 @@ public enum ModelHub {
         if role.engines == [.image] { return LocalResolver.picture(role, ask) }
         let eye = role.engines == [.eye]
         func allowed(_ account: Account) -> Bool {
-            account.isCloud && (!eye || EyeCloud.allowed(account)) && ask.allowed(account)
+            account.isCloud && (!eye || ScreenCloudPolicy.allowed(account)) && ask.allowed(account)
         }
         let need = needs(role, ask)
         switch picked ?? choice(role) {

@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from check_module_dependencies import code_only  # noqa: E402
 
-AST_MODULES = ["AIRuntime", "AIWorkspace", "AIProjects", "AIChatRecords", "AIChat", "AIIntegrations", "AIAssistant", "AIEye"]
+AST_MODULES = ["AIRuntime", "AIWorkspace", "AIProjects", "AIChatRecords", "AIChat", "AIIntegrations", "AIAssistant", "AIMacControl"]
 APP = "main"  # module name swiftc gives the App sources
 KEEP = {"AIRuntime", "AIIntegrations", APP}  # whose references to their own names are kept
 
@@ -30,26 +30,13 @@ KEEP = {"AIRuntime", "AIIntegrations", APP}  # whose references to their own nam
 CLOUD_PREFIX, LOCAL_PREFIX = ("CLI", "Cloud"), "Local"
 COMMON = {"Answerer", "Cancellation", "Usage", "TokenUsage", "TokenSync", "Zstd"}
 
-# Eye bundle candidate (THREE_PART_PLAN C1/C4/C5).
-EYE_APP = {"app/macos/EyeApp.swift", "app/macos/EyeModelSettings.swift", "app/macos/EyeOverlay.swift"}
-EYE_MAC = {"app/modules/AIIntegrations/MacControl.swift", "app/modules/AIIntegrations/MacElements.swift"}
-EYECLOUD = "app/modules/AIRuntime/CloudEye.swift"
-SETTINGS = "app/macos/Settings.swift"
-# EyeCloud members that become EyePrompt (C1); `Reached` goes with `reached`. EyeBench is the bench variant.
-EYE_PROMPT = {"prompt", "parseAll", "parse", "lines", "object", "answer", "web", "checkPrompt", "reached", "Reached",
-              "LineFeed", "shrunk", "marks", "most", "alone", "last", "longest", "timeout", "checkTimeout"}
-EYE_BENCH = {"bench", "measured", "tag", "Tag", "benchNote"}
-
 TABLE_TYPES = ["Answerer", "Illuminati.", "ImageEngine", "PictureSettings", "LocalModel", "CloudModels", "CloudEffort",
                "MLXCluster", "LocalGauge", "LocalWatch", "LocalHands", "LocalChat", "LocalStats", "NativeSessions",
-               "CloudPick", "EyeCloud", "EyeEngine", "AIUsage", "DebateCancellation", "RunConditions"]
+               "CloudPick", "ScreenCloudPolicy", "EyeEngine", "AIUsage", "DebateCancellation", "RunConditions"]
 PROVIDER_CODE = re.compile(r'(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b')
 PROVIDER_RAW = re.compile(r'\.(claude|codex|gemini|ollama)\b')
 TOP_TYPE = re.compile(r'^(?:@\w+(?:\([^)\n]*\))?\s+)*(?:(?:public|internal|private|fileprivate|final|open|indirect)\s+)*'
                       r'(?:struct|class|enum|protocol|actor|typealias)\s+([A-Za-z_]\w*)', re.M)
-MEMBER = re.compile(r'^    (?:@\w+\s+)*(?:(?:public|private|fileprivate|internal|static|final|nonisolated|lazy)\s+)*'
-                    r'(?:func|let|var|struct|enum|class|init)\s*([A-Za-z_]\w*)?')
-
 # A generic use ends with " [with (substitution_map ...)]" inside the quotes.
 REF = re.compile(r'\b(?:decl|bind)="([A-Za-z_]\w*)\.\(file\)\.([^"@ ]+)(?:@([^"]+?):(\d+):(\d+))?(?: \[with [^"]*)?"')
 WHERE = re.compile(r'(?:location=|range=\[)([^\s:\]]+\.swift):(\d+):(\d+)')
@@ -189,42 +176,17 @@ def dump(module, mods, cache):
 
 
 def block(code, start):
-    """Line range (1-based, inclusive) of the brace block that opens on or after line `start`."""
-    lines = code.split("\n")
-    depth, opened = 0, False
-    for i in range(start - 1, len(lines)):
-        for ch in lines[i]:
-            if ch == "{":
-                depth, opened = depth + 1, True
-            elif ch == "}":
+    """Inclusive line range of a Swift declaration in code with comments and strings stripped."""
+    depth = 0
+    for number, line in enumerate(code.splitlines()[start - 1:], start):
+        for char in line:
+            if char == "{":
+                depth += 1
+            elif char == "}":
                 depth -= 1
-                if opened and depth == 0:
-                    return start, i + 1
-    return start, len(lines)
-
-
-def eyecloud_members():
-    """{member name: [(first line, last line)]} for EyeCloud's direct members."""
-    code = code_only(read(EYECLOUD))
-    lines = code.split("\n")
-    start = next(i + 1 for i, l in enumerate(lines) if re.match(r'public enum EyeCloud\b', l))
-    _, end = block(code, start)
-    heads = []
-    for i in range(start, end - 1):
-        m = MEMBER.match(lines[i])
-        if m and m.group(1):
-            heads.append((i + 1, m.group(1)))
-        elif m and lines[i].lstrip().startswith("init"):
-            heads.append((i + 1, "init"))
-    out = collections.defaultdict(list)
-    for n, (line, name) in enumerate(heads):
-        last = heads[n + 1][0] - 1 if n + 1 < len(heads) else end - 1
-        out[name].append((line, last))
-    return out
-
-
-def in_ranges(line, ranges):
-    return any(a <= line <= b for a, b in ranges)
+                if depth == 0:
+                    return start, number
+    raise ValueError(f"Unclosed declaration on line {start}")
 
 
 class Refs:
@@ -352,147 +314,15 @@ def m7(refs):
         p(f"- using files (names): {', '.join(f'{k} {v}' for k, v in sorted(by_file.items()))}")
 
 
-def eye(refs, with_bench=False, with_tab=False, with_app=True):
-    members = eyecloud_members()
-    moved = EYE_PROMPT | (EYE_BENCH if with_bench else set())
-    ranges = [r for name in moved for r in members.get(name, [])]
-    app = EYE_APP if with_app else set()
-    eye_files = set(f for f in sources("app/modules/AIIntegrations") if stem(f).startswith("Eye")) | EYE_MAC | app
-    tab = []  # Settings' Eye tab (the variant that moves it with the Eye files)
-    if with_tab:
-        code = code_only(read(SETTINGS))
-        start = next(i + 1 for i, l in enumerate(code.split("\n")) if re.search(r'\bstruct EyeSettingsTab\b', l))
-        tab = [block(code, start)]
-
-    def use(f, l):
-        if f in eye_files:
-            return "eye"
-        if f == EYECLOUD:
-            return "eye" if in_ranges(l, ranges) else "rest"
-        if f == SETTINGS and in_ranges(l, tab):
-            return "eye"
-        return "rest" if module_of(f) else None
-
-    def decl(mod, path, f, l):
-        if f in eye_files:
-            return "eye"
-        if f == EYECLOUD:
-            segs = segments(path)
-            return "eye" if len(segs) > 1 and base(segs[1]) in moved else "rest"
-        if f == SETTINGS and in_ranges(l, tab):
-            return "eye"
-        return "rest" if module_of(f) else None
-
-    title = ("Eye bundle" if with_app else "C4 Eye bundle (App Eye files stay in the App)") + \
-        (" + EyeBench part" if with_bench else "") + (" + Settings' EyeSettingsTab" if with_tab else "")
-    section(title + " vs the rest")
-    core = sorted(f for f in eye_files if f.startswith("app/modules/AIIntegrations/Eye"))
-    lines = sum(read(f).count("\n") for f in eye_files) + sum(b - a + 1 for a, b in ranges + tab)
-    p(f"- files: {len(core)} AIIntegrations Eye*.swift + {len(EYE_MAC)} Mac + {len(app)} App + EyeCloud members "
-      f"{', '.join(sorted(n for n in moved if n in members))}" + (f" + {SETTINGS}:{tab[0][0]}-{tab[0][1]}" if tab else "")
-      + f"; {lines} lines")
-    missing = sorted(moved - set(members))
-    if missing:
-        p(f"- EyeCloud members not found: {', '.join(missing)}")
-    for a, b, what in (("rest", "eye", "rest uses Eye bundle"), ("eye", "rest", "Eye bundle uses rest")):
-        found = refs.across(use, decl, a, b)
-        by_mod = collections.defaultdict(dict)
-        for (mod, path), users in found.items():
-            for user in sorted({module_of(u) for u in users}):
-                by_mod[f"{mod} ← {user}"][(mod, path)] = {u for u in users if module_of(u) == user}
-        p()
-        p(f"### {what}: {len(found)} names")
-        p("| declared in ← used from | names | internal | public | internal, nested types folded |")
-        p("|---|---:|---:|---:|---:|")
-        for key in sorted(by_mod):
-            n, i, pub, types = summary(by_mod[key], refs)
-            p(f"| {key} | {n} | {i} | {pub} | {len(types)} |")
-        words = set()
-        for mod in sorted({module_of(f) for f in eye_files}):
-            mine = sorted(f for f in eye_files if module_of(f) == mod)
-            others = [f for f in (sources("app/macos") if mod == APP else sources(f"app/modules/{mod}")) if f not in eye_files]
-            sides = {"eye": mine, "rest": others}
-            words |= word_hits(word_types(sides[b]), sides[a], mod, refs, set(found))
-        n, i, pub, types = summary(found, refs, words)
-        p(f"| total (+ word matches) | {n} | {i} | {pub} | {len(types)} |")
-        p("- word matches not in the AST: " + (", ".join(f"{name} [{mod}]" for mod, name in sorted(words)) or "none"))
-        for key in sorted(by_mod):
-            _, _, _, types = summary(by_mod[key], refs)
-            files = collections.Counter(stem(u) for us in by_mod[key].values() for u in us)
-            p(f"- {key} using files (names): " + ", ".join(f"{k} {v}" for k, v in sorted(files.items())))
-            if types:
-                users = collections.defaultdict(set)
-                for (mod, path), us in by_mod[key].items():
-                    users[(mod, folded(path))] |= {stem(u) for u in us}
-                p(f"- {key} internal: " + "; ".join(line + " ← " + "/".join(sorted(users[k]))
-                                                    for k, line in zip(sorted(types), show_types(types))))
-            pubs = sorted({path for (mod, path) in by_mod[key] if refs.is_public(mod, path)})
-            if pubs:
-                tops = sorted({folded(x) if folded(x) != x else segments(x)[0] for x in pubs})
-                p(f"- {key} public ({len(pubs)} names, types): {', '.join(tops)}")
-
-
-def controller(refs):
-    section("C3: what EyeController reads from the App")
-    ranges = []
-    for f in sources("app/macos"):
-        code = code_only(read(f))
-        for i, l in enumerate(code.split("\n")):
-            if re.match(r'(?:@\w+\s+)*(?:(?:public|final|private)\s+)*(?:class|extension)\s+EyeController\b', l):
-                ranges.append((f, block(code, i + 1)))
-    for f, (a, b) in ranges:
-        p(f"- EyeController block: {f}:{a}-{b}")
-    inside = lambda f, l: any(f == rf and a <= l <= b for rf, (a, b) in ranges)
-    direct = collections.defaultdict(int)
-    for (uf, ul, uc, mod, path, df, dl) in refs.rows:
-        if inside(uf, ul) and mod == APP and df not in EYE_APP:
-            direct[path] += 1
-    p(f"- App names declared outside the Eye files that EyeController names itself: {len(direct)}"
-      + (": " + ", ".join(f"{k} ({v})" for k, v in sorted(direct.items())) if direct else ""))
-    # What the App hands in: EyeController's closure properties and the App code that sets them.
-    hooks = []
-    for f, (a, b) in ranges:
-        lines = code_only(read(f)).split("\n")
-        for i in range(a - 1, b):
-            m = re.match(r'\s*(?:@\w+\s+)*var (\w+): \(.*->', lines[i])
-            if m:
-                hooks.append(m.group(1))
-    p(f"- closures the App sets: {len(hooks)}: {', '.join(hooks)}")
-    sites = []
-    for f in sources("app/macos"):
-        if f in EYE_APP:
-            continue
-        code = code_only(read(f))
-        for i, l in enumerate(code.split("\n")):
-            m = re.search(r'EyeController\.shared\.(\w+)\s*=(?!=)', l)
-            if m and m.group(1) in hooks:
-                sites.append((m.group(1), f, block(code, i + 1) if "{" in l else (i + 1, i + 1)))
-    reads = collections.defaultdict(set)
-    for hook, f, (a, b) in sorted(sites):
-        names = sorted({(mod, path) for (uf, ul, uc, mod, path, df, dl) in refs.rows if uf == f and a <= ul <= b
-                        and not (mod == APP and df in EYE_APP) and segments(path)[0] != "EyeController"})
-        for n in names:
-            reads[n].add(hook)
-        p(f"  - {hook} ({f}:{a}-{b}): " + (", ".join(f"{path} [{mod}]" for mod, path in names) or "–"))
-    p(f"- names the closures read (seam): {len(reads)}")
-    app_model = sorted(path for mod, path in reads if mod == APP and segments(path)[0] == "AppModel")
-    p(f"- of them AppModel: {len(app_model)}: {', '.join(app_model) or '–'}")
-
-
 def provider_and_words():
     section("1.2: AIRuntime public types used, word match (code only [raw])")
     areas = collections.OrderedDict()
     areas["AIChat"] = sources("app/modules/AIChat")
-    areas["App Eye files"] = sorted(f for f in EYE_APP if (ROOT / f).is_file())
-    areas["App rest"] = [f for f in sources("app/macos") if f not in EYE_APP]
-    areas["Eye core"] = [f for f in sources("app/modules/AIIntegrations") if stem(f).startswith("Eye")] + \
-        sources("app/modules/AIEye")  # AIEye since C4/C5
+    areas["App"] = sources("app/macos")
+    areas["Mac control"] = sources("app/modules/AIMacControl")
     others = ["AIWorkspace", "AIProjects", "AIChatRecords", "AIAssistant", "AIIntegrations"]
     for m in others:
         fs = sources(f"app/modules/{m}")
-        if m == "AIIntegrations":
-            fs = [f for f in fs if not stem(f).startswith("Eye")]
-            m = "AIIntegrations rest"
         areas[m] = fs
     code = {a: "\n".join(code_only(read(f)) for f in fs) for a, fs in areas.items()}
     raw = {a: "\n".join(read(f) for f in fs) for a, fs in areas.items()}
@@ -592,12 +422,6 @@ def main():
     p(f"references read: {len(rows)}; without a declaration place (not grouped): {sum(1 for r in rows if not r[5])}")
     provider_and_words()
     m7(refs)
-    if all((ROOT / f).is_file() for f in EYE_APP | EYE_MAC):  # before C5 moved the Eye files to AIEye
-        eye(refs, with_bench=True, with_app=False)
-        eye(refs)
-        eye(refs, with_bench=True)
-        eye(refs, with_bench=True, with_tab=True)
-        controller(refs)
     misc(refs)
 
 

@@ -30,7 +30,7 @@ public enum ModelSources {
         case .ollama: return LocalModel.delete(record.name) ? nil : L("Ollama가 지우지 못했어요. Ollama가 켜져 있는지 확인해 주세요.", "Ollama could not delete it. Check that Ollama is running.")
         case .mlx: return MLXCluster.remove(record.name, pair: false)
         case .eye:
-            if EyeEngine.isOn && EyeEngine.model == record.name { return L("Eye가 이 모델로 켜져 있어요. 먼저 꺼 주세요.", "Eye is on with this model; turn it off first.") }
+            if EyeEngine.isOn && EyeEngine.model == record.name { return L("화면 세션에서 사용 중이에요. 세션이 끝난 뒤 다시 시도해 주세요.", "A screen session is using this model. Try again when it ends.") }
             return MLXCluster.remove(record.name, pair: false)
         case .image: return ImageEngine.remove(record.name)
         case .venv: return MLXCluster.removeVenv(record.name)
@@ -94,7 +94,7 @@ public enum ModelSources {
         }
     }
 
-    /// Apple's speech recognition (Eye's ears): the OS owns it, so it is shown and never deleted here.
+    /// Apple's speech recognition: the OS owns it, so it is shown and never deleted here.
     static func system() -> [ModelRecord] {
         [ModelRecord(engine: .system, name: "apple-speech", title: L("Apple 음성 인식", "Apple speech recognition"), tasks: [.stt],
                      installed: true, removable: false)]

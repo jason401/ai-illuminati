@@ -8,7 +8,6 @@ import AIWorkspace
 import AIProjects
 import AIChat
 import AIIntegrations
-import AIEye
 
 // AI Illuminati: a menu bar gauge that shows how much of each AI subscription is left
 // (5-hour and weekly limits) and when each one resets, for any number of Claude and ChatGPT
@@ -104,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         model.updater.activeWork = { [weak self] in
             guard let self else { return 0 }
             let d = self.discussion
-            return Updater.blockingWork(d.runningRooms) { d.conversation($0).meetingOf?.room } + (d.importingMaterials ? 1 : 0) + (EyeController.shared.busy ? 1 : 0)
+            return Updater.blockingWork(d.runningRooms) { d.conversation($0).meetingOf?.room } + (d.importingMaterials ? 1 : 0)
         }
         model.updater.isBusy = { [weak self] in (self?.model.updater.activeWork() ?? 0) > 0 }
         // Published values arrive before assignment; deliver on the main queue to read the new state.
@@ -208,8 +207,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         }
         TokenStatsModel.shared.start(model)
         model.refreshLoginItemStatus()
-        EyeController.shared.link = self   // the app lives as long as Eye: its one way into the app (EyeAppLink)
-        EyeController.shared.installHotKey()   // ⌃Space (or ⌥⌘E): Eye of Providence's panel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -272,28 +269,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         case .refresh: refresh()   // the panel stays to show the new numbers
         case .unloadLocal: unloadLocal()
         case .autoApprovalOff: AutoApproval.stop(); updatePanel()
-        case .eyeFullOff: Task { @MainActor in EyeController.shared.setHandsMode(.risky); self.updatePanel() }
         default:
             // The rest opens a window or quits: the panel goes first.
             panel.hide()
             switch action {
             case .approvals: openApprovals()
-            case .eye:
-                Task { @MainActor in
-                    let eye = EyeController.shared
-                    if eye.isOn { eye.turnOff(); eye.hidePanel() }
-                    else {
-                        eye.showPanel(focus: true)
-                        if eye.canTurnOn { eye.turnOn() }
-                    }
-                }
             case .chat: openChat()
             case .settings: openSettings()
             case .installUpdate: installUpdate()
             case .quit: NSApp.terminate(nil)
             case .color(let provider): AIColorWindow.show(provider)
             case .login(let id): if let account = accounts.first(where: { $0.id == id }) { model.login(account) }
-            case .refresh, .unloadLocal, .autoApprovalOff, .eyeFullOff: break
+            case .refresh, .unloadLocal, .autoApprovalOff: break
             }
         }
     }
@@ -486,7 +473,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         let content = panel.content
         content.pending = ProjectCenter.shared.requests.count
         content.autoApproval = AutoApproval.summary()
-        content.eyeFull = EyeHands.fullAccess
         content.checking = usages.isEmpty && !accounts.isEmpty
         // Current order and names from the list (readings may be a little older).
         content.shown = accounts.compactMap { account in
@@ -506,11 +492,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         // The model on this Mac, only while it is in memory: its memory on each Mac and until when, with Unload now.
         // (Its on/off switch is also in Settings by AI.)
         let watch = LocalWatch.shared
+        content.screenModelBusy = EyeEngine.isOn
         let loaded = (model.hasLocal || EyeEngine.isOn) && !unloading ? watch.loaded : nil
         let entry = EyeEngine.isOn ? nil : loaded.flatMap { loaded in accounts.first { loaded.isFor($0) } }
         content.localLoaded = entry?.id
         content.local = loaded.map { loaded in
-            LocalFooter(title: EyeEngine.isOn ? "Eye · " + LocalServer.title(for: EyeEngine.model) : (entry.map(LocalModel.shortName) ?? loaded.title), engine: entry.map(LocalModel.engine) ?? loaded.engine,
+            LocalFooter(title: EyeEngine.isOn ? L("화면 모델 · ", "Screen model · ") + LocalServer.title(for: EyeEngine.model) : (entry.map(LocalModel.shortName) ?? loaded.title), engine: entry.map(LocalModel.engine) ?? loaded.engine,
                         answering: watch.answering, minutes: watch.answering ? nil : LocalGauge.minutesLeft(loaded.until),
                         here: watch.memory, pair: loaded.pair, peer: watch.peer, peerFailed: watch.peerFailed, peerName: loaded.pair ? MLXCluster.peerName : "")
         }
@@ -546,20 +533,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
     @objc private func openChat() { chat.show(discussion: discussion) }
     private func openApprovals() { approvals.show() }
 
-}
-
-/// EyeController's only link to the app.
-extension AppDelegate: EyeAppLink {
-    var eyeSource: (accounts: [Account], usage: [String: AIUsage]) { (model.accounts, model.latestUsage) }
-    func eyeRun(_ account: Account) -> RunConditions { .app(account) }
-    func recordEye(_ turn: UUID, goal: String?, line: String) -> UUID? { discussion.recordEye(turn, goal: goal, line: line) }
-    var eyeChatBusy: Bool { !discussion.runningRooms.isEmpty }
-    func openEyeModels() { LocalModelsWindow.shared.show(model: model, tab: .roles) }
-    func eyeChanged(on: Bool) {
-        panel.content.eyeOn = on
-        LocalWatch.shared.refresh()
-        model.updater.resumeWhenIdle()
-    }
 }
 
 // Only the app itself uses the real accounts and settings; tests and previews never call this.

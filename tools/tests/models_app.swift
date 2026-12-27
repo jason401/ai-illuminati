@@ -3,7 +3,6 @@ import AppKit
 import AIAccounts
 import AIModels
 @testable import AIRuntime
-@testable import AIEye
 
 // Keep the pre-A8 results as literals too: both compatibility wrappers now call the same resolver.
 func testModelHub() {
@@ -74,19 +73,17 @@ func testModelHub() {
                                   allowed: { _ in true }, models: models, googleReachable: { true })
         expect(legacy(fast) == small && ref(pick(.chatJudge, accounts, usage)) == small, "small pick \(accounts.map(\.id))")
         ModelHub.set(.eyeStep, .auto(.small))
-        let quick = EyeCloud.pick(accounts, usage: usage, online: true, accurate: false, models: models)
         let eyeSmall = small == cloud(g, "gemini-flash-lite") ? nil : small
-        expect(legacy(quick) == eyeSmall && ref(pick(.eyeStep, accounts, usage)) == eyeSmall, "fast Eye \(accounts.map(\.id))")
+        expect(ref(pick(.eyeStep, accounts, usage)) == eyeSmall, "fast Eye \(accounts.map(\.id))")
         ModelHub.set(.eyeStep, .auto(.medium))
-        let accurate = EyeCloud.pick(accounts, usage: usage, online: true, accurate: true, models: models)
-        expect(legacy(accurate) == medium && ref(pick(.eyeStep, accounts, usage)) == medium, "medium pick \(accounts.map(\.id))")
+        expect(ref(pick(.eyeStep, accounts, usage)) == medium, "medium pick \(accounts.map(\.id))")
     }
     expect(ref(pick(.chatJudge, [g], google: false)) == nil, "no browser login when Google is unreachable")
     expect(ref(pick(.chatJudge, [work, x])) == cloud(work, "haiku"), "an unlocked judge includes Enterprise")
     expect(ref(pick(.eyeStep, [work, x])) == terra, "Eye still excludes Enterprise")
     let scored = ModelAsk(score: { $0.ref == terra ? 20 : 10 })
     expect(ref(pick(.eyeStep, [c, x], ask: scored)) == terra, "score first")
-    expect(ref(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [EyeCloud.key(c, "sonnet")]))) == terra, "skip failed model")
+    expect(ref(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [CloudResolver.key(c, "sonnet")]))) == terra, "skip failed model")
     expect(ref(pick(.chatJudge, [c, x], ask: ModelAsk(allowed: { $0 == x }))) == luna, "respect caller's filter")
     let fixed = ModelRef.cloud(accountID: c.id, model: "sonnet", effort: "high")
     ModelHub.set(.eyeStep, .fixed(fixed))
@@ -95,13 +92,13 @@ func testModelHub() {
     ModelHub.update(accounts: [c, x], usage: empty)
     expect(unavailable(ModelHub.pick(.eyeStep, ModelAsk())) && unavailable(pick(.eyeStep, [c, x], empty)), "fixed quota zero")
     expect(unavailable(pick(.eyeStep, [c, x], [c.id: reading(90, login: true)])), "fixed signed out")
-    expect(unavailable(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [EyeCloud.key(c, "sonnet")]))), "fixed needs credits")
+    expect(unavailable(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [CloudResolver.key(c, "sonnet")]))), "fixed needs credits")
     expect(unavailable(pick(.eyeStep, [x])) && unavailable(pick(.eyeStep, [c, x], online: false)), "fixed deleted or offline")
     let prior = CloudModels.model(c)
     defer { CloudModels.set(prior, for: c) }
     CloudModels.set("sonnet", for: c)
     ModelHub.set(.eyeStep, .fixed(cloud(c, nil)))
-    expect(unavailable(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [EyeCloud.key(c, "sonnet")]))), "account default needs credits")
+    expect(unavailable(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [CloudResolver.key(c, "sonnet")]))), "account default needs credits")
     ModelHub.set(.eyeStep, .fixed(cloud(work, "sonnet")))
     expect(unavailable(pick(.eyeStep, [work, c])), "fixed Enterprise")
     var ask = ModelAsk()
@@ -126,8 +123,7 @@ func testModelHub() {
     print("PASS: ModelHub cloud parity, fixed privacy, scores, effort and offline choices")
 }
 
-// A9: the list and capability rows. Eye's menu (EyeModelSettings) and `candidates(.eyeStep)` list the same accounts,
-// models and grey ones; `models(for:)` is CloudModels.choices or Illuminati.models row for row.
+// The screen and routing lists include unavailable accounts with a reason.
 func testModelHubList() {
     let c = Account(id: "list-c", provider: .claude, name: "C")
     let d = Account(id: "list-d", provider: .claude, name: "D")
@@ -153,8 +149,8 @@ func testModelHubList() {
         if a.provider == .gemini { return [.init(id: "gemini-flash", title: "Flash"), .init(id: "gemini-pro", title: "Pro")] }
         return CloudModels.choices(a)
     }
-    // Eye's own rules stay Eye's: it passes the screen rule as `allowed`, failed models as `skip`.
-    let broken = [EyeCloud.key(c, "opus"): "This model needs usage credits"]
+    // The screen client passes the screen rule as `allowed`, failed models as `skip`.
+    let broken = [CloudResolver.key(c, "opus"): "This model needs usage credits"]
     let ask = ModelAsk(allowed: { $0.isLocal || AICapabilities.rule($0, .screen) != .off }, skip: Set(broken.keys))
     func key(_ row: ModelInfo) -> String {
         switch row.ref {
@@ -163,15 +159,15 @@ func testModelHubList() {
         }
     }
     func rows(_ list: [ModelInfo]) -> [String] { list.map { key($0) + ($0.unusable == nil ? "" : " grey") } }
-    func entryRows(_ entries: [EyeCloud.Entry]) -> [String] {
-        entries.map { $0.account.id + "|" + $0.model + ($0.unusable == nil ? "" : " grey") }
-    }
-    let excluded = EyeCloud.excluded(all).map { $0.account.id + "| grey" }
     for online in [true, false] {
         let hub = ModelHub.candidates(.eyeStep, ask, accounts: all, usage: usage, online: online, choices: choices, local: [])
-        let menu = entryRows(EyeCloud.entries(all, usage: usage, online: online, broken: broken, choices: choices)) + excluded
-        expect(Set(rows(hub)) == Set(menu) && rows(hub.filter { $0.abilities.isEmpty == false }) == entryRows(EyeCloud.entries(all, usage: usage, online: online, broken: broken, choices: choices)),
-               "Eye's cloud rows (online \(online)): \(rows(hub)) vs \(menu)")
+        let expected = [c, d, x, off].flatMap { account in
+            choices(account).filter { $0.id != "gpt-image-2" }.map { model in
+                let unavailable = !online || account.id != c.id || model.id == "opus"
+                return account.id + "|" + model.id + (unavailable ? " grey" : "")
+            }
+        }
+        expect(rows(hub) == expected + [g.id + "| grey", work.id + "| grey"], "screen candidates and availability: \(rows(hub))")
     }
     let hub = ModelHub.candidates(.eyeStep, ask, accounts: all, usage: usage, online: true, choices: choices, local: [])
     expect(hub.first { key($0) == x.id + "|gpt-luna" }?.unusable != nil && !hub.contains { key($0).hasPrefix(x.id + "|gpt-image") },
@@ -188,7 +184,7 @@ func testModelHubList() {
     expect(ModelHub.candidates(.chatJudge, ModelAsk(), accounts: [g], usage: [:], online: true, choices: choices, local: []).map(key)
            == [g.id + "|gemini-flash", g.id + "|gemini-pro"], "the judge lists Gemini's models")
 
-    // The panel's real menu, with the app's own lists (catalogs and this Mac's Eye models).
+    // Check the local screen catalog with a temporary model and engine.
     let repo = "fixture/List-Eye-2B", folder = ModelSources.hubFolder(repo), engine = MLXCluster.home + "/eye-venv-list"
     try! FileManager.default.createDirectory(atPath: folder + "/snapshots/v1", withIntermediateDirectories: true)
     try! FileManager.default.createDirectory(atPath: engine, withIntermediateDirectories: true)
@@ -197,21 +193,9 @@ func testModelHubList() {
     ModelStore.add(ModelRecord(engine: .eye, name: repo, tasks: [.vision, .eyeAction], installed: true))
     defer { ModelStore.forget(ModelRecord.id(.eye, repo)) }
     MainActor.assumeIsolated {
-        let eye = EyeController.shared, saved = eye.link
-        defer { eye.link = saved }
-        eye.link = TestEyeLink(source: { (all, usage) })
-        var menu: [String] = []
-        for row in eye.menuRows() {
-            switch row.kind {
-            case .pick(.fixed(.cloud(let id, let model?, _)), _) where !(row.checked && !row.enabled): menu.append(id + "|" + model + (row.enabled ? "" : " grey"))
-            case .pick(.localOnly, let repo?): menu.append(ModelRecord.id(.eye, repo) + (row.enabled ? "" : " grey"))
-            case .info where row.id.hasPrefix("x-"): menu.append(String(row.id.dropFirst(2)) + "| grey")
-            default: break
-            }
-        }
         let live = ModelHub.candidates(.eyeStep, ModelAsk(allowed: ask.allowed), accounts: all, usage: usage, online: CloudPick.online,
                                        choices: CloudModels.choices, local: ModelHub.localModels(.eyeStep))
-        expect(Set(rows(live)) == Set(menu) && menu.contains(ModelRecord.id(.eye, repo)), "the panel's menu = candidates: \(rows(live)) vs \(menu)")
+        expect(rows(live).contains(ModelRecord.id(.eye, repo)), "the local screen model is ready in the live list")
     }
 
     // models(for:): the same lists, with tiers by name words and abilities by kind and model.
@@ -224,7 +208,7 @@ func testModelHubList() {
     expect(codex.map(\.tier) == [.small, .large, .medium] && codex.allSatisfy { $0.unusable != nil && $0.personal },
            "tiers by smallWords and midWords, no usage left: \(codex.map(\.tier))")
     expect(!codex[1].abilities.contains(.vision) && codex[0].abilities.isSuperset(of: [.vision, .ephemeral, .pictures]), "abilities: kind + model")
-    let claude = ModelHub.models(for: c, usage: [:], online: true, skip: [EyeCloud.key(c, "sonnet")], choices: choices)
+    let claude = ModelHub.models(for: c, usage: [:], online: true, skip: [CloudResolver.key(c, "sonnet")], choices: choices)
     expect(claude.first { $0.shortTitle.lowercased().contains("haiku") }?.tier == .small
            && claude.first { key($0) == c.id + "|sonnet" }.map { $0.tier == .medium && $0.unusable != nil } == true,
            "Claude: Haiku small, Sonnet medium; a failed model is grey")
@@ -337,9 +321,9 @@ func testModelSources() {
     expect(ModelStore.accounts(using: one("ollama:gemma4:e4b")!, in: [legacy, mlx]).map(\.id) == ["ollama-local"], "Ollama names match by Ollama's rule (case, :latest)")
 
     // The Eye check (M6b): the bundled screen, drawn at points; a hit is a click in the target's rectangle (12 pt margin).
-    guard let fixture = EyeCheck.fixture else { return expect(false, "app resources have mlx_eye/check.json") }
+    guard let fixture = ScreenModelCheck.fixture else { return expect(false, "app resources have mlx_eye/check.json") }
     expect(fixture.goals.count == 5 && fixture.goals.allSatisfy { g in fixture.boxes.contains { $0.label == g.target } }, "every goal names a drawn box")
-    let png = EyeModelsStore.picture(fixture)
+    let png = ScreenModelsStore.picture(fixture)
     let image = png.flatMap { NSBitmapImageRep(data: $0) }
     expect(image?.pixelsWide == 1280 && image?.pixelsHigh == 800, "the check's screen is drawn at points")
     let save = fixture.boxes.first { $0.label == "Save" }!
@@ -347,10 +331,10 @@ func testModelSources() {
         ScreenAnswer(action: action, mark: nil, x: x, y: y, point: point, destination: nil, direction: nil, keys: nil, text: nil, url: nil,
                      valid: true, raw: "", prefillMS: 0, decodeMS: 0, totalMS: 0, needKeyframe: false)
     }
-    expect(EyeCheck.hit(answer("click", point: CGPoint(x: save.frame.midX, y: save.frame.midY)), save, screen: fixture.size), "a click on the box hits")
-    expect(EyeCheck.hit(answer("click", point: CGPoint(x: save.frame.maxX + 10, y: save.frame.midY)), save, screen: fixture.size), "within the margin hits")
-    expect(!EyeCheck.hit(answer("click", point: CGPoint(x: save.frame.maxX + 20, y: save.frame.midY)), save, screen: fixture.size), "beyond the margin misses")
-    expect(!EyeCheck.hit(answer("wait", point: CGPoint(x: save.frame.midX, y: save.frame.midY)), save, screen: fixture.size), "a wait never hits")
-    expect(EyeCheck.hit(answer("click", x: Double(save.frame.midX) / 1.28, y: Double(save.frame.midY) / 0.8), save, screen: fixture.size), "0…1000 positions are scaled to the screen")
-    expect(EyeCheck.Result(hits: 4, total: 5, misses: ["Edit"]).passed && !EyeCheck.Result(hits: 3, total: 5, misses: []).passed, "4 of 5 passes")
+    expect(ScreenModelCheck.hit(answer("click", point: CGPoint(x: save.frame.midX, y: save.frame.midY)), save, screen: fixture.size), "a click on the box hits")
+    expect(ScreenModelCheck.hit(answer("click", point: CGPoint(x: save.frame.maxX + 10, y: save.frame.midY)), save, screen: fixture.size), "within the margin hits")
+    expect(!ScreenModelCheck.hit(answer("click", point: CGPoint(x: save.frame.maxX + 20, y: save.frame.midY)), save, screen: fixture.size), "beyond the margin misses")
+    expect(!ScreenModelCheck.hit(answer("wait", point: CGPoint(x: save.frame.midX, y: save.frame.midY)), save, screen: fixture.size), "a wait never hits")
+    expect(ScreenModelCheck.hit(answer("click", x: Double(save.frame.midX) / 1.28, y: Double(save.frame.midY) / 0.8), save, screen: fixture.size), "0…1000 positions are scaled to the screen")
+    expect(ScreenModelCheck.Result(hits: 4, total: 5, misses: ["Edit"]).passed && !ScreenModelCheck.Result(hits: 3, total: 5, misses: []).passed, "4 of 5 passes")
 }

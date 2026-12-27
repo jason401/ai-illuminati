@@ -2,10 +2,10 @@ import Foundation
 import AIModels
 import AIAccounts
 
-/// B2: Eye's caller for one picked cloud model. `warm` may start the next call's process ahead (B3: Claude keeps one
+/// B2: An inference caller for one picked cloud model. `warm` may start the next call's process ahead (B3: Claude keeps one
 /// spare `claude` waiting for its message; others do nothing); `send` is one stateless screen decision as `screenCall`
 /// (the last image is the current screen, `event` gets launch/first/result/exit); `cancel` ends a spare and a running
-/// call. A caller is for one model and one set of run conditions: Eye asks for a new one when either changes and
+/// call. A caller is for one model and one set of run conditions: The client asks for a new one when either changes and
 /// cancels the old one. The caller still selects no account and decides no permission.
 public protocol ScreenCloudCall: AnyObject, Sendable {
     var ref: ModelRef { get }
@@ -22,7 +22,7 @@ extension ModelHub {
                                   timeout: TimeInterval, cancel: RunCancellation,
                                   event: @escaping (String) -> Void, onText: ((String) -> Void)?) throws -> Result<String, ModelFailure> {
         precondition((1...3).contains(images.count))
-        var conditions = run.usageKind == nil ? run.tagged("eye") : run
+        var conditions = run.usageKind == nil ? run.tagged("screen") : run
         conditions.screenEvent = event
         func send(_ urls: [URL]) throws -> Result<String, ModelFailure> {
             if urls.count < images.count {
@@ -40,7 +40,7 @@ extension ModelHub {
         return try send([])
     }
 
-    /// B2: the caller for `ref` under `run` (Eye's cloud run conditions).
+    /// B2: the caller for `ref` under `run` (server-supplied run conditions).
     public static func screenCaller(_ ref: ModelRef, run: RunConditions) -> any ScreenCloudCall {
         if case .cloud(let id, _, _) = ref, account(id)?.provider.traits.toolRules == .flags {
             return ClaudeScreenCall(ref: ref, run: run)
@@ -170,7 +170,7 @@ final class ClaudeScreenCall: ScreenCloudCall, @unchecked Sendable {
     private func makeSpare(tool: String?) -> ClaudeSpare? {
         guard !lock.withLock({ cancelled }), case .cloud(let id, let model, let effort) = ref,
               let account = ModelHub.account(id), account.provider.traits.toolRules == .flags, !account.isSchool else { return nil }
-        var conditions = (run.usageKind == nil ? run.tagged("eye") : run).picking(model: model, effort: effort)
+        var conditions = (run.usageKind == nil ? run.tagged("screen") : run).picking(model: model, effort: effort)
         // Take the ordinary launch path up to process.run(), with no screen data and no usage record.
         var next: ClaudeSpare?
         conditions.prepareScreen = { [weak self] process in

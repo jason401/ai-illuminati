@@ -5,7 +5,7 @@ import AIAccounts
 import AIModels
 
 // Generic local ModelHub API v1 (modelhub.sock, NDJSON over AF_UNIX SOCK_STREAM).
-// Any external app (Eye of Providence, Skyfall, etc.) connects with zero AI Illuminati code changes.
+// Any approved external app connects with zero AI Illuminati code changes.
 // Framing, DTOs, and image path/size validation live here; transport and policy callbacks live in ModelHubServer.
 
 public enum ModelHubErrorCode {

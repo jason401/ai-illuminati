@@ -1,4 +1,4 @@
-"""Eye of Providence's model server on 127.0.0.1, started by `mlx_cluster.py serve --engine eye`.
+"""The local screen model server on 127.0.0.1, started by `mlx_cluster.py serve --engine eye`.
 
     python -m mlx_eye.server --model REPO_OR_FOLDER [--port 8091] [--parent PID] [--context 24000] [--token-file PATH]
 

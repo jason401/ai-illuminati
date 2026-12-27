@@ -4,7 +4,7 @@ import AIAccounts
 import AILocalization
 import AIModels
 
-// Eye of Providence's model: a small vision model on this Mac (app resources `mlx_eye`, run by mlx_cluster.py
+// The local screen model: a small vision model on this Mac (app resources `mlx_eye`, run by mlx_cluster.py
 // `serve --engine eye` in its own eye venv) that keeps one conversation about the screen. The app sends a keyframe of
 // the whole screen, then only the parts that changed, and asks for one action at a time (POST /eye/…, mlx_eye/server.py).
 // Its server is a local server entry like an MLX model (LocalServer.swift): while it is on it holds this Mac's local
@@ -119,7 +119,7 @@ public enum EyeEngine {
         return "exec \"$AI_ILLUMINATI_PYTHON\" \"$AI_ILLUMINATI_MLX\" serve --engine eye --model \(quoted) --port \(port)"
     }
     static func account(_ repo: String) -> Account {
-        var account = LocalServer.account(title: "Eye · " + LocalServer.title(for: repo), address: address, model: repo, command: command(repo: repo))
+        var account = LocalServer.account(title: L("화면 모델 · ", "Screen model · ") + LocalServer.title(for: repo), address: address, model: repo, command: command(repo: repo))
         account.id = "mlx-eye-" + repo.replacingOccurrences(of: "/", with: "--")   // also the log file's name
         return account
     }
@@ -132,9 +132,9 @@ public enum EyeEngine {
         guard LocalModel.enabled else {
             return L("내 Mac 모델이 꺼져 있어요. 메뉴 막대나 설정에서 켤 수 있어요.", "Models on this Mac are turned off. Turn them on from the menu bar or Settings.")
         }
-        guard engineReady else { return L("Eye 엔진이 아직 없어요. 설정 › Eye of Providence에서 [엔진 설치]를 눌러 주세요.", "The Eye engine is not installed. Press Install Engine in Settings › Eye of Providence.") }
+        guard engineReady else { return L("화면 모델 엔진이 아직 없어요. 모델 › 화면 모델에서 [엔진 설치]를 눌러 주세요.", "The screen model engine is not installed. Press Install Engine in Models › Screen Models.") }
         let repo = picked ?? model
-        guard modelReady(repo) else { return L("\(repo) 모델이 이 Mac에 없어요. 설정 › Eye of Providence에서 받아 주세요.", "\(repo) is not on this Mac. Get it in Settings › Eye of Providence.") }
+        guard modelReady(repo) else { return L("\(repo) 모델이 이 Mac에 없어요. 모델 › 화면 모델에서 받아 주세요.", "\(repo) is not on this Mac. Get it in Models › Screen Models.") }
         // The local model's turn: an answer of another chat finishes first.
         let deadline = Date().addingTimeInterval(LocalServer.startTimeout)
         while LocalModel.gate.wait(timeout: .now() + 0.2) == .timedOut {
@@ -147,13 +147,13 @@ public enum EyeEngine {
         if let why = LocalServer.pairBlock(for: account) { return why }
         LocalModel.unloadOllama()
         LocalServer.stopAll(except: address)
-        progress?(L("Eye 모델을 켜는 중", "Starting the Eye model"))
+        progress?(L("화면 모델을 켜는 중", "Starting the screen model"))
         if let why = LocalServer.ensure(account, cancellation: cancellation, deadline: deadline, progress: { p in
             if case .activity(let text) = p { progress?(text) }
         }) { return why }
         guard let info = server(), info["id"] as? String == repo else {
             LocalServer.stop(address)
-            return L("\(port)번 포트에 Eye 서버가 아닌 다른 서버가 있어요.", "Another server, not the Eye server, answers on port \(port).")
+            return L("\(port)번 포트에 화면 모델 서버가 아닌 다른 서버가 있어요.", "Another server, not the screen model server, answers on port \(port).")
         }
         LocalServer.holdOn(address)
         mark(true)
@@ -291,7 +291,7 @@ public enum EyeEngine {
                          forHTTPHeaderField: "X-Eye-Token")
         request.httpBody = data
         let done = DispatchSemaphore(value: 0)
-        var result: Result<[String: Any], Failure> = .failure(Failure(message: L("Eye 서버가 답하지 않았어요.", "The Eye server did not answer.")))
+        var result: Result<[String: Any], Failure> = .failure(Failure(message: L("화면 모델 서버가 답하지 않았어요.", "The screen model server did not answer.")))
         let task = URLSession(configuration: .ephemeral).dataTask(with: request) { data, response, error in
             defer { done.signal() }
             let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }

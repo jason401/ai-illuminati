@@ -1,7 +1,7 @@
 # iPhone permissions: "Mini" → 권한 (contract)
 
 The phone page's top middle (this Mac's name) opens `#perm`: the same switches as the Mac's Settings (auto-approval,
-Eye's hands, Settings by AI, macOS permissions to look at). The App answers it (`app/macos/PhonePermissions.swift`,
+Settings by AI, macOS permissions to look at). The App answers it (`app/macos/PhonePermissions.swift`,
 wired in `PhoneAccess.handle`); the page (`AIRemote/RemotePage.swift`) only shows what the server sends.
 
 ## Who may change what
@@ -24,7 +24,7 @@ wired in `PhoneAccess.handle`); the page (`AIRemote/RemotePage.swift`) only show
   "paired": true,
   "canChange": true,
   "sealBroken": false,
-  "live": [{"id": "auto", "text": "자동 승인: 전부 · 바로 · 끌 때까지"}, {"id": "eye", "text": "Eye 전권"}],
+  "live": [{"id": "auto", "text": "자동 승인: 전부 · 바로 · 끌 때까지"}],
   "auto": {
     "on": true, "left": "끌 때까지",
     "length": -1, "lengths": [{"value": 3600, "title": "1시간"}, {"value": 7200, "title": "2시간"}, {"value": 14400, "title": "4시간"},
@@ -33,8 +33,6 @@ wired in `PhoneAccess.handle`); the page (`AIRemote/RemotePage.swift`) only show
     "wait": 0, "waits": [{"value": 0, "title": "바로"}, {"value": 60, "title": "1분"}, {"value": 300, "title": "5분"}],
     "recent": [{"at": "2026-12-27T05:22:00Z", "title": "샌드박스 밖 명령", "detail": "first 200 characters"}]
   },
-  "eye": {"mode": "full", "modes": [{"value": "off", "title": "끔"}, {"value": "risky", "title": "위험한 것만 묻기"},
-                                    {"value": "full", "title": "전권"}, {"value": "askAlways", "title": "모든 조작 매번 묻기"}]},
   "choiceTitles": {"off": "끔", "ask": "묻기", "on": "켬"},
   "ais": [{
     "id": "claude-1", "name": "Claude (학교)", "summary": "화면 켬 · 손 켬",
@@ -43,7 +41,7 @@ wired in `PhoneAccess.handle`); the page (`AIRemote/RemotePage.swift`) only show
               "applies": true, "enabled": true, "locked": false}]
   }],
   "mac": [{"id": "screen", "title": "화면 기록", "ok": true}, {"id": "accessibility", "title": "손쉬운 사용", "ok": true},
-          {"id": "microphone", "title": "마이크", "ok": false}, {"id": "notifications", "title": "알림", "ok": null}]
+          {"id": "notifications", "title": "알림", "ok": null}]
 }
 ```
 - `live`: what runs without cards now (the menu bar's top lines); empty when nothing does.
@@ -60,24 +58,22 @@ Body `{"version": "<from GET>", "confirm": false, "change": {...}}`, one change:
 
 | `change` | meaning |
 |---|---|
-| `{"what": "allOff"}` | auto-approval off and Eye full access → ask only for risky actions (the menu bar's Off) |
+| `{"what": "allOff"}` | auto-approval off |
 | `{"what": "autoOff"}` | auto-approval off |
 | `{"what": "autoLength", "value": 3600}` | on (or a new length) from now; `-1` until turned off |
 | `{"what": "autoScope", "value": "safe"}` | `safe` or `all` |
 | `{"what": "autoWait", "value": 60}` | `0`, `60` or `300` seconds |
-| `{"what": "eye", "value": "risky"}` | `off`, `askAlways`, `risky`, `full` |
 | `{"what": "ai", "account": "<id>", "capability": "screen", "value": "on"}` | `off`, `ask` (three-choice rows), `on` |
 
 Answers:
 - 200: the new snapshot (as GET).
 - 400 `{"error"}`: a bad body or a value not offered.
 - 403 `{"error", "pair": true}`: no or a wrong `x-perm-key`.
-- 409 `{"error", "confirm": true, "question": "Eye 전권을 켤까요?", "detail": "…"}`: a widening without `confirm`; the page
+- 409 `{"error", "confirm": true, "question": "자동 승인을 켤까요?", "detail": "…"}`: a widening without `confirm`; the page
   shows a sheet with `question` and `detail` ([취소] [켜기]) and sends the same body with `confirm: true`.
 - 409 `{"error", "stale": true}`: `version` differs (changed on the Mac meanwhile): the page reads again.
 
-Wider means: auto off → on; a longer length (until turned off the longest); `safe` → `all`; a shorter wait; Eye
-`off` < `askAlways` < `risky` < `full`; a capability `off` < `ask` < `on`.
+A wider setting enables auto-approval, extends its duration, selects `all`, shortens the wait, or moves a capability from `off` to `ask` or `on`.
 
 ## POST /api/perm/pair (chat key)
 Body `{"key": "<64 hex>"}` → 200 `{"code": "123456", "minutes": 10}`; 400 a bad key; 429 three already wait.

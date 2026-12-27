@@ -1,5 +1,5 @@
 {
-  "about": "The models window's check of an Eye model (EyeCheck): a drawn window at points, one keyframe, then each goal from the same checkpoint. A goal hits when the answer's point lands in its rectangle (12 pt margin). Passing: 4 of 5. Rectangles are top-left origin.",
+  "about": "The models window's check of a screen model (ScreenModelCheck): a drawn window at points, one keyframe, then each goal from the same checkpoint. A goal hits when the answer's point lands in its rectangle (12 pt margin). Passing: 4 of 5. Rectangles are top-left origin.",
   "screen": [1280, 800],
   "boxes": [
     {"label": "File", "rect": [20, 8, 44, 22], "kind": "menu"},

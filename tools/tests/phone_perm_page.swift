@@ -10,8 +10,8 @@ func testPhonePermPage() {
     check([#"<button class="mid" id="listTitle">"#, #"<small class="mac">"#, "#listTitle .mac:not(:empty)::after",
            "$('listTitle').addEventListener('click', () => go('#perm'))", "h === '#perm'", "e.data.open !== '#perm'",
            #"id="perm""#, "current === 'perm' ? loadPerm()"], "Mac button, startup route, push and polling")
-    check(["'autoOff'", "'allOff'", "'risky'", "a.lengths", "a.scopes", "a.waits", "✓ ", "permRecent",
-           "perm.eye.modes", "perm.ais", "perm.mac", "S.permMacNote"], "live actions, pickers, recent items, Eye, AI and macOS")
+    check(["'autoOff'", "a.lengths", "a.scopes", "a.waits", "✓ ", "permRecent",
+           "perm.ais", "perm.mac", "S.permMacNote"], "live actions, pickers, recent items, AI and macOS")
     check(["e.status === 409", "e.data.stale", "await loadPerm()", "permSheet(e.data.question, e.data.detail",
            "S.cancel", "S.permOn", "danger:true", "...body, confirm:true", "e.status === 403", "e.data.pair"],
           "confirm the same version, reread stale changes and lose change access on rejection")
@@ -41,15 +41,14 @@ func testPhonePermPage() {
       row, {...row, enabled:false}, {...row, applies:false}, {...row, locked:true}, {...row, choices:['off','ask','on']}]};
     perm = {device:'Mini', live:[], canChange:false, sealBroken:true, ais:[ai], choiceTitles:{off:'Off', ask:'Ask', on:'On'},
       auto:{lengths:[], scopes:[], waits:[], recent:[{title:'Recent item', at:'2026-12-27T00:00:00Z', detail:'<test>'}]},
-      eye:{mode:'full', modes:['off','risky','full','askAlways'].map(value => ({value, title:value}))},
-      mac:[{title:'Screen', ok:true}, {title:'Mic', ok:null}]};
+      mac:[{title:'Screen', ok:true}, {title:'Notifications', ok:null}]};
     const draw = () => { renderPerm(); return $('perm').innerHTML; };
     let h = draw();
     check($('chatTitle').textContent === 'Mini · ' + S.perm && h.includes(S.permPair) && h.includes(S.permSeal), 'view only');
     check(!h.includes('class="group live"') && !h.includes('Recent item') && h.includes('class="status ok"'), 'groups');
-    check(h.includes('data-pick="autoLength" disabled') && (h.match(/aria-pressed=/g) || []).length === 4, 'controls');
-    perm.canChange = true; perm.live = [{id:'eye', text:'Full'}]; permRecent = true; h = draw();
-    check(h.includes(S.permAllOff) && h.includes('&lt;test&gt;') && !h.includes('data-pick="autoLength" disabled'), 'live and recent');
+    check(h.includes('data-pick="autoLength" disabled') && !h.includes('aria-pressed='), 'controls');
+    perm.canChange = true; perm.live = [{id:'auto', text:'Auto'}]; permRecent = true; h = draw();
+    check(h.includes(S.permOff) && !h.includes("allOff") && h.includes('&lt;test&gt;') && !h.includes('data-pick="autoLength" disabled'), 'live and recent');
     permAI = 'a'; h = draw();
     check((h.match(/role="switch"/g) || []).length === 2 && h.includes(' disabled') && h.includes('—') &&
       h.includes(S.permLocked) && h.includes('>Ask</button>') && h.includes('&lt;private&gt;'), 'AI detail');

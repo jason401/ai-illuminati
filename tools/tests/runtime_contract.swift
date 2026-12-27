@@ -1,3 +1,4 @@
+// contract needs: app resources
 import Foundation
 import Darwin
 import AIAccounts
@@ -1503,6 +1504,7 @@ elif sys.argv[1] == "serve":
     try: time.sleep(60)
     finally: os.remove(os.path.join(home, "up")); os.remove(os.path.join(home, "run.json"))
 """#.write(to: webResources.appendingPathComponent("searxng_helper.py"), atomically: true, encoding: .utf8)
+let contractResources = ProcessInfo.processInfo.environment["AI_ILLUMINATI_TEST_RESOURCES"]
 setenv("AI_ILLUMINATI_TEST_RESOURCES", webResources.path, 1)
 func webCalls() -> [String] { ((try? String(contentsOf: webResources.appendingPathComponent("calls"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
 func webPid(_ name: String) -> pid_t? { (try? String(contentsOf: webResources.appendingPathComponent(name), encoding: .utf8)).flatMap { pid_t($0) } }
@@ -1550,7 +1552,8 @@ expect(webWait { !alive(webPid("server")) && !fm.fileExists(atPath: searxHome + 
 fm.createFile(atPath: webResources.appendingPathComponent("broken").path, contents: Data())
 let webBroken = SearXNG.ensure()
 expect(webBroken?.contains("boom from SearXNG") == true, "a SearXNG that does not start says why: \(String(describing: webBroken))")
-unsetenv("AI_ILLUMINATI_TEST_RESOURCES")
+if let contractResources { setenv("AI_ILLUMINATI_TEST_RESOURCES", contractResources, 1) }
+else { unsetenv("AI_ILLUMINATI_TEST_RESOURCES") }
 LocalWeb.loadForTests = nil; LocalWeb.resolveForTests = nil
 print("PASS: LocalWeb and SearXNG (fetch: schemes, HTML to text, entities, redirects, status errors, binary types, max_chars, Stop; search: install in the background, start and wait, results, engines down, stop)")
 
@@ -2036,3 +2039,6 @@ do {
     expect(readMsg(c2)?.type == "ok", "client 2 still responds after client 1 disconnected")
     print("PASS: ModelHub API v1 (framing, Double->Int boundary, DTOs, image guards, LOCAL_PEERTOKEN, auth, streaming, real CLI, cancel, school block all purposes, screen.session.*, concurrent clients, EOF cleanup)")
 }
+
+guard let fixture = ScreenModelCheck.fixture else { fatalError("FAIL: app resources have mlx_eye/check.json") }
+expect(fixture.goals.count == 5 && fixture.goals.allSatisfy { g in fixture.boxes.contains { $0.label == g.target } }, "every goal names a drawn box")

@@ -50,7 +50,7 @@ func testModelHubAPI() {
     AutoApproval.start(3600)
     expect(AutoApproval.active(), "auto-approval active for neverAuto check")
 
-    let peer = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: "local.aiilluminati.eyeofprovidence",
+    let peer = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: "org.example.viewer",
                             signingCertSHA256: String(repeating: "ab", count: 32))
     var seenCard: ProjectApproval?
     store.askApproval = { req, _, _ in
@@ -61,13 +61,13 @@ func testModelHubAPI() {
         return .allowed
     }
 
-    let first = store.authenticate(peer: peer, appName: "Eye of Providence", token: nil, cancel: RunCancellation())
+    let first = store.authenticate(peer: peer, appName: "Viewer", token: nil, cancel: RunCancellation())
     var issuedToken = ""
     var clientID = ""
     switch first {
     case .approved(let client, let token):
         expect(token != nil && token!.count == 64, "first approval issues a 256-bit hex token")
-        expect(client.displayName == "Eye of Providence" && client.bundleID == peer.bundleID, "client metadata pinned")
+        expect(client.displayName == "Viewer" && client.bundleID == peer.bundleID, "client metadata pinned")
         expect(client.tokenHash == ModelHubCrypto.sha256Hex(token!), "stored hash matches issued token")
         expect(client.tokenHash != token!, "raw token is never stored as tokenHash")
         issuedToken = token!
@@ -84,7 +84,7 @@ func testModelHubAPI() {
 
     // Reconnect with valid token -> approved without showing card.
     seenCard = nil
-    switch store.authenticate(peer: peer, appName: "Eye of Providence", token: issuedToken, cancel: RunCancellation()) {
+    switch store.authenticate(peer: peer, appName: "Viewer", token: issuedToken, cancel: RunCancellation()) {
     case .approved(let client, let token):
         expect(client.id == clientID && token == nil && seenCard == nil, "valid token authenticates without card")
     case .denied(let code, let msg):
@@ -93,7 +93,7 @@ func testModelHubAPI() {
 
     // Wrong token -> denied immediately WITHOUT showing an approval card.
     seenCard = nil
-    switch store.authenticate(peer: peer, appName: "Eye of Providence", token: String(repeating: "00", count: 32), cancel: RunCancellation()) {
+    switch store.authenticate(peer: peer, appName: "Viewer", token: String(repeating: "00", count: 32), cancel: RunCancellation()) {
     case .denied(let code, _):
         expect(code == ModelHubErrorCode.unauthorized && seenCard == nil, "wrong token denied immediately without card")
     case .approved:
@@ -103,7 +103,7 @@ func testModelHubAPI() {
     // Wrong certificate hash with valid token -> denied (pinned cert check!).
     let spoofedPeer = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: peer.bundleID,
                                    signingCertSHA256: String(repeating: "cd", count: 32))
-    switch store.authenticate(peer: spoofedPeer, appName: "Eye of Providence", token: issuedToken, cancel: RunCancellation()) {
+    switch store.authenticate(peer: spoofedPeer, appName: "Viewer", token: issuedToken, cancel: RunCancellation()) {
     case .denied(let code, _):
         expect(code == ModelHubErrorCode.unauthorized, "mismatched signing certificate must be rejected")
     case .approved:
@@ -113,7 +113,7 @@ func testModelHubAPI() {
     // 3. TokenStatsModel.kindName resolves "external:<clientId>" using the client's displayName.
     ModelHubApp.shared.store.reload()
     let formatted = TokenStatsModel.kindName("external:" + clientID)
-    expect(formatted.contains("Eye of Providence"), "TokenStats labels external:<clientId> with displayName: \(formatted)")
+    expect(formatted.contains("Viewer"), "TokenStats labels external:<clientId> with displayName: \(formatted)")
     let fallback = TokenStatsModel.kindName("external:deadbeef12345678")
     expect(fallback.contains("deadbeef"), "TokenStats falls back to id prefix for unknown external client: \(fallback)")
 
@@ -131,14 +131,14 @@ func testModelHubAPI() {
     // A broken list reads empty, but the app gets a new card, with its old token too (one broken seal once blocked
     // every app for good): only the newly approved app is kept, the old token stays refused, the seal reads whole.
     seenCard = nil
-    switch store.authenticate(peer: peer, appName: "Eye of Providence", token: issuedToken, cancel: RunCancellation()) {
+    switch store.authenticate(peer: peer, appName: "Viewer", token: issuedToken, cancel: RunCancellation()) {
     case .approved(let client, let token):
         expect(seenCard != nil && token != nil && token != issuedToken && client.id != clientID,
                "tampered seal never passes the old token; a new card approves the app again")
         expect(!SealedSettings.read(ModelHubClientsStore.settingsKey).broken && store.clients.map(\.id) == [client.id],
                "approving after a broken seal keeps only that app and reseals the list")
         seenCard = nil
-        if case .approved = store.authenticate(peer: peer, appName: "Eye of Providence", token: issuedToken, cancel: RunCancellation()) {
+        if case .approved = store.authenticate(peer: peer, appName: "Viewer", token: issuedToken, cancel: RunCancellation()) {
             expect(false, "a token from the broken list stays refused")
         }
         expect(seenCard == nil, "the old token on a whole list is refused without a card")
@@ -149,7 +149,7 @@ func testModelHubAPI() {
     UserDefaults.app.set("[]", forKey: ModelHubClientsStore.settingsKey)
     SealedSettings.refuseForTests = true
     seenCard = nil
-    if case .approved = store.authenticate(peer: peer, appName: "Eye of Providence", token: nil, cancel: RunCancellation()) {
+    if case .approved = store.authenticate(peer: peer, appName: "Viewer", token: nil, cancel: RunCancellation()) {
         expect(false, "no Keychain: no approval")
     }
     expect(seenCard == nil, "no Keychain: no card that could not be kept")
@@ -239,6 +239,9 @@ func testModelHubAPI() {
         let peer: ModelHubPeer
         func verify(fd: Int32) -> Result<ModelHubPeer, ModelHubWireError> { .success(peer) }
     }
+    // A separately signed client uses the same transport, with its own grant, display name and token.
+    let replacement = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: "org.example.skyfall",
+                                   signingCertSHA256: String(repeating: "ef", count: 32))
     let sockDir = "/tmp/mh-app-\(UUID().uuidString.prefix(8))"
     let sock = sockDir + "/s.sock"
     let app = ModelHubApp.shared
@@ -251,7 +254,7 @@ func testModelHubAPI() {
         app.stop()
         try? FileManager.default.removeItem(atPath: sockDir)
     }
-    app.start(socketPath: sock, peerVerifier: FixedPeer(peer: peer))
+    app.start(socketPath: sock, peerVerifier: FixedPeer(peer: replacement))
     expect(app.isRunning, "ModelHubApp server started")
 
     // Connect over UDS, perform hello, verify status works, then test real HTTP mlx_eye session + cancel!
@@ -282,11 +285,12 @@ func testModelHubAPI() {
         return buf.isEmpty ? nil : try? JSONDecoder().decode(ModelHubServerMessage.self, from: buf)
     }
 
-    sendLine(#"{"id":"h1","op":"hello","params":{"protocol":1,"appName":"Eye of Providence"}}"#)
+    sendLine(#"{"id":"h1","op":"hello","params":{"protocol":1,"appName":"Skyfall"}}"#)
     let helloReply = pumped { readLine() } ?? nil
     expect(helloReply?.type == "ok", "hello approved via app store: \(String(describing: helloReply))")
     let liveClientID = helloReply?.data?.objectValue?["clientId"]?.stringValue ?? ""
-    expect(!liveClientID.isEmpty, "hello returned clientId")
+    expect(!liveClientID.isEmpty && liveClientID != clientID && app.store.displayName(for: liveClientID) == "Skyfall",
+           "a replacement client has its own identity and name")
 
     sendLine(#"{"id":"s1","op":"status"}"#)
     let statusReply = readLine()
@@ -364,7 +368,7 @@ func testModelHubAPI() {
             inner.score(candidates, question: question, fromCheckpoint: fromCheckpoint, cancel: cancel)
         }
     }
-    let httpSrv = ModelHubServer(socketPath: sockDir + "/http.sock", peerVerifier: FixedPeer(peer: peer), authorizer: app.store)
+    let httpSrv = ModelHubServer(socketPath: sockDir + "/http.sock", peerVerifier: FixedPeer(peer: replacement), authorizer: app.store)
     httpSrv.screenSessionFactory = { _ in ReadyRealLocalSession(inner: LocalScreenSession(repo: "mlx-community/Qwen3.5-2B-4bit")) }
     try! httpSrv.start()
     defer { httpSrv.stop() }
@@ -382,7 +386,7 @@ func testModelHubAPI() {
         return buf.isEmpty ? nil : try? JSONDecoder().decode(ModelHubServerMessage.self, from: buf)
     }
     let liveToken = helloReply?.data?.objectValue?["issuedToken"]?.stringValue ?? ""
-    hSend(#"{"id":"hh","op":"hello","params":{"protocol":1,"appName":"Eye of Providence","token":"\#(liveToken)"}}"#)
+    hSend(#"{"id":"hh","op":"hello","params":{"protocol":1,"appName":"Skyfall","token":"\#(liveToken)"}}"#)
     expect(hRead()?.type == "ok", "http server hello ok")
     hSend(#"{"id":"hs","op":"screen.session.start","params":{"sessionId":"live"}}"#)
     expect(hRead()?.type == "ok", "real HTTP LocalScreenSession started")

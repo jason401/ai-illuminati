@@ -3,9 +3,9 @@ import Network
 import AIAccounts
 
 // The cheapest connected cloud model for a small, frequent job, shared by the chat's message judge (AIChat's RouteJudge)
-// and Eye of Providence's next step (EyeCloud): of each kind in the caller's order, the account with the most usage left
+// and screen requests: of each kind in the caller's order, the account with the most usage left
 // that is signed in and allowed, with Claude's Haiku or the smallest model its catalog lists, at low effort.
-// Who is allowed (a chat's company lock, Eye's screen permission and no Enterprise account) stays with the caller.
+// Who is allowed (a chat's company lock, screen permission and no Enterprise account) stays with the caller.
 public enum CloudPick {
     public struct Pick: Equatable {
         public let account: Account

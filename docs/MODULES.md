@@ -47,7 +47,7 @@ A failing check means the code changes, not the check. If a check must change, w
 | G5 `@testable` (fast) | none in `app/macos` or `*_contract.swift` (comments and strings ignored) | app files using insides through the test build's `-enable-testing` |
 | G6 documents (fast) | the backticked `AI…` names in AGENTS.md "Module rules" and the `### AI…` sections under "Module map" here equal the module folders; that section ≤ 2,000 characters; AGENTS.md + CLAUDE.md ≤ 25,000 (the app passes 30,000, AGENTS.md first); `tools/test_map.txt` has a line per module, real test names only, and every test a module's rows below name (`tools/affected_tests.py`, guarded too) | stale rule documents; a selective run that skips a named test |
 | G7 guard hashes (fast) | sha256 of the guard files and run_mode2's `# >>> module checks` blocks (exactly two) against `tools/module_guard.sha256`; update with `zsh tools/check_modules.sh guard` | quietly weakening a guard: the change shows in the same commit |
-| G8 direct model access (fast, **fail** on locked scopes; open scopes warn) | counts references to model types, provider constants and `Illuminati` members except `id` and `name` by scope and Swift file (`tools/model_access.txt`), with a total. Like G5, ignores comments and strings including interpolation (check `\(...)` by hand). Rows marked `fail` fail on any match: AIChat, AIProjects, AIWorkspace, AIChatRecords, AssistantApp and ToolHub since B9 (2026-12-25), AIEye since C6 (2026-12-26). Every scope is locked now; a row without `fail` would only warn | direct dependencies going unnoticed during the ModelHub migration; a scope already moved to ModelHub sliding back |
+| G8 direct model access (fast, **fail** on locked scopes; open scopes warn) | counts references to model types, provider constants and `Illuminati` members except `id` and `name` by scope and Swift file (`tools/model_access.txt`), with a total. Like G5, ignores comments and strings including interpolation (check `\(...)` by hand). Rows marked `fail` fail on any match: AIChat, AIProjects, AIWorkspace, AIChatRecords, AssistantApp and ToolHub since B9 (2026-12-25), AIMacControl after extraction. Every scope is locked now; a row without `fail` would only warn | direct dependencies going unnoticed during the ModelHub migration; a scope already moved to ModelHub sliding back |
 | S1 API snapshots (slow) | each module's public declarations (`swift-symbolgraph-extract`, public and open, no synthesized members, sorted text) equal `docs/api/<Name>.txt`; update with `zsh tools/check_modules.sh snapshot` | bulk `public` slipping by unseen |
 | S2 boundaries (slow) | each `boundary` line (`code<TAB>name[<TAB>hidden]`) compiled outside the module must fail with exactly the "inaccessible due to 'internal'" (or, hidden, "cannot find … in scope" for a type that exists inside) error and no other | boundary checks that pass for another reason |
 | S3 sizes (fast and slow, no compiler) | every `app/macos/*.swift` and `app/modules/*/*.swift` ≤ 1,500 lines, every module ≤ 25% of all module lines (`tools/size_limits.txt`, a reason per line); a file or module already over keeps its size of 2026-12-22 as a ceiling that only goes down; over a cap or ceiling **fails**. `python3 tools/check_modules.py sizes` lists them; after code shrinks (S3 warns) `sizes --lower` lowers the ceilings and its own hash line; a higher ceiling, a new exception or a cap is a guard change (hashed, G7) | one file or module becoming where everything goes; a size warning nobody acts on |
@@ -243,13 +243,13 @@ The map below is the final ownership; step reports are in `docs/modules-history.
 | AILocalization | L(), AppLanguage | none |
 | AISpaces | Space storage, versions, checks, isolated WebView | AIAccounts, AILocalization |
 | AIModels | the local model list, roles (which model a feature uses), uses, models.json, ModelHub's value types; data only | AIAccounts, AILocalization |
-| AIRuntime | ModelHub (the one way chat, Eye and pictures reach a model), CLI execution (`CLI*`·`Cloud*`), local models (`Local*`), Stop, sessions, streams, usage | AIAccounts, AILocalization, AIModels |
+| AIRuntime | ModelHub (the one way chat, external clients and pictures reach a model), CLI execution (`CLI*`·`Cloud*`), local models (`Local*`), Stop, sessions, streams, usage | AIAccounts, AILocalization, AIModels |
 | AIWorkspace | folder permissions, documents bridge, backup/Undo, whole AutoGuard, tool types, disk sizes | AIAccounts, AILocalization, AIRuntime |
 | AIProjects | Git work, repository locks, approvals, TODO storage/scheduling, project info/creation; Git/Plan/Task/TodoAdd/ProjectMaker providers | AIAccounts, AILocalization, AIRuntime, AIWorkspace |
 | AIChatRecords | chat record values (pictures, documents, sync origins…), the chats/ path, dropped files, collab log, disk report; no providers; knows no Discussion | AIAccounts, AILocalization, AIRuntime, AIWorkspace |
 | AIChat | chat records/state/storage, routing, meetings/reviews, ask_ai, attachments, DeviceSync, chat/Space views; Peer/Convene/Delegate/Chat/Memory/Storage/Skill providers | AIAccounts, AILocalization, AIRuntime, AIWorkspace, AIProjects, AISpaces, AIChatRecords |
 | AIIntegrations | external MCP connections and their sign-in (AI Face is one the user adds), Codex's MCP switch; no providers | AIAccounts, AILocalization, AIRuntime (interface only), AIWorkspace |
-| AIEye | Eye's controller, goal loop, hands, ears, screen, marks, prompt and bench, the models window's Eye check, Mac control (MacControl, MacElements); no providers | AIAccounts, AILocalization, AIModels, AIRuntime |
+| AIMacControl | Chat screen and input tools, per-answer permission checks | AIAccounts, AILocalization |
 | AIRemote | the iPhone page and its 127.0.0.1 server (key check, HTTP parsing); knows no chat | AILocalization |
 | AIAssistant | assistant identity, lane, wake schedule, and scoped tool policy | AIAccounts, AILocalization, AIWorkspace, AIRuntime (interface only) |
 | App (app/macos) | startup, menu/settings, screens, update/login, wiring and explicit provider list; ExternalMCP conformance | all thirteen modules, each imported directly by the files that use it |
@@ -262,7 +262,7 @@ AIChat         -> AIChatRecords, AIProjects, AISpaces, AIWorkspace, AIRuntime, A
 AIChatRecords  -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIProjects     -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
 AIIntegrations -> AIWorkspace, AIRuntime, AIAccounts, AILocalization
-AIEye          -> AIRuntime, AIModels, AIAccounts, AILocalization
+AIMacControl   -> AIAccounts, AILocalization
 AIAssistant    -> AIWorkspace, AIAccounts, AILocalization, AIRuntime (interface only)
 AIWorkspace    -> AIRuntime, AIAccounts, AILocalization
 AIRuntime      -> AIModels, AIAccounts, AILocalization
@@ -273,9 +273,9 @@ AIAccounts     -> {}
 AILocalization -> {}
 ```
 
-No feature module imports AIIntegrations or AIEye. Projects imports no Chat; Runtime imports no Workspace.
+No feature module imports AIIntegrations or AIMacControl. Projects imports no Chat; Runtime imports no Workspace.
 Every module that imports AIRuntime declares `AIModels*` (interface only), or plain `AIModels` when it imports it too
-(AIEye): Swift loads a dependency's imports too.
+because Swift loads a dependency's imports too.
 `tools/check_module_dependencies.py` compares each module's dependencies and real imports with this fixed direction
 map before compilation. It rejects undeclared imports, forbidden declarations even if they would compile, unknown
 modules, duplicate or unused declarations and cycles. Missing dependencies means an empty list. AIIntegrations'
@@ -336,8 +336,7 @@ These are app-internal seams: no new module or public symbol.
 App cleanup (Settings.swift 2,351 lines and the rest of `app/macos`, 7,402 lines on 2026-11-15, counted as in the size
 line above) is outside the modules follow-up (T5). The old S3 warned only above `# baseline-lines` (7,054) in
 `tools/app_files.txt` and was about 3× over (22,080) when it was replaced on 2026-12-22: the App total is no longer
-limited, its files are. Settings.swift (3,506) and EyeApp.swift (2,248) have ceilings; AIChat's share 37.6 % (its split
-candidates are NO-GO: `docs/aichat-split-measure.md`).
+limited, its files are. See `tools/size_limits.txt` for file ceilings and the adjusted 38% chat share after extracting the standalone app.
 
 Startup, ToolHub, ChatLinksApp/ChatScreensApp, RunConditions.app, settings/windows/menu, notifications, login and
 updater remain App composition or platform work. Gemini allowWeb in RunConditionsApp still expresses App policy;
@@ -423,8 +422,8 @@ Guard changes (run_mode2's module block, guard files) are recorded with date and
 | New account: private (0700) folder, Codex login in a file there, one Gemini entry | Settings `AppModel.add` | contract: new accounts | none |
 | `EnterpriseLock` (a stored value only; the rules stay in Enterprise.swift): here so `SpaceManifest` can keep it | Enterprise, Discussion, Solo, Todo, SpaceView, AISpaces | none | "an Enterprise Space is changed only by its organization", Enterprise lock |
 | Capability choices are saved in `UserDefaults.app` per account ID and capability. Missing or unknown choices use defaults (terminal, outside-the-sandbox requests and web on, the others off). | Settings by AI | contract: defaults, account and capability isolation, fresh process read | none |
-| Sealed permission switches (2026-12-27, `SealedSettings`): `aiCapabilities.*`, `autoApprovalUntil`/`Wait`/`Scope`, `eyeHandsFull` and `modelHubClients` carry an HMAC (a secret in the login Keychain, in memory for tests) in `permissionSeal`, the list sealed too; a value written, deleted or added around the app reads `broken` and its owner takes its narrowest value (a capability off, auto-approval off, safe, 5 minutes, no full access, no external clients) until the app sets it again; a changed list starts again strict (a switch not set since reads broken); no Keychain: every switch reads broken; the first run seals what is there | AICapabilities, AutoApproval, EyeHands, LocalIlluminati, PhonePermissions, ModelHubApp | none (needs the app's Keychain) | `permission_seal.swift` testPermissionSeal, testPhonePermissions, testModelHubAPI |
-| `Account.Provider.traits` (2026-12-25, A1): one table of what each provider does (kind, streams, searchOnly, pictures, effort, sessions, ephemeral, userSettings, catalog, maxPromptBytes, paints, youtube); the only `switch` over the provider for these questions; `Account.isCloud`/`isLocal` read its kind | Answerer, EyeCloud, CloudModels, Local, LocalHands, LocalServer, ModelSources, AICapabilities | contract: provider traits | testEye (EyeCloud.allowed: Enterprise, screen off, Gemini, local never), every Answerer path per provider |
+| Sealed permission switches (2026-12-27, `SealedSettings`): `aiCapabilities.*`, `autoApprovalUntil`/`Wait`/`Scope`, `modelHubClients` carry an HMAC (a secret in the login Keychain, in memory for tests) in `permissionSeal`, the list sealed too; a value written, deleted or added around the app reads `broken` and its owner takes its narrowest value (a capability off, auto-approval off, safe, 5 minutes, no external clients) until the app sets it again; a changed list starts again strict (a switch not set since reads broken); no Keychain: every switch reads broken; the first run seals what is there | AICapabilities, AutoApproval, LocalIlluminati, PhonePermissions, ModelHubApp | none (needs the app's Keychain) | `permission_seal.swift` testPermissionSeal, testPhonePermissions, testModelHubAPI |
+| `Account.Provider.traits` (2026-12-25, A1): one table of what each provider does (kind, streams, searchOnly, pictures, effort, sessions, ephemeral, userSettings, catalog, maxPromptBytes, paints, youtube); the only `switch` over the provider for these questions; `Account.isCloud`/`isLocal` read its kind | Answerer, ScreenCloudPolicy, CloudModels, Local, LocalHands, LocalServer, ModelSources, AICapabilities | contract: provider traits | testModelHubList, every Answerer path per provider |
 
 `AICapability` and `CapabilityRule` are public so Settings by AI can list the choices and AIRuntime and AIWorkspace
 can share the same types. `AICapabilities.rule` is the shared read API and `AICapabilities.set` is the settings
@@ -433,7 +432,7 @@ screen's write API. The settings screen decides which choices to offer each prov
 it offers `run_outside_sandbox` and again before it runs an allowed card.
 `SealedSettings` (`read`, `Read`, `set`, `sealed`, `sealKey`, `anyBroken`, `canSeal`, `onBroken`, `onChange`; 2026-12-27): an AI that may run
 commands could widen its own switches with `defaults write` or the plist around every card; public because the switches' owners
-sit in AIProjects (AutoApproval), AIEye (EyeHands) and AIRuntime (Illuminati's migration), and the App's `PhonePermissions` logs
+sit in AIProjects (AutoApproval) and AIRuntime (Illuminati's migration), and the App's `PhonePermissions` logs
 every change (`onChange`: the iPhone hears of a widening made anywhere) and tells the user of a broken seal (`onBroken`).
 `set` runs on the main thread (callers off it wait for it and must hold no lock the main thread takes): a ModelHub
 approval writing from a socket thread under the lock hung the app (2026-12-27). `canSeal` (2026-12-27): whether a change
@@ -474,7 +473,7 @@ removed outside the app (`ollama rm`, `hf`) keep the list right.
 | Promise | Users (files) | Module test | User tests (mode2.swift unless named) |
 |---|---|---|---|
 | `models.json` in `AccountStore.supportDir` (test home in tests), pretty and sorted; unknown keys ignored, missing ones empty; an unreadable file is set aside | ModelsWindow, EyeEngine, ImageEngine | contract | testModelSources (models_app.swift) |
-| Roles: a pick survives; an old setting (`eyeModel`, `pictureModel`) moves in once, never over a pick, and stays for older apps; `roles` string values also store `"auto:<tier>"`, `"cloud:<accountID>|<model>|<effort>"` (and legacy `"cloud:<id>|<model>"`), and `"local"` without new JSON fields, falling back to `role.defaultChoice` on unknown or disallowed values | EyeEngine.model, ImageEngine.preferred/preferredEdit, ModelsWindow | contract | testEye, testImageEngine |
+| Roles: a pick survives; an old setting (`eyeModel`, `pictureModel`) moves in once, never over a pick, and stays for older apps; `roles` string values also store `"auto:<tier>"`, `"cloud:<accountID>|<model>|<effort>"` (and legacy `"cloud:<id>|<model>"`), and `"local"` without new JSON fields, falling back to `role.defaultChoice` on unknown or disallowed values | EyeEngine.model, ImageEngine.preferred/preferredEdit, ModelsWindow | contract | testModelHub, testImageEngine |
 | `scan`: each source's records once, added models not on disk as not installed, saved status/profile/last use joined | ModelsWindow, EyeEngine (choices) | contract | testModelSources |
 | `usedBy`/`unused`: roles and local accounts (an Eye repo an MLX account chats with too) are uses; clean-up = installed, deletable, unpinned, not in effect (`keep`: automatic defaults, the running venv), unused 30 days | ModelsWindow (delete check, clean-up list) | contract | testModelSources |
 
@@ -658,7 +657,7 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   stream-json with partial messages and `onText` the whole text after every piece (no 80 ms throttle, a finished line
   must not wait for the next piece); the same timeout, cancellation and result, no Chrome (internal
   `RunConditions.textOnly`) and no other progress. Other providers answer whole through `ask`. Public because
-  AIRuntime's EyeCloud is its first caller but the App may stream another one-shot call later; checked in testEyeCloudCLI.
+  ModelHub uses this for streaming one-shot calls. The runtime contract and testModelHubRun exercise the fake CLI.
 - `ModelHub.toolForTests` (B9; `Answerer.toolForTests` before): the only public test hook, so `runtime_contract.swift` can run a
   fake CLI from outside; the app never sets it (run_mode2 stage 1 checks that no app file names it).
 - `DebateCancellation` (`init`, `isCancelled`, `child`, `attach`, `detach`, `cancel`, `end`): the app makes the tokens
@@ -770,30 +769,23 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   once), `preferredEdit` the `image.edit` role (the edit's model when it edits; the models window's roles tab).
   2026-12-15, one way to the picture models: `Order`/`order` (Settings by AI → Illuminati's picture maker, off/last/first:
   where this Mac's picture model stands among the cloud picture makers; read by AIChat's pictureDrawers, set by the App's grid).
-- `EyeEngine` (2026-12-21, Eye of Providence's model, `app/resources/mlx_eye`, run by the helper's `serve --engine eye`
-  in its own eye venv): `choices`/`model` (the panel's model menu; 2026-12-22 `models` became `choices`: the "eye" list of
-  local_models.json, `Entry`/`catalog`, then Eye models the user added in the models window; `model` is the AIModels
-  `eye.pointer` role, the old `eyeModel` setting moved in once), `Profile`/`profile` (2026-12-22: the keyframe budget,
-  context or exact crops and re-key share per model, from the list's measured values with the user's changes on top;
-  the App loop reads them instead of "is it the first model"), `rekeyShare` (how much of the screen may change before
-  the app sends a keyframe instead of parts: the 2B model cannot point inside parts), `isOn` (the panel's state; while on,
-  `LocalServer.pairBlock` refuses other local models with its words, so a TODO waits, and `stopAll` keeps it unless
-  quitting or `eye: true`, the model folder moving), `engineReady`/`modelReady`/`install`/`pull` (the panel's setup
-  buttons), `start`/`stop`, and the steps `keyframe`/`delta`/`decide`/`reset` with `Fed`, `Answer` and `Failure` (the App
-  loop sends pictures and turns an answer into an action for AIIntegrations' `EyeHands`). Its port, start command, account
-  and HTTP stay internal. `LocalServer.stopAll(eye:)`: LocalStorage stops it before moving the model folder.
+- `EyeEngine` supplies the shared local screen engine. Its existing catalog identifiers, URLs, model choices and
+  `mlx_eye` environment remain compatible. The Models window uses `choices`, `profile`, `install`, `pull` and readiness,
+  the menu observes `isOn`, and ModelHub sessions use `start`, `stop`, `keyframe`, `delta`, `decide`, `reset` and checkpoints.
+  The engine returns data. The requesting client owns screen capture, action selection, permissions and execution.
+  Its HTTP transport stays internal. `LocalServer.stopAll(eye:)`: LocalStorage stops it before moving the model folder.
 - `ModelSources` (2026-12-22, `LocalModelSources.swift`: `registerAll`): the App registers AIRuntime's readers of the disk with
   AIModels' list at start (Ollama manifests, the Hugging Face cache as Eye and MLX records, picture manifests, the
   user's local servers (listed, never deleted), the engines' venvs, Apple's speech recognition). Each reads files only (no helper run, nothing started); the readers and
   the use notes (`touch` from `LocalServer.ask`, Ollama's `ask`, `ImageEngine.draw`, `EyeEngine.start`) stay internal.
   Tested in testModelSources (models_app.swift).
   2026-12-22 (models window): `ModelSources.remove` (deletes a record's files the engine's own way: Ollama, `hf cache rm`,
-  the picture folder, `MLXCluster.removeVenv` for an engine folder; refuses Eye's model while Eye runs on it),
+  the picture folder, `MLXCluster.removeVenv` for an engine folder; refuses an active screen model),
   `MLXCluster.removeVenv` (mlx_cluster.py `venv-remove`: keeps the newest venv of each kind and one a server runs from),
-  `EyeEngine.start(repo:)` (another model than the role's, for the check). `EyeCheck` (`Box`, `Goal`, `Fixture`, `Result`,
-  `fixture`, `run`): the Eye tab's Check of an added model on the drawn screen of `mlx_eye/check.json` (the App draws it at
+  `EyeEngine.start(repo:)` (another model than the role's, for the check). `ScreenModelCheck` (`Box`, `Goal`, `Fixture`, `Result`,
+  `fixture`, `run`): the Screen Models tab's Check of an added model on the drawn screen of `mlx_eye/check.json` (the App draws it at
   points); 4 of 5 clicks in their boxes (12 pt margin) mark it verified in AIModels. Scoring is internal (`point`, `hit`).
-  Tested in testModelSources. Moved to AIEye in C4 (2026-12-26).
+  Tested in testModelSources. The runtime contract checks the same fixture.
 - `ModelHub` (A8, 2026-12-25) exposes `pick` for features to request a role (B2 adds `pick(_:_:accounts:usage:probe:)`
   so chat routing and Settings status pass their own accounts/usage and skip Google's network probe on the main thread),
   and `choice` and `set` for settings and menus to share its saved selection. `update(accounts:usage:)` lets App startup feed the same account and usage
@@ -802,29 +794,11 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   A9 (2026-12-25) adds the list and capability calls features read instead of the catalogs: `models(for:)` (a cloud
   account's CloudModels.choices or the local AI's Illuminati.models as `ModelInfo`, tiers by the small/mid name words and
   LocalModel.tier, abilities by provider traits and the model's values), `info(_:)` for an account (the model it answers
-  with) and for a `ModelRef`, `candidates(_:_:)` (a role's menu rows, grey ones with `unusable`; the general form of
-  EyeCloud.entries/excluded), `usage(_:)` (the menu's last reading), `online` and `localLoad`. `unusable` holds only
-  every model's reasons (sign-in, no usage, a failed model, not listed, offline; CloudResolver.unusable, which
-  EyeCloud.unusable now calls after its own); consent and screen permission stay with the feature (`ModelAsk.allowed`).
-  Tested in testModelHubList (Eye's menu rows = `candidates(.eyeStep)`; `models(for:)` = the catalogs).
-  C2a (2026-12-25, 26/40): `pick(_:_:accounts:usage:probe:choice:)` takes a choice not saved yet (Eye's menu tries a new
-  one while Eye is on and saves it only once the switch worked; nil: the role's), and `candidates(_:_:accounts:usage:)`
-  reads the same explicit accounts and usage as that `pick`, so Eye's menu and its steps read one source. Tested in
-  testEye (testEyeBrainMove: the old `eyeBrain` values pick as before, a picked model with no usage or an Enterprise one
-  is unavailable, the menu = EyeCloud.entries/excluded).
-  C2b (2026-12-25, 27/40, `LocalScreenSession.swift`, `ModelHub.swift`, `ModelHubRun.swift`): Eye runs local and cloud
-  steps through ModelHub alone (`LocalEyeBrain` caches the active `screenSession(screenModel)` across a run, and
-  `decideCloud`/`verifyCloud` call `stream`/`ask` with `ephemeral: true` and `images`), clearing G8 in
-  `app/macos/Eye*.swift` to 0: `screenModel` (`eye.pointer` as `ModelRef`, get/set for EyeEngine.model), `screenIsOn`
-  (O(1) `EyeEngine.isOn` check without re-reading `models.json`), `screenEngineReady`, `screenModelReady(_:)`,
-  `installScreenEngine(progress:)`, `pullScreenModel(_:cancel:progress:)` (the panel/settings engine and model checks
-  without naming EyeEngine), `unusable(_:model:need:personal:usage:broken:allow:)` (single unavailability check shared
-  by EyeController and EyeCloud.unusable: missing account, school lock, required abilities, caller's feature rule, then
-  CloudResolver.unusable), `plainPrefix(_:)` (Codex's shell/web off prefix for one-shot replies, so Eye needs no
-  `.codex` constant) and `withTemporaryImage(_:prefix:name:_:)` (writes a 0600 PNG in a 0700 folder under
-  `Answerer.chatDir` and removes both on return, keeping the path and file-mode rule in AIRuntime).
-  `LocalScreenSession.stop()` also refreshes LocalWatch. Tested in testEye, testEyeCloudCLI (including direct
-  EyeController.decideCloud/verifyCloud streaming and cancel checks), testEyeRecovery and testModelHubRun.
+  with) and for a `ModelRef`, `candidates` for a role, `usage`, `online` and `localLoad`. Explicit account, usage and choice
+  inputs let clients preview a selection without changing the saved role. `unusable` reports unavailable choices.
+  `screenModel`, `screenIsOn`, `screenEngineReady`, `screenModelReady`, `installScreenEngine` and `pullScreenModel` expose
+  screen engine management. `plainPrefix` supplies the restricted prompt and `withTemporaryImage` removes its private
+  PNG and folder on return. Tested in testModelHubList, testModelHubRun and testModelHubAPI.
   A10 (2026-12-25) adds running a model through the hub, thin calls over the old paths (callers move in B and C):
   `ModelRequest` (Answerer.ask's arguments as one value plus `ephemeral`; here, not in AIModels, until RunConditions moves in
   D1), `ask(_:_:cancel:progress:)` for an account and `ask(_:_:cancel:)`/`stream(_:_:cancel:onText:)` for a `ModelRef` (a
@@ -842,7 +816,7 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   (multiple choice on the held screen, nothing generated; Kamil K2), each with a public default in the protocol's own
   extension: `score` fails `unsupported` and `yesNo` is the score of "yes" against "no", so a session (or a test's fake)
   that cannot score says so and every scoring session answers yes/no the same way. LocalScreenSession posts
-  `/eye/score`; its wire and words (`ScreenScoring`) stay internal (contract: fake engines; testEyeIntent: the reply). Tested in testModelHubRun (model_hub_run.swift: each call against its old path, fake_claude.py, pretend
+  `/eye/score`; its wire and words (`ScreenScoring`) stay internal (contract: fake engines; runtime contract: reply). Tested in testModelHubRun (model_hub_run.swift: each call against its old path, fake_claude.py, pretend
   picture and Eye servers).
   B4 (2026-12-25, `ModelHubPictures.swift`) gives the chat this Mac's picture models through the hub, so AIChat names
   neither ImageEngine nor PictureSettings: `pick(.imageDraw)`/`pick(.imageEdit)` now answer with ImageEngine's choice
@@ -925,64 +899,14 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   `ModelHubAuthResult`, `ModelHubAuthorizer` (keeps approval policy and `SealedSettings` in App's `ModelHubApp.swift` so
   AIRuntime decides no permission), and `ModelHubServer` (dispatches `hello`, `cancel`, `status`, `models.list/refresh/pick`,
   `infer.warm/run/dropCaller`, `screen.session.*`, `screen.engine.install`, `screen.model.pull`, enforces server-only
-  `RunConditions` with no tools/folders/web, blocks school accounts for screen calls, tags usage as `external:<clientId>`,
+  `RunConditions` with no tools/folders/web, blocks school and work accounts for all external calls, tags usage as `external:<clientId>`,
   and releases active cancellations, warm spares and local screen sessions on disconnect). Tested in `runtime_contract.swift`
   and `testModelHubAPI` (`model_hub_api.swift`).
 - `CloudPick` (2026-12-22, `CloudPick.swift`: `Pick` (`account`, `model`, `effort`, init), `smallWords`, `smallModel`,
-  `best`, `online`, `title`): the cheapest connected cloud model of each kind in the caller's order (Claude Haiku, a small
-  ChatGPT model, Gemini Flash-Lite only while Google answers), moved down from AIChat's RouteJudge so Eye of Providence's
-  cloud brain (App) and the chat's message judge pick the same way; who is allowed stays with each caller. `online` is
-  the one NWPathMonitor both read. Tested in testRouteJudged (project_work.swift) and testEye.
-- `EyeCloud` (2026-12-22, `CloudEye.swift`: `timeout`, `marks`, `most`, `allowed`, `pick`, `prompt`, `parse`, `parseAll`, `decide`): Eye's
-  Auto brain. The App loop sends the whole screen of one step with its numbered controls and gets an `EyeEngine.Answer`
-  back, so every check and card after it is the local model's. `allowed` is the privacy rule the App and its settings
-  line share (personal Claude or Codex, the account's screen rule not off); `parse` reads the reply's JSON leniently
-  (fences, strings for numbers, missing fields: an invalid wait); `decide` writes a 0600 picture in a 0700 folder, calls
-  `Answerer.ask` without session or progress (Claude `--no-session-persistence`, Codex `--ephemeral`, usage kind `eye`)
-  and removes it; its `wait` (default `timeout`, 2026-12-23) is shorter only in testEyeCloudCLI, which runs `decide` through a
-  fake claude (tools/tests/fake_claude.py). The picture shrinking and the prompt's wording stay inside. Tested in testEye
-  and testEyeCloudCLI. `most` and `parseAll` (2026-12-23, 5/9): the prompt lets one reply carry up to `most` (4) actions, one
-  JSON line each, so sure steps on one screen share a call of about 7 s (Skyscanner's Safari, ⌘L, address, Return were
-  four calls; with no line after open_app they can be two);
-  `parseAll` reads them in order and cuts before a line that does not fit or a verb that must stand alone (done, ask,
-  say, wait, point), while `parse` stays the first of them. Since 6/9 `decide` returns them all (never empty: an invalid
-  wait when nothing fits) and the loop runs them in order. Public because the App's decideCloud and the tests read them.
-  `decideStreaming` (2026-12-23, 7/9): `decide` through `Answerer.stream`, handing each finished line's answers on (a
-  line up to its newline, read with the internal `parseAll(whole: false)`, which skips the one-object fallback so the lines
-  given are always the start of the whole reply's); its result is every answer, the given ones first with their own
-  `decodeMS` (when the line came). Codex answers whole. Public because the App's decideCloud calls it; testEyeCloudCLI's
-  testEyeStreaming runs it through a fake claude that writes three lines 1.5 s apart.
-  `EyeEngine.Answer.url` (2026-12-23, 8/9): the address of the prompt's `open_url` line (a website is never an app: a
-  local run's `open_app "skyscanner"` found no app), read by the internal `web` (http or https only, https added when
-  none, one word with a host; javascript:, file:, other schemes and spaces are an invalid wait), and `parseAll` cuts after
-  it (a page loads). Public because the App's `LocalEyeBrain.answer` copies it into `EyeAnswer` (new `url`, defaulted
-  nil in its public init so the local model's answers stay as they were). The local model has no open_url.
-  `check`, `Reached` and `checkTimeout` (2026-12-23, 9/9): a `done` from the cloud model was believed at once; now the
-  loop asks the same account and model once more with the settled screen and its own short prompt (goal, the done's text,
-  answer `{"reached": true|false, "why": "..."}`), the picture under the same 0600/0700 rules (`decide` and `check` share
-  the internal `send`). An unreadable reply is a failure, which the loop treats as done. Public because the App's
-  verifyCloud calls it (`checkTimeout`, 20 s, is its default wait); testEyeCloudCLI's testEyeDoneCheck runs it through the
-  fake claude.
-  Eye's model menu (2026-12-24): `pick(accurate:consented:)` adds Auto · accurate (Claude Sonnet, then a mid ChatGPT
-  model, `midWords`/`midModel`: Terra, else Sol; never CloudPick.best, which the chat's message judge shares) and the
-  accounts the user agreed to; `unusable` is the one check the panel's menu, the settings card and every step of a picked
-  model ask (removed, school, Gemini, screen off, a model that refused (`key`, `needsCredits`: Fable's "requires usage
-  credits" reply, now a failure in the internal `send`), not in the list, offline, sign-in, no usage), sending nothing;
-  `supports` keeps picture and voice models out; `entries` (`Entry`) and `excluded` are the menu's rows; `Tag`, `tag` and
-  `benchNote` carry the 2026-12 bench (tags in the menu, numbers only in tooltips). Public because the App builds the
-  menu and the choice from them. Tested in testEye (testEyeModelChoice).
-  Split (2026-12-25, 25/40 = THREE_PART_PLAN C1): what Eye asks and how it reads the reply moved to AIIntegrations'
-  `EyePrompt` and the bench to `EyeBench` (both below); `timeout`, `marks`, `most`, `prompt`, `parse`, `parseAll`, `Reached`,
-  `checkTimeout`, `Tag`, `tag`, `benchNote` and `Entry.tag` are gone from here. AIIntegrations does not import AIRuntime, so
-  until 27/40 removes them `decide`, `decideStreaming` and `check` take the prompt string and the reply's reader as
-  arguments, generic in the answer they give (`lines`: the answers, never empty; `check`'s `read`: the verdict or nil;
-  `fits`: whether a reply has an answer, so a "needs usage credits" reply without one is still a failure), and the png
-  already shrunk; `decideStreaming` hands the raw text to `onText`. The App's EyeController passes EyePrompt's functions.
-  What stays is every model's question (`allowed`, `supports`, `unusable`, `entries`, `excluded`, `key`, `needsCredits`,
-  `pick`, `midModel`), which A9/12/40 absorbs into ModelHub.
-  C2b (2026-12-25, 27/40): `decide`, `decideStreaming`, `check` and the internal `send` (with its `Answerer.chatDir`
-  use) are removed now that Eye calls `ModelHub.stream`/`ask` directly; only the compatibility helpers above remain for
-  existing hub/Eye parity tests and `CodexCLI.readsScreen`.
+  `best`, `online`, `title`) supports small cloud tasks such as chat routing. The internal `ScreenCloudPolicy` checks
+  personal account eligibility and screen permission. The CLI adapter declares which models accept screen images.
+  The screen role retains the existing storage key `eye.step` for compatibility. External clients supply their own choice.
+  Test coverage includes testRouteJudged, testModelHub and testModelHubList.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from
@@ -1637,8 +1561,6 @@ prompt and settings it used (AIRuntime's `PictureMade`), so the line under it, i
 Optional, so older records read as before (nil) and write nothing new for other pictures.
 
 ### AIIntegrations (`app/modules/AIIntegrations/`: ExternalMCP, RemoteMCP, GoogleMCP, Mendeley, MendeleyCheck, MendeleyLookup, MendeleyRegister, MendeleySavePlan, MendeleyFolders, MendeleyDocuments, MendeleyAnnotations, MendeleyReference, PaperFetch, MCPFiles, OAuthLoopback, CodexMCP, Failure), step I (2026-11-12)
-The Eye and Mac control notes below (dated before 2026-12-26) describe files that moved to AIEye in C4 (see "### AIEye");
-their names, promises and tests are the same there.
 Google Drive (GoogleAuth, DriveLink, DriveMCP, GoogleMCP and the app's DriveUI/DriveTools) was removed on 2026-11-25, to be
 made again; what the remote MCP sign-in shared with it (the `/usr/bin/security` runner, form encoding, the loopback callback)
 stayed as `OAuthLoopback.swift`, internal. Made again on 2026-11-25 as `GoogleDrive.swift` (docs/GOOGLE_MCP_PLAN.md): Google's
@@ -1666,146 +1588,6 @@ No tool provider in the module (stage 1: no `ToolProvider`, `ToolHub` or `ToolCo
 - New `ExternalMCPTools.swift` `extension ExternalMCP: ToolProvider`: the Enterprise rule in both the list and the call (before anything
   is passed on; since 2026-11-29 read tools only, their descriptions prefixed with `enterpriseNote`), the approval card (`approve`, `isEnterprise`, tests replace them as before); the module's `call(name, arguments, approve:)`
   keeps block/ask/allow, the two-minute limit with the approval counted, the refusal text with `approvalWait`, and the remote-data note.
-
-The app also connects `MacControl` to the per-answer screen grant in `ToolHub.swift`. Its public `enabled` checks the account
-at launch and when listing or calling tools, `tools` supplies the two MCP definitions, and `perform` reads the window list
-or returns an in-memory PNG and a line mapping image pixels to screen points. The app calls it on the main actor.
-`WorkspaceToolLink.screenArguments` builds the screen-only CLI bridge for the app. The optional `screenTools` callback on
-`WorkspaceInvocation.arguments` lets the app add that scope to a linked chat without granting its other app-side tools.
-`ChatApp.run` takes the chat's screen opt-in so only regular replies and project workers can request a grant.
-`RunConditions.screenTools` and its `ScreenTools` initializer let the app supply the arguments and end the grant in Answerer.
-`NativeSessions.ask(persist:)` lets AIChat send context for that answer without saving a provider transcript.
-
-Mac hands (stage 4, 2026-11-23): `MacControl.tools(_:)` now lists per account (screen on; click, drag, scroll, type and
-key with mouse & keyboard on or ask; `mac_open` with open apps on or ask), so `enabled` is any of them. `callWait(_:)`
-tells ToolHub how long to wait for one call (hands: a card and the user's own input; `mac_wait` up to 30 s; `mac_run` many
-steps) and `slowNames` which names the bridge waits longer for; they replaced the public `handNames` (2026-12-17).
-
-Mac control as text (2026-12-17, `MacElements.swift`, plan `docs/MAC_CONTROL_PLAN.md`): `mac_ui` lists the front window's
-Accessibility elements as numbered lines (numbers last the answer; after the first list only changes), `mac_wait` waits for
-an element's text in the app, `mac_screenshot` `ocr` returns Vision text lines instead of the image, `mac_click`/`mac_type`
-take `element`, and `mac_run` runs up to 20 steps through the same checks (bridge: an hour, app: `runBudget` 600 s). Card ④:
-a Send/Delete/Pay-like button or cmd+return-like key is asked every time even in an allowed app (one card when the app's
-card is due too; refusing it leaves the app allowed). All internal (`testMacElements`, mac_elements.swift).
-`perform(_:_:scope:)` takes the answer's grant so the newest screenshot's mapping, the apps allowed on a card, the
-one-answer lock and Esc belong to that answer. `Session` (`init`) and `begin`/`end` are made by RunConditionsApp with the
-chat's `ChatApp.ScreenAnswer` (its room for the cards, the speaker's name, `stop` = the room's run token as the Stop
-button does, `note` = a line in `ChatTurn.macLog`) and ended with the grant. `Approval` (with `ended`, so the card leaves as soon as its answer stops), `approve` and `approvalWait`:
-the card is the chat's `ProjectCenter.approve` (AIProjects, which this module cannot import), set by ToolHub; tests
-replace it. `ProjectApproval.allowLabel` makes that card say "Allow for this answer". The rules themselves (always refused:
-AI Illuminati's own windows, password fields; always asked: settings, keychain, terminals, IDEs), the coordinate
-mapping, the lock, the band, Esc and the pause while the user moves stay internal (`testMacHands`, mac_hands.swift).
-
-Eye integration (2026-12-21): AIChat's public `Discussion.recordEye(_:goal:line:)` gives the App one stable
-local history room for MacControl approval cards and a separate turn per goal. No picture or audio attachments.
-`EyeHands.direct(_:display:)` lets the App resolve single explicit commands through the same guarded action path.
-`EyeHands.namedPoint(_:png:rect:)` lets the App verify a literal click label in a specific capture using local Vision.
-`EyeHands.clickLabel(_:)` and `matchesLabel(_:at:)` let the App require a unique enabled AX control for named clicks.
-`EyeHands.isPosting(_:)` tells the App when typing or dragging can invalidate its own source pixels.
-`EyeTiles.context(_:in:)` lets the App request padded, integral display crops for the 2B preset.
-The App needs `EyeEngine.Answer.destination` to translate the second drag point to the selected display, and
-`EyeEngine.Answer.mark` (W4) to select a numbered target from `EyeMarks` without coordinate guessing.
-W11 always-on vision adds `EyeEngine.Priority`, `checkpoint(_:)`, `restore(_:)`, `Fed.needKeyframe`/`skipped`, and
-`priority`/`budget`/`allowMulti`/`maxTokens`/`fromCheckpoint`/`restoreAfter` options so the App keeps clean screen
-memory C and branches goals without resetting vision.
-`EyeHands.Action.drag` and `.openApp` route that gesture and named launches through MacControl permissions.
-AIRuntime exposes `EyeEngine.Answer.prefillMS` and `decodeMS` for the App's content-free timing log.
-AIIntegrations exposes `EyeScreen.start(displayID:)` for Settings' selected display and `needsUpdate(since:)`
-to wake the App loop independently of raw safety versions. `EyeHands.observe(display:)` returns an opaque
-`Observation` so the App can carry the original focus/front process across inference into
-`guardAction(_:scope:seen:check:card:)`, which pins the target, rechecks it through MacControl and reports card waits.
-The App owns the lifecycle and goal cancellation. testEye covers the policies, test_mlx_eye.py replay.
-Eye turns (2026-12-22): `EyeTurns`, `EyeTurn`, `EyeStep` and `EyeOutcome` are public pure values so the App's panel
-and goal loop keep one result per said or typed request (a second end is refused, `open` lists turns never ended,
-`mark(_:step:_:at:)` marks one planned step);
-`EyeLag` is the App's main-thread lag measurement (whether Eye needs its own app). `EyeSpeech.heard(_:)` is public
-so typed requests are read like said ones, and `Heard.reply`/`.unclear` carry short answers and stalled sentences.
-Eye intent (2026-12-22, W2): `EyeIntent` (`code`, `byRule`) and `EyeIntents` (`parse`, `split`, `compact`, `intent`,
-`clickLabel`) are pure values turning spoken/typed clauses into intents before `EyeHands.plan(_:display:)` (`Plan`,
-`Action.openURL`, `app(named:)`, `isFront(_:)`) maps rule clauses to actions, clarifying questions or refusals while
-passing screen-dependent clauses to the vision model; tested by mode2 `testEyeIntent` (120-sentence table).
-Eye apps (2026-12-22, W3): `EyeApps` (`shared`, `all`, `refresh`, `match`, `app(bundleID:)`, `name(for:)`, `knows`,
-`askChoices`, `decompose`, `jamoDistance`), `EyeAppInfo` and `EyeAppMatch` index all installed macOS GUI apps with
-Korean/English localized names, aliases and Jamo edit distance, removing the 5-app whitelist while asking on ambiguous
-stems (`EyeHands.Plan.ask`); tested in mode2 `testEye`.
-`EyeScreen` (`share(since:includeMoving:)`, `rects(since:unit:includeMoving:)`) and `EyeTiles`
-(`share(since:excluding:)`, `rects(since:unit:excluding:)`) exclude moving tiles (10 s expiry) from background feeds
-while keeping `changed(at:since:radius:)` raw for safety (W11).
-Eye marks (2026-12-22, W4): `EyeMarks` (`collect`, `select`, `promptLines`, `directMatch`, `newestRow`, `parseDateRank`,
-`maxCount`, `readBudget`), `EyeMark` and `EyeMarkSnapshot` collect interactive AX targets off the main thread (0.4 s
-budget, OCR fallback when AX is empty), cap and number up to 25 marks as text lines with 0..1000 boxes, match unique
-spoken labels directly (forbidding loose match on risky/ambiguous controls) and route `EyeHands.Action.mark` through
-`EyeHands.registerMarks` and MacControl's `AXPress` + permission checks while `.unverifiedClick` always asks; tested in
-mode2 `testEye`.
-Eye speed and card policy (2026-12-22, W9): `EyeSpeed` (`deliberate`, `balanced`, `fast`, `moveDuration`, `typeInterval`,
-`title`) configures cursor pacing and typing cadence on `MacControl.Session` (`moveDuration`, `typeInterval`, `cursorMove`,
-`reaskSensitive`, `infiniteUserPause`) via `EyeHands.begin(room:speed:cursorMove:stop:note:)`; password managers and
-sensitive apps re-ask every action, alert/sheet confirm buttons and icon send/trash buttons ask, Return is card-free only
-in verified search/browser-address fields, and Eye sessions stay paused past 30 s while the user uses mouse/keyboard;
-tested in mode2 `testEye`.
-Eye full access (2026-12-26, the user's "asked once, then every permission until I stop it"): `EyeController.HandsMode`
-(`off`, `askAlways`, `risky`, `full`), `handsMode`, `setHandsMode` and `handsTitle` are Settings › Eye › Hands' one menu and
-the menu bar's Off; `EyeHands.fullAccess` (UserDefaults `eyeHandsFull` with the hands on) tells the menu bar it is on. `EyeHands.setFullAccess` (2026-12-27) is its one writer (Settings, the panel, the menu bar's Off and the phone's 권한 screen through `setHandsMode`), sealed like the other switches. With it
-`MacControl.verdict(full:)` asks for no app but password apps, and `permit` shows no card (risky buttons, Return, dialogs,
-sensitive apps, unverified points): the line a card would have asked goes to the action log and `EyeFullAccess` (the panel's
-red badge; an eye.jsonl row says only risky or app). AI Illuminati's windows, password fields and the hands switched off stay
-refused; the session reads the switch before every action. `MacControl.Approval.neverAuto` marks a password app's card and
-every card of Eye's (its own hands setting decides) so the chat's approval timer (AIProjects `AutoApproval`) never allows them. The prompts (EyePrompt, mlx_eye SYSTEM) keep sends, deletes and
-payments to what the goal asks. Tested in mode2 `testMacHands` and `testEye`, tools/tests/test_mlx_eye.py.
-Eye window, minimize and Esc×2 (2026-12-22, W8): `EyeEscGuard` (two Esc presses within 1.0 s), `EyeDockEdge` (left/center/
-right top snap & remembered origin), `EyeMinimizedFilter` (executes only parsed commands/stop while minimized, ignoring
-ambient speech), and `MacControl.Session.doubleEscStop` (Eye sessions only; other AIs stay single-Esc); ⌘D is key-window
-only (`EyeWindow.performKeyEquivalent`), never global; tested in mode2 `testEye`.
-Eye voice timing, early start and steering (2026-12-22, W7): `EyeSpeech.pauseDuration(for:)` (0.45 s completed / 1.0 s
-connecting / 0.8 s default), `EyeSpeech.earlyAction(clause:isApp:)` (positive reversible clauses only), `EyeVoice.clause`,
-`EyeVoice.paused`, `EyeVoice.currentTurnID` (cancellable timers replacing 200 ms polling), and `EyeSteer` (`classify`,
-`droppingEarly`) for mid-flight correction/append/replace and speculative `decide` on clean checkpoint C; tested in mode2
-`testEye`.
-Eye guidance overlays and voice answers (2026-12-22, W5+W6): `EyeIntent.styleOverlay` (voice color changes) and
-`EyeSpeech.BargeIn` / `bargeInAction(speaking:aecActive:text:)` plus `EyeVoice.speak(_:)`, `stopSpeaking()`, `isSpeaking`,
-`aecActive` (Voice Processing AEC playback via `AVSpeechSynthesizer.write` -> `AVAudioPlayerNode` on the listening
-`AVAudioEngine` for <0.3 s barge-in, dropping mic audio while speaking when AEC is unavailable); persistent overlays live
-in AIEye's `EyeOverlay.swift` (App until C5b); tested in mode2 `testEye`.
-Eye voice correction (2026-12-22, W10): `EyeHearing.correct(_:apps:visibleLabels:)`, `EyeHearingResult` and `EyeHearingChange` fix common
-Korean/English SpeechAnalyzer confusions ("서 애플 닷컴", "내일 열어", "샌드 버튼", "리프레시") using installed apps,
-visible labels (`EyeVoice.setContextWords`), English transliteration and Jamo edit distance without touching quoted text;
-`EyeTurn.corrected` / `EyeTurns.corrected(_:_:at:)` display "→ 고침: …" on line 1; tested on a 40-sentence table in
-mode2 `testEye`.
-Eye cloud brain, marks and ears (2026-12-22): `EyeMarks.collect(display:goal:png:limit:unnamed:)` takes the mark count
-(25 local, `EyePrompt.marks` 60 cloud) and `unnamed` (also read the screen's text when no AX label has the goal's words or
-their Korean/English synonyms; the cloud's steps take seconds anyway); synonym ranking and the OCR rule stay internal
-(`synonyms`, `needsOCR`, tested in testEye). `EyeHands.Action.quitApp` ("사파리 꺼"): the app comes to the front through
-the apps rule, then ⌘Q, which MacControl always cards. `EyeSpeech.languages` and `EyeVoice.init(language:echo:)`,
-`language`, `echo`: Settings › Eye picks the transcriber's language (Korean or English) and turns Voice Processing on only
-with spoken answers; `EyeVoice.setContextWords` now gives the transcriber the visible labels as contextual strings.
-Eye custom instructions and multi-step verification (2026-12-22, W12+W13): `EyeInstructions` (`maxLength`, `text`,
-`preferredBrowser(in:)`, `promptSuffix(for:)`) persists user preferences (rule-level browser preference + keyframe
-system-prompt suffix via `EyeEngine.keyframe(..., instructions:saveCheckpoint:)`, `EyeEngine.delta(..., saveCheckpoint:)`
-and `EyeEngine.Answer.keys`) without ever weakening
-MacControl cards or blocks; `EyeStepState`, `EyeStepOutcome`, `EyeStepCheck` (`timeout`, `verify`, `capture`,
-`failureLine`) check post-step app/title/focus/value/screen signals within 1.5 s and number step failures on line 3;
-`EyeBundle.validate(_:)` permits only same-target 2-step bundles (`click/mark+type`, `cmd+l/cmd+f+type`) while keeping
-per-substep AX focus and `guardAction` checks; `EyeHands.isCardFreeEarly(_:)` guards mid-speech early execution so
-sensitive apps never pop approval cards during speech; tested in mode2 `testEye` and `test_mlx_eye.py`.
-Eye cloud target found again (2026-12-23, 4/9): `EyeMarks.relocate(_:in:)` finds the mark a cloud answer chose (seconds
-after the look) in the marks EyeRun reads again just before acting: the same label and role, the nearest box when several,
-nil when gone (EyeRecovery's recoverable "target gone"). Public because it is the pure part of that step, tested in mode2
-`testEyeRecovery` without a screen.
-
-Eye of Providence (2026-12-21): `EyeScreen` (macOS 14+) streams the main display at 1x points with ScreenCaptureKit, AI
-Illuminati's own windows left out, and counts a 16-point tile as changed only when its pixels differ; `versions`,
-`changed(at:since:)`, `share(since:)`, `rects(since:unit:)` and `png` give the App loop what changed since the model last
-looked and the pictures to send. `EyeTiles` (public, pure) is that bookkeeping, tested in mode2 testEye. `EyeHands` runs an
-action (`Action`) through `MacControl.perform` with a Session of its own per goal (`begin`/`finish`, account `accountID`,
-"Eye of Providence"), so every rule and card of the AIs' Mac hands applies; `MacControl.enabled` lets that account in like
-Illuminati. `MacControl.Session.recheck` (asked before every event and after every card: Eye refuses when the screen changed
-where the model looked) and `riskyReturn` (Return alone asks too) are public so `EyeHands`' sessions set them.
-Eye's voice and the user's mouse (2026-12-21, S3): `EyeVoice` (macOS 26+) is the microphone and Apple's on-device
-SpeechAnalyzer (ko_KR), started and stopped by the App while the panel is up and Eye is on; `hearing` (gray text), `heard`
-(a finished sentence or a stop word, `EyeSpeech.Heard`), `said` and `failed` are how it reports. `EyeSpeech` keeps the pure
-part (stop words, the pause that ends a sentence) internal for testEye. `EyeHands.isOwn` tells MacControl's own events (its
-marker stays internal) from the user's, so the App's loop pauses on the user's mouse for `resumeAfter`;
-`systemTakesControlSpace` reads macOS's input-source shortcut so the panel can say ⌃Space is taken.
 
 Injected so tests need no real Keychain, network or socket (the defaults do what the app always did):
 - Keychain: `MCPKeychain(run:)`, the `/usr/bin/security` runner (`SecurityTool`).
@@ -1977,148 +1759,42 @@ the provider extension (`@retroactive`: the conformance is the app's on purpose)
 
 I falsification table: `docs/modules-history.md`.
 
-Eye loop moved down (2026-12-22, plan step E, `EyeRun.swift`, `EyeBrain.swift`): the goal loop, screen updates, timing and
-limits left `app/macos/EyeApp.swift` (2,248 → 929 lines) for AIIntegrations, which still imports no AIRuntime. Public:
-`EyeBrain` (the App supplies the local engine's start/stop, screen memory and decisions; `LocalEyeBrain` adapts
-EyeEngine), `EyeProfile` (the current model's budget, contextCrop and rekeyShare from `EyeEngine.profile`), `EyePriority`
-(background, app change, speech and pre-action feeds), `EyeFeed` (tokens, timing, tile scale, skip and re-key flags),
-`EyeAnswer` (the proposed action, target, validity and timings for the existing checks), `EyeFailure` (the model's error
-words), `EyeRun` and `EyeRun.State` (runs a goal; the phase and failure the panel and settings show), `EyeRunHost` (live App
-settings, chat, voice, UI events and the cloud calls) and `EyeRunOverlay` (App-owned overlay windows, gone in C5b, and the last pointed
-target). The cloud brain stays an App call per step (account choice and CLI cancellation, no checkpoints). These seams are
-where a later Eye helper app would cut. Tested in testEye, testEyeIntent, testMacHands, testMacElements.
-`EyeRunHost.decideCloud` (2026-12-23, 6/9) gives a call's answers in order, never empty: the loop keeps the later lines in
-`EyeGoalState.queue` (internal) and runs them one by one, each through the 4/9 relocate, guardAction and verifyStep, while
-the line before changed no more than 2% of the screen outside its point, control box and focused field (`EyeLineCheck`,
-`EyeScreen.share(since:outside:)`, internal) and was confirmed; otherwise the rest is dropped, the model reads "Did: …;
-screen changed, rest dropped." and looks again; a point-based line still needs its point unchanged since the call.
-`EyeRun.cloudLimit` now counts calls (8 a goal), with 20 actions at the setting's 15 (a lower setting caps the actions).
-`EyeRun.goalLimits` (actions, waits, calls of a goal) is public so Settings shows the cloud's real caps beside the
-setting. testEyeCloudCLI's testEyeLines drives it with a fake brain.
-`EyeReached` and `EyeRunHost.verifyCloud` (2026-12-23, 9/9): after a cloud `done`, when an action ran in the goal and it
-is no question or guidance, the loop settles, takes a new screenshot and asks the App (EyeCloud.check, same account and
-model) whether the goal is reached. Not reached: the model reads "Not done yet: <why>" and the loop goes on; reached, a
-failure, a timeout or a cancel: done. Two checks a goal (`EyeGoalState.check`/`checked`, internal), each under the goal's
-cap of calls; a later done is believed. The local model is never checked. Public because the App answers the call;
-testEyeDoneCheck drives it with the fake CLI and a fake brain. `EyeTiming` and `EyeLagRow` (internal) moved from
-`EyeRun.swift` to `EyeTiming.swift` to keep the loop file under its size cap.
-`EyePrompt` (2026-12-25, 25/40, moved from AIRuntime's EyeCloud: `prompt`, `fits`, `checkPrompt`, `reached`,
-`LineFeed` (`init(screen:started:give:)`, `read`, `whole`), `shrunk`, `marks`, `timeout`, `checkTimeout`): Eye's cloud
-prompt and its reply reader, which now make `EyeAnswer` and `EyeReached` (now Equatable) directly, so Eye never reads the
-engine's answer type for a cloud step; `parse`, `parseAll`, `lines`, `object`, `answer`, `web`, `most`, `alone`, `last` and `longest`
-stay internal. `LineFeed` reads one reply: finished lines as Claude writes them (`read`, each line's answers given once)
-and the whole at the end (`whole`, the given ones first), timed from its `started` (before the picture is shrunk, as
-the step's time always was). Public because the App hands them to EyeCloud's call until 27/40 calls ModelHub instead.
-`EyeBench` (2026-12-25, 25/40: `Tag`, `tag`, `benchNote`, `score`): the 2026-12 bench keyed by words of the model's name (no
-provider named); `score(_:accurate:)` (nil unmeasured; fast: the quickest step, accurate: the most right, then the quickest,
-so Auto's orders Haiku before Luna and Sonnet, Terra, Sol stay) is what 26/40 passes as `ModelAsk.score`. Public because the App's
-Eye menu shows the tags and tooltips. Both tested in testEye and testEyeCloudCLI (same inputs and expectations as before).
-`EyeAppLink` (2026-12-26, 28/40 C3: `eyeSource`, `eyeRun(_:)`, `recordEye(_:goal:line:)`, `eyeChatBusy`, `openEyeModels()`,
-`eyeChanged(on:)`): what the App's EyeController reads from the app, in place of its five closures (`cloudSource`, `record`,
-`chatBusy`, `openModels`, `onState`) and its call of the App's `RunConditions.app` for a cloud step (`cloudRun` now adds
-the plain prefix to the link's `base`); AppDelegate implements it and sets `EyeController.link` at start, so the controller
-names no other App type and can leave App with this file (AIEye). `Usage` and `Run` are primary associated types because
-AIIntegrations imports no AIRuntime (`AIUsage`, `RunConditions`); the App's link is
-`EyeAppLink<[String: AIUsage], RunConditions>`. EyeRunHost's
-`record`/`chatBusy` stay and read the link. Public because the App implements it; tests use a closure link
-(`TestEyeLink`). Tested in testEye and testEyeCloudCLI.
-Eye's model menu (2026-12-24): the user picks Auto · fast, Auto · accurate, one cloud account's model or a local model
-(the App's `EyeModelChoice`, since 26/40 the eye.step role's `ModelChoice`). `EyeRunHost.fallBackToLocal` became `cloudUnavailable` (the App decides: Auto moves to the
-local model, a picked model stops and nothing else is called), with `cloudFailed` (a model that needs usage credits is
-greyed out; true when Auto has another one, so the loop looks again), `verifyBlocked` (the done's account lost the screen
-since the step: the goal fails as not checked instead of believing the done) and `modelTitle` (the step's model, or
-Auto's move "Haiku 못 씀(…) → Luna"), which the loop records in the turn (`EyeTurn.model`, `EyeTurns.judged`) for the
-panel's result line. `EyeRun.quiet` (no goal, question, hearing check or start pending) is when the menu may switch while
-Eye is on; `EyeRun.startLocalEngine(restart:done:)` restarts with another local model and hands a failure back so the App
-returns to the previous choice; `EyeRun.leaveLocal` stops the local engine and its screen memory when a cloud model takes
-over. Public because the App's controller calls them. Tested in testEye (testEyeModelChoice).
-`EyeCloudEvent` (2026-12-23, 7/9: `lines`, `end`) and the new `EyeRunHost.decideCloud` returning an
-`AsyncStream<EyeCloudEvent>`: the App's call hands Claude's lines on while the model writes (EyeCloud.decideStreaming),
-then its end (every answer, the error, or nil when cancelled). Public because the App makes the stream and the loop reads
-it. The loop's internal `EyeCloudCall` takes the first line as soon as it comes and runs it; the later ones join
-`EyeGoalState.queue` as they come (the next line's 6/9 check waits for one while the call still writes). A screen that
-changed beyond what a line expected drops the rest and `cancelCloud` stops the CLI; so does a new call. eye.jsonl gets
-`ttfaMS` (the goal's first action after its request, also on the panel: "첫 행동 … ms") and `callTTFAMS` (a cloud call's
-first action after the call began). testEyeStreaming checks the first action runs while the fake CLI still writes and that
-a call stopped while it writes leaves no process.
+### AIMacControl (`app/modules/AIMacControl/`: MacControl, MacElements)
 
-### AIEye (`app/modules/AIEye/`: EyeController, EyePanel, EyeOverlay, EyeModelMenu, EyeRun, EyeLoop, EyeAct, EyeSettle, EyeBrain, EyeTurn, EyeHands, EyeHearing, EyeVoice, EyeScreen, EyeMarks, EyeIntent, EyeApps, EyeWorkflow, EyeGoalState, EyeRecovery, EyeTiming, EyeToolText, EyeAnswerMap, EyeCloudCall, EyePrompt, EyeBench, EyeAppLink, EyeCheck, MacControl, MacElements, MacInput, MacMenus, MacWebAX, MacOCRClick), C4 (2026-12-26)
-Eye's core and Mac control in one module (docs/THREE_PART_PLAN.md C4). Moved with `git mv` and no content change from
-AIIntegrations (the Eye files, MacControl and MacElements, which use each other) and from AIRuntime (`EyeCheck`). Eye gets
-its models only through AIRuntime's `ModelHub` (`screenSession`, `stream`, `ask`, `pick`); it imports no AIWorkspace,
-AIChat or AIProjects. Only App imports AIEye (ToolHub, Settings, RunConditionsApp,
-main, ModelsEngines). AppDelegate supplies `EyeAppLink` at startup. The notes on each C4 name stay in the AIIntegrations
-section above (Eye, Mac hands, Mac control as text) and in AIRuntime's (EyeCheck).
+The app also connects `MacControl` to the per-answer screen grant in `ToolHub.swift`. Its public `enabled` checks the account
+at launch and when listing or calling tools, `tools` supplies the permitted MCP definitions, and `perform` reads the window list
+or returns an in-memory PNG and a line mapping image pixels to screen points. The app calls it on the main actor.
+`WorkspaceToolLink.screenArguments` builds the screen-only CLI bridge for the app. The optional `screenTools` callback on
+`WorkspaceInvocation.arguments` lets the app add that scope to a linked chat without granting its other app-side tools.
+`ChatApp.run` takes the chat's screen opt-in so only regular replies and project workers can request a grant.
+`RunConditions.screenTools` and its `ScreenTools` initializer let the app supply the arguments and end the grant in Answerer.
+`NativeSessions.ask(persist:)` lets AIChat send context for that answer without saving a provider transcript.
 
-C5a (30/40, 2026-12-26) moves `LocalEyeBrain` and `EyeController` into AIEye. The public controller members serve these callers.
+Mac hands (stage 4, 2026-11-23): `MacControl.tools(_:)` now lists per account (screen on; click, drag, scroll, type and
+key with mouse & keyboard on or ask; `mac_open` with open apps on or ask), so `enabled` is any of them. `callWait(_:)`
+tells ToolHub how long to wait for one call (hands: a card and the user's own input; `mac_wait` up to 30 s; `mac_run` many
+steps) and `slowNames` which names the bridge waits longer for; they replaced the public `handNames` (2026-12-17).
 
-- Startup and the menu use `shared`, `link`, `installHotKey`, `busy`, `isOn`, `canTurnOn`, `turnOn` and `turnOff`.
-- Settings observes `state` and binds the display, limit, hands rules, speed, sound, voice, listening, shortcut and instructions.
-- Consent and the controller's menu extension moved together so the panel and the settings card share the same selection rules.
-- `EyeRunHost` and `EyeRun.init(host:brain:)` are internal now that only the controller constructs the loop.
-  `LocalEyeBrain` and `EyeConsent` stay internal. Covered by testEye, testEyeCloudCLI, testModelHubRun and testModelHubList.
+Mac control as text (2026-12-17, `MacElements.swift`, plan `docs/MAC_CONTROL_PLAN.md`): `mac_ui` lists the front window's
+Accessibility elements as numbered lines (numbers last the answer; after the first list only changes), `mac_wait` waits for
+an element's text in the app, `mac_screenshot` `ocr` returns Vision text lines instead of the image, `mac_click`/`mac_type`
+take `element`, and `mac_run` runs up to 20 steps through the same checks (bridge: an hour, app: `runBudget` 600 s). Card ④:
+a Send/Delete/Pay-like button or cmd+return-like key is asked every time even in an allowed app (one card when the app's
+card is due too; refusing it leaves the app allowed). All internal (`testMacElements`, mac_elements.swift).
+`perform(_:_:scope:)` takes the answer's grant so the newest screenshot's mapping, the apps allowed on a card, the
+one-answer lock and Esc belong to that answer. `Session` (`init`) and `begin`/`end` are made by RunConditionsApp with the
+chat's `ChatApp.ScreenAnswer` (its room for the cards, the speaker's name, `stop` = the room's run token as the Stop
+button does, `note` = a line in `ChatTurn.macLog`) and ended with the grant. `Approval` (with `ended`, so the card leaves as soon as its answer stops), `approve` and `approvalWait`:
+the card is the chat's `ProjectCenter.approve` (AIProjects, which this module cannot import), set by ToolHub; tests
+replace it. `ProjectApproval.allowLabel` makes that card say "Allow for this answer". The rules themselves (always refused:
+AI Illuminati's own windows, password fields; always asked: settings, keychain, terminals, IDEs), the coordinate
+mapping, the lock, the band, Esc and the pause while the user moves stay internal (`testMacHands`, mac_hands.swift).
 
-C5b (31/40, 2026-12-26) moves the panel (`EyePanel`, `EyeWindow`), the overlay (`EyeOverlay`) and the model menu's
-AppKit menu and settings card into AIEye; App keeps no `Eye*.swift`. Public names, each for one App caller:
-- `EyeController.showPanel(focus:)` and `hidePanel()`: the menu item and Settings' Open Panel button. `EyePanel` stays
-  internal because its AppKit delegate methods would have to be public with it.
-- `EyeOverlay` (`shared`, `style`, `setStyle`, `clearAll`) and `EyeOverlayStyle` (`bgName`, `fgName`): Settings' overlay
-  colours and Clear All.
-- `EyeModelCard(eye:card:row:)`: Settings › Eye › Model. Eye fills it; App passes its `SettingsCard` and `SettingsRow` so the
-  page keeps one look.
-- `EyeModelRoleRow(eye:row:)` (A12, 34/40): the models window's Roles tab row for eye.step. Eye fills the title, its
-  `choiceTitle`, the note and the same menu as the card (without Manage Models…, the window it opens); App passes its
-  `LocalRow`. One view instead of opening `menuRows`/`picked`/`choiceTitle`/`canSwitch`: picking goes through
-  `setChoice` (consent, engine switch and undo), so the window and Settings save the one `ModelHub.choice(.eyeStep)` the
-  same way.
-Closed again: `EyeAppLink.eyePanel`/`.eyeOverlay`, `EyePanelLink` and `EyeRunOverlay` (the controller and the loop use the
-module's own panel and overlay, still none without a link), `EyeMenuRow` and the controller members only the panel and the
-card read (choice, cloud step, voice, docking, status, turns, submit, stop, install, pull). Same tests as C5a.
+`Approval.neverAuto` tells ToolHub to require manual confirmation for password apps and System Settings. Only ToolHub and RunConditionsApp import this module.
 
-C4 public names: the same ones AIIntegrations and AIRuntime opened before (`docs/api/AIEye.txt` = the lines removed from
-`docs/api/AIIntegrations.txt` and `EyeCheck` from `docs/api/AIRuntime.txt`); no new public name. One changed signature:
-`EyeCheck.run` takes a `RunCancellation?` (the same type, AIRuntime's typealias) and fails with AIModels' `ScreenFailure`
-instead of `EyeEngine.Failure`, because the check now runs on `ModelHub.screenSession(eye:<repo>)` instead of calling
-`EyeEngine` (isOn, start, profile, keyframe, checkpoint, decide, stop); its scoring reads `ScreenAnswer`. The App's models
-window reads only `message` of the failure, as before.
-
-Eye actions and results (v3): EyeIntent.answer lets the existing intent reader return local arithmetic and time.
-EyeOutcome.unverified, partial and waitingForUser let clients distinguish missing evidence, partial progress
-and a user handoff from a successful goal. The App bundles eye_keymap.json for the Eye module only.
-
-Eye rules and lanes (v3, F3-F5/F8): EyeIntent.siteSearch, toggle and again let the App's tests and panel read a site's
-own search, a switch of the Mac (Wi-Fi) and "once more" as rules. EyeHands.Action.setting and media are the Mac's own
-switch and media keys (no window to pin; their perform reads Wi-Fi back). EyeBrain.score is the multiple choice the
-router's local lane asks the Mac's model (a default says unsupported, so other brains need nothing).
-
-Eye step measurements (v3): `ModelHub.screenCall` keeps file lifetime, CLI event timing and ephemeral
-request checks in AIRuntime. AIEye needs the launch, first text, result and exit offsets for its own log.
-No account, permission or provider decisions move across the boundary.
-Eye's cloud caller (v3, B2): `ScreenCloudCall` (`warm`, `send`, `cancel`, `ref`) and `ModelHub.screenCaller(_:run:)` let
-Eye keep one caller per picked model so a provider that can start its next process ahead (Claude's spare, B3) does so
-inside AIRuntime. Eye never names a provider (G8). Every other model's caller is `screenCall` as before.
-Claude screen calls return at the first stream-json result. The exit callback can follow the return while AIRuntime
-drains the pipes and reaps the process. A spare waits up to ten minutes for one message. Its launch must match the
-current account environment, working directory, wrapper and arguments.
-
-EyeRun split (2026-12-25, Eye plan v2 P1-P3, no behavior change, no public name): `EyeRun.swift` keeps turns, start and
-stop and the stored state; `EyeLoop.swift` the goal loop (`EyeRun.Goal` per goal, `EyeRun.Look` per look, `loop`,
-`ruleStep`, `decide`), the local model's feed and vision; `EyeAct.swift` the answer to an action (`answered`) and running
-it (`act`: relocate, guardAction and card, perform, verifyStep, a bundle's second half, recovery); `EyeSettle.swift` the
-user's input watch, settling and waiting for an opened app, early clauses and speculation. The members they share went
-from `private` to internal; `turns`, `status`, `lastVisibleLabels` and `scope` are `public internal(set)` (read as before).
-Hands and eyes, first batch (same day, H1 H2 H4 H5 H7 V1 V2 V6, all internal): `MacInput` (typing checked by
-AXSelectedText/AXValue), `MacMenus` (the front app's menu bar as a short list), `MacWebAX` (Chrome/Electron accessibility on,
-restored on finish; a per-app list cache), `MacOCRClick` (a label read on the working window when Accessibility has none).
-Each is a `MacControl.Session` switch that is off by default and that only `EyeHands.begin` turns on, so the chat's `mac_*`
-tools behave as before. A named rule click neither finds goes to the model as before (`EyeRun.handToModel`). Tested in
-testMacHands, testMacElements, testEye.
-
-| Promise | Users | Module test (`eye_contract.swift`) | User tests |
+| Promise | Users | Module test (`maccontrol_contract.swift`) | User tests |
 |---|---|---|---|
-| Mac control: tools only for an account whose screen, input or apps rule allows them (a model on this Mac only Illuminati or Eye's hands); every hand action goes through the per-app card, the always-ask list and Esc; the bridge waits longer only for hands, `mac_wait` and `mac_run`. | App (ToolHub, RunConditionsApp, Settings) | no tools without an account or for an Ollama entry; slow names and waits | testMacHands, testMacHandsReview, testMacElements (mac_hands.swift, mac_elements.swift), testToolHub, testRunConditions |
-| Eye: a spoken or typed request is split into clauses, rule clauses run by rule and the rest goes to the step model; the loop, marks, recovery and cloud calls behave as before the move. Esc twice within a second stops. | App (main, Settings) | clause split and rule/model choice; Esc guard | testEye, testEyeCloudCLI, testEyeRecovery, testEyeIntent, testEyeToolText (eye.swift, eye_intent.swift) |
-| The models window's Eye check runs an Eye model through `ModelHub.screenSession` on the fixed screen of `mlx_eye/check.json` (Eye must be off) and marks it verified at 4 of 5 hits. | App (ModelsEngines) | the fixture is in the app's resources | testModelSources |
+| Mac control: tools only for an account whose screen, input or apps rule allows them (a model on this Mac only Illuminati); every hand action goes through the per-app card, the always-ask list and Esc; the bridge waits longer only for hands, `mac_wait` and `mac_run`. | App (ToolHub, RunConditionsApp) | no tools without an account or for an Ollama entry; slow names and waits | testMacHands, testMacHandsReview, testMacElements (mac_hands.swift, mac_elements.swift), testToolHub, testRunConditions |
 
 ### AIRemote (`app/modules/AIRemote/`: AIRemote, RemotePage, RemotePush), 2026-11-17
 The iPhone page (Settings → Chat → Connect iPhone, `app/macos/PhoneAccess.swift`): a small HTTP/1.1 server on 127.0.0.1 only

@@ -7,7 +7,7 @@ import AIProjects
 import AIRuntime
 import AIChat
 import AIIntegrations
-import AIEye
+import AIMacControl
 import AIAssistant
 
 private final class ScreenTools: ToolProvider {

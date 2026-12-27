@@ -40,7 +40,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - Sync skills & memory between Macs through iCloud Drive (off by default).
 
 ### Models on this Mac
-- **(Beta)** The Models on This Mac window is now **Models**: a Cloud tab lists each cloud account's models (↻ reads the CLI's list again) and what uses each one, and Roles also picks the chat routing model and Eye's step model (the same menu as Settings → Eye → Model); school and work accounts are shown but never used.
+- **(Beta)** The Models on This Mac window is now **Models**: a Cloud tab lists each cloud account's models (↻ reads the CLI's list again) and what uses each one, and Roles also picks the chat routing model and the local screen model.
 - Any Ollama model: recommended list grouped by memory fit, the ollama.com list, in-app download and delete.
 - Local OpenAI-compatible servers (MLX, llama.cpp, LM Studio) with an optional start command.
 - A model takes memory only while loaded; the menu shows it with **Unload Local Model Now**.
@@ -72,7 +72,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - **(Beta)** Eye: a search said with its command after it ("오늘 뉴스 검색 좀 해봐", "검색을 해줘", "검색하기") searches only the words before it (a query naming 검색 keeps it), and the Eye panel and model no longer get the chat AIs' tool hints such as "take mac_screenshot again".
 - Spaces: mini-apps a chat makes and edits, exported as standalone HTML.
 - **(Beta)** ModelHub for other apps: a signed app on this Mac can use your models through a local socket (`modelhub.sock`) after you allow it once on a card (never auto-approved). It gets models only (no tools, folders or web), school and work accounts are never used, its usage shows under its name, and Settings lists the apps you allowed to remove or block them.
-- **(Beta)** Eye of Providence as its own app (`apps/eye-of-providence`, built and tested apart, `/Applications/Eye of Providence.app`): its own permissions, settings and history, a 400 pt menu-bar panel, models only through ModelHub, off until you open it and quits after 15 idle minutes. The Eye inside AI Illuminati stays until the switch.
+- **(Beta)** Eye of Providence as its own app (`apps/eye-of-providence`, built and tested apart, `/Applications/Eye of Providence.app`): its own permissions, settings and history, a 400 pt menu-bar panel, models only through ModelHub, off until you open it and quits after 15 idle minutes. AI Illuminati no longer includes its panel, hotkey, voice permissions, phone controls or history writer. Earlier local records remain read-only. Chat Mac tools keep their per-account switches.
 - **(Beta)** Assistant web: it searches and reads pages without a card; where a link came from and whether the turn read private writing decide direct read, a clean web run (web tools only, a checked 600-character goal) or skip; 5 searches and 6 reads a turn, 3 and 3 alone (docs/ASSISTANT.md "Web").
 
 ### iPhone and Macs

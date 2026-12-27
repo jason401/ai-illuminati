@@ -1,7 +1,6 @@
 import Combine
 import SwiftUI
 import AIAccounts
-import AIEye
 import AILocalization
 import AIModels
 import AIRuntime
@@ -11,7 +10,6 @@ import AIRuntime
 // Account-wide states (list, sign-in, usage, offline, school or work) show once per box, never on every row.
 struct ModelsCloudTab: View {
     @ObservedObject var model: AppModel
-    @ObservedObject var eye: EyeController     // Eye's model picked in Settings or the panel changes "used by"
     // A role picked on the Roles tab changes "used by"; a list read again redraws through it too (no @State: the
     // command line build lacks its macro plugin).
     @ObservedObject private var list = ModelListStore.shared
@@ -49,8 +47,8 @@ struct ModelsCloudTab: View {
         LocalBox(title: ModelListStore.who(account), detail: detail, warn: state == .signedOut || state == .restricted,
                  accessory: canRefresh ? AnyView(refreshButton(account, reading: status.refreshing)) : nil) {
             if account.isSchool {
-                LocalNote(text: L("Eye는 이 계정을 쓰지 않아요. 잠금이 없거나 이 조직으로 잠긴 채팅에서는 판정에 쓸 수 있어요.",
-                                  "Eye never uses this account. It can judge messages in unlocked chats and chats locked to this organization."))
+                LocalNote(text: L("외부 앱은 이 계정을 쓸 수 없어요. 잠금이 없거나 이 조직으로 잠긴 채팅에서는 판정에 쓸 수 있어요.",
+                                  "External apps cannot use this account. It can judge messages in unlocked chats and chats locked to this organization."))
             }
             switch state {
             case .signingIn: EmptyView()   // the list was cleared at sign-in; the header says so
@@ -63,9 +61,6 @@ struct ModelsCloudTab: View {
                 // Offline, signed out by usage, no usage left: once for the account, the rows stay as they are.
                 if let why = ModelHub.unusable(account, model: nil, usage: model.latestUsage) { LocalNote(text: why, warn: true) }
                 rows(account, models, listed: status.hasList)
-            }
-            if account.provider.traits.pictures == .files {
-                LocalNote(text: L("Eye 후보 아님: 지원 안 함(그림을 파일로만 읽어요)", "Not an Eye choice: not supported (reads pictures only as files)"))
             }
         }
     }
@@ -112,7 +107,7 @@ struct ModelsCloudTab: View {
     // Roles fixed on one of this account's models. What an Auto role picks now changes by the minute: the Roles tab says it.
     private func fixedRoles(_ account: Account) -> [(role: ModelRole, model: String, effort: String?)] {
         ModelRole.all.compactMap { role in
-            guard case .fixed(.cloud(let id, let m?, let effort)) = ModelHub.choice(role), id == account.id else { return nil }
+            guard role != .eyeStep, case .fixed(.cloud(let id, let m?, let effort)) = ModelHub.choice(role), id == account.id else { return nil }
             return (role, m, effort)
         }
     }

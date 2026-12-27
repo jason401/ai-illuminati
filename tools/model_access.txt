@@ -6,30 +6,30 @@
 # UsagePanel, MenuCards, TokenStats, Settings의 로컬 모델 탭이 여기에 해당한다.
 # main.swift는 앱 시작·종료 때 모델을 연결하고 정리하므로 제외한다.
 # Account.Provider.claude는 점 앞이 r이므로 Provider로 한정한 두 번째 식으로 잡는다.
-app/modules/AIChat	\b(CloudPick|EyeEngine|EyeCloud|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
+app/modules/AIChat	\b(CloudPick|EyeEngine|ScreenCloudPolicy|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
 app/modules/AIChat	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities	fail
 app/modules/AIChat	\bIlluminati\.(?!id\b|name\b)	로컬 AI 항목은 info/models로	fail
 
-app/modules/AIProjects	\b(CloudPick|EyeEngine|EyeCloud|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
+app/modules/AIProjects	\b(CloudPick|EyeEngine|ScreenCloudPolicy|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
 app/modules/AIProjects	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities	fail
 app/modules/AIProjects	\bIlluminati\.(?!id\b|name\b)	로컬 AI 항목은 info/models로	fail
 
-app/modules/AIWorkspace	\b(CloudPick|EyeEngine|EyeCloud|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
+app/modules/AIWorkspace	\b(CloudPick|EyeEngine|ScreenCloudPolicy|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
 app/modules/AIWorkspace	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities	fail
 app/modules/AIWorkspace	\bIlluminati\.(?!id\b|name\b)	로컬 AI 항목은 info/models로	fail
 
-app/modules/AIChatRecords	\b(CloudPick|EyeEngine|EyeCloud|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
+app/modules/AIChatRecords	\b(CloudPick|EyeEngine|ScreenCloudPolicy|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
 app/modules/AIChatRecords	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities	fail
 app/modules/AIChatRecords	\bIlluminati\.(?!id\b|name\b)	로컬 AI 항목은 info/models로	fail
 
-app/modules/AIEye	\b(CloudPick|EyeEngine|EyeCloud|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
-app/modules/AIEye	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities	fail
-app/modules/AIEye	\bIlluminati\.(?!id\b|name\b)	로컬 AI 항목은 info/models로	fail
+app/modules/AIMacControl	\b(CloudPick|EyeEngine|ScreenCloudPolicy|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
+app/modules/AIMacControl	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities	fail
+app/modules/AIMacControl	\bIlluminati\.(?!id\b|name\b)	로컬 AI 항목은 info/models로	fail
 
-app/macos/AssistantApp.swift	\b(CloudPick|EyeEngine|EyeCloud|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
+app/macos/AssistantApp.swift	\b(CloudPick|EyeEngine|ScreenCloudPolicy|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
 app/macos/AssistantApp.swift	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities	fail
 app/macos/AssistantApp.swift	\bIlluminati\.(?!id\b|name\b)	로컬 AI 항목은 info/models로	fail
 
-app/macos/ToolHub.swift	\b(CloudPick|EyeEngine|EyeCloud|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
+app/macos/ToolHub.swift	\b(CloudPick|EyeEngine|ScreenCloudPolicy|ImageEngine|PictureSettings|LocalModel|LocalChat|LocalGauge|LocalWatch|LocalStats|LocalHands|MLXCluster|CloudModels|CloudEffort|NativeSessions|Answerer)\b	창구(ModelHub)로	fail
 app/macos/ToolHub.swift	(?<![\w"/~])\.(claude|codex|gemini|ollama)\b|\bProvider\.(claude|codex|gemini|ollama)\b	provider 상수 대신 info.kind / abilities	fail
 app/macos/ToolHub.swift	\bIlluminati\.(?!id\b|name\b)	로컬 AI 항목은 info/models로	fail

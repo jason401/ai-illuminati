@@ -1,119 +1,12 @@
 import Foundation
 import ApplicationServices
 import AIAccounts
-@testable import AIEye
+@testable import AIMacControl
 
 // Mac control as text (docs/MAC_CONTROL_PLAN.md): mac_ui numbers that last the answer, changes only after the first list,
 // what an element line shows (never a password), card ④ for actions hard to undo (one card when the app's card is due too),
 // mac_run's steps, OCR lines and the waits. Reading real windows and clicking need Accessibility: checked by hand.
 func testMacElements() {
-    // V6 uses window pixels, including a Retina window on a display left of the primary.
-    let ocrBox = CGRect(x: 40, y: 20, width: 120, height: 40)
-    func choose(_ lines: [String]) -> MacOCRClick.Match {
-        MacOCRClick.choose("열기", lines: lines.map { ($0, ocrBox) }, pixels: CGSize(width: 800, height: 400),
-                           window: CGRect(x: -400, y: 100, width: 400, height: 200))
-    }
-    expect(choose(["다시 열기"]) == .none && choose([" 열기 ", "닫기"]) == .one(CGPoint(x: -350, y: 120)),
-           "V6 exact line in native pixels maps to global screen points")
-    expect(choose(["열기", "열기"]) == .several(2) && choose([]) == .none, "V6 no first-match click for duplicates or missing text")
-    // V1 and V2. Simulated AX setting and monotonic time, no running app needed.
-    expect(WebAXSetting.attribute(bundle: "com.google.Chrome", electron: false) == "AXEnhancedUserInterface"
-           && WebAXSetting.attribute(bundle: "app", electron: true) == "AXManualAccessibility"
-           && WebAXSetting.attribute(bundle: "app", electron: false) == nil, "V1 choose the web AX flag")
-    var setting = WebAXSetting(attribute: "AXManualAccessibility")
-    var writes: [Bool] = []
-    func write(_ flag: Bool) -> Bool { writes.append(flag); return true }
-    setting.enable(previous: true, set: write)
-    setting.restore(set: write)
-    setting.enable(previous: false, set: { _ in false })
-    setting.restore(set: write)
-    expect(writes.isEmpty, "V1 leave existing and failed states alone")
-    setting.enable(previous: false, set: write)
-    setting.enable(previous: false, set: write)
-    setting.restore(set: write)
-    setting.restore(set: write)
-    expect(writes == [true, false], "V1 enable and restore exactly once")
-    var cache = AXListCache<String>()
-    cache.save("quiet", for: 2, at: 0)
-    cache.save("one", for: 1, at: 0)
-    cache.invalidate(1, at: 0.5)
-    let evicted = cache.load(1, at: 1), retained = cache.load(2, at: 1.99), expired = cache.load(2, at: 2)
-    expect(evicted == nil && retained == "quiet" && expired == nil, "V2 invalidate per app and expire silent data at 2s")
-    cache.save("active", for: 1, at: 1)
-    let warm = cache.load(1, at: 10.99), cold = cache.load(1, at: 11)
-    expect(warm == "active" && cold == nil, "V2 active TTL 10s, reads do not extend it")
-    typealias Request = MacControl.SwitchRequest
-    let enable = Request.parse("야간 모드를 켜 줘"), disable = Request.parse("turn Night Shift off")
-    expect(enable == Request(label: "야간모드", on: true) && disable == Request(label: "nightshift", on: false),
-           "H7 explicit switch requests in Korean and English")
-    expect(enable?.decision(1) == .already && enable?.decision(0) == .press && disable?.decision("off") == .already
-           && disable?.decision("on") == .press && enable?.decision(2) == .unknown && disable?.decision(nil) == .unknown,
-           "H7 press only for a different known state")
-    expect(Request.parse("click Night Shift") == nil && Request.parse("don't turn it on") == nil, "H7 ordinary clicks are unchanged")
-    // H5. Fake menu nodes only, including a fourth level that must never be read.
-    let menu = MacMenus.list([0], withinBudget: { true }) { n -> MacMenus.Item<Int>? in
-        if n == 0 { return .init(title: "File", children: Array(1...65)) }
-        if n == 1 { return .init(title: "Recent", children: [100]) }
-        return .init(title: "Item \(n)", children: n == 100 ? [101] : [], key: "a", modifiers: 3, mark: "x")
-    }
-    expect(menu.count == 62 && menu[2] == "    ✓ Item 100 ⌥⇧⌘A" && menu.last == "  ✓ Item 60 ⌥⇧⌘A",
-           "H5 depth three, 60 items per menu, marks and modifiers")
-    // H6. A fake menu tree: exact names by path, a short path only when one command has the name.
-    typealias Entry = MacMenus.Entry<Int>
-    let bar: [Entry] = [
-        Entry(title: "File", children: [Entry(title: "New", ref: 1), Entry(title: "Export…", ref: 2),
-                                       Entry(title: "Open Recent", children: [Entry(title: "a.txt", ref: 3)], ref: 4),
-                                       Entry(title: "Print...", enabled: false, ref: 5), Entry(title: "Close", ref: 6)], ref: 0),
-        Entry(title: "Format", children: [Entry(title: "Font", children: [Entry(title: "Bold", ref: 7)], ref: 8)], ref: 9),
-        Entry(title: "Window", children: [Entry(title: "Close", ref: 10)], ref: 11)]
-    expect(MacMenus.locate(["File", "Export..."], in: bar) == .item(titles: ["File", "Export…"], at: [0, 1])
-           && MacMenus.element([0, 1], in: bar) == 2, "H6 a path to its item, … and ... alike")
-    expect(MacMenus.locate(["Format", "Bold"], in: bar) == .item(titles: ["Format", "Font", "Bold"], at: [1, 0, 0])
-           && MacMenus.locate([" export… "], in: bar) == .item(titles: ["File", "Export…"], at: [0, 1]), "H6 a short path finds the one command")
-    expect(MacMenus.locate(["Close"], in: bar) == .several(["File", "Close"]) && MacMenus.locate(["Window", "Close"], in: bar) == .item(titles: ["Window", "Close"], at: [2, 0]),
-           "H6 a name two menus have needs its whole path")
-    expect(MacMenus.locate(["File", "Open Recent"], in: bar) == .submenu(["File", "Open Recent"])
-           && MacMenus.locate(["File", "Print"], in: bar) == .disabled(["File", "Print..."]), "H6 no submenu or greyed item is pressed")
-    if case .missing(let near) = MacMenus.locate(["File", "Save"], in: bar) { expect(near.contains("Export…"), "H6 a missing item lists what is there") }
-    else { expect(false, "H6 a missing item is missing") }
-    expect(MacMenus.path(["File", " Export… "]) == ["File", "Export…"] && MacMenus.path("File › Export… > PDF") == ["File", "Export…", "PDF"]
-           && MacMenus.path([String]()) == nil && MacMenus.path(3) == nil, "H6 path as a list or one text")
-    expect(MacMenus.risky(["Edit", "Delete"]) == "Delete" && MacMenus.risky(["Safari", "Quit Safari"]) == "Quit Safari"
-           && MacMenus.risky(["Finder", "Empty Trash…"]) != nil && MacMenus.risky(["Finder", "휴지통 비우기"]) != nil
-           && MacMenus.risky(["Safari", "Safari 종료"]) != nil && MacMenus.risky(["Disk Utility", "Erase…"]) != nil
-           && MacMenus.risky(["File", "Export…"]) == nil && MacMenus.risky(["File", "내보내기…"]) == nil && MacMenus.risky(["View", "Quick Look"]) == nil,
-           "H6 risky menu items go through the card, ordinary ones do not")
-    // H14. Dialog words, the buttons that agree, and where Return sends.
-    let erase = "Are you sure you want to permanently erase the items in the Trash? You can’t undo this action."
-    expect(MacControl.irreversibleDialog(erase) && MacControl.irreversibleDialog("이 작업은 되돌릴 수 없습니다.") && MacControl.irreversibleDialog("This cannot be undone")
-           && !MacControl.irreversibleDialog("Do you want to save the changes?") && !MacControl.irreversibleDialog(nil), "H14 dialogs that cannot be undone")
-    expect(MacControl.riskyDialogButton("OK", dialog: erase) == "OK" && MacControl.riskyDialogButton("Continue", dialog: erase) == "Continue"
-           && MacControl.riskyDialogButton("확인", dialog: "영구적으로 삭제됩니다") == "확인" && MacControl.riskyDialogButton("Don’t Save", dialog: "Your changes will be lost.") != nil,
-           "H14 the agreeing button is risky, even plain OK, and Don't Save loses work")
-    expect(MacControl.riskyDialogButton("Cancel", dialog: erase) == nil && MacControl.riskyDialogButton("취소", dialog: erase) == nil
-           && MacControl.riskyDialogButton("Keep", dialog: erase) == nil && MacControl.riskyDialogButton("나중에", dialog: erase) == nil
-           && MacControl.riskyDialogButton("OK", dialog: "Saved.") == nil && MacControl.riskyDialogButton("", dialog: erase) == nil,
-           "H14 backing out, or an ordinary dialog, needs no card")
-    expect(MacControl.returnSends(bundle: "com.tinyspeck.slackmacgap", name: "Slack", searchField: false)
-           && MacControl.returnSends(bundle: "com.apple.Terminal", name: "터미널", searchField: false)
-           && MacControl.returnSends(bundle: "x.y", name: "카카오톡", searchField: false)
-           && !MacControl.returnSends(bundle: "com.tinyspeck.slackmacgap", name: "Slack", searchField: true)
-           && !MacControl.returnSends(bundle: "com.apple.TextEdit", name: "TextEdit", searchField: false), "H14 Return asks in chat, mail and terminals")
-    // H9. Made-up paths, the site's front page and tabs by title.
-    let deep = URL(string: "https://www.youtube.com/watch?v=abc")!, made = URL(string: "https://example.com/pricing/enterprise")!
-    expect(MacWindow.given(deep, known: ["open youtube.com/watch?v=abc please"]) && !MacWindow.given(made, known: ["open example.com", "Pricing"])
-           && MacWindow.given(made, known: ["example.com slash pricing slash enterprise"]) && MacWindow.given(URL(string: "https://example.com/")!, known: []),
-           "H9 a path from the request or the screen is given; one from nowhere is made up")
-    expect(MacWindow.frontPage(made)?.absoluteString == "https://example.com/" && MacWindow.frontPage(URL(string: "http://localhost:8080/a")!)?.absoluteString == "http://localhost:8080/"
-           && MacWindow.isFrontPage(URL(string: "https://example.com")!) && !MacWindow.isFrontPage(deep), "H9 the site's front page")
-    expect(MacWindow.isOn("www.youtube.com", "How to build a shed - YouTube") && MacWindow.isOn("bbc.co.uk", "Home | BBC")
-           && !MacWindow.isOn("youtube.com", "YouTube Music fans") && !MacWindow.isOn("docs.google.com", "Doc - Google Docs"), "H9 a tab is on a site by its title")
-    expect(MacWindow.isSame("A very long title…", "A very long title that goes on") && !MacWindow.isSame("Inbox", "Calendar"), "H9 shortened tab titles")
-    expect(MacWindow.samePage("https://m.youtube.com/watch?v=abc", deep) && !MacWindow.samePage("https://www.youtube.com/", deep)
-           && MacWindow.site("www.example.com") == "example.com" && MacWindow.known("x") == ["x"] && MacWindow.known(3) == nil, "H9 the very page")
-    expect(MacMenus.list([0], withinBudget: { false }, read: { _ in fatalError("past budget") }).isEmpty,
-           "H5 budget checked before every read")
-    expect(MacMenus.Item<Int>(title: "Help", key: "h", modifiers: 12).line == "Help ⌃H", "H5 no implicit command when suppressed")
     typealias Item = MacControl.UIItem
     // Numbers: the same element keeps its number; a new one gets the next; two of the same name are told apart by order.
     var numbers: [String: Int] = [:], next = 1

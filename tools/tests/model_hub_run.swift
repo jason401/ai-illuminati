@@ -3,7 +3,6 @@ import AppKit
 import AIAccounts
 import AIModels
 @testable import AIRuntime
-@testable import AIEye
 
 /// ModelHub's run calls (A10) against the paths they wrap, one each: the same reply and the same launch. Claude is
 /// tools/tests/fake_claude.py (FakeClaude, Answerer.toolForTests), pictures and Eye pretend servers on 127.0.0.1, and every
@@ -297,7 +296,7 @@ private func modelHubDraw() {
     }
 }
 
-/// screenSession(ref) = EyeEngine's calls with their values as they are (LocalEyeBrain's conversion), through a pretend Eye server.
+/// Compare the public session with the underlying local screen engine on a loopback fixture.
 private func modelHubScreen() {
     let repo = EyeEngine.choices[0]
     let savedModel = ModelHub.screenModel
@@ -372,21 +371,20 @@ private func modelHubScreen() {
     defer { EyeEngine.port = saved }
     for _ in 0..<100 where (try? EyeEngine.checkpoint("probe").get()) == nil { Thread.sleep(forTimeInterval: 0.1) }
 
-    let brain = MainActor.assumeIsolated { LocalEyeBrain() }
     let png = Data("PNG".utf8), screen = CGSize(width: 1512, height: 982)
-    func same(_ old: Result<EyeFeed, EyeFailure>, _ new: Result<ScreenFeed, ScreenFailure>) -> Bool {
+    func same(_ old: Result<EyeEngine.Fed, EyeEngine.Failure>, _ new: Result<ScreenFeed, ScreenFailure>) -> Bool {
         guard case .success(let a) = old, case .success(let b) = new else { return false }
         return a.tokens == b.tokens && a.visionMS == b.visionMS && a.prefillMS == b.prefillMS && a.unitPoints == b.unitPoints
             && a.needKeyframe == b.needKeyframe && a.skipped == b.skipped && b.tokens == 120
     }
-    expect(same(brain.keyframe(png: png, screen: screen, budget: 960, priority: .appChange, instructions: "", saveCheckpoint: nil),
+    expect(same(EyeEngine.keyframe(png: png, screen: screen, budget: 960, priority: .appChange, instructions: "", saveCheckpoint: nil),
                 session.keyframe(png: png, screen: screen, budget: 960, priority: .appChange, instructions: "", saveCheckpoint: nil)),
            "keyframe = the engine's feed")
     let crops = [(png: png, rect: CGRect(x: 0, y: 0, width: 10, height: 10))]
-    expect(same(brain.delta(crops, priority: .background, budget: 640, allowMulti: false, saveCheckpoint: nil),
+    expect(same(EyeEngine.delta(crops, priority: .background, budget: 640, allowMulti: false, saveCheckpoint: nil),
                 session.delta(crops, priority: .background, budget: 640, allowMulti: false, saveCheckpoint: nil)),
            "delta = the engine's feed")
-    let old = brain.decide(goal: "Click Save", note: "", maxTokens: 64, fromCheckpoint: nil, restoreAfter: false)
+    let old = EyeEngine.decide(goal: "Click Save", note: "", maxTokens: 64, fromCheckpoint: nil, restoreAfter: false)
     let new = session.decide(goal: "Click Save", note: "", maxTokens: 64, fromCheckpoint: nil, restoreAfter: false)
     let engine = EyeEngine.decide(goal: "Click Save", note: "", maxTokens: 64)
     if case .success(let a) = old, case .success(let b) = new, case .success(let e) = engine {
@@ -395,7 +393,7 @@ private func modelHubScreen() {
                && b.x == e.x && b.y == e.y && b.totalMS == e.totalMS && b.action == "click" && b.mark == 3,
                "decide = the engine's answer: \(b)")
     } else { expect(false, "decide failed: \(old) / \(new)") }
-    let restoreOld = brain.restore("clean"), restoreNew = session.restore("clean")
+    let restoreOld = EyeEngine.restore("clean"), restoreNew = session.restore("clean")
     if case .success(let tokens) = session.checkpoint("clean"), case .failure(let a) = restoreOld, case .failure(let b) = restoreNew {
         expect(tokens == 42 && a.message == b.message && b.message == "no such checkpoint", "checkpoint and restore give the engine's tokens and words")
     } else { expect(false, "checkpoint or restore: \(restoreOld) / \(restoreNew)") }
@@ -591,4 +589,40 @@ func testModelHubChat() {
     expect(ModelHub.info(gemini).abilities.contains(.youtube) && !ModelHub.info(claude).abilities.contains(.youtube)
            && !ModelHub.info(codex).abilities.contains(.youtube) && !ModelHub.info(local).abilities.contains(.youtube),
            "youtube ability is Gemini only")
+}
+
+// Loopback CLI fixture owned by the ModelHub tests. The launcher and its logs live in the throwaway home.
+private final class FakeClaude {
+    struct Call: Decodable {
+        let args: [String], prompt: String, configDir: String?
+    }
+    private let dir = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("cli-\(UUID())")
+    private let fm = FileManager.default
+    private var binary: URL { dir.appendingPathComponent("claude") }
+    init() {
+        try! fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try! fm.copyItem(at: URL(fileURLWithPath: "tools/tests/fake_claude.py"), to: dir.appendingPathComponent("fake.py"))
+        let script = #"""
+        #!/bin/sh
+        exec /usr/bin/python3 -I "${0%/*}/fake.py" "${0%/*}" "$@"
+        """#
+        try! script.write(to: binary, atomically: true, encoding: .utf8)
+        try! fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
+    }
+    func steps(_ rows: [[String: Any]]) {
+        try? fm.removeItem(at: dir.appendingPathComponent("calls"))
+        try! JSONSerialization.data(withJSONObject: rows).write(to: dir.appendingPathComponent("scenario.json"))
+    }
+    func use<T>(_ body: () -> T) -> T {
+        let saved = Answerer.toolForTests
+        Answerer.toolForTests = binary.path
+        defer { Answerer.toolForTests = saved }
+        return body()
+    }
+    func calls() -> [Call] {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let files = try? fm.contentsOfDirectory(at: dir.appendingPathComponent("calls"), includingPropertiesForKeys: nil)
+        return (files ?? []).sorted { $0.path < $1.path }.map { try! decoder.decode(Call.self, from: Data(contentsOf: $0)) }
+    }
 }

@@ -1,0 +1,18 @@
+MacControl | enum MacControl
+MacControl.Approval | struct Approval
+MacControl.Approval.detail | let detail: String
+MacControl.Approval.ended | var ended: @Sendable () -> Bool
+MacControl.Approval.neverAuto | var neverAuto: Bool
+MacControl.Approval.room | let room: UUID?
+MacControl.Approval.title | let title: String
+MacControl.Session | final class Session
+MacControl.Session.init(account:room:speaker:stop:note:) | init(account: Account, room: UUID?, speaker: String, stop: @escaping () -> Void = {}, note: @escaping (String) -> Void = { _ in })
+MacControl.approvalWait | static var approvalWait: TimeInterval
+MacControl.approve | static var approve: (MacControl.Approval) -> Bool
+MacControl.begin(_:_:) | static func begin(_ scope: UUID, _ session: MacControl.Session)
+MacControl.callWait(_:) | static func callWait(_ name: String) -> TimeInterval
+MacControl.enabled(_:) | static func enabled(_ account: Account?) -> Bool
+MacControl.end(_:) | static func end(_ scope: UUID)
+MacControl.perform(_:_:scope:) | @MainActor static func perform(_ name: String, _ arguments: [String : Any], scope: UUID? = nil) async -> [String : Any]
+MacControl.slowNames | static let slowNames: Set<String>
+MacControl.tools(_:) | static func tools(_ account: Account?) -> [[String : Any]]

@@ -20,17 +20,16 @@ enum UsagePanelRow: Hashable {
 }
 
 enum UsagePanelAction {
-    case approvals, eye, chat, unloadLocal, installUpdate, settings, refresh, quit
-    case autoApprovalOff, eyeFullOff
+    case approvals, chat, unloadLocal, installUpdate, settings, refresh, quit
+    case autoApprovalOff
     case color(Account.Provider)
     case login(String)   // an account id: Settings' Sign in… (for local models, its models or server)
 }
 
 /// What the panel shows; AppDelegate fills it whenever readings, approvals or updates change.
 final class UsagePanelContent: ObservableObject {
-    @Published var eyeOn = false
+    @Published var screenModelBusy = false
     @Published var autoApproval: String?   // "전부 · 바로 · 끌 때까지" while the approval timer is on (AutoApproval.summary)
-    @Published var eyeFull = false         // Eye's hands have full access
     @Published var pending = 0
     @Published var checking = false
     @Published var shown: [AIUsage] = []
@@ -65,10 +64,7 @@ struct UsagePanelView: View {
             if let auto = content.autoApproval {
                 PanelSwitchLine(icon: "checkmark.shield.fill", tint: .accentColor, text: L("자동 승인: ", "Auto-approve: ") + auto) { content.act(.autoApprovalOff) }
             }
-            if content.eyeFull {
-                PanelSwitchLine(icon: "eye.fill", tint: .red, text: L("Eye 전권", "Eye full access")) { content.act(.eyeFullOff) }
-            }
-            if content.autoApproval != nil || content.eyeFull { Divider().padding(.vertical, 4) }
+            if content.autoApproval != nil { Divider().padding(.vertical, 4) }
             if content.pending > 0 {
                 PanelLine(icon: "exclamationmark.circle.fill", tint: .orange,
                           text: L("허가 대기 \(content.pending)건…", "\(content.pending) Approval\(content.pending == 1 ? "" : "s") Waiting…")) { content.act(.approvals) }
@@ -95,11 +91,10 @@ struct UsagePanelView: View {
                     }
                 }
             }
-            PanelLine(icon: "eye", text: content.eyeOn ? L("Eye of Providence 끄기", "Turn Off Eye of Providence") : L("Eye of Providence 켜기", "Turn On Eye of Providence")) { content.act(.eye) }
             if let local = content.local {
                 Divider().padding(.vertical, 4)
                 LocalFooterView(footer: local)
-                if !content.eyeOn { PanelLine(icon: "eject", text: L("로컬 모델 지금 내리기", "Unload Local Model Now")) { content.act(.unloadLocal) } }
+                if !content.screenModelBusy { PanelLine(icon: "eject", text: L("로컬 모델 지금 내리기", "Unload Local Model Now")) { content.act(.unloadLocal) } }
             }
             Divider().padding(.vertical, 6)
             if content.updateProgress != nil || content.updateOffer {

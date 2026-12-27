@@ -135,8 +135,8 @@ public enum RemotePage {
             "usageUnused": L("아직 안 씀", "Not used yet"), "usageRefilled": L("충전됨", "Refilled"), "usageRefills": L("{time} 후 충전", "Refills in {time}"),
             "usageDays": L("{n}일", "{n}d"), "usageHours": L("{n}시간", "{n}h"), "usageMinutes": L("{n}분", "{n}m"),
             "perm": L("권한", "Permissions"), "permLive": L("지금 카드 없이 실행 중", "Now running without cards"), "permOff": L("끄기", "Off"),
-            "permAllOff": L("모두 끄기", "Turn all off"), "permAuto": L("자동 승인", "Auto-approval"), "permLength": L("기간", "Length"), "permScope": L("범위", "Scope"),
-            "permWait": L("대기", "Wait"), "permRecent": L("최근 자동 승인", "Recent auto-approvals"), "permEye": L("Eye 손", "Eye hands"),
+            "permAuto": L("자동 승인", "Auto-approval"), "permLength": L("기간", "Length"), "permScope": L("범위", "Scope"),
+            "permWait": L("대기", "Wait"), "permRecent": L("최근 자동 승인", "Recent auto-approvals"),
             "permAI": L("AI별 설정", "Settings by AI"), "permLocked": L("잠김", "Locked"), "permMac": L("macOS 권한", "macOS permissions"),
             "permMacNote": L("Mac의 시스템 설정에서 바꿀 수 있어요.", "Change these permissions in System Settings on the Mac."), "permUnknown": L("확인 불가", "Unknown"),
             "permSeal": L("앱 밖에서 바뀐 권한은 다시 설정할 때까지 꺼진 것으로 처리해요.",
@@ -1640,7 +1640,7 @@ function permDetail(id) {
 }
 function permWritable() { return perm && perm.canChange && !permOffline && !permBusy; }
 function permAccept(data) {
-  if (!data.version || !data.auto || !data.eye) throw new Error();
+  if (!data.version || !data.auto) throw new Error();
   if (sheetOpen && (!data.canChange || perm && perm.version !== data.version)) {
     sheetShow(false); permNotice = S.permStale;
   }
@@ -1750,8 +1750,8 @@ function permGroups() {
   let h = '';
   if (perm.live.length) h += '<div class="group live"><h3>' + esc(S.permLive) + '</h3>' +
     perm.live.map(i => '<div class="pr"><span class="label">' + esc(i.text) + '</span><button' +
-      permChange(i.id === 'eye' ? { what:'eye', value:'risky' } : { what:'autoOff' }) + '>' + esc(S.permOff) + '</button></div>').join('') +
-    '<button class="pr center"' + permChange({ what:'allOff' }) + '>' + esc(S.permAllOff) + '</button></div>';
+      permChange({ what:'autoOff' }) + '>' + esc(S.permOff) + '</button></div>').join('') +
+    '</div>';
   h += '<h3>' + esc(S.permAuto) + '</h3><div class="group">';
   for (const [what, p] of Object.entries(permPickers())) {
     const selected = p.options.find(o => o.value === p.value);
@@ -1763,8 +1763,7 @@ function permGroups() {
     '</span><span class="value">' + a.recent.length + '</span>' + ICON_CHEV + '</button>';
   if (permRecent) h += a.recent.map(i => '<div class="pr"><div class="label">' + esc(i.title) +
     '<small>' + esc(new Date(i.at).toLocaleString()) + '\n' + esc(i.detail) + '</small></div></div>').join('');
-  h += '</div><h3>' + esc(S.permEye) + '</h3>' + permSegments(S.permEye, perm.eye.modes, perm.eye.mode, { what:'eye' });
-  h += '<h3>' + esc(S.permAI) + '</h3><div class="group">' + perm.ais.map(ai =>
+  h += '</div><h3>' + esc(S.permAI) + '</h3><div class="group">' + perm.ais.map(ai =>
     '<button class="pr" data-ai="' + esc(ai.id) + '"><span class="label">' + esc(ai.name) +
     '</span><span class="value">' + esc(ai.summary) + '</span>' + ICON_CHEV + '</button>').join('') + '</div>';
   h += '<h3>' + esc(S.permMac) + '</h3><div class="group">' + perm.mac.map(m =>

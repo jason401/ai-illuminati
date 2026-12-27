@@ -91,8 +91,8 @@ public enum AutoApproval {
         }
     }
     static func floor(_ command: String) -> Bool {
-        let names: Set<String> = ["sudo", "security", "passwd", "dscl", "chpass", "csrutil"]
-        let rules = [#"(^|[\s;&|(`])(sudo|security|passwd|dscl|chpass|csrutil|newfs\w*)(\s|$)"#,
+        let names: Set<String> = ["sudo", "security", "passwd", "dscl", "chpass", "csrutil", "codesign"]
+        let rules = [#"(^|[\s;&|(`])(sudo|security|passwd|dscl|chpass|csrutil|codesign|newfs\w*)(\s|$)"#,
                      #"diskutil["']?\s+(\S+\s+)*["']?(erase\w*|zeroDisk|randomDisk|secureErase|partitionDisk|reformat|deleteContainer|deleteVolume)"#,
                      #"(^|[\s;&|(`/"'])dd["']?\s+(\S+\s+)*["']?of=/dev/"#,
                      #"rm["']?\s+(\S+\s+)*-\S*[rf]\S*\s+(-\S+\s+)*["']?(/|~|\$HOME|\$\{HOME\})/?\*?["']?(\s|$)"#]
@@ -102,12 +102,15 @@ public enum AutoApproval {
     // The app's permission switches in its settings (local.aiilluminati, and a sub-app's own local.aiilluminati.<name>):
     // writing, deleting or renaming one of them, writing, deleting or importing the whole domain, or naming its plist file
     // in any command by any path (plutil, PlistBuddy, cp, a script). A key the floor cannot see (built in a script) still
-    // reads off: SealedSettings. Other keys (eyeBenchInbox) stay as before: user-only, so only scope "all" allows them by itself.
-    static let switchKeys = #"(autoApproval\w*|eyeHandsFull|modelHubClients|aiCapabilities\.[\w.-]*|phone\.[\w.-]*|permissionSeal\w*)"#
+    // reads off: SealedSettings. Other keys stay as before: user-only, so only scope "all" allows them by itself.
+    static let switchKeys = #"(autoApproval\w*|modelHubClients|aiCapabilities\.[\w.-]*|phone\.[\w.-]*|permissionSeal\w*)"#
     static func switches(_ command: String) -> Bool {
         let domain = #"["']?(\S*/)?local\.aiilluminati(\.[\w-]+)?(\.plist)?["']?"#
         // A switch's key, a whole-domain dictionary ({…}) or a key made at run time ($k, `…`).
-        let rules = [#"defaults["']?\s+(\S+\s+)*(write|delete)\s+"# + domain + #"\s+["']?("# + switchKeys + #"|[{$`])"#,
+        // Sub-apps own their switch names. Never auto-approve changes in their domains.
+        let subapp = #"["']?(\S*/)?local\.aiilluminati(\.[\w-]+)+["']?(?=\s|$|[;&|)`])"#
+        let rules = [#"defaults["']?\s+(\S+\s+)*(write|delete|import|rename)\s+"# + subapp,
+                     #"defaults["']?\s+(\S+\s+)*(write|delete)\s+"# + domain + #"\s+["']?("# + switchKeys + #"|[{$`])"#,
                      #"defaults["']?\s+(\S+\s+)*(import|rename)\s+"# + domain,
                      #"defaults["']?\s+(\S+\s+)*delete\s+"# + domain + #"\s*($|[;&|)`\n])"#,
                      #"local\.aiilluminati[^/\s"']*\.plist"#]
@@ -137,7 +140,7 @@ public enum AutoApproval {
         }
     }
 
-    // Every card the timer allowed, one JSON line each (this Mac only; 2 MiB kept twice, as eye.jsonl).
+    // Every card the timer allowed, one JSON line each (this Mac only; 2 MiB kept twice).
     public static var logFile: URL {
         URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Logs/AI Illuminati/auto-approved.jsonl")
     }

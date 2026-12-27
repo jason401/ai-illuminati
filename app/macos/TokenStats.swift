@@ -275,7 +275,7 @@ final class TokenStatsModel: ObservableObject {
         case "picture"?: return L("그림", "Pictures")
         case "ask_ai"?: return L("다른 AI에게 묻기", "Ask another AI")
         case "space"?: return L("Spaces", "Spaces")
-        case "eye"?: return "Eye of Providence"
+        case "eye"?, "screen"?: return L("화면 모델", "Screen model")
         case let tag? where tag.hasPrefix("external:"):
             let id = String(tag.dropFirst("external:".count))
             let name = ModelHubApp.shared.store.displayName(for: id) ?? String(id.prefix(8))

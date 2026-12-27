@@ -29,7 +29,7 @@ final class SettingsWindow {
 
     func updateLanguage() {
         guard let items = tabs?.tabViewItems, items.count == 6 else { return }
-        let titles = [L("일반", "General"), L("모양", "Appearance"), L("계정", "Accounts"), L("채팅", "Chat"), "MCP", "Eye"]
+        let titles = [L("일반", "General"), L("모양", "Appearance"), L("계정", "Accounts"), L("채팅", "Chat"), "MCP"]
         for (item, title) in zip(items, titles) {
             item.label = title
             item.viewController?.title = title
@@ -56,9 +56,8 @@ final class SettingsWindow {
             t.addTabViewItem(tab(AccountsSettingsTab(model: model), symbol: "person.2"))
             t.addTabViewItem(tab(ChatSettingsTab(model: model, discussion: discussion), symbol: "bubble.left.and.bubble.right"))
             t.addTabViewItem(tab(MCPSettingsTab(model: model), symbol: "puzzlepiece.extension"))
-            MainActor.assumeIsolated { t.addTabViewItem(tab(EyeSettingsTab(model: model), symbol: "eye")) }
             tabs = t
-            bar.symbols = ["gearshape", "paintbrush", "person.2", "bubble.left.and.bubble.right", "puzzlepiece.extension", "eye"]
+            bar.symbols = ["gearshape", "paintbrush", "person.2", "bubble.left.and.bubble.right", "puzzlepiece.extension"]
             let page = NSSize(width: Self.size.width, height: Self.size.height + Self.barHeight)
             let top = NSHostingView(rootView: SettingsTabBar(state: bar) { [weak self] in self?.select($0) })
             let root = NSViewController()

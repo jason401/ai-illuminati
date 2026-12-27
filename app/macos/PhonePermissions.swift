@@ -8,10 +8,8 @@ import AIProjects
 import AIRemote
 import AIRuntime
 import AIChat
-import AIEye
 
-// The phone page's 권한 screen (docs/PHONE_PERMISSIONS.md): one snapshot of what runs without cards, auto-approval, Eye's
-// hands, Settings by AI and the macOS permissions (to look at only), and one change at a time from the paired iPhone. Reading
+// The phone page's 권한 screen (docs/PHONE_PERMISSIONS.md): one snapshot of what runs without cards, auto-approval, Settings by AI and the macOS permissions (to look at only), and one change at a time from the paired iPhone. Reading
 // needs the page's key; changing needs the permission key the phone made and the user confirmed by typing its 6 digits on
 // this Mac (an AI that read the page's key can look, not widen). A widening needs the phone's confirm too. Every change of
 // a sealed switch, from anywhere, is a line of `logFile`; a widening anywhere is an iPhone push (a Mac one from the phone).
@@ -19,7 +17,7 @@ final class PhonePermissions {
     static let shared = PhonePermissions()
     var accounts: () -> [Account] = { [] }   // Settings by AI's list, set at app start
     var macStates: () -> [(Permission, PermissionState)] = {
-        [Permission.screen, .accessibility, .microphone, .notifications].map { ($0, Permissions.shared.state($0)) }
+        [Permission.screen, .accessibility, .notifications].map { ($0, Permissions.shared.state($0)) }
     }
     var device: () -> String = { DeviceSync.shared.deviceName }
     var notifyMac: (String, String) -> Void = { title, body in   // tests set their own
@@ -125,25 +123,21 @@ final class PhonePermissions {
 
     // MARK: The snapshot
 
-    private func eyeMode() -> EyeController.HandsMode { MainActor.assumeIsolated { EyeController.shared.handsMode } }
-    private static let eyeOrder: [EyeController.HandsMode] = [.off, .askAlways, .risky, .full]
-    private static func handsTitle(_ mode: EyeController.HandsMode) -> String { MainActor.assumeIsolated { EyeController.handsTitle(mode) } }
     private static func name(_ account: Account) -> String {
         account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
     }
 
     // What the page compares before a change: the values that hold, not their words.
     func version() -> String {
-        var parts = ["until=\(AutoApproval.untilSeconds)", "scope=\(AutoApproval.scope.rawValue)", "wait=\(AutoApproval.wait)", "eye=\(eyeMode().rawValue)"]
+        var parts = ["until=\(AutoApproval.untilSeconds)", "scope=\(AutoApproval.scope.rawValue)", "wait=\(AutoApproval.wait)"]
         for account in accounts() { for c in AICapability.allCases { parts.append("\(account.id).\(c.rawValue)=\(AICapabilities.rule(account, c).rawValue)") } }
         return String(Self.hash(parts.joined(separator: "\n")).prefix(12))
     }
 
     func snapshot(_ request: RemoteRequest? = nil, now: Date = Date()) -> [String: Any] {
-        let mode = eyeMode(), on = AutoApproval.active(now)
+        let on = AutoApproval.active(now)
         var live: [[String: String]] = []
         if let summary = AutoApproval.summary(now: now) { live.append(["id": "auto", "text": L("자동 승인: ", "Auto-approve: ") + summary]) }
-        if EyeHands.fullAccess { live.append(["id": "eye", "text": L("Eye 전권", "Eye full access")]) }
         let iso = ISO8601DateFormatter()
         let recent = ProjectCenter.shared.autoApproved.prefix(8).map { item -> [String: String] in
             let lines = item.detail.split(separator: "\n").map(String.init)
@@ -158,7 +152,6 @@ final class PhonePermissions {
             "scopes": AutoApproval.Scope.allCases.map { ["value": $0.rawValue, "title": AutoApproval.scopeTitle($0)] },
             "wait": AutoApproval.wait, "waits": AutoApproval.waits.map { ["value": $0, "title": AutoApproval.waitTitle($0)] },
             "recent": recent]
-        let eye: [String: Any] = ["mode": mode.rawValue, "modes": [EyeController.HandsMode.off, .risky, .full, .askAlways].map { ["value": $0.rawValue, "title": Self.handsTitle($0)] }]
         let ais = accounts().map { account -> [String: Any] in
             let rows = AICapability.allCases.map { c -> [String: Any] in
                 let applies = CapabilityRows.applies(c, account), locked = c == .userSettings && account.isSchool
@@ -183,7 +176,7 @@ final class PhonePermissions {
             return ["id": "\(permission)", "title": permission.title, "ok": ok]
         }
         return ["version": version(), "device": device(), "paired": paired, "canChange": request.map(authorized) ?? false,
-                "sealBroken": SealedSettings.anyBroken(), "live": live, "auto": auto, "eye": eye, "ais": ais, "mac": mac,
+                "sealBroken": SealedSettings.anyBroken(), "live": live, "auto": auto, "ais": ais, "mac": mac,
                 "choiceTitles": Dictionary(uniqueKeysWithValues: CapabilityRule.allCases.map { ($0.rawValue, CapabilityRows.ruleTitle($0)) })]
     }
 
@@ -191,7 +184,7 @@ final class PhonePermissions {
 
     enum Change: Equatable {
         case allOff, autoOff, autoLength(TimeInterval), autoScope(AutoApproval.Scope), autoWait(TimeInterval)
-        case eye(EyeController.HandsMode), ai(Account, AICapability, CapabilityRule)
+        case ai(Account, AICapability, CapabilityRule)
         static func == (a: Change, b: Change) -> Bool { "\(a)" == "\(b)" }
     }
 
@@ -208,7 +201,6 @@ final class PhonePermissions {
         case "autoWait":
             guard let n = (value as? NSNumber)?.doubleValue, AutoApproval.waits.contains(n) else { return nil }
             return .autoWait(n)
-        case "eye": return (value as? String).flatMap(EyeController.HandsMode.init(rawValue:)).map(Change.eye)
         case "ai":
             guard let id = body["account"] as? String, let account = accounts().first(where: { $0.id == id }),
                   let c = (body["capability"] as? String).flatMap(AICapability.init(rawValue:)),
@@ -240,15 +232,6 @@ final class PhonePermissions {
             return (L("기다림을 '\(AutoApproval.waitTitle(seconds))'으로 줄일까요?", "Shorten the wait to \(AutoApproval.waitTitle(seconds))?"),
                     seconds <= 0 ? L("카드를 띄우지 않고 바로 허용해요. 기록만 남아요.", "Cards are allowed at once without showing; only the log keeps them.")
                                  : L("내 답이 없으면 \(AutoApproval.waitTitle(seconds)) 뒤 허용돼요.", "Allowed after \(AutoApproval.waitTitle(seconds)) without your answer."))
-        case .eye(let mode):
-            let before = eyeMode()
-            guard (Self.eyeOrder.firstIndex(of: mode) ?? 0) > (Self.eyeOrder.firstIndex(of: before) ?? 0) else { return nil }
-            if mode == .full {
-                return (L("Eye 전권을 켤까요?", "Turn on Eye full access?"),
-                        L("보내기·삭제·결제·Return·터미널·설정 앱까지 카드 없이 해요. 그래도 비밀번호 칸과 AI Illuminati 창은 막고, 암호 관리 앱은 그때마다 물어요.",
-                          "Sends, deletes, pays, presses Return and uses Terminal or Settings without a card. Password fields and AI Illuminati's windows stay refused; password apps are still asked."))
-            }
-            return (L("Eye 손 권한을 넓힐까요?", "Widen Eye's hands?"), Self.handsTitle(before) + " → " + Self.handsTitle(mode))
         case .ai(let account, let c, let rule):
             let before = CapabilityRows.rule(account, c)
             guard Self.rank(rule) > Self.rank(before) else { return nil }
@@ -260,14 +243,10 @@ final class PhonePermissions {
 
     func apply(_ change: Change, now: Date = Date()) {
         switch change {
-        case .allOff:
-            AutoApproval.stop()
-            if eyeMode() == .full { MainActor.assumeIsolated { EyeController.shared.setHandsMode(.risky) } }
-        case .autoOff: AutoApproval.stop()
+        case .allOff, .autoOff: AutoApproval.stop()
         case .autoLength(let seconds): AutoApproval.start(seconds, now: now)
         case .autoScope(let scope): AutoApproval.setScope(scope)
         case .autoWait(let seconds): AutoApproval.setWait(seconds)
-        case .eye(let mode): MainActor.assumeIsolated { EyeController.shared.setHandsMode(mode) }
         case .ai(let account, let c, let rule): AICapabilities.set(rule, for: account, c)
         }
     }
@@ -298,26 +277,24 @@ final class PhonePermissions {
         case AutoApproval.untilKey: return L("자동 승인 기간", "Auto-approve length")
         case AutoApproval.scopeKey: return L("자동 승인 범위", "Auto-approve scope")
         case AutoApproval.waitKey: return L("자동 승인 기다림", "Auto-approve wait")
-        case "eyeHandsFull": return L("Eye 전권", "Eye full access")
         case ModelHubClientsStore.settingsKey: return L("ModelHub 외부 앱", "ModelHub external apps")
         case SealedSettings.sealKey: return L("권한 봉인 (키체인을 읽지 못해 모든 스위치를 꺼진 것으로 봐요)", "The permission seal (the Keychain could not be read: every switch reads off)")
         default:
             let parts = key.split(separator: ".").map(String.init)   // aiCapabilities.<capability>.<account id>
             guard parts.count >= 3, let c = AICapability(rawValue: parts[1]) else { return key }
             let id = parts[2...].joined(separator: ".")
-            let who = id == EyeHands.accountID ? "Eye" : accounts().first { $0.id == id }.map(Self.name) ?? id
+            let who = accounts().first { $0.id == id }.map(Self.name) ?? id
             return who + " · " + CapabilityRows.title(c)
         }
     }
 
-    // Whether a stored change lets more run: a later end, scope all, a shorter wait, full access, a higher rule.
+    // Whether a stored change lets more run: a later end, scope all, a shorter wait, a higher rule.
     static func wider(_ key: String, _ before: Any?, _ after: Any?) -> Bool {
         func number(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
         switch key {
         case AutoApproval.untilKey: return (number(after) ?? 0) > max(number(before) ?? 0, Date().timeIntervalSince1970) + 60
         case AutoApproval.scopeKey: return after as? String == "all" && before as? String != "all"
         case AutoApproval.waitKey: return (number(after) ?? 300) < (number(before) ?? 300)
-        case "eyeHandsFull": return after as? Bool == true && before as? Bool != true
         case ModelHubClientsStore.settingsKey: return ModelHubClientsStore.activeCount(in: after) > ModelHubClientsStore.activeCount(in: before)
         default:
             let parts = key.split(separator: ".")
@@ -333,7 +310,7 @@ final class PhonePermissions {
         log(["who": phone ? "phone" : "mac", "what": key, "before": Self.shown(key, before), "after": Self.shown(key, after), "wider": wide])
         changed()
         let line = title(key) + ": " + Self.shown(key, before) + " → " + Self.shown(key, after)
-        // One banner or push for the changes of one action (Eye's mode sets three switches).
+        // One banner or push for the changes of one action.
         if phone {
             phoneLines.append(line)
             if phoneLines.count == 1 {

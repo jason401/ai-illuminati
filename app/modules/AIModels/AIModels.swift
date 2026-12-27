@@ -14,7 +14,7 @@ public struct ModelRecord: Codable, Equatable, Identifiable {
             switch self {
             case .ollama: return "Ollama"
             case .mlx: return "MLX"
-            case .eye: return "Eye"
+            case .eye: return L("화면 모델", "Screen model")
             case .image: return L("그림", "Pictures")
             case .server: return L("로컬 서버", "Local server")
             case .venv: return L("엔진", "Engine")
@@ -64,12 +64,12 @@ public struct ModelRole: Hashable, Identifiable {
     public let defaultChoice: ModelChoice         // fallback when unset, unknown, or disallowed for this role
     public var title: String {
         switch id {
-        case ModelRole.eyePointer.id: return L("Eye: 화면 보고 누르기", "Eye: look and click")
+        case ModelRole.eyePointer.id: return L("화면 모델", "Screen model")
         case ModelRole.imageDraw.id: return L("그림 그리기", "Drawing pictures")
         case ModelRole.imageEdit.id: return L("그림 고치기", "Editing pictures")
         case ModelRole.musicGen.id: return L("음원 만들기", "Making music")
         case ModelRole.chatJudge.id: return L("채팅 판정", "Chat routing")
-        case ModelRole.eyeStep.id: return L("Eye: 판단 모델", "Eye: step model")
+        case ModelRole.eyeStep.id: return L("화면 판단", "Screen reasoning")
         default: return id
         }
     }

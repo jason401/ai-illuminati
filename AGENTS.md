@@ -31,13 +31,13 @@ Each `app/modules/<Name>/` is a Swift module; others see only its `public` names
 - `AIRuntime` ModelHub; CLIs, local models, sessions, usage; decides no permission → + Models
 - `AIWorkspace` folder rules, backups/Undo, AutoGuard (whole), tool gateway types → + Runtime
 - `AIProjects` Git work, approvals, TODO board/scheduler, project info → + Workspace
-- `AIChatRecords` chat values, pictures, dropped files, collab log, disk report → as Projects
+- `AIChatRecords` chat data, pictures, drops, collab log, disk report → as Projects
 - `AIChat` chats, Discussion, routing, meetings, ask_ai, chat window → + Projects, Spaces, ChatRecords
 - `AIIntegrations` outside MCP → Accounts, Localization, Workspace (Runtime interface only)
-- `AIEye` Eye loop, screen, hands, Mac control → Runtime and its imports
+- `AIMacControl` chat Mac tools → Accounts, Localization
 - `AIRemote` iPhone page, its 127.0.0.1 server → Localization
 - `AIAssistant` lane, persona, wakes → as Integrations
-- App: UI, settings, startup, wiring; only it imports Integrations, Eye.
+- App: UI, settings, startup, wiring; only it imports Integrations, MacControl.
 
 Where new code goes: (1) the module owning the work; (2) App, only if it is a screen, setting, app start or
 connecting modules; (3) neither: stop and ask the user.

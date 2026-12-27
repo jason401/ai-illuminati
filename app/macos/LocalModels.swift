@@ -567,7 +567,7 @@ struct LocalModelsView: View {
                 Text("Ollama" + (store.installed.map { " \($0.count)" } ?? "")).tag(LocalModelStore.Tab.ollama)
                 Text("MLX \(mlx.installed.filter(\.complete).count)").tag(LocalModelStore.Tab.mlx)
                 Text(L("로컬 서버", "Servers") + " \(servers.count)").tag(LocalModelStore.Tab.servers)
-                Text("Eye").tag(LocalModelStore.Tab.eye)
+                Text(L("화면 모델", "Screen Models")).tag(LocalModelStore.Tab.eye)
                 Text(L("엔진", "Engines")).tag(LocalModelStore.Tab.engines)
             }
             .pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
@@ -582,9 +582,9 @@ struct LocalModelsView: View {
             case .ollama: ollamaTab
             case .mlx: MLXTab(store: mlx, local: store, model: model)
             case .servers: serversTab
-            case .roles: ModelsRolesTab(list: .shared, eye: .shared, model: model)
-            case .cloud: ModelsCloudTab(model: model, eye: .shared)
-            case .eye: ModelsEyeTab(list: .shared, eye: .shared, model: model)
+            case .roles: ModelsRolesTab(list: .shared, model: model)
+            case .cloud: ModelsCloudTab(model: model)
+            case .eye: ScreenModelsTab(list: .shared, eye: .shared, model: model)
             case .engines: ModelsEnginesTab(list: .shared, model: model)
             }
             if let message = list.message, [.roles, .eye, .engines].contains(store.tab) {

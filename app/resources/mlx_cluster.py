@@ -26,7 +26,7 @@ Commands (JSON on stdout with --json; progress as one JSON object per line):
   rm REPO [--pair]
   serve --model REPO [--port 8080] [--pair [--pipeline]] [--local-ranks N] [--push]   --push: picked by hand (check_memory)
   serve --engine image --model REPO [--port 8090]   the picture server of mlx_image (this Mac only for now)
-  serve --engine eye --model REPO [--port 8091]     Eye of Providence's screen model (mlx_eye, in its eye venv)
+  serve --engine eye --model REPO [--port 8091]     Local screen model (mlx_eye, in its eye venv)
   eye-setup                the eye venv: mlx-vlm EYE_VLM beside the mlx-lm venvs, self test
   stop [--wait S] | cleanup   ends what serve started on both Macs (also orphans of a crash)
   facts | prep | rank | release | usage   asked by the other Mac (usage: memory used, the model's part, pressure)
@@ -80,7 +80,7 @@ IMAGE_SMALL = ("model_index.json", "scheduler/*", "processor/*", "*/config.json"
 IMAGE_FORMAT = 1                                 # the same as mlx_image/weights.py FORMAT
 IMAGE_FILES = ("*.json", "*.safetensors", "*.txt", "tokenizer/*")   # what conversion reads; no sample pictures
 IMAGE_GB = float(os.environ.get("MLX_CLUSTER_IMAGE_GB") or 2.5)      # work memory over the weights (1024x1024: 2.1 GB measured)
-# Eye of Providence (mlx_eye/) runs on mlx-vlm, which pins a newer transformers and pulls much more than mlx-lm: its own
+# The screen engine (mlx_eye/) runs on mlx-vlm, which pins a newer transformers and pulls much more than mlx-lm: its own
 # venv, so the mlx-lm venvs (and the version both Macs share) never change for it. The version tools/eye_bench.py ran.
 EYE_VLM = os.environ.get("MLX_CLUSTER_EYE_VLM") or "0.8.5"
 EYE_GB = float(os.environ.get("MLX_CLUSTER_EYE_GB") or 2.0)          # KV, DeltaNet state and the vision tower (3.5 GB peak with 2B, measured)
@@ -1445,7 +1445,7 @@ def build_eye_venv(progress):
     out = run([os.path.join(path, "bin", "python"), "-c", test], timeout=300, env=dict(os.environ, PYTHONPATH=ENGINE, PYTHONDONTWRITEBYTECODE="1"))
     if out.returncode != 0 or out.stdout.split() != [EYE_VLM]:
         shutil.rmtree(path, ignore_errors=True)
-        raise Refused(say("Eye 엔진이 자가 시험을 통과하지 못했어요: ", "The Eye engine failed its self test: ") + (out.stderr or out.stdout)[-400:])
+        raise Refused(say("화면 모델 엔진이 자가 시험을 통과하지 못했어요: ", "The screen model engine failed its self test: ") + (out.stderr or out.stdout)[-400:])
     write_json(os.path.join(path, ".ready"), {"mlx_vlm": EYE_VLM, "python": python, "made": int(time.time())})
     progress(step="ready", name=name, mlx_vlm=EYE_VLM, changed=True)
     # The older eye venvs go, but the one a run uses.
@@ -2474,7 +2474,7 @@ def cmd_serve(args):
     if image and pair:
         raise Refused(say("그림 모델은 아직 이 Mac 한 대로만 켤 수 있어요.", "Picture models run on this Mac alone for now."))
     if eye and pair:
-        raise Refused(say("Eye of Providence는 이 Mac 한 대로만 켤 수 있어요.", "Eye of Providence runs on this Mac alone."))
+        raise Refused(say("화면 모델은 이 Mac 한 대로만 켤 수 있어요.", "The screen model runs on this Mac alone."))
     cfg = config()
     check_hub()   # before models(): a missing disk would read as "not on this Mac"
     have = [m for m in (image_models() if image else models()) if m["repo"] == args.model and m["complete"]]
@@ -2488,8 +2488,8 @@ def cmd_serve(args):
                           "This picture model was converted by a newer app. Update the app."))
     here = eye_venvs() if eye else venvs()
     if not here:
-        raise Refused(say("Eye 엔진이 아직 없어요. Eye of Providence 설정에서 [엔진 설치]를 눌러 주세요.",
-                          "The Eye engine is not installed yet. Press Install Engine in the Eye of Providence settings.") if eye
+        raise Refused(say("화면 모델 엔진이 아직 없어요. 모델 › 화면 모델에서 [엔진 설치]를 눌러 주세요.",
+                          "The screen model engine is not installed yet. Press Install Engine under Models › Screen Models.") if eye
                       else say("MLX가 아직 없어요. [MLX 설치]를 눌러 주세요.", "MLX is not installed yet. Press Install MLX."))
     venv = here[0]
     via_ssh = bool(cfg.get("peer"))

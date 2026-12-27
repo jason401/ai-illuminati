@@ -1,13 +1,12 @@
 import SwiftUI
 import AppKit
 import AIAccounts
-import AIEye
 import AILocalization
 import AIModels
 import AIRuntime
 
-// The models window's Roles tab: which model each feature uses (AIModels roles; chat routing and Eye's step model also
-// take cloud models), every model on this Mac in one list with what uses it, and the clean-up list. The list is AIModels' scan of the engines' files (ModelSources), so a
+// The models window's Roles tab: which model each feature uses (AIModels roles; chat routing also
+// takes cloud models), every model on this Mac in one list with what uses it, and the clean-up list. The list is AIModels' scan of the engines' files (ModelSources), so a
 // model added or removed outside the app shows as it is the next time the window looks.
 final class ModelListStore: ObservableObject {
     static let shared = ModelListStore()
@@ -75,7 +74,7 @@ final class ModelListStore: ObservableObject {
         let replacement = menu.flatMap { replacements.indices.contains($0.indexOfSelectedItem) ? replacements[$0.indexOfSelectedItem] : nil }
         let ids = Set(entries.map(\.id))
         busy = record.id
-        // Roles and entries change only once the files are gone: a refused delete (Ollama off, Eye running on it) keeps them.
+        // Roles and entries change only once the files are gone: a refused delete (Ollama off, screen model in use) keeps them.
         DispatchQueue.global(qos: .userInitiated).async {
             let why = ModelSources.remove(record)
             DispatchQueue.main.async {
@@ -97,7 +96,7 @@ final class ModelListStore: ObservableObject {
         objectWillChange.send()
     }
 
-    // Getting a model the list knows but this Mac does not have (an Eye model; others are got in their engine's tab).
+    // Getting a model the list knows but this Mac does not have (a screen model; others are got in their engine's tab).
     func get(_ record: ModelRecord) {
         guard busy == nil, record.engine == .eye else { return }
         let t = DebateCancellation()
@@ -115,7 +114,7 @@ final class ModelListStore: ObservableObject {
     }
     func cancel() { token?.cancel() }
 
-    // Models in effect though no role names them: the automatic Eye and picture models and the venv of each kind that runs
+    // Models in effect though no role names them: the automatic screen and picture models and the venv of each kind that runs
     // (the newest ready one, as mlx_cluster.py picks it). Never clean-up candidates.
     var inEffect: Set<String> {
         var keep = Set(ModelRole.all.compactMap(picked))
@@ -157,7 +156,7 @@ final class ModelListStore: ObservableObject {
 
     // MARK: Words
 
-    /// "Claude (개인)": an account as Eye's menu names it.
+    /// "Claude (개인)": an account as the menu names it.
     static func who(_ account: Account) -> String {
         account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
     }
@@ -193,7 +192,6 @@ final class ModelListStore: ObservableObject {
 
 struct ModelsRolesTab: View {
     @ObservedObject var list: ModelListStore
-    @ObservedObject var eye: EyeController     // eye.step and eye.pointer share the local Eye model: both rows redraw
     @ObservedObject var model: AppModel
 
     private var installed: [ModelRecord] { list.records.filter(\.installed) }
@@ -203,7 +201,7 @@ struct ModelsRolesTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 LocalBox(title: L("용도", "Roles"), detail: L("기능이 쓰는 모델을 여기서 정해요", "Pick the model each feature uses")) {
-                    ForEach(ModelRole.all) { role in roleRow(role) }
+                    ForEach(ModelRole.all.filter { $0 != .eyeStep }) { role in roleRow(role) }
                 }
                 LocalBox(title: L("이 Mac의 모든 모델", "Every model on this Mac"), detail: totalDetail) {
                     if list.records.isEmpty { LocalNote(text: list.scanning ? L("디스크를 읽는 중…", "Reading the disk…") : L("아직 없어요.", "Nothing yet.")) }
@@ -222,11 +220,7 @@ struct ModelsRolesTab: View {
     }
 
     @ViewBuilder private func roleRow(_ role: ModelRole) -> some View {
-        if role == .eyeStep {
-            EyeModelRoleRow(eye: eye) { title, detail, note, menu in
-                LocalRow(title: title, detail: detail, note: note) { menu.frame(width: 210, alignment: .leading) }
-            }
-        } else if role == .chatJudge {
+        if role == .chatJudge {
             ModelsJudgeRow(list: list, model: model)
         } else {
             localRoleRow(role)
@@ -245,7 +239,6 @@ struct ModelsRolesTab: View {
             } else {
                 Picker("", selection: Binding(get: { current ?? "" }, set: { id in
                     list.pick(role, choices.first { $0.id == id })
-                    if role == .eyePointer { eye.objectWillChange.send() }   // Eye's menus name this model when local
                 })) {
                     if role != .eyePointer { Text(role == .imageEdit ? L("자동 (고칠 수 있는 모델)", "Automatic (one that edits)") : L("자동", "Automatic")).tag("") }
                     ForEach(choices) { r in Text(r.title + (r.installed ? "" : L(" (받지 않음)", " (not here)"))).tag(r.id) }
@@ -355,7 +348,7 @@ struct ModelsJudgeRow: View {
     }
 
     @ViewBuilder private func menu(_ choice: ModelChoice) -> some View {
-        // Read as Eye's menu reads its own: the app's accounts and usage now (the ask skips this Mac's disk).
+        // Read the app's accounts and usage now (the ask skips this Mac's disk).
         let rows = ModelHub.candidates(.chatJudge, ModelListStore.judgeAsk, accounts: model.accounts, usage: model.latestUsage)
             .filter { $0.kind == .cloud }
         let fixed = fixedCloud(choice)

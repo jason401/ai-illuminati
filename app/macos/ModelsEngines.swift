@@ -4,13 +4,12 @@ import AIAccounts
 import AILocalization
 import AIModels
 import AIRuntime
-import AIEye
 
-// The models window's Eye and Engines tabs. Eye: its engine, the models of the eye list and the ones the user added
-// (AIModels, experimental until EyeCheck passes), each with its run values; adding one needs no new app. Engines: the
+// The models window's screen models and engines tabs. The engine, recommended models and the ones the user added
+// (AIModels, experimental until ScreenModelCheck passes), each with its run values; adding one needs no new app. Engines: the
 // Python environments the MLX engines run in, which took disk without showing anywhere.
-final class EyeModelsStore: ObservableObject {
-    static let shared = EyeModelsStore()
+final class ScreenModelsStore: ObservableObject {
+    static let shared = ScreenModelsStore()
     @Published var typed = ""
     @Published var found: [MLXCluster.Found] = []
     @Published var searching = false
@@ -34,7 +33,7 @@ final class EyeModelsStore: ObservableObject {
         }
     }
 
-    /// Adds a vision model for Eye: experimental, with the default run values until it is checked.
+    /// Adds a vision model: experimental, with the default run values until it is checked.
     func add(_ repo: String, gb: Double?) {
         guard MLXCluster.validRepo(repo), !EyeEngine.choices.contains(repo) else { return }
         ModelStore.add(ModelRecord(engine: .eye, name: repo, title: LocalServer.title(for: repo), tasks: [.vision, .eyeAction],
@@ -53,14 +52,14 @@ final class EyeModelsStore: ObservableObject {
     }
 
     func check(_ repo: String) {
-        guard checking == nil, let fixture = EyeCheck.fixture, let png = Self.picture(fixture) else {
-            if EyeCheck.fixture == nil { line = L("확인용 화면 파일이 없어요.", "The check's screen file is missing.") }
+        guard checking == nil, let fixture = ScreenModelCheck.fixture, let png = Self.picture(fixture) else {
+            if ScreenModelCheck.fixture == nil { line = L("확인용 화면 파일이 없어요.", "The check's screen file is missing.") }
             return
         }
         let t = DebateCancellation()
         token = t; checking = repo; line = L("확인 시작", "Starting the check")
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = EyeCheck.run(repo: repo, png: png, fixture: fixture, cancellation: t) { text in DispatchQueue.main.async { self.line = text } }
+            let result = ScreenModelCheck.run(repo: repo, png: png, fixture: fixture, cancellation: t) { text in DispatchQueue.main.async { self.line = text } }
             DispatchQueue.main.async {
                 self.checking = nil; self.token = nil
                 switch result {
@@ -77,7 +76,7 @@ final class EyeModelsStore: ObservableObject {
 
     // The check's screen: a plain window with the fixture's menus, fields and buttons, drawn at points (1x), as the
     // panel sends a screen.
-    static func picture(_ f: EyeCheck.Fixture) -> Data? {
+    static func picture(_ f: ScreenModelCheck.Fixture) -> Data? {
         let size = f.size
         guard size.width > 0, let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8,
                                                          samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
@@ -117,9 +116,9 @@ final class EyeModelsStore: ObservableObject {
     }
 }
 
-struct ModelsEyeTab: View {
+struct ScreenModelsTab: View {
     @ObservedObject var list: ModelListStore
-    @ObservedObject var eye: EyeModelsStore
+    @ObservedObject var eye: ScreenModelsStore
     @ObservedObject var model: AppModel
 
     private var records: [ModelRecord] { list.records.filter { $0.engine == .eye } }
@@ -127,7 +126,7 @@ struct ModelsEyeTab: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(EyeEngine.engineReady ? L("Eye 엔진 설치됨", "Eye engine installed") : L("Eye 엔진 없음 (mlx-vlm, 약 1.5GB)", "No Eye engine (mlx-vlm, about 1.5 GB)"))
+            Text(EyeEngine.engineReady ? L("화면 모델 엔진 설치됨", "screen model engine installed") : L("화면 모델 엔진 없음 (mlx-vlm, 약 1.5GB)", "No screen model engine (mlx-vlm, about 1.5 GB)"))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
             Spacer()
             if eye.installing || eye.checking != nil { ProgressView().controlSize(.small) }
@@ -136,7 +135,7 @@ struct ModelsEyeTab: View {
         if !eye.line.isEmpty { Text(eye.line).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2) }
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                LocalBox(title: L("Eye 모델", "Eye models"), detail: L("쓰는 모델은 용도 탭에서 골라요", "Pick the one in use in the Roles tab")) {
+                LocalBox(title: L("화면 모델", "Screen models"), detail: L("쓰는 모델은 용도 탭에서 골라요", "Pick the one in use in the Roles tab")) {
                     ForEach(records) { record in row(record) }
                 }
                 LocalBox(title: L("모델 추가", "Add a model"), detail: L("그림을 읽는 MLX 모델", "MLX models that read pictures")) {
@@ -168,7 +167,7 @@ struct ModelsEyeTab: View {
             + String(format: " · rekey %.3g", p.rekeyShare)
         LocalRow(title: record.title, tag: p.measured ? nil : L("측정 안 됨", "Not measured"),
                  detail: [record.name, ModelListStore.size(record), record.installed ? "" : L("받지 않음", "not on this Mac")].filter { !$0.isEmpty }.joined(separator: " · "),
-                 note: values + (EyeEngine.model == record.name ? L(" · 지금 Eye가 씀", " · Eye uses it now") : ""), warn: !p.measured) {
+                 note: values + (EyeEngine.model == record.name ? L(" · 현재 선택됨", " · Selected") : ""), warn: !p.measured) {
             if list.busy == record.id || eye.checking == record.name {
                 ProgressView().controlSize(.small)
                 Button(L("취소", "Cancel")) { list.cancel(); eye.cancel() }
@@ -200,10 +199,10 @@ struct ModelsEnginesTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 LocalBox(title: L("엔진 (Python venv)", "Engines (Python venvs)"), detail: totalDetail) {
-                    if venvs.isEmpty { LocalNote(text: L("아직 없어요. MLX나 Eye를 처음 쓸 때 만들어져요.", "None yet. Made the first time MLX or Eye is used.")) }
+                    if venvs.isEmpty { LocalNote(text: L("아직 없어요. MLX나 화면 모델를 처음 쓸 때 만들어져요.", "None yet. Made the first time MLX or a screen model is used.")) }
                     ForEach(venvs) { record in
                         let inUse = current.contains(record.name)
-                        LocalRow(title: record.title, tag: record.name.hasPrefix("eye-") ? "Eye" : "MLX",
+                        LocalRow(title: record.title, tag: record.name.hasPrefix("eye-") ? L("화면 모델", "Screen model") : "MLX",
                                  detail: [record.name, ModelListStore.size(record)].filter { !$0.isEmpty }.joined(separator: " · "),
                                  note: inUse ? L("지금 쓰는 엔진", "The engine in use") : (record.installed ? L("옛 엔진 · 지워도 돼요", "Older engine · safe to delete") : L("설치가 끝나지 않음", "Install did not finish")),
                                  dimmed: !inUse) {
@@ -216,7 +215,7 @@ struct ModelsEnginesTab: View {
                 }
                 LocalBox(title: L("OS가 관리하는 모델", "Models macOS keeps")) {
                     ForEach(list.records.filter { $0.engine == .system }) { record in
-                        LocalRow(title: record.title, detail: L("Eye의 귀 · 받기와 지우기는 macOS가 해요", "Eye's ears · macOS gets and removes it")) { EmptyView() }
+                        LocalRow(title: record.title, detail: L("받기와 지우기는 macOS가 해요", "macOS gets and removes it")) { EmptyView() }
                     }
                 }
             }

@@ -10,7 +10,6 @@ import AIWorkspace
 import AIProjects
 import AIChat
 import AIIntegrations
-import AIEye
 import AIAssistant
 
 // What the menu and the Settings window share: the account list (saved on every change) and
@@ -708,115 +707,6 @@ private struct SettingsAction: View {
     }
 }
 
-@MainActor struct EyeSettingsTab: View {
-    let model: AppModel
-    @ObservedObject var eye = EyeController.shared
-
-    private let colorChoices: [(id: String, title: String)] = [
-        ("yellow", L("노랑", "Yellow")), ("blue", L("파랑", "Blue")), ("green", L("초록", "Green")),
-        ("orange", L("주황", "Orange")), ("purple", L("보라", "Purple")), ("red", L("빨강", "Red")),
-        ("white", L("흰색", "White")), ("black", L("검정", "Black")),
-    ]
-
-    var body: some View {
-        SettingsPage {
-            EyeModelCard(eye: eye, card: { title, help, content in SettingsCard(title: title, help: help) { content } },
-                         row: { title, content in SettingsRow(title: title) { content } })
-            SettingsCard(title: "Eye of Providence") {
-                // Full access: no card but for password apps; own windows and password fields stay refused (EyeHands.fullAccess).
-                SettingsRow(title: L("손 권한", "Hands")) {
-                    Picker("", selection: Binding(get: { eye.handsMode }, set: { eye.setHandsMode($0) })) {
-                        ForEach([EyeController.HandsMode.off, .risky, .full, .askAlways], id: \.self) { Text(EyeController.handsTitle($0)).tag($0) }
-                    }.labelsHidden()
-                    .help(L("전권: 보내기·삭제·결제·Return·터미널·설정 앱까지 카드 없이 해요. 비밀번호 칸과 AI Illuminati 창은 막고, 암호 관리 앱만 물어요. 카드 대신 한 일은 Eye 패널의 빨간 '전권'에 모여요. 멈추기: Esc 두 번 · \"멈춰\" · 패널의 멈춤·끄기.",
-                            "Full access: sends, deletes, pays, presses Return and uses Terminal or Settings without a card. Password fields and AI Illuminati's windows stay refused; only password apps are asked. What it did instead of a card is listed under the red Full access badge in Eye's panel. Stop: Esc twice · \"stop\" · the panel's Stop or Turn Off."))
-                }
-                SettingsRow(title: L("동작 속도", "Action speed")) {
-                    Picker("", selection: $eye.speed) {
-                        ForEach(EyeSpeed.allCases, id: \.self) { Text($0.title).tag($0) }
-                    }.labelsHidden()
-                }
-                SettingsRow(title: L("효과음", "Sound")) {
-                    Toggle(L("결과가 나오면 짧은 소리", "A short sound for each result"), isOn: $eye.sound)
-                }
-                SettingsRow(title: L("듣는 언어", "Listening language")) {
-                    Picker("", selection: $eye.voiceLanguage) {
-                        ForEach(EyeSpeech.languages, id: \.id) { Text($0.title).tag($0.id) }
-                    }.labelsHidden()
-                }
-                SettingsRow(title: L("음성 답변", "Voice answers")) {
-                    Toggle(L("말로 물으면 음성으로 답하기", "Speak answers to spoken questions"), isOn: $eye.speakAnswers)
-                        .help(L("켜면 Eye가 자기 목소리를 듣지 않도록 에코 제거를 써요(마이크 음질이 조금 낮아져요). 끄면 마이크를 그대로 써요.",
-                                "On: echo cancelling keeps Eye from hearing itself (the microphone sounds a little duller). Off: the plain microphone."))
-                }
-                SettingsRow(title: L("최소화 중 듣기", "Listen minimized")) {
-                    Toggle(L("알약으로 접혀 있어도 명령 듣기", "Listen for commands while minimized"), isOn: $eye.listenWhenMinimized)
-                }
-                SettingsRow(title: L("오버레이 색", "Overlay colors")) {
-                    Picker(L("배경", "Background"), selection: Binding(
-                        get: { EyeOverlay.shared.style.bgName },
-                        set: { v in
-                            var st = EyeOverlay.shared.style; st.bgName = v
-                            EyeOverlay.shared.setStyle(st); eye.objectWillChange.send()
-                        }
-                    )) {
-                        ForEach(colorChoices, id: \.id) { Text($0.title).tag($0.id) }
-                    }
-                    Picker(L("글자", "Text"), selection: Binding(
-                        get: { EyeOverlay.shared.style.fgName },
-                        set: { v in
-                            var st = EyeOverlay.shared.style; st.fgName = v
-                            EyeOverlay.shared.setStyle(st); eye.objectWillChange.send()
-                        }
-                    )) {
-                        ForEach(colorChoices, id: \.id) { Text($0.title).tag($0.id) }
-                    }
-                    Button(L("모두 지우기", "Clear All")) { _ = EyeOverlay.shared.clearAll() }
-                }
-                SettingsRow(title: L("패널 단축키", "Panel shortcut")) {
-                    Picker("", selection: $eye.shortcut) {
-                        Text("⌃Space").tag(0)
-                        Text("⌥⌘E").tag(1)
-                        Text("⌃⌥Space").tag(2)
-                    }.labelsHidden()
-                    Text(L("⌥⌘E도 사용 가능", "⌥⌘E always available")).foregroundStyle(.secondary)
-                }
-                SettingsRow(title: L("대상 화면", "Display")) {
-                    Picker("", selection: $eye.display) {
-                        Text(L("주 화면", "Primary display")).tag(0)
-                        ForEach(NSScreen.screens, id: \.self) { screen in
-                            if let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber {
-                                Text(screen.localizedName + " · \(id)").tag(id.intValue)
-                            }
-                        }
-                    }.labelsHidden().disabled(eye.isOn)
-                }
-                SettingsRow(title: L("목표당 행동 수", "Actions per goal")) {
-                    Stepper("\(eye.limit)", value: $eye.limit, in: 1...15).disabled(eye.state == .working)
-                    if eye.isAuto || eye.isFixedCloud {
-                        Text(L("클라우드는 호출 최대 \(EyeController.cloudLimit)번 · 행동 \(EyeRun.goalLimits(cloud: true, limit: eye.limit).actions)번", "cloud at most \(EyeController.cloudLimit) calls · \(EyeRun.goalLimits(cloud: true, limit: eye.limit).actions) actions")).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Button(L("패널 열기", "Open Panel")) { eye.showPanel(focus: true) }
-                }
-            }
-            SettingsCard(title: L("Eye에게 하는 지시", "Instructions for Eye")) {
-                TextEditor(text: $eye.instructions)
-                    .font(.system(size: 12))
-                    .frame(minHeight: 68, maxHeight: 110)
-                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.primary.opacity(0.12)))
-                Text(L("예: 브라우저는 Chrome을 써, 답은 짧게. 다음 화면 갱신부터 적용돼요. 위험 카드와 차단 규칙은 지시로 끄지 못해요.",
-                       "Example: Use Chrome as default browser, keep answers short. Applies from the next screen refresh. Instructions never weaken safety cards or blocks."))
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Text(L("판단 모델은 Eye가 쉬고 있을 때 바꿀 수 있고(작업 중엔 잠김), 화면은 Eye를 끈 상태에서 바꿔요. 설치된 Mac 앱에서 작동하며, 민감한 앱·보내기·삭제·결제·앱 끄기·미확인 클릭은 항상 카드로 확인해요. 말하거나 쓴 일마다 패널에 들은 말 · 이해한 것 · 결과가 남고 이 Mac의 Eye 채팅에도 남아요. 화면과 오디오는 저장하지 않아요. 로컬 모델이면 화면이 이 Mac 밖으로 나가지 않고, 클라우드 모델이면 패널에 화면을 보내는 계정이 보여요.",
-                   "The model changes while Eye rests (locked while it works); turn Eye off to change the display. Eye works across installed Mac apps and always asks with a card for sensitive apps, sending, deleting, paying, quitting apps or unverified clicks. Every request shows what was heard, understood and the result in the panel and in the Eye chat on this Mac. Screen images and audio are never recorded. With a local model the screen never leaves this Mac; with a cloud model the panel shows the account it goes to."))
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in eye.objectWillChange.send() }
-    }
-}
-
 // The same General tab as AI Face and Cats in Menubar (docs/SETTINGS_GENERAL.md):
 // App, Updates, Permissions, Folders, About, in that order. The language follows macOS.
 struct GeneralSettingsTab: View {
@@ -1510,8 +1400,8 @@ private struct AutoApprovalCard: View {
 
     var body: some View {
         SettingsCard(title: L("자동 승인", "Auto-approve"),
-                     help: L("켜 둔 동안 범위 안의 승인 카드는 기다림 동안 내 답이 없으면 앱이 대신 허용해요. '바로'는 카드를 띄우지 않고 기록만 남겨요. 범위 '안전한 것만': 샌드박스 밖 명령, 오래 걸리는 작업, 등록된 프로젝트 명령, AI가 되돌릴 수 있다고 한 질문, Claude 샌드박스 명령과 네트워크 접속 카드. 범위 '전부': 맥 조작, 메일·외부 MCP, Mendeley, AI 폴더 밖 파일, git push·osascript 같은 명령까지. 어느 범위든 stable 배포, sudo·security·Keychain 같은 비밀번호, 디스크 지우기(diskutil erase, rm -rf ~)는 항상 내가 직접 정해요. 기록: ~/Library/Logs/AI Illuminati/auto-approved.jsonl",
-                             "While on, an approval card in scope is allowed when you do not answer within the wait. At once shows no card and only keeps the log. Safe cards only: commands outside the sandbox, long jobs, registered project commands, questions the AI marked undoable, Claude's sandbox command and network cards. Everything: also Mac control, mail and outside MCP tools, Mendeley, files outside the AI's folders and commands such as git push or osascript. In either scope stable, passwords (sudo, security, the Keychain) and wiping disks (diskutil erase, rm -rf ~) always wait for you. Log: ~/Library/Logs/AI Illuminati/auto-approved.jsonl")) {
+                     help: L("켜 둔 동안 범위 안의 승인 카드는 기다림 동안 내 답이 없으면 앱이 대신 허용해요. '바로'는 카드를 띄우지 않고 기록만 남겨요. 범위 '안전한 것만': 샌드박스 밖 명령, 오래 걸리는 작업, 등록된 프로젝트 명령, AI가 되돌릴 수 있다고 한 질문, Claude 샌드박스 명령과 네트워크 접속 카드. 범위 '전부': 맥 조작, 메일·외부 MCP, Mendeley, AI 폴더 밖 파일, git push·osascript 같은 명령까지. 어느 범위든 stable 배포, sudo·security·Keychain 같은 비밀번호, 코드 서명·시스템 설정 조작, 디스크 지우기(diskutil erase, rm -rf ~)는 항상 내가 직접 정해요. 기록: ~/Library/Logs/AI Illuminati/auto-approved.jsonl",
+                             "While on, an approval card in scope is allowed when you do not answer within the wait. At once shows no card and only keeps the log. Safe cards only: commands outside the sandbox, long jobs, registered project commands, questions the AI marked undoable, Claude's sandbox command and network cards. Everything: also Mac control, mail and outside MCP tools, Mendeley, files outside the AI's folders and commands such as git push or osascript. In either scope stable, passwords (sudo, security, the Keychain), code signing, System Settings control and wiping disks (diskutil erase, rm -rf ~) always wait for you. Log: ~/Library/Logs/AI Illuminati/auto-approved.jsonl")) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 // What holds (SealedSettings), redrawn by the stored values.
                 let until = self.until > 0 ? AutoApproval.untilSeconds : 0, left = AutoApproval.shownLeft(until, now: context.date)

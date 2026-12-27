@@ -16,7 +16,7 @@ Login.swift app start: Terminal login and install scripts for each CLI (later mo
 LocalModels.swift screen: the Ollama models window
 ModelsRoles.swift screen: the models window's Roles tab (which model each feature uses, every model, clean-up)
 ModelsCloud.swift screen: the models window's Cloud tab (each cloud account's model list and what uses each model)
-ModelsEngines.swift screen: the models window's Eye and Engines tabs (Eye models, adding and checking one, venvs)
+ModelsEngines.swift screen: the models window's Screen Models and Engines tabs (screen models, adding and checking one, venvs)
 MLXModels.swift screen: the models window's MLX section (MLX install and update, the two-Mac link card, MLX models; the work is AIRuntime's MLXCluster)
 TokenStats.swift screen: the Usage window (token sums by period, account, model, project, chat, Mac; chat names from AIChat, sums from AIRuntime)
 Updater.swift app start: the update channel and the app-owned checkout
@@ -34,7 +34,7 @@ ProjectInfoView.swift screen: the Project info tab
 ProjectMemoryView.swift screen: Project info's project memory section, a few notes per kind, and its window with all (view, edit, archive, delete, undo; saving in AIProjects)
 TodoBoard.swift screen: the TODO board and its report cards
 PhoneAccess.swift screen + connects modules: the Connect iPhone window (Tailscale address QR, iPhones on the tailnet, the phone page switch) and PhoneServer, which hands AIRemote's /api/ calls to AIChat and ProjectCenter
-PhonePermissions.swift connects modules: the phone page's 권한 screen (/api/perm): one snapshot of auto-approval, Eye's hands and Settings by AI, changes from the paired iPhone, widening checks and the change log
+PhonePermissions.swift connects modules: the phone page's 권한 screen (/api/perm): one snapshot of auto-approval and Settings by AI, changes from the paired iPhone, widening checks and the change log
 AssistantApp.swift screen for the assistant lane, and its app connections (engines, readers, approved work)
 AssistantActivity.swift screen: the assistant lane's activity panel and a record's course (the records are AIAssistant's runs)
 AssistantSettingsWindow.swift screen: the assistant settings window and its Accounts card (the values and checks are AIAssistant's)

@@ -31,7 +31,7 @@ class ModelAccess(unittest.TestCase):
             (r'let label = "\(x.provider == .claude)"', 0),  # G5 masks interpolation too.
             ('let label = #"LocalModel .codex"#', 0),
             ('let s = """\nAnswerer .gemini\n"""', 0),
-            ("// EyeCloud .claude\n/* /* LocalChat */ Illuminati.models */", 0),
+            ("// ScreenCloudPolicy .claude\n/* /* LocalChat */ Illuminati.models */", 0),
             ("paths.claude", 0),
             ("Account.Provider.claude", 1),
             ("x.provider == .claude", 1),
@@ -54,7 +54,7 @@ class ModelAccess(unittest.TestCase):
 
     def test_locked_scopes_fail(self):
         locked = ["app/modules/AIChat/Chat.swift", "app/modules/AIProjects/Project.swift", "app/modules/AIWorkspace/Tools.swift",
-                  "app/modules/AIChatRecords/Values.swift", "app/modules/AIEye/EyeRun.swift", "app/macos/AssistantApp.swift",
+                  "app/modules/AIChatRecords/Values.swift", "app/modules/AIMacControl/MacControl.swift", "app/macos/AssistantApp.swift",
                   "app/macos/ToolHub.swift"]
         for path in locked:
             with self.subTest(path=path):
@@ -83,7 +83,7 @@ class ModelAccess(unittest.TestCase):
                 self.assertTrue(guards.failures[1].startswith("G8 tools/model_access.txt:2:"))
 
     def test_scope_and_file_totals(self):
-        files = ["app/modules/AIChat/Chat.swift", "app/modules/AIEye/EyeRun.swift",
+        files = ["app/modules/AIChat/Chat.swift", "app/modules/AIMacControl/MacControl.swift",
                  "app/modules/AIProjects/Project.swift", "app/modules/AIWorkspace/Tools.swift",
                  "app/modules/AIChatRecords/Values.swift", "app/macos/AssistantApp.swift", "app/macos/ToolHub.swift"]
         for path in files:

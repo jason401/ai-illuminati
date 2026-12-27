@@ -877,7 +877,7 @@ private func testClaudeScreenProcess() {
     let ledger = (try? String(contentsOf: TokenLedger.appFile, encoding: .utf8)) ?? ""
     let rows = ledger.split(separator: "\n").compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
         .filter { $0["account"] as? String == account.id }
-    expect(rows.count == 6 && rows.allSatisfy { $0["kind"] as? String == "eye" }, "one eye usage per result, none for idle processes")
+    expect(rows.count == 6 && rows.allSatisfy { $0["kind"] as? String == "screen" }, "one screen usage per result, none for idle processes")
 
     // The same adapter and unlogged flags outside an ephemeral screen call still wait for the exit status.
     let ordinary = try! ModelHub.withTemporaryImage(images[0]) { url in

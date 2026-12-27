@@ -492,7 +492,7 @@ private struct CapabilityMenu: View {
                             : blocked ? ruleTitle(.off) + ", " + L("터미널 꺼짐", "Terminal off") : ruleTitle(state.rule))
         .onAppear(perform: readTerminal)
         .onChange(of: account.isSchool) { _ in if capability == .userSettings { state.rule = Self.normalized(account, capability) } }
-        // A change from elsewhere (the phone's 권한 screen, Eye's panel) shows here at once.
+        // A change from elsewhere (the phone's 권한 screen) shows here at once.
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in
             readTerminal()
             let now = Self.normalized(account, capability)

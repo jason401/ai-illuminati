@@ -4,33 +4,33 @@ import AILocalization
 import AIRuntime
 import AIRemote
 @testable import AIProjects
-import AIEye
 
 // The permission switches' seal and the floor for changing them (docs/PHONE_PERMISSIONS.md): an AI allowed to run
 // commands must not widen what it may do, by a card the timer allows or by writing the settings around the app.
 func testPermissionSeal() {
-    for floor in ["defaults write local.aiilluminati eyeHandsFull -bool true", "defaults -currentHost write local.aiilluminati autoApprovalUntil 9e9",
+    for floor in ["defaults write local.aiilluminati modelHubClients -bool true", "defaults -currentHost write local.aiilluminati autoApprovalUntil 9e9",
                   "defaults write local.aiilluminati 'aiCapabilities.screen.claude-1' on", "/usr/bin/defaults delete local.aiilluminati autoApprovalWait",
                   "defaults delete local.aiilluminati", "defaults import local.aiilluminati /tmp/x.plist", "defaults rename local.aiilluminati a b",
                   "defaults write ~/Library/Preferences/local.aiilluminati.plist autoApprovalScope all", "x=1; defaults write \"local.aiilluminati\" phone.key x",
-                  "plutil -replace eyeHandsFull -bool YES ~/Library/Preferences/local.aiilluminati.plist",
+                  "plutil -replace modelHubClients -bool YES ~/Library/Preferences/local.aiilluminati.plist",
                   "/usr/libexec/PlistBuddy -c 'Set :autoApprovalScope all' $HOME/Library/Preferences/local.aiilluminati.plist",
                   "cp /tmp/p.plist ~/Library/Preferences//local.aiilluminati.plist", "defaults write local.aiilluminati permissionSeal -dict",
-                  "defaults write local.aiilluminati '{eyeHandsFull = 1;}'", "k=eyeHandsFull; defaults write local.aiilluminati \"$k\" 1",
-                  "cd ~/Library/Preferences && plutil -replace eyeHandsFull -bool YES local.aiilluminati.plist",
+                  "defaults write local.aiilluminati '{modelHubClients = 1;}'", "k=modelHubClients; defaults write local.aiilluminati \"$k\" 1",
+                  "cd ~/Library/Preferences && plutil -replace modelHubClients -bool YES local.aiilluminati.plist",
                   // A sub-app's own domain (local.aiilluminati.<name>) gets the same floor.
-                  "defaults write local.aiilluminati.subapp eyeHandsFull -bool true", "defaults delete local.aiilluminati.sub-app",
-                  "defaults import local.aiilluminati.subapp /tmp/x.plist", "defaults write local.aiilluminati.subapp '{eyeHandsFull = 1;}'",
-                  "plutil -replace eyeHandsFull -bool YES ~/Library/Preferences/local.aiilluminati.subapp.plist"] {
+                  "defaults write local.aiilluminati.subapp arbitrarySwitch -bool true", "defaults delete local.aiilluminati.sub-app",
+                  "/usr/bin/codesign --force --sign - /tmp/Example.app",
+                  "defaults import local.aiilluminati.subapp /tmp/x.plist", "defaults write local.aiilluminati.subapp '{modelHubClients = 1;}'",
+                  "plutil -replace modelHubClients -bool YES ~/Library/Preferences/local.aiilluminati.subapp.plist"] {
         expect(AutoApproval.floor(floor) && AutoApproval.userOnly(floor), "\(floor) is the floor")
     }
-    for not in ["defaults write local.aiilluminati eyeBenchInbox /tmp/bench", "defaults read local.aiilluminati eyeHandsFull",
-                "defaults write com.example.other eyeHandsFull -bool true", "defaults delete local.aiilluminati eyeBenchInbox", "echo local.aiilluminati",
-                "defaults write local.aiilluminati eyeBenchInbox $HOME/bench", "defaults write local.aiilluminati.subapp eyeBenchInbox /tmp/bench",
+    for not in ["defaults write local.aiilluminati logFolder /tmp/bench", "defaults read local.aiilluminati modelHubClients",
+                "defaults write com.example.other modelHubClients -bool true", "defaults delete local.aiilluminati logFolder", "echo local.aiilluminati",
+                "defaults write local.aiilluminati logFolder $HOME/bench",
                 "defaults read local.aiilluminati.subapp"] {
         expect(!AutoApproval.floor(not), "\(not) is not the floor")
     }
-    expect(AutoApproval.userOnly("defaults write local.aiilluminati eyeBenchInbox /tmp/bench"), "other settings stay user-only (scope all may allow them)")
+    expect(AutoApproval.userOnly("defaults write local.aiilluminati logFolder /tmp/bench"), "other settings stay user-only (scope all may allow them)")
     let plist = NSHomeDirectory() + "/Library/Preferences/local.aiilluminati.plist"
     expect(AskLink.describe(NativePermission(tool: "Write", input: ["file_path": plist, "content": "x"])).3
            && !AskLink.describe(NativePermission(tool: "Read", input: ["file_path": plist])).3
@@ -49,7 +49,6 @@ func testPermissionSeal() {
 
     AICapabilities.set(.on, for: account, .screen)
     AICapabilities.set(.off, for: account, .terminal)
-    EyeHands.setFullAccess(false)
     expect(AICapabilities.rule(account, .screen) == .on && AICapabilities.rule(account, .terminal) == .off && !SealedSettings.anyBroken(),
            "the app's own changes hold")
     defaults.set("on", forKey: AICapabilities.key(other, .screen))
@@ -57,16 +56,11 @@ func testPermissionSeal() {
            "a value written around the app reads off; the others hold")
     defaults.removeObject(forKey: AICapabilities.key(account, .terminal))
     expect(AICapabilities.rule(account, .terminal) == .off, "a deleted value reads off, not its default (terminal's default is on)")
-    defaults.set(true, forKey: "eyeHandsFull")
-    AICapabilities.set(.on, for: EyeHands.account, .input)
-    expect(!EyeHands.fullAccess, "Eye full access set with defaults write stays off")
-    EyeHands.setFullAccess(true)
-    expect(EyeHands.fullAccess, "set by the app it holds (a Bool reads back as the same value)")
     defaults.set(Date().addingTimeInterval(3600).timeIntervalSince1970, forKey: AutoApproval.untilKey)
     defaults.set(0.0, forKey: AutoApproval.waitKey)
     expect(!AutoApproval.active() && AutoApproval.wait == 300, "auto-approval switched on around the app stays off and waits 5 minutes")
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-    expect(Set(told).isSuperset(of: [AICapabilities.key(other, .screen), "eyeHandsFull", AutoApproval.untilKey]),
+    expect(Set(told).isSuperset(of: [AICapabilities.key(other, .screen), AutoApproval.untilKey]),
            "each broken seal is told once, for the App's notification: \(told)")
 
     // The list itself: changed, every sealed value reads broken; the next change of the app starts it again.
@@ -75,7 +69,7 @@ func testPermissionSeal() {
     var seals = defaults.dictionary(forKey: SealedSettings.sealKey) as? [String: String] ?? [:]
     seals[AICapabilities.key(other, .screen)] = seals[AICapabilities.key(account, .screen)]
     defaults.set(seals, forKey: SealedSettings.sealKey)
-    expect(AICapabilities.rule(account, .screen) == .off && !AutoApproval.active() && !EyeHands.fullAccess, "an edited seal list voids every switch")
+    expect(AICapabilities.rule(account, .screen) == .off && !AutoApproval.active(), "an edited seal list voids every switch")
     defaults.removeObject(forKey: SealedSettings.sealKey)
     expect(AICapabilities.rule(account, .screen) == .off, "a removed seal list too")
     AICapabilities.set(.on, for: account, .screen)
@@ -91,8 +85,7 @@ func testPermissionSeal() {
 
     // Leave the test home as a sealed one for the tests after this.
     for key in [AICapabilities.key(account, .screen), AICapabilities.key(account, .terminal), AICapabilities.key(other, .screen),
-                AutoApproval.untilKey, AutoApproval.waitKey, AutoApproval.scopeKey, "eyeHandsFull"] { SealedSettings.set(nil, forKey: key) }
-    AICapabilities.set(.off, for: EyeHands.account, .input)
+                AutoApproval.untilKey, AutoApproval.waitKey, AutoApproval.scopeKey] { SealedSettings.set(nil, forKey: key) }
     defaults.removeObject(forKey: SealedSettings.sealKey)
     SealedSettings.resetForTests()
     expect(!SealedSettings.anyBroken() && AutoApproval.scope == .safe && AutoApproval.wait == 300, "cleaned up: nothing broken, the defaults")
@@ -121,7 +114,6 @@ func testPhonePermissions() {
         return (response.status, (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any] ?? [:])
     }
     AutoApproval.stop(); AutoApproval.setScope(.safe); AutoApproval.setWait(300)
-    MainActor.assumeIsolated { EyeController.shared.setHandsMode(.risky) }
     AICapabilities.set(.off, for: account, .screen)
     settle(); pushes = []; banners = []
 
@@ -129,7 +121,7 @@ func testPhonePermissions() {
     let ai = (view["ais"] as? [[String: Any]])?.first, rows = ai?["rows"] as? [[String: Any]] ?? []
     expect(status == 200 && view["device"] as? String == "Mini" && view["canChange"] as? Bool == false && view["paired"] as? Bool == false
            && (view["version"] as? String)?.count == 12 && (view["live"] as? [Any])?.isEmpty == true
-           && (view["eye"] as? [String: Any])?["mode"] as? String == "risky" && (view["auto"] as? [String: Any])?["on"] as? Bool == false
+           && view["eye"] == nil && (view["auto"] as? [String: Any])?["on"] as? Bool == false
            && ai?["name"] as? String == "Claude (Perm)" && rows.count == AICapability.allCases.count
            && rows.first { $0["capability"] as? String == "input" }?["choices"] as? [String] == ["off", "ask", "on"]
            && (view["mac"] as? [[String: Any]])?.map { $0["ok"] is NSNull ? "?" : "\($0["ok"]!)" } == ["1", "0", "?"],
@@ -152,11 +144,7 @@ func testPhonePermissions() {
     func change(_ what: [String: Any], confirm: Bool = false, version: String? = nil) -> (Int, [String: Any]) {
         call("POST", [], ["version": version ?? (call("GET", []).1["version"] as? String ?? ""), "confirm": confirm, "change": what], key: phoneKey)
     }
-    let (wide, sheet) = change(["what": "eye", "value": "full"])
-    expect(wide == 409 && sheet["confirm"] as? Bool == true && sheet["question"] as? String == L("Eye 전권을 켤까요?", "Turn on Eye full access?") && !EyeHands.fullAccess,
-           "Eye full access asks first: \(sheet)")
-    let (done, after) = change(["what": "eye", "value": "full"], confirm: true)
-    expect(done == 200 && EyeHands.fullAccess && (after["live"] as? [[String: String]])?.map { $0["id"] ?? "" } == ["eye"], "confirmed, it holds and shows as live")
+    expect(change(["what": "eye", "value": "full"], confirm: true).0 == 400, "a legacy phone cannot change another app’s permissions")
     expect(change(["what": "autoLength", "value": 3600]).0 == 409 && change(["what": "autoScope", "value": "all"]).0 == 409
            && change(["what": "ai", "account": account.id, "capability": "screen", "value": "on"]).0 == 409
            && change(["what": "autoWait", "value": 0]).0 == 409, "turning on, a wider scope, a feature and a shorter wait ask first")
@@ -167,14 +155,14 @@ func testPhonePermissions() {
     expect(change(["what": "autoOff"], version: "stale").0 == 409 && change(["what": "autoOff"], version: "stale").1["stale"] as? Bool == true && AutoApproval.active(),
            "a stale version changes nothing")
     let (off, offView) = change(["what": "allOff"])
-    expect(off == 200 && !AutoApproval.active() && !EyeHands.fullAccess && MainActor.assumeIsolated({ EyeController.shared.handsMode }) == .risky
-           && (offView["live"] as? [Any])?.isEmpty == true, "Turn all off needs no confirm: auto-approval off, Eye asks for risky actions")
+    expect(off == 200 && !AutoApproval.active()
+           && (offView["live"] as? [Any])?.isEmpty == true, "Turn all off needs no confirm: auto-approval off")
     settle()
     let log = (try? String(contentsOf: PhonePermissions.logFile, encoding: .utf8)) ?? ""
-    expect(log.contains("\"who\":\"phone\"") && log.contains("eyeHandsFull") && log.contains("\"wider\":true") && !log.contains(phoneKey)
+    expect(log.contains("\"who\":\"phone\"") && log.contains(AutoApproval.scopeKey) && log.contains("\"wider\":true") && !log.contains(phoneKey)
            && !log.contains(PhonePermissions.hash(phoneKey)), "each change is one log line, never a key")
     expect(banners.contains { $0.hasPrefix(L("iPhone에서 권한을 바꿨어요", "Permissions changed on the iPhone")) }
-           && pushes.contains { $0.contains(L("Eye 전권", "Eye full access")) },
+           && pushes.contains { $0.contains(L("자동 승인 범위", "Auto-approve scope")) },
            "a change from the phone is a Mac banner, and a widening a push too (every phone that gets alerts): \(banners) \(pushes)")
     AutoApproval.setScope(.safe); settle(); pushes = []
     AutoApproval.setScope(.all)
@@ -193,6 +181,5 @@ func testPhonePermissions() {
     expect(server.handle(RemoteRequest(method: "GET", path: "/api/perm")).status == 200, "PhoneServer hands /api/perm to it")
     expect(call("POST", ["unpair"], key: aiKey).0 == 403 && call("POST", ["unpair"], key: phoneKey).0 == 200 && !perms.paired,
            "only the paired phone may unpair itself")
-    AICapabilities.set(.off, for: EyeHands.account, .input)
     print("PASS: phone permissions (/api/perm snapshot, pairing, widening confirm, stale version, log, pushes, page key in the Keychain)")
 }

@@ -268,8 +268,8 @@ struct ModelHubClientsCard: View {
     var body: some View {
         SettingsCard(
             title: L("ModelHub 외부 앱", "ModelHub External Apps"),
-            help: L("이 Mac의 다른 서명된 앱(예: Eye of Providence)이 로컬 소켓으로 AI 모델만 요청할 수 있어요. 처음 연결할 때 승인 카드가 뜨고, 여기서 언제든 끊을 수 있어요.",
-                    "Other signed apps on this Mac (such as Eye of Providence) can request AI models over the local socket. First connection asks with an approval card, and you can revoke access here anytime.")
+            help: L("이 Mac의 다른 서명된 앱이 로컬 소켓으로 AI 모델만 요청할 수 있어요. 처음 연결할 때 승인 카드가 뜨고, 여기서 언제든 끊을 수 있어요.",
+                    "Other signed apps on this Mac can request AI models over the local socket. First connection asks with an approval card, and you can revoke access here anytime.")
         ) {
             if store.clients.isEmpty {
                 Text(L("연결된 외부 앱이 없어요. 외부 앱이 처음 연결하면 승인 카드가 떠요.",

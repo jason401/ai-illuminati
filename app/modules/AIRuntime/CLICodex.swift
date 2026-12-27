@@ -204,7 +204,7 @@ struct CodexCLI: CLIAdapter {
     }
 
     var fixedModels: [CloudModels.Choice] { [] }   // its app-server lists them (CloudModelCatalog)
-    func readsScreen(model: String) -> Bool { Set(EyeCloud.parts(model)).isDisjoint(with: EyeCloud.notForEye) }
+    func readsScreen(model: String) -> Bool { Set(CloudResolver.parts(model)).isDisjoint(with: ["image", "audio", "realtime", "tts", "transcribe", "embedding", "search"]) }
     func quickPick(_ models: () -> [String], googleReachable: () -> Bool) -> (model: String?, effort: String?)? {
         (CloudPick.smallModel(models()), "low")
     }

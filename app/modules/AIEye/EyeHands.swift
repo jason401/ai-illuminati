@@ -37,6 +37,10 @@ public enum EyeHands {
     public static var fullAccess: Bool {
         UserDefaults.app.bool(forKey: fullAccessKey) && AICapabilities.rule(account, .input) == .on
     }
+    /// The one place full access is switched (Settings, the panel, the menu bar's Off, the phone's 권한 page).
+    public static func setFullAccess(_ on: Bool) {
+        if on { UserDefaults.app.set(true, forKey: fullAccessKey) } else { UserDefaults.app.removeObject(forKey: fullAccessKey) }
+    }
     public static var account: Account {
         Account(id: accountID, provider: Account.Provider.allCases.first { $0.traits.kind == .local }!, name: "Eye of Providence", model: "eye")
     }

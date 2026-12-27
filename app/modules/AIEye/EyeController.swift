@@ -189,7 +189,7 @@ import AIModels
         let rule: CapabilityRule = on ? (askAlways ? .ask : .on) : .off
         AICapabilities.set(rule, for: EyeHands.account, .apps)
         AICapabilities.set(rule, for: EyeHands.account, .input)
-        if rule != .on { UserDefaults.app.removeObject(forKey: EyeHands.fullAccessKey) }
+        if rule != .on { EyeHands.setFullAccess(false) }
         objectWillChange.send()
         panel?.refresh()
     }
@@ -204,7 +204,7 @@ import AIModels
     }
     public func setHandsMode(_ mode: HandsMode) {
         setHands(mode != .off, askAlways: mode == .askAlways)
-        if mode == .full { UserDefaults.app.set(true, forKey: EyeHands.fullAccessKey) } else { UserDefaults.app.removeObject(forKey: EyeHands.fullAccessKey) }
+        EyeHands.setFullAccess(mode == .full)
         objectWillChange.send()
         panel?.refresh()
     }

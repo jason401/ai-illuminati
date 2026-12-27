@@ -33,6 +33,7 @@ AutoApproval.grace | static var grace: TimeInterval { get }
 AutoApproval.hours(_:) | static func hours(_ seconds: TimeInterval) -> String
 AutoApproval.left(_:) | static func left(_ seconds: TimeInterval) -> String
 AutoApproval.logFile | static var logFile: URL { get }
+AutoApproval.scope | static var scope: AutoApproval.Scope { get }
 AutoApproval.scopeKey | static let scopeKey: String
 AutoApproval.scopeTitle(_:) | static func scopeTitle(_ scope: AutoApproval.Scope) -> String
 AutoApproval.setScope(_:) | static func setScope(_ scope: AutoApproval.Scope)
@@ -43,6 +44,8 @@ AutoApproval.stop() | static func stop()
 AutoApproval.summary(now:) | static func summary(now: Date = Date()) -> String?
 AutoApproval.until | static var until: Date? { get }
 AutoApproval.untilKey | static let untilKey: String
+AutoApproval.untilSeconds | static var untilSeconds: Double { get }
+AutoApproval.wait | static var wait: TimeInterval { get }
 AutoApproval.waitKey | static let waitKey: String
 AutoApproval.waitTitle(_:) | static func waitTitle(_ seconds: TimeInterval) -> String
 AutoApproval.waits | static let waits: [TimeInterval]

@@ -166,6 +166,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         approvalObservation = ProjectCenter.shared.$requests.map(\.count).removeDuplicates().receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.showPending(); self?.updatePanel() }
         PhoneServer.shared.usage = self
+        // The phone's 권한 screen: Settings by AI's list, the menu bar's top lines after a change, the seal's hooks.
+        PhonePermissions.shared.accounts = { [weak self] in self?.model.accounts ?? [] }
+        PhonePermissions.shared.changed = { [weak self] in self?.updatePanel() }
+        PhonePermissions.shared.start()
         // The phone page's update screen; an update started there is acknowledged once that page answers again.
         PhoneServer.shared.updates = model.updater
         model.updater.phoneReady = { PhoneServer.shared.reachable($0) }

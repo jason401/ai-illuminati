@@ -257,10 +257,12 @@ final class PhoneServer: ObservableObject {
         self.enabled = enabled
     }
 
+    // The page's key lives in the Keychain (2026-12-27): in the settings any AI could read it and so answer its own cards.
+    // An older version's key moves over unchanged, so a phone that scanned it keeps working.
     var key: String {
-        if let key = UserDefaults.app.string(forKey: Self.keyKey), !key.isEmpty { return key }
-        let key = RemoteHTTP.newKey()
-        UserDefaults.app.set(key, forKey: Self.keyKey)
+        if let key = PhoneKeychain.get(PhoneKeychain.page) { return key }
+        let key = UserDefaults.app.string(forKey: Self.keyKey).flatMap { $0.isEmpty ? nil : $0 } ?? RemoteHTTP.newKey()
+        if PhoneKeychain.set(PhoneKeychain.page, key) { UserDefaults.app.removeObject(forKey: Self.keyKey) } else { UserDefaults.app.set(key, forKey: Self.keyKey) }
         return key
     }
     func address(_ status: TailnetStatus) -> String? { status.url.map { $0.absoluteString + "?k=" + key } }
@@ -312,8 +314,10 @@ final class PhoneServer: ObservableObject {
     }
 
     func newKey() {
-        UserDefaults.app.set(RemoteHTTP.newKey(), forKey: Self.keyKey)
+        let key = RemoteHTTP.newKey()
+        if PhoneKeychain.set(PhoneKeychain.page, key) { UserDefaults.app.removeObject(forKey: Self.keyKey) } else { UserDefaults.app.set(key, forKey: Self.keyKey) }
         push.removeAll()   // the phones that subscribed with the old key are locked out too
+        PhonePermissions.shared.unpair()   // and the one that could change permissions
         if running { server?.stop(); server = nil; running = false; listen() }
         PhoneAccess.shared.refresh()   // the other Macs get the new address
     }
@@ -454,6 +458,7 @@ final class PhoneServer: ObservableObject {
     // POST /api/draw/check {text, room?, attached?} (the "/draw" panel's reading: preview or errors, and the last picture's settings),
     // GET /api/project?id=<project> (its Project info, only to read), POST /api/fold {key, folded} (a list section or project folder, shared with the Mac's sidebar),
     // GET /api/usage, POST /api/usage/refresh (returns the cached reading immediately),
+    // GET /api/perm, POST /api/perm {version, confirm, change}, /api/perm/pair {key}, /api/perm/unpair (PhonePermissions),
     // GET /api/update, POST /api/update/check, POST /api/update/install (409 while an update step runs).
     func handle(_ request: RemoteRequest, now: Date = Date(),
                 uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> RemoteResponse {
@@ -462,6 +467,7 @@ final class PhoneServer: ObservableObject {
             return handleUsage(request.method, Array(parts.dropFirst(2)), now: now, uptime: uptime)
         }
         if parts.count > 1, parts[1] == "update" { return handleUpdate(request.method, Array(parts.dropFirst(2)), now: now) }
+        if parts.count > 1, parts[1] == "perm" { return PhonePermissions.shared.handle(request, Array(parts.dropFirst(2)), now: now) }
         guard let discussion else { return .error(404, "not ready") }
         switch (request.method, parts.count > 1 ? parts[1] : "", parts.count) {
         case ("GET", "assistant", 2):
@@ -684,6 +690,7 @@ struct PhoneAccessView: View {
             } else {
                 pageSection
                 if server.enabled { qrSection }
+                if server.enabled { Divider(); PhonePairingSection() }
                 if server.enabled { Divider(); alertsSection }
                 Divider()
                 phonesSection
@@ -808,6 +815,47 @@ struct PhoneAccessView: View {
         let f = RelativeDateTimeFormatter()
         f.unitsStyle = .short
         return L("오프라인 · ", "Offline · ") + f.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+// The 권한 screen's pairing: the 6 digits the iPhone shows, typed here once (a secure field: an AI looking at the screen
+// sees dots). Only that phone may change permissions; another Mac or an AI with the page's key may only look.
+// (An ObservableObject, not @State: this Mac's Command Line Tools cannot build SwiftUI's @State macro.)
+private final class PairingDraft: ObservableObject {
+    @Published var code = ""
+    @Published var problem: String?
+    @Published var paired = PhonePermissions.shared.paired
+}
+
+struct PhonePairingSection: View {
+    @StateObject private var draft = PairingDraft()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(L("iPhone에서 권한 바꾸기", "Change permissions on iPhone")).font(.headline)
+                Spacer()
+                Text(draft.paired ? L("연결됨", "Connected") : L("안 됨", "Not set")).font(.system(size: 12)).foregroundColor(draft.paired ? .green : .secondary)
+            }
+            Text(L("iPhone 앱의 가운데 Mac 이름 → 권한 → '이 iPhone으로 바꾸기'를 누르면 숫자 6자리가 떠요. 그 숫자를 여기 입력하세요.",
+                   "On the iPhone app, tap the Mac's name at the top → 권한 → 'Use this iPhone'. Type the 6 digits it shows here."))
+                .font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                SecureField(L("6자리", "6 digits"), text: $draft.code).frame(width: 110).onSubmit(confirm)
+                Button(L("연결", "Connect"), action: confirm).disabled(draft.code.filter(\.isNumber).count != 6)
+                if draft.paired {
+                    Button(L("연결 끊기", "Disconnect")) { PhonePermissions.shared.unpair(); draft.paired = false }
+                }
+            }
+            .controlSize(.small)
+            if let problem = draft.problem { Text(problem).font(.system(size: 11)).foregroundColor(.orange) }
+        }
+    }
+
+    private func confirm() {
+        draft.problem = PhonePermissions.shared.confirm(draft.code)
+        draft.code = ""
+        draft.paired = PhonePermissions.shared.paired
     }
 }
 

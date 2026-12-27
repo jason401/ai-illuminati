@@ -181,6 +181,7 @@ EyeHands.perform(_:scope:) | @MainActor static func perform(_ action: EyeHands.A
 EyeHands.plan(_:display:) | @MainActor static func plan(_ intent: EyeIntent, display: CGRect) -> EyeHands.Plan
 EyeHands.registerMarks(_:scope:) | @MainActor static func registerMarks(_ snapshot: EyeMarkSnapshot, scope: UUID)
 EyeHands.resumeAfter | static let resumeAfter: TimeInterval
+EyeHands.setFullAccess(_:) | static func setFullAccess(_ on: Bool)
 EyeHands.setRecheck(_:_:) | @MainActor static func setRecheck(_ scope: UUID, _ check: @escaping () -> String?)
 EyeHands.systemTakesControlSpace(_:) | static func systemTakesControlSpace(_ hotKeys: [String : Any]?) -> Bool
 EyeHearing | enum EyeHearing

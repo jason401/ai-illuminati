@@ -520,7 +520,7 @@ public enum Illuminati {
             // The strictest kept: off before ask before on.
             let order = ["off", "ask", "on"]
             guard let strictest = saved.min(by: { (order.firstIndex(of: $0.1) ?? 2) < (order.firstIndex(of: $1.1) ?? 2) }) else { continue }
-            defaults.set(strictest.1, forKey: key(id))
+            SealedSettings.set(strictest.1, forKey: key(id), defaults: defaults)
             if strictest.1 == "off", ["terminal", "web"].contains(capability.rawValue) {
                 off += saved.filter { $0.1 == "off" }.map { "\(capability.rawValue)|\(title($0.0))" }
             }

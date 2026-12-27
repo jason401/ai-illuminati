@@ -38,7 +38,8 @@ public struct RemoteResponse {
     public static func error(_ status: Int, _ message: String) -> RemoteResponse { json(["error": message], status: status) }
 
     var bytes: Data {
-        let reason = [200: "OK", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 409: "Conflict", 413: "Payload Too Large"][status] ?? "Error"
+        let reason = [200: "OK", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 409: "Conflict",
+                      413: "Payload Too Large", 429: "Too Many Requests"][status] ?? "Error"
         var head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\n" + (status == 304 ? "" : "Content-Length: \(body.count)\r\n")   // a 304 has no body
         if let etag { head += "ETag: \(etag)\r\n" }
         head += "Cache-Control: \(cache ?? "no-store")\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n"

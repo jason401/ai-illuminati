@@ -20,7 +20,9 @@ struct AutoApprovalChip: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            let left = AutoApproval.shownLeft(until, now: context.date), on = left != nil
+            // The stored values redraw it; what it shows is what holds (a value changed outside the app reads off: SealedSettings).
+            let left = AutoApproval.shownLeft(self.until > 0 ? AutoApproval.untilSeconds : 0, now: context.date), on = left != nil
+            let scope = self.scope.isEmpty ? "" : AutoApproval.scope.rawValue, wait = self.wait >= 0 ? AutoApproval.wait : 0
             Menu {
                 Section(L("범위", "Scope")) {
                     Button((scope == AutoApproval.Scope.all.rawValue ? "✓ " : "") + L("전부 — 남기는 4개 빼고 다", "Everything — all but the 4 kept")) { AutoApproval.setScope(.all) }

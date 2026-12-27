@@ -1,4 +1,5 @@
 AICapabilities | enum AICapabilities
+AICapabilities.key(_:_:) | static func key(_ account: Account, _ capability: AICapability) -> String
 AICapabilities.rule(_:_:) | static func rule(_ account: Account, _ capability: AICapability) -> CapabilityRule
 AICapabilities.set(_:for:_:) | static func set(_ rule: CapabilityRule, for account: Account, _ capability: AICapability)
 AICapability | enum AICapability
@@ -93,4 +94,15 @@ ProviderTraits.streams | let streams: Bool
 ProviderTraits.toolRules | let toolRules: ProviderTraits.ToolRules
 ProviderTraits.userSettings | let userSettings: Bool
 ProviderTraits.youtube | let youtube: Bool
+SealedSettings | enum SealedSettings
+SealedSettings.Read | struct Read
+SealedSettings.Read.broken | let broken: Bool
+SealedSettings.Read.value | let value: Any?
+SealedSettings.anyBroken(defaults:) | static func anyBroken(defaults: UserDefaults = .app) -> Bool
+SealedSettings.onBroken | static var onBroken: ((String) -> Void)?
+SealedSettings.onChange | static var onChange: ((String, Any?, Any?) -> Void)?
+SealedSettings.read(_:defaults:) | static func read(_ key: String, defaults: UserDefaults = .app) -> SealedSettings.Read
+SealedSettings.sealKey | static let sealKey: String
+SealedSettings.sealed(_:) | static func sealed(_ key: String) -> Bool
+SealedSettings.set(_:forKey:defaults:) | static func set(_ value: Any?, forKey key: String, defaults: UserDefaults = .app)
 extension Foundation: UserDefaults.app | static var app: UserDefaults { get }

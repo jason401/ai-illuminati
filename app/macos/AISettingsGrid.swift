@@ -204,18 +204,7 @@ struct AISettingsGrid: View {
         }
     }
 
-    private func capabilityTitle(_ capability: AICapability) -> String {
-        switch capability {
-        case .terminal: return L("터미널", "Terminal")
-        case .outside: return L("샌드박스 밖", "Outside sandbox")
-        case .web: return L("인터넷", "Web")
-        case .screen: return L("화면 보기", "View screen")
-        case .input: return L("마우스·키보드", "Mouse & keyboard")
-        case .apps: return L("앱 열기", "Open apps")
-        case .chrome: return L("Claude in Chrome", "Claude in Chrome")   // the extension, not the "chrome" MCP server
-        case .userSettings: return L("내 Claude Code 설정", "My Claude Code settings")
-        }
-    }
+    private func capabilityTitle(_ capability: AICapability) -> String { CapabilityRows.title(capability) }
 
     // Any Mac tool turns off the CLI's own session for that AI's answers, so screenshots never land in its history files.
     private var sessionNote: String {
@@ -245,14 +234,7 @@ struct AISettingsGrid: View {
         }
     }
 
-    private func applies(_ capability: AICapability, _ account: Account) -> Bool {
-        switch capability {
-        case .terminal, .outside, .screen, .input, .apps: return account.isCloud || Illuminati.isIt(account)
-        case .web: return true
-        case .chrome: return account.provider == .claude
-        case .userSettings: return account.provider.traits.userSettings
-        }
-    }
+    private func applies(_ capability: AICapability, _ account: Account) -> Bool { CapabilityRows.applies(capability, account) }
 
     @ViewBuilder private func capabilityCell(_ capability: AICapability, _ account: Account) -> some View {
         if applies(capability, account) {
@@ -265,20 +247,7 @@ struct AISettingsGrid: View {
         }
     }
 
-    private func enterpriseWarning(_ capability: AICapability, _ account: Account) -> String {
-        guard account.isSchool else { return "" }
-        switch capability {
-        case .screen:
-            return "\n" + L("화면 내용이 학교·회사 계정으로 보내져요.", "Screen content is sent to your school or work account.")
-        case .input:
-            return "\n" + L("화면을 보며 조작할 때 화면 내용이 학교·회사 계정으로 보내져요.",
-                            "When the AI views your screen to control it, screen content is sent to your school or work account.")
-        case .chrome:
-            return "\n" + L("크롬에서 읽은 페이지 내용이 학교·회사 계정으로 보내져요.",
-                            "Page content read in Chrome is sent to your school or work account.")
-        case .terminal, .outside, .web, .apps, .userSettings: return ""
-        }
-    }
+    private func enterpriseWarning(_ capability: AICapability, _ account: Account) -> String { CapabilityRows.enterpriseWarning(capability, account) }
 
     private func unavailableHelp(_ capability: AICapability, _ account: Account) -> String {
         if capability == .chrome { return L("크롬 연결은 Claude에서만 쓸 수 있어요.", "Chrome integration is available only for Claude.") }
@@ -420,6 +389,65 @@ private final class MacPermissionStatus: ObservableObject {
     }
 }
 
+// Settings by AI's words and rules for one capability, shared with the phone's 권한 screen (PhonePermissions).
+enum CapabilityRows {
+    static func title(_ capability: AICapability) -> String {
+        switch capability {
+        case .terminal: return L("터미널", "Terminal")
+        case .outside: return L("샌드박스 밖", "Outside sandbox")
+        case .web: return L("인터넷", "Web")
+        case .screen: return L("화면 보기", "View screen")
+        case .input: return L("마우스·키보드", "Mouse & keyboard")
+        case .apps: return L("앱 열기", "Open apps")
+        case .chrome: return L("Claude in Chrome", "Claude in Chrome")   // the extension, not the "chrome" MCP server
+        case .userSettings: return L("내 Claude Code 설정", "My Claude Code settings")
+        }
+    }
+
+    static func applies(_ capability: AICapability, _ account: Account) -> Bool {
+        switch capability {
+        case .terminal, .outside, .screen, .input, .apps: return account.isCloud || Illuminati.isIt(account)
+        case .web: return true
+        case .chrome: return account.provider == .claude
+        case .userSettings: return account.provider.traits.userSettings
+        }
+    }
+
+    static func enterpriseWarning(_ capability: AICapability, _ account: Account) -> String {
+        guard account.isSchool else { return "" }
+        switch capability {
+        case .screen:
+            return "\n" + L("화면 내용이 학교·회사 계정으로 보내져요.", "Screen content is sent to your school or work account.")
+        case .input:
+            return "\n" + L("화면을 보며 조작할 때 화면 내용이 학교·회사 계정으로 보내져요.",
+                            "When the AI views your screen to control it, screen content is sent to your school or work account.")
+        case .chrome:
+            return "\n" + L("크롬에서 읽은 페이지 내용이 학교·회사 계정으로 보내져요.",
+                            "Page content read in Chrome is sent to your school or work account.")
+        case .terminal, .outside, .web, .apps, .userSettings: return ""
+        }
+    }
+
+    // Chrome has no "ask": the extension asks per site itself. Viewing the screen has none yet (MacControl gives it only on "on").
+    static func choices(_ capability: AICapability) -> [CapabilityRule] {
+        capability == .input || capability == .apps ? CapabilityRule.allCases : [.off, .on]
+    }
+    // A saved "ask" for a two-choice capability counts as its effective value (on for the terminal, outside and web; else off).
+    static func rule(_ account: Account, _ capability: AICapability) -> CapabilityRule {
+        let rule = AICapabilities.rule(account, capability)
+        let onOff = capability == .terminal || capability == .outside || capability == .web
+        let asks = capability == .input || capability == .apps
+        return rule != .ask || asks ? rule : onOff ? .on : .off
+    }
+    static func ruleTitle(_ rule: CapabilityRule) -> String {
+        switch rule {
+        case .off: return L("끔", "Off")
+        case .ask: return L("물어보기", "Ask")
+        case .on: return L("켬", "On")
+        }
+    }
+}
+
 private struct CapabilityMenu: View {
     let account: Account
     let capability: AICapability
@@ -428,21 +456,14 @@ private struct CapabilityMenu: View {
     @StateObject private var state: CapabilityPick
     // Chrome has no "ask": the extension asks per site itself. Viewing the screen has none yet (MacControl gives it only on "on").
     // A saved "ask" for either counts as off and shows as off.
-    private var choices: [CapabilityRule] {
-        capability == .input || capability == .apps ? CapabilityRule.allCases : [.off, .on]
-    }
+    private var choices: [CapabilityRule] { CapabilityRows.choices(capability) }
 
     init(account: Account, capability: AICapability, title: String, help: String) {
         self.account = account; self.capability = capability; self.title = title; self.help = help
         _state = StateObject(wrappedValue: CapabilityPick(Self.normalized(account, capability)))
     }
 
-    private static func normalized(_ account: Account, _ capability: AICapability) -> CapabilityRule {
-        let rule = AICapabilities.rule(account, capability)
-        let onOff = capability == .terminal || capability == .outside || capability == .web
-        let asks = capability == .input || capability == .apps
-        return rule != .ask || asks ? rule : onOff ? .on : .off
-    }
+    private static func normalized(_ account: Account, _ capability: AICapability) -> CapabilityRule { CapabilityRows.rule(account, capability) }
 
     // Outside sandbox needs the terminal (AskLink.outsideAllowed): shown off and greyed while it is off, its own choice kept.
     // My Claude Code settings stay off and greyed for Enterprise accounts.
@@ -471,7 +492,12 @@ private struct CapabilityMenu: View {
                             : blocked ? ruleTitle(.off) + ", " + L("터미널 꺼짐", "Terminal off") : ruleTitle(state.rule))
         .onAppear(perform: readTerminal)
         .onChange(of: account.isSchool) { _ in if capability == .userSettings { state.rule = Self.normalized(account, capability) } }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in readTerminal() }
+        // A change from elsewhere (the phone's 권한 screen, Eye's panel) shows here at once.
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in
+            readTerminal()
+            let now = Self.normalized(account, capability)
+            if state.rule != now { state.rule = now }
+        }
     }
 
     private func pick(_ rule: CapabilityRule) {
@@ -480,13 +506,7 @@ private struct CapabilityMenu: View {
         state.rule = rule
     }
 
-    private func ruleTitle(_ rule: CapabilityRule) -> String {
-        switch rule {
-        case .off: return L("끔", "Off")
-        case .ask: return L("물어보기", "Ask")
-        case .on: return L("켬", "On")
-        }
-    }
+    private func ruleTitle(_ rule: CapabilityRule) -> String { CapabilityRows.ruleTitle(rule) }
 }
 
 private final class CapabilityPick: ObservableObject {

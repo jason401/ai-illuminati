@@ -268,10 +268,10 @@ func testMacHands() {
     let handsBefore = AICapabilities.rule(EyeHands.account, .input), fullBefore = UserDefaults.app.object(forKey: EyeHands.fullAccessKey)
     defer {
         AICapabilities.set(handsBefore, for: EyeHands.account, .input)
-        if let fullBefore { UserDefaults.app.set(fullBefore, forKey: EyeHands.fullAccessKey) } else { UserDefaults.app.removeObject(forKey: EyeHands.fullAccessKey) }
+        EyeHands.setFullAccess(fullBefore as? Bool == true)
     }
     AICapabilities.set(.on, for: EyeHands.account, .input)
-    UserDefaults.app.set(true, forKey: EyeHands.fullAccessKey)
+    EyeHands.setFullAccess(true)
     let fullScope = EyeHands.begin(room: nil, stop: {}, note: { _ in })
     let fullSession = MacControl.session(fullScope)
     expect(EyeHands.fullAccess && fullSession?.fullAccess() == true && fullSession?.riskyReturn == true,

@@ -1,0 +1,156 @@
+import Foundation
+import CryptoKit
+import Security
+
+// The permission switches (auto-approval, Eye's full access, Settings by AI) carry a seal (2026-12-27): an AI allowed to
+// run commands could otherwise widen what it may do with `defaults write` or by editing the plist, around every card.
+// Each sealed value has an HMAC (a secret in the login Keychain, made once) in `permissionSeal`, and that list has its
+// own ("*"), so a value written, deleted or added outside the app reads `broken`: its owner takes its narrowest value
+// until the user sets it again in the app. The first run of this version seals what is there (the user's settings).
+// Tests and previews keep the secret in memory (never the real Keychain), as the settings themselves.
+public enum SealedSettings {
+    public static let sealKey = "permissionSeal"
+    static let names: Set<String> = ["autoApprovalUntil", "autoApprovalWait", "autoApprovalScope", "eyeHandsFull"]
+    static let prefixes = ["aiCapabilities."]
+    public static func sealed(_ key: String) -> Bool { names.contains(key) || prefixes.contains { key.hasPrefix($0) } }
+
+    public struct Read {
+        public let value: Any?      // nil: not set (the owner's default)
+        public let broken: Bool     // changed outside the app: the owner's narrowest value
+    }
+
+    // Told once per key when a seal no longer matches (the App posts a notification); again after the user set it.
+    public static var onBroken: ((String) -> Void)?
+    // Every change the app makes (key, the value that held before, the new one), on the main thread once the seal is
+    // saved: the App logs it and tells the iPhone of a widening, wherever it was made.
+    public static var onChange: ((String, Any?, Any?) -> Void)?
+    private static let lock = NSRecursiveLock()
+    private static var reported: Set<String> = [], writing: Set<String> = []
+    private static var memorySecret: SymmetricKey?   // tests and previews
+    private static var cachedSecret: SymmetricKey?
+    private static var lastList: (seals: [String: String], ok: Bool)?   // the list's check, again only when it changed
+
+    public static func read(_ key: String, defaults: UserDefaults = .app) -> Read {
+        lock.lock(); defer { lock.unlock() }
+        let value = defaults.object(forKey: key)
+        if writing.contains(key) { return Read(value: value, broken: false) }
+        guard let secret = secret(defaults) else { return Read(value: value, broken: value != nil) }
+        let broken: Bool
+        if let seals = verified(defaults, secret) {
+            if let seal = seals[key] { broken = value.map { mac(secret, key, $0) != seal } ?? true } else { broken = value != nil }
+        } else { broken = true }
+        if broken, !reported.contains(key) {
+            reported.insert(key)
+            let tell = onBroken
+            DispatchQueue.main.async { tell?(key) }
+        }
+        return Read(value: broken ? nil : value, broken: broken)
+    }
+
+    // The app's own change: the value and its seal together. A list that no longer matches starts again with this key,
+    // so the other values stay broken until the user sets them.
+    public static func set(_ value: Any?, forKey key: String, defaults: UserDefaults = .app) {
+        lock.lock()
+        let before = sealed(key) ? read(key, defaults: defaults).value : defaults.object(forKey: key)
+        // UserDefaults tells its observers at once, before the seal below: a read of this key meanwhile is this change.
+        writing.insert(key)
+        if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+        if sealed(key), let secret = secret(defaults) {
+            var seals = verified(defaults, secret) ?? [:]
+            // Read back: a Bool comes back as the same CFBoolean, a Double as its number, so the seal is of what is stored.
+            seals[key] = defaults.object(forKey: key).map { mac(secret, key, $0) }
+            save(seals, defaults, secret)
+            reported.remove(key)
+        }
+        writing.remove(key)
+        let after = defaults.object(forKey: key), tell = onChange
+        lock.unlock()
+        // At once on the main thread (the caller's own change, so the App knows who made it), else on its next turn.
+        if Thread.isMainThread { tell?(key, before, after) } else { DispatchQueue.main.async { tell?(key, before, after) } }
+    }
+
+    // Whether any sealed value reads broken now (the phone's 권한 screen shows a line).
+    public static func anyBroken(defaults: UserDefaults = .app) -> Bool {
+        let keys = Set(defaults.dictionaryRepresentation().keys.filter(sealed)).union(names)
+        return keys.contains { read($0, defaults: defaults).broken }
+    }
+
+    // MARK: Seals
+
+    static func canonical(_ value: Any) -> String {
+        if let number = value as? NSNumber {
+            return CFGetTypeID(number) == CFBooleanGetTypeID() ? "b:" + (number.boolValue ? "1" : "0") : "d:" + String(number.doubleValue)
+        }
+        if let text = value as? String { return "s:" + text }
+        return "x:" + String(describing: value)
+    }
+    static func mac(_ secret: SymmetricKey, _ key: String, _ value: Any) -> String {
+        Data(HMAC<SHA256>.authenticationCode(for: Data((key + "\u{0}" + canonical(value)).utf8), using: secret)).base64EncodedString()
+    }
+    private static func listMAC(_ seals: [String: String], _ secret: SymmetricKey) -> String {
+        let lines = seals.filter { $0.key != "*" }.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "\n")
+        return Data(HMAC<SHA256>.authenticationCode(for: Data(lines.utf8), using: secret)).base64EncodedString()
+    }
+    // The list when its own seal matches; nil when it was changed or removed.
+    private static func verified(_ defaults: UserDefaults, _ secret: SymmetricKey) -> [String: String]? {
+        guard let seals = defaults.dictionary(forKey: sealKey) as? [String: String] else { return nil }
+        if let lastList, lastList.seals == seals { return lastList.ok ? seals : nil }
+        let ok = seals["*"] == listMAC(seals, secret)
+        lastList = (seals, ok)
+        return ok ? seals : nil
+    }
+    private static func save(_ seals: [String: String], _ defaults: UserDefaults, _ secret: SymmetricKey) {
+        var seals = seals.filter { $0.key != "*" }
+        seals["*"] = listMAC(seals, secret)
+        defaults.set(seals, forKey: sealKey)
+    }
+
+    // MARK: The secret
+
+    static let service = "AI Illuminati permission seal", account = "seal"
+    static var usesRealKeychain: Bool { AccountStore.usesRealHome }
+
+    // The Keychain's secret; the first time (none there) it is made and what is stored now is sealed. nil: the Keychain
+    // could not be read (locked): every sealed value reads broken until it can, never a new secret over the old one.
+    private static func secret(_ defaults: UserDefaults) -> SymmetricKey? {
+        if let cachedSecret { return cachedSecret }
+        if !usesRealKeychain {
+            if memorySecret == nil { memorySecret = SymmetricKey(size: .bits256); migrate(defaults, memorySecret!) }
+            return memorySecret
+        }
+        var out: CFTypeRef?
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                    kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        switch SecItemCopyMatching(query as CFDictionary, &out) {
+        case errSecSuccess:
+            guard let data = out as? Data, data.count == 32 else { return nil }
+            cachedSecret = SymmetricKey(data: data)
+        case errSecItemNotFound:
+            let made = SymmetricKey(size: .bits256)
+            let data = made.withUnsafeBytes { Data($0) }
+            let add: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account,
+                                      kSecValueData as String: data, kSecAttrLabel as String: service]
+            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { return nil }
+            cachedSecret = made
+            migrate(defaults, made)
+        default: return nil
+        }
+        return cachedSecret
+    }
+
+    // The first run: what is stored now is the user's (an older version kept it unsealed).
+    private static func migrate(_ defaults: UserDefaults, _ secret: SymmetricKey) {
+        var seals: [String: String] = [:]
+        for (key, value) in defaults.dictionaryRepresentation() where sealed(key) && defaults.object(forKey: key) != nil {
+            seals[key] = mac(secret, key, value)
+        }
+        save(seals, defaults, secret)
+    }
+
+    // Tests: a new in-memory secret, as on a Mac where this version runs for the first time.
+    static func resetForTests() {
+        lock.lock(); defer { lock.unlock() }
+        precondition(!usesRealKeychain)
+        memorySecret = nil; reported = []; lastList = nil
+    }
+}

@@ -114,6 +114,7 @@ public enum AccountStore {
         realHomeChosen = true
     }
     public static var home: String { place.home }
+    static var usesRealHome: Bool { _ = place; return realHomeChosen }   // SealedSettings: the real Keychain only here
     public static var supportDir: String { home + "/Library/Application Support/AI Illuminati" }
     public static var accountsDir: String { home + "/.ai-illuminati/accounts" }
     private static var file: URL { URL(fileURLWithPath: supportDir + "/accounts.json") }

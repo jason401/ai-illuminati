@@ -34,13 +34,12 @@ public enum EyeHands {
     /// Eye asks no card but for password apps; AI Illuminati's own windows and password fields stay refused, and what a card
     /// would have asked is logged (EyeFullAccess). Read live, so turning it off holds from the next action.
     static let fullAccessKey = "eyeHandsFull"
+    /// Sealed (SealedSettings): set outside the app (`defaults write`, the plist), it reads as off.
     public static var fullAccess: Bool {
-        UserDefaults.app.bool(forKey: fullAccessKey) && AICapabilities.rule(account, .input) == .on
+        SealedSettings.read(fullAccessKey).value as? Bool == true && AICapabilities.rule(account, .input) == .on
     }
     /// The one place full access is switched (Settings, the panel, the menu bar's Off, the phone's 권한 page).
-    public static func setFullAccess(_ on: Bool) {
-        if on { UserDefaults.app.set(true, forKey: fullAccessKey) } else { UserDefaults.app.removeObject(forKey: fullAccessKey) }
-    }
+    public static func setFullAccess(_ on: Bool) { SealedSettings.set(on ? true : nil, forKey: fullAccessKey) }
     public static var account: Account {
         Account(id: accountID, provider: Account.Provider.allCases.first { $0.traits.kind == .local }!, name: "Eye of Providence", model: "eye")
     }

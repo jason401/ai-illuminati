@@ -406,7 +406,7 @@ while no test runs; the next run rebuilds it and is slower once): `rm -rf ~/Libr
 The guard changes behind `--affected`, the cache, `-j` and contracts at once (T2, O1, O2, O5-A, O5-B) are in `docs/modules-history.md`.
 Guard changes (run_mode2's module block, guard files) are recorded with date and approval in `docs/modules-history.md`, not here.
 
-### AIAccounts (`app/modules/AIAccounts/Accounts.swift`, `ProviderTraits.swift`, `AICapabilities.swift`)
+### AIAccounts (`app/modules/AIAccounts/Accounts.swift`, `ProviderTraits.swift`, `AICapabilities.swift`, `SealedSettings.swift`)
 | Promise | Users (files) | Module test | User tests (mode2.swift unless named) |
 |---|---|---|---|
 | Test home: only `main.swift` picks the real home; others get `AI_ILLUMINATI_TEST_HOME` or a throwaway one; `UserDefaults.app` follows | every file that stores data (`supportDir`, `accountsDir`, `home`, `.app`): Settings, Discussion, ProjectWork, Updater, ExternalMCP, Local, RemoteMCP (Keychain or file), … | contract: test home | run_mode2 stage 1 (rule), stage 3 `real_home.swift`, "test home and settings kept apart", final real `accounts.json` check |
@@ -423,6 +423,7 @@ Guard changes (run_mode2's module block, guard files) are recorded with date and
 | New account: private (0700) folder, Codex login in a file there, one Gemini entry | Settings `AppModel.add` | contract: new accounts | none |
 | `EnterpriseLock` (a stored value only; the rules stay in Enterprise.swift): here so `SpaceManifest` can keep it | Enterprise, Discussion, Solo, Todo, SpaceView, AISpaces | none | "an Enterprise Space is changed only by its organization", Enterprise lock |
 | Capability choices are saved in `UserDefaults.app` per account ID and capability. Missing or unknown choices use defaults (terminal, outside-the-sandbox requests and web on, the others off). | Settings by AI | contract: defaults, account and capability isolation, fresh process read | none |
+| Sealed permission switches (2026-12-27, `SealedSettings`): `aiCapabilities.*`, `autoApprovalUntil`/`Wait`/`Scope` and `eyeHandsFull` carry an HMAC (a secret in the login Keychain, in memory for tests) in `permissionSeal`, the list sealed too; a value written, deleted or added around the app reads `broken` and its owner takes its narrowest value (a capability off, auto-approval off, safe, 5 minutes, no full access) until the app sets it again; the first run seals what is there | AICapabilities, AutoApproval, EyeHands, LocalIlluminati, PhonePermissions | none (needs the app's Keychain) | `permission_seal.swift` testPermissionSeal, testPhonePermissions |
 | `Account.Provider.traits` (2026-12-25, A1): one table of what each provider does (kind, streams, searchOnly, pictures, effort, sessions, ephemeral, userSettings, catalog, maxPromptBytes, paints, youtube); the only `switch` over the provider for these questions; `Account.isCloud`/`isLocal` read its kind | Answerer, EyeCloud, CloudModels, Local, LocalHands, LocalServer, ModelSources, AICapabilities | contract: provider traits | testEye (EyeCloud.allowed: Enterprise, screen off, Gemini, local never), every Answerer path per provider |
 
 `AICapability` and `CapabilityRule` are public so Settings by AI can list the choices and AIRuntime and AIWorkspace
@@ -430,6 +431,11 @@ can share the same types. `AICapabilities.rule` is the shared read API and `AICa
 screen's write API. The settings screen decides which choices to offer each provider.
 `AICapability.outside` (2026-12-04): Settings by AI's "Outside sandbox" switch, read by AIProjects' `AskLink` before
 it offers `run_outside_sandbox` and again before it runs an allowed card.
+`SealedSettings` (`read`, `Read`, `set`, `sealed`, `sealKey`, `anyBroken`, `onBroken`, `onChange`; 2026-12-27): an AI that may run
+commands could widen its own switches with `defaults write` or the plist around every card; public because the switches' owners
+sit in AIProjects (AutoApproval), AIEye (EyeHands) and AIRuntime (Illuminati's migration), and the App's `PhonePermissions` logs
+every change (`onChange`: the iPhone hears of a widening made anywhere) and tells the user of a broken seal (`onBroken`).
+`AICapabilities.key` (2026-12-27): the stored key of one switch, so Illuminati's migration and the tests write it through the seal.
 `AICapability.userSettings` (2026-12-04): Settings by AI's Claude-only "My Claude Code settings" switch (off by default;
 always `.off` for Enterprise and non-Claude accounts, enforced in both `AICapabilities.rule` and `AICapabilities.set`).
 Read by AIWorkspace's `WorkspaceInvocation.arguments` to optionally merge hooks, `permissions.allow`/`deny` and personal
@@ -1285,6 +1291,9 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   (safe cards only or everything), `forever`/`endless`/`shownLeft` ("until turned off", kept across restarts), `summary` (the
   menu bar's line with its Off), `logFile` (auto-approved.jsonl, opened from Settings and the chip) and `ProjectApproval.neverAuto`
   (the floor the app never allows: stable, passwords and the Keychain, wiping disks; set by the App's Mac control card),
+  `AutoApproval.scope`, `wait`, `untilSeconds` (2026-12-27): the values that hold (sealed), read by the App's phone 권한 screen and
+  the chip and Settings, which show what holds rather than the stored text; the floor now also covers the app's own permission switches
+  (`switches`: `defaults write/delete` of them, the whole domain deleted, imported or renamed, the plist named in any command or written by a file tool),
   `ProjectCenter.decision` (which way a card ended, so the tool can tell the AI the timer allowed it, or that nobody answered) and `autoApproved` (the
   settings card's recent list): asking the user from any AI (2026-12-04). `AskLink.native(_:context:readsOnly:)` (2026-12-04):
   Claude's own permission questions as the same card ("Just this once"; its own limit of 12 per answer; opinion mode
@@ -1718,7 +1727,7 @@ in verified search/browser-address fields, and Eye sessions stay paused past 30 
 tested in mode2 `testEye`.
 Eye full access (2026-12-26, the user's "asked once, then every permission until I stop it"): `EyeController.HandsMode`
 (`off`, `askAlways`, `risky`, `full`), `handsMode`, `setHandsMode` and `handsTitle` are Settings › Eye › Hands' one menu and
-the menu bar's Off; `EyeHands.fullAccess` (UserDefaults `eyeHandsFull` with the hands on) tells the menu bar it is on. With it
+the menu bar's Off; `EyeHands.fullAccess` (UserDefaults `eyeHandsFull` with the hands on) tells the menu bar it is on. `EyeHands.setFullAccess` (2026-12-27) is its one writer (Settings, the panel, the menu bar's Off and the phone's 권한 screen through `setHandsMode`), sealed like the other switches. With it
 `MacControl.verdict(full:)` asks for no app but password apps, and `permit` shows no card (risky buttons, Return, dialogs,
 sensitive apps, unverified points): the line a card would have asked goes to the action log and `EyeFullAccess` (the panel's
 red badge; an eye.jsonl row says only risky or app). AI Illuminati's windows, password fields and the hands switched off stay
@@ -2114,6 +2123,9 @@ Public, each with its reason: `RemoteServer` (init, `start`, `stop`, `running`, 
 `RemotePush` (`init(folder:)`, `Device`, `devices`, `changed`, `send`, `sendTest`, `setOn`, `remove`, `removeAll`: the App keeps one
 in its own folder, decides what to send from the Inbox, and lists the devices in its iPhone window; the server serves its page part,
 `manifest.json`, `sw.js` and `/api/push/*`), and `RemoteServer.init`'s `push`.
+2026-12-27: the page's 권한 screen (`#perm`, docs/PHONE_PERMISSIONS.md): the App's `PhonePermissions` answers `/api/perm` (snapshot,
+one change, `/pair`, `/unpair`); changing needs the paired phone's `x-perm-key` (its SHA-256 in the Keychain, never in `remote.json`),
+and the page's key moved from the settings to the Keychain. No new public name here.
 2026-12-15: `RemoteChats.drawCheck(_:text:room:)` (`POST /api/draw/check`): the page's `/draw` panel asks the Mac's own parser what
 a typed line would draw or why not, so the phone needs no copy of it; `chat` and the composer's lists add "draw" (the option
 table) while this Mac has a picture model, and each picture drawn here its "made" line and copy text.

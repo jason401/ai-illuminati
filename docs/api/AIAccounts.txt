@@ -99,6 +99,7 @@ SealedSettings.Read | struct Read
 SealedSettings.Read.broken | let broken: Bool
 SealedSettings.Read.value | let value: Any?
 SealedSettings.anyBroken(defaults:) | static func anyBroken(defaults: UserDefaults = .app) -> Bool
+SealedSettings.canSeal(defaults:) | static func canSeal(defaults: UserDefaults = .app) -> Bool
 SealedSettings.onBroken | static var onBroken: ((String) -> Void)?
 SealedSettings.onChange | static var onChange: ((String, Any?, Any?) -> Void)?
 SealedSettings.read(_:defaults:) | static func read(_ key: String, defaults: UserDefaults = .app) -> SealedSettings.Read

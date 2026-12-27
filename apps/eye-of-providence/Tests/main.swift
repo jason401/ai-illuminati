@@ -408,7 +408,27 @@ func testModelHubClientAndRemoteBrain() {
     if case .failure(let e) = mismatch {
         expect(e.code == ModelHubErrorCode.protocolMismatch, "protocol mismatch reported cleanly")
     } else { expect(false, "protocol mismatch should fail") }
-    print("PASS: ModelHubClient & RemoteScreenBrain (handshake, token persist, 0600 file handoff, stream, cancel, screen.session.*, disconnect recovery, protocol mismatch)")
+    fake.protocolVersion = 1
+
+    // A refused card: the auto-connect loop does not ask again every few seconds; Reconnect asks once more.
+    var hellos = 0
+    fake.script = { op, _, reply, _ in
+        guard op == "hello" else { return false }
+        hellos += 1
+        reply(["type": "error", "code": ModelHubErrorCode.denied, "message": "denied"])
+        return true
+    }
+    let refused = ModelHubClient(socketPath: { sock }, appName: "Eye of Providence",
+                                 tokenStore: ModelHubTokenStore(useRealKeychain: false), serverCheck: AnyModelHubServer())
+    refused.startAutoConnect()
+    Thread.sleep(forTimeInterval: 3.5)
+    let afterDenial = hellos
+    refused.triggerReconnect()
+    Thread.sleep(forTimeInterval: 0.5)
+    refused.stopAutoConnect()
+    fake.script = nil
+    expect(afterDenial == 1 && hellos == 2, "a denied hello waits for Reconnect instead of a new card every few seconds (\(afterDenial), \(hellos))")
+    print("PASS: ModelHubClient & RemoteScreenBrain (handshake, token persist, 0600 file handoff, stream, cancel, screen.session.*, disconnect recovery, protocol mismatch, no re-ask after denial)")
 }
 
 // MARK: - Test 3: ScreenAndHands Security Hardening & EyeSealedSettings (#7)

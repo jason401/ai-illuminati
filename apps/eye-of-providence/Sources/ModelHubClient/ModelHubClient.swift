@@ -188,6 +188,11 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
                         waitReconnect(seconds: 30)
                         continue
                     }
+                    if err.code == ModelHubErrorCode.denied {
+                        // The user said no (or let the card pass): no new card every few seconds; Reconnect asks again.
+                        waitReconnect(seconds: 3600)
+                        continue
+                    }
                     let wait: TimeInterval = stateLock.withLock {
                         let cur = backoffSec
                         backoffSec = min(backoffSec * 1.5, 5.0)

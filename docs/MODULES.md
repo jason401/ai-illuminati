@@ -431,10 +431,13 @@ can share the same types. `AICapabilities.rule` is the shared read API and `AICa
 screen's write API. The settings screen decides which choices to offer each provider.
 `AICapability.outside` (2026-12-04): Settings by AI's "Outside sandbox" switch, read by AIProjects' `AskLink` before
 it offers `run_outside_sandbox` and again before it runs an allowed card.
-`SealedSettings` (`read`, `Read`, `set`, `sealed`, `sealKey`, `anyBroken`, `onBroken`, `onChange`; 2026-12-27): an AI that may run
+`SealedSettings` (`read`, `Read`, `set`, `sealed`, `sealKey`, `anyBroken`, `canSeal`, `onBroken`, `onChange`; 2026-12-27): an AI that may run
 commands could widen its own switches with `defaults write` or the plist around every card; public because the switches' owners
 sit in AIProjects (AutoApproval), AIEye (EyeHands) and AIRuntime (Illuminati's migration), and the App's `PhonePermissions` logs
 every change (`onChange`: the iPhone hears of a widening made anywhere) and tells the user of a broken seal (`onBroken`).
+`set` runs on the main thread (callers off it wait for it and must hold no lock the main thread takes): a ModelHub
+approval writing from a socket thread under the lock hung the app (2026-12-27). `canSeal` (2026-12-27): whether a change
+can be sealed now, so ModelHubApp shows a broken client list's re-approval card only when the approval can be kept.
 `AICapabilities.key` (2026-12-27): the stored key of one switch, so Illuminati's migration and the tests write it through the seal.
 `AICapability.userSettings` (2026-12-04): Settings by AI's Claude-only "My Claude Code settings" switch (off by default;
 always `.off` for Enterprise and non-Claude accounts, enforced in both `AICapabilities.rule` and `AICapabilities.set`).

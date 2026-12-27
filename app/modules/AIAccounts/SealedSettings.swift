@@ -51,7 +51,11 @@ public enum SealedSettings {
 
     // The app's own change: the value and its seal together. A list that no longer matches starts again with this key,
     // so the other values stay broken until the user sets them.
+    // Always on the main thread: a write posts didChangeNotification, which waits for every observer added with
+    // queue .main; done from another thread while holding the lock, a main thread reading a switch waited for it and
+    // the app hung (2026-12-27, ModelHub approval). Callers off main must not hold a lock the main thread takes.
     public static func set(_ value: Any?, forKey key: String, defaults: UserDefaults = .app) {
+        guard Thread.isMainThread else { return DispatchQueue.main.sync { set(value, forKey: key, defaults: defaults) } }
         lock.lock()
         let before = sealed(key) ? read(key, defaults: defaults).value : defaults.object(forKey: key)
         // UserDefaults tells its observers at once, before the seal below: a read of this key meanwhile is this change.
@@ -67,8 +71,14 @@ public enum SealedSettings {
         writing.remove(key)
         let after = defaults.object(forKey: key), tell = onChange
         lock.unlock()
-        // At once on the main thread (the caller's own change, so the App knows who made it), else on its next turn.
-        if Thread.isMainThread { tell?(key, before, after) } else { DispatchQueue.main.async { tell?(key, before, after) } }
+        // At once (the caller's own change, so the App knows who made it).
+        tell?(key, before, after)
+    }
+
+    // Whether a change can be sealed now (the Keychain's secret can be read): a list the user approves again is kept.
+    public static func canSeal(defaults: UserDefaults = .app) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return secret(defaults) != nil
     }
 
     // Whether any sealed value reads broken now (the phone's 권한 screen shows a line).
@@ -135,6 +145,9 @@ public enum SealedSettings {
             guard let data = out as? Data, data.count == 32 else { return refused() }
             cachedSecret = SymmetricKey(data: data)
         case errSecItemNotFound:
+            // Made (and what is stored sealed) only on the main thread: that writes UserDefaults under the lock, which
+            // waits for the main thread's observers. Off it, every switch reads broken until the main thread's next read.
+            guard Thread.isMainThread else { return nil }
             let made = SymmetricKey(size: .bits256)
             let data = made.withUnsafeBytes { Data($0) }
             let add: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account,

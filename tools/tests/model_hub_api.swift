@@ -21,6 +21,20 @@ func testModelHubAPI() {
         expect(AutoApproval.floor(cmd) && AutoApproval.userOnly(cmd), "floor protects modelHubClients: \(cmd)")
     }
 
+    // Work off the main thread while the main thread keeps running, as in the app (a socket thread's write of the
+    // sealed list waits for the main thread).
+    func pumped<T>(_ seconds: TimeInterval = 10, _ work: @escaping () -> T) -> T? {
+        var out: T?
+        let done = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { out = work(); done.signal() }
+        let end = Date().addingTimeInterval(seconds)
+        while done.wait(timeout: .now()) == .timedOut {
+            if Date() > end { return nil }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        return out
+    }
+
     // 2. SealedSettings store, neverAuto approval card, token issuance & verification.
     let store = ModelHubClientsStore()
     defer {
@@ -114,12 +128,55 @@ func testModelHubAPI() {
     // 5. Tampering with UserDefaults directly fails closed!
     UserDefaults.app.set(savedRaw + " ", forKey: ModelHubClientsStore.settingsKey)
     expect(store.isRevoked(clientID: clientID), "tampered seal makes isRevoked fail closed")
+    // A broken list reads empty, but the app gets a new card, with its old token too (one broken seal once blocked
+    // every app for good): only the newly approved app is kept, the old token stays refused, the seal reads whole.
+    seenCard = nil
     switch store.authenticate(peer: peer, appName: "Eye of Providence", token: issuedToken, cancel: RunCancellation()) {
-    case .denied(let code, _):
-        expect(code == ModelHubErrorCode.unauthorized, "tampered seal blocks authentication")
-    case .approved:
-        expect(false, "tampered seal must never approve")
+    case .approved(let client, let token):
+        expect(seenCard != nil && token != nil && token != issuedToken && client.id != clientID,
+               "tampered seal never passes the old token; a new card approves the app again")
+        expect(!SealedSettings.read(ModelHubClientsStore.settingsKey).broken && store.clients.map(\.id) == [client.id],
+               "approving after a broken seal keeps only that app and reseals the list")
+        seenCard = nil
+        if case .approved = store.authenticate(peer: peer, appName: "Eye of Providence", token: issuedToken, cancel: RunCancellation()) {
+            expect(false, "a token from the broken list stays refused")
+        }
+        expect(seenCard == nil, "the old token on a whole list is refused without a card")
+    case .denied(let code, let msg):
+        expect(false, "broken list must still allow a new approval card: \(code) \(msg)")
     }
+    // No Keychain: no card, and never a token for a list that could not be sealed.
+    UserDefaults.app.set("[]", forKey: ModelHubClientsStore.settingsKey)
+    SealedSettings.refuseForTests = true
+    seenCard = nil
+    if case .approved = store.authenticate(peer: peer, appName: "Eye of Providence", token: nil, cancel: RunCancellation()) {
+        expect(false, "no Keychain: no approval")
+    }
+    expect(seenCard == nil, "no Keychain: no card that could not be kept")
+    SealedSettings.refuseForTests = false
+    SealedSettings.resetForTests()
+
+    // The hang of 2026-12-27: a socket thread approved (writing the sealed list) while the main thread read a switch,
+    // with an observer of UserDefaults on the main queue. The write and the reads both finish now.
+    SealedSettings.set(nil, forKey: ModelHubClientsStore.settingsKey)
+    store.reload()
+    let mainWatch = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
+        _ = SealedSettings.read("autoApprovalUntil")
+    }
+    let hangPeer = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: "local.test.hang", signingCertSHA256: String(repeating: "12", count: 32))
+    var hangResult: ModelHubAuthResult?
+    let hangDone = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        hangResult = store.authenticate(peer: hangPeer, appName: "Hang", token: nil, cancel: RunCancellation())
+        hangDone.signal()
+    }
+    let hangEnd = Date().addingTimeInterval(5)
+    while hangDone.wait(timeout: .now()) == .timedOut && Date() < hangEnd {
+        _ = AutoApproval.untilSeconds   // what the menu bar panel reads (AppDelegate.updatePanel)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.001))
+    }
+    NotificationCenter.default.removeObserver(mainWatch)
+    if case .approved? = hangResult {} else { expect(false, "approval from a socket thread while the main thread reads switches finishes (no hang)") }
 
     // Restore cleanly through SealedSettings, then test:
     // 6. Real ProjectCenter.shared approval card path (askApproval == nil!) under AutoApproval scope .all wait 0!
@@ -146,7 +203,7 @@ func testModelHubAPI() {
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
     }
-    expect(foundCard != nil && cardDone.wait(timeout: .now() + 5) == .success, "real ProjectCenter approval card appeared and completed")
+    expect(foundCard != nil && pumped { cardDone.wait(timeout: .now() + 5) } == .success, "real ProjectCenter approval card appeared and completed")
     var realCardClientID = ""
     if case .approved(let c, let tok)? = realCardResult {
         expect(tok != nil && tok!.count == 64, "real ProjectCenter approval issued 256-bit token")
@@ -172,7 +229,7 @@ func testModelHubAPI() {
             }
         }
     }
-    expect(group.wait(timeout: .now() + 10) == .success, "concurrent approve+revoke batch finished")
+    expect(pumped { group.wait(timeout: .now() + 10) } == .success, "concurrent approve+revoke batch finished")
     expect(store.isRevoked(clientID: realCardClientID), "revoked client stays revoked after concurrent approvals")
 
     // 8. Live socket start/revoke/stop + real localhost HTTP mlx_eye pretend server + mid-flight HTTP cancel!
@@ -226,7 +283,7 @@ func testModelHubAPI() {
     }
 
     sendLine(#"{"id":"h1","op":"hello","params":{"protocol":1,"appName":"Eye of Providence"}}"#)
-    let helloReply = readLine()
+    let helloReply = pumped { readLine() } ?? nil
     expect(helloReply?.type == "ok", "hello approved via app store: \(String(describing: helloReply))")
     let liveClientID = helloReply?.data?.objectValue?["clientId"]?.stringValue ?? ""
     expect(!liveClientID.isEmpty, "hello returned clientId")

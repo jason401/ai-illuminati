@@ -51,10 +51,18 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
         loaded = true
     }
 
+    // Every change of the sealed list runs on the main thread before taking the lock: the seal's write waits for the
+    // main thread (SealedSettings.set), so a socket thread holding this lock meanwhile hung the app (2026-12-27).
+    private func onMain<T>(_ body: () -> T) -> T { Thread.isMainThread ? body() : DispatchQueue.main.sync(execute: body) }
+
+    // Off the main thread the list shown is read again on the main thread: a snapshot posted from a socket thread could
+    // land after a newer change made on the main thread and show a revoked app as active again.
     private func publish(_ records: [ModelHubClientRecord]) {
-        let apply = { if self.clients != records { self.clients = records } }
-        if Thread.isMainThread { apply() }
-        else { DispatchQueue.main.async(execute: apply) }
+        if Thread.isMainThread { if clients != records { clients = records }; return }
+        DispatchQueue.main.async {
+            let latest = self.lock.withLock { self.cached }
+            if self.clients != latest { self.clients = latest }
+        }
     }
 
     private func currentRecords() -> [ModelHubClientRecord] {
@@ -80,7 +88,7 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
     }
 
     func revoke(_ clientID: String) {
-        let updated: [ModelHubClientRecord]? = lock.withLock {
+        let updated: [ModelHubClientRecord]? = onMain { lock.withLock {
             let read = SealedSettings.read(Self.settingsKey)
             guard !read.broken else { return nil }
             var list = readSealedLocked()
@@ -88,20 +96,20 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
             list[idx].revoked = true
             saveSealedLocked(list)
             return list
-        }
-        if let updated { publish(updated) }
+        } }
+        if let updated { onMain { publish(updated) } }
         onDisconnect?(clientID)
     }
 
     func remove(_ clientID: String) {
-        let updated: [ModelHubClientRecord]? = lock.withLock {
+        let updated: [ModelHubClientRecord]? = onMain { lock.withLock {
             let read = SealedSettings.read(Self.settingsKey)
             guard !read.broken else { return nil }
             let list = readSealedLocked().filter { $0.id != clientID }
             saveSealedLocked(list)
             return list
-        }
-        if let updated { publish(updated) }
+        } }
+        if let updated { onMain { publish(updated) } }
         onDisconnect?(clientID)
     }
 
@@ -123,9 +131,13 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
 
     func authenticate(peer: ModelHubPeer, appName: String, token: String?, cancel: RunCancellation) -> ModelHubAuthResult {
         // Atomic read + token verification under lock (fail-closed if seal is broken).
+        // A broken list reads empty (its narrowest value): no token passes, but the app gets a new card (with or without
+        // its old token), as the user sets any broken switch again in the app; without that, one broken seal blocked
+        // every app for good. No Keychain: nothing could be sealed, so no card either.
         let precheck: Result<ModelHubClientRecord?, ModelHubWireError> = lock.withLock {
             if SealedSettings.read(Self.settingsKey).broken {
                 cached = []; loaded = true
+                if SealedSettings.canSeal() { return .success(nil) }
                 return .failure(ModelHubWireError(ModelHubErrorCode.unauthorized,
                                                   L("권한 봉인을 확인할 수 없어 외부 앱 연결이 차단되었어요.",
                                                     "External app access is blocked because the permission seal could not be verified.")))
@@ -187,24 +199,29 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
             tokenHash: ModelHubCrypto.sha256Hex(rawToken),
             scopes: ModelHubWire.defaultScopes
         )
-        // Re-verify seal and serialize the list update so concurrent revokes/approvals never overwrite each other.
-        let committed: [ModelHubClientRecord]? = lock.withLock {
-            if SealedSettings.read(Self.settingsKey).broken {
-                cached = []; loaded = true
-                return nil
+        // Serialize the list update so concurrent revokes/approvals never overwrite each other. A list broken meanwhile
+        // is dropped: only this approved app is kept.
+        // The token goes out only once the list reads back whole (a Keychain that failed meanwhile saved no seal).
+        let committed: Bool = onMain {
+            let ok: Bool = lock.withLock {
+                let kept = SealedSettings.read(Self.settingsKey).broken ? [] : readSealedLocked()
+                var updated = kept.filter { !($0.bundleID == peer.bundleID && $0.signingCertSHA256 == peer.signingCertSHA256) }
+                updated.append(record)
+                saveSealedLocked(updated)
+                guard !SealedSettings.read(Self.settingsKey).broken, readSealedLocked().contains(where: { $0.id == record.id }) else {
+                    cached = []
+                    return false
+                }
+                return true
             }
-            var updated = readSealedLocked().filter { !($0.bundleID == peer.bundleID && $0.signingCertSHA256 == peer.signingCertSHA256) }
-            updated.append(record)
-            saveSealedLocked(updated)
-            return updated
+            publish(lock.withLock { cached })
+            return ok
         }
-        guard let committed else {
-            publish([])
+        guard committed else {
             return .denied(code: ModelHubErrorCode.unauthorized,
                            message: L("권한 봉인을 확인할 수 없어 외부 앱 연결이 차단되었어요.",
                                       "External app access is blocked because the permission seal could not be verified."))
         }
-        publish(committed)
         return .approved(client: record, issuedToken: rawToken)
     }
 

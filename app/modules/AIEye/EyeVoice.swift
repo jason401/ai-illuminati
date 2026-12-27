@@ -360,7 +360,11 @@ public enum EyeSpeech {
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: nil)
         natural = node.outputFormat(forBus: 0)
-        guard natural.sampleRate > 0, let converter = Self.makeConverter(from: natural, to: format) else {
+        // With no input device the node still reports the output side's format (2 ch 44.1 kHz) but the hardware side is
+        // 0 ch 0 Hz, and installTap then raises an Objective-C exception Swift cannot catch (it crashed the app later).
+        let hardware = node.inputFormat(forBus: 0)
+        guard hardware.sampleRate > 0, hardware.channelCount > 0, natural.sampleRate > 0,
+              let converter = Self.makeConverter(from: natural, to: format) else {
             throw Why(L("마이크를 찾지 못했어요.", "No microphone found."))
         }
         let trackActiveChannel = natural.channelCount > 1 && format.channelCount == 1 && converter.channelMap.count == 1

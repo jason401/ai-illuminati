@@ -19,17 +19,33 @@ AskLink.shared | static let shared: AskLink
 AskLink.tools() | func tools() -> [[String : Any]]
 AskLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 AutoApproval | enum AutoApproval
+AutoApproval.Scope | enum Scope
+AutoApproval.Scope.all | case all
+AutoApproval.Scope.init(rawValue:) | init?(rawValue: String)
+AutoApproval.Scope.safe | case safe
 AutoApproval.active(_:) | static func active(_ now: Date = Date()) -> Bool
 AutoApproval.at(_:now:) | static func at(_ request: ProjectApproval, now: Date = Date()) -> Date?
 AutoApproval.choiceKey | static let choiceKey: String
 AutoApproval.choices | static let choices: [TimeInterval]
-AutoApproval.grace | static var grace: TimeInterval
+AutoApproval.endless(_:) | static func endless(_ until: Double) -> Bool
+AutoApproval.forever | static let forever: TimeInterval
+AutoApproval.grace | static var grace: TimeInterval { get }
 AutoApproval.hours(_:) | static func hours(_ seconds: TimeInterval) -> String
 AutoApproval.left(_:) | static func left(_ seconds: TimeInterval) -> String
+AutoApproval.logFile | static var logFile: URL { get }
+AutoApproval.scopeKey | static let scopeKey: String
+AutoApproval.scopeTitle(_:) | static func scopeTitle(_ scope: AutoApproval.Scope) -> String
+AutoApproval.setScope(_:) | static func setScope(_ scope: AutoApproval.Scope)
+AutoApproval.setWait(_:) | static func setWait(_ seconds: TimeInterval)
+AutoApproval.shownLeft(_:now:) | static func shownLeft(_ until: Double, now: Date = Date()) -> String?
 AutoApproval.start(_:now:) | static func start(_ seconds: TimeInterval, now: Date = Date())
 AutoApproval.stop() | static func stop()
+AutoApproval.summary(now:) | static func summary(now: Date = Date()) -> String?
 AutoApproval.until | static var until: Date? { get }
 AutoApproval.untilKey | static let untilKey: String
+AutoApproval.waitKey | static let waitKey: String
+AutoApproval.waitTitle(_:) | static func waitTitle(_ seconds: TimeInterval) -> String
+AutoApproval.waits | static let waits: [TimeInterval]
 GitLink | final class GitLink
 GitLink.active | var active: Bool { get }
 GitLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -126,6 +142,7 @@ ProjectApproval.deadline | var deadline: Date?
 ProjectApproval.detail | var detail: String
 ProjectApproval.id | let id: UUID
 ProjectApproval.init(room:run:title:detail:created:deadline:alwaysAllow:) | init(room: UUID, run: UUID, title: String, detail: String, created: Date = Date(), deadline: Date? = nil, alwaysAllow: (() -> Void)? = nil)
+ProjectApproval.neverAuto | var neverAuto: Bool
 ProjectApproval.room | var room: UUID
 ProjectApproval.same | var same: String?
 ProjectApproval.scopes | var scopes: [ApprovalScope]

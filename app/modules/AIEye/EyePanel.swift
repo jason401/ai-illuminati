@@ -44,6 +44,7 @@ private final class EyeWindow: NSPanel {
     private let mic = NSButton()
     private let keys = NSButton()
     private let stop = NSButton()
+    private let fullBadge = NSButton()   // red "전권" while full access is on; its menu lists what it did without a card
 
     init(controller: EyeController) { self.controller = controller }
 
@@ -201,8 +202,15 @@ private final class EyeWindow: NSPanel {
                          "macOS uses ⌃Space for \"Select the previous input source\". Turn it off in Keyboard Shortcuts › Input Sources to open Eye with ⌃Space; until then ⌥⌘E.")
         stop.title = L("멈춤", "Stop")
         stop.bezelStyle = .rounded; stop.target = self; stop.action = #selector(stopPressed)
+        fullBadge.bezelStyle = .rounded; fullBadge.controlSize = .small; fullBadge.target = self; fullBadge.action = #selector(fullPressed)
+        fullBadge.attributedTitle = NSAttributedString(string: "● " + L("전권", "Full access"),
+                                                       attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.systemFont(ofSize: 11, weight: .bold)])
+        fullBadge.toolTip = L("전권: 카드 없이 해요(암호 관리 앱만 물음). 누르면 카드 대신 허용한 것과 끄기가 보여요.",
+                              "Full access: no cards (only password apps ask). Click for what it allowed instead of a card, and to turn it off.")
+        fullBadge.setContentHuggingPriority(.required, for: .horizontal)
+        EyeFullAccess.changed = { [weak self] in self?.refresh() }
         state.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let top = NSStackView(views: [state, NSView(), keys, mic, stop, power])
+        let top = NSStackView(views: [fullBadge, state, NSView(), keys, mic, stop, power])
         let options = NSStackView(views: [model, speedPicker, setup])
         top.spacing = 6
         let stack = NSStackView(views: [top, options, goal, heardLine, understoodLine, resultLine])
@@ -296,6 +304,7 @@ private final class EyeWindow: NSPanel {
         model.toolTip = c.canSwitch ? c.brainLine : L("작업 중에는 모델을 바꿀 수 없어요", "The model is locked while Eye works")
         speedPicker.selectItem(at: EyeSpeed.allCases.firstIndex(of: c.speed) ?? 1)
         stop.isEnabled = c.state == .working
+        fullBadge.isHidden = c.handsMode != .full
         setup.isEnabled = !c.busy && !c.isOn
         model.isEnabled = c.canSwitch
         setup.isHidden = (engine && have) || cloudReady || c.isFixedCloud   // the local model is then only the offline fallback
@@ -341,7 +350,7 @@ private final class EyeWindow: NSPanel {
             pillMic.isHidden = !c.voiceAvailable
             pillMic.image = NSImage(systemSymbolName: c.voiceWanted ? "mic.fill" : "mic.slash", accessibilityDescription: L("마이크", "Mic"))
             pillMic.contentTintColor = c.listening ? .systemRed : nil
-            let summary = (sent == nil ? "" : "☁︎ " + L("외부 전송 · ", "Sent out · ")) + (pillNote ?? (!c.hearing.isEmpty ? "🎙 " + c.hearing : (!lines.result.isEmpty ? lines.result : Self.pillTitle(state: c.state, listening: c.listening))))
+            let summary = (c.handsMode == .full ? "● " + L("전권 · ", "Full access · ") : "") + (sent == nil ? "" : "☁︎ " + L("외부 전송 · ", "Sent out · ")) + (pillNote ?? (!c.hearing.isEmpty ? "🎙 " + c.hearing : (!lines.result.isEmpty ? lines.result : Self.pillTitle(state: c.state, listening: c.listening))))
             pillText.stringValue = summary
             pillText.toolTip = [sent ?? "", summary].filter { !$0.isEmpty }.joined(separator: "\n")
         }
@@ -372,6 +381,29 @@ private final class EyeWindow: NSPanel {
         }
     }
     @objc private func expandPressed() { show(focus: true) }
+    @objc private func fullPressed() {
+        let menu = NSMenu()
+        let done = EyeFullAccess.recent
+        let head = NSMenuItem(title: L("카드 없이 허용한 것 (\(done.count))", "Allowed without a card (\(done.count))"), action: nil, keyEquivalent: "")
+        head.isEnabled = false
+        menu.addItem(head)
+        for line in done.reversed() {
+            let item = NSMenuItem(title: line, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
+        if done.isEmpty {
+            let none = NSMenuItem(title: L("아직 없어요", "Nothing yet"), action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        }
+        menu.addItem(.separator())
+        let off = NSMenuItem(title: L("전권 끄기 (위험한 것만 묻기로)", "Turn off full access (ask for risky actions)"), action: #selector(fullOff), keyEquivalent: "")
+        off.target = self
+        menu.addItem(off)
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: fullBadge.bounds.height + 4), in: fullBadge)
+    }
+    @objc private func fullOff() { controller.setHandsMode(.risky); refresh() }
     @objc private func stopPressed() { controller.stopGoal(L("사용자가 멈춤", "Stopped by the user")) }
     @objc private func keysPressed() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") { NSWorkspace.shared.open(url) }

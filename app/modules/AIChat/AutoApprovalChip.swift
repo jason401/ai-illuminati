@@ -1,58 +1,118 @@
 import SwiftUI
+import AppKit
 import AILocalization
 import AIAccounts
 import AIProjects
 
 // The approval timer (AutoApproval) in a chat's title bar, left of the linked folders (the user's wish, 2026-12-04): the same
 // app-wide timer as Settings › AI settings › Auto-approve, so it can be switched on where a card shows up. Gray "Auto-approve"
-// while off, accent with the time left while on. Never disabled while an AI answers: a waiting card is the moment to switch it on.
+// while off, accent with the time left (or "until turned off") while on. Its menu sets the scope, the wait and the length
+// (2026-12-26). Never disabled while an AI answers: a waiting card is the moment to switch it on.
 struct AutoApprovalChip: View {
     let room: UUID
     @AppStorage(AutoApproval.untilKey, store: .app) private var until: Double = 0
     @AppStorage(AutoApproval.choiceKey, store: .app) private var choice: Double = 0
+    @AppStorage(AutoApproval.waitKey, store: .app) private var wait: Double = 300
+    @AppStorage(AutoApproval.scopeKey, store: .app) private var scope: String = AutoApproval.Scope.safe.rawValue
     @ObservedObject private var permissions = PermissionRules.shared
+    @ObservedObject private var center = ProjectCenter.shared
     @StateObject private var panel = ChatPermissionPanel()
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            let remaining = until - context.date.timeIntervalSince1970
+            let left = AutoApproval.shownLeft(until, now: context.date), on = left != nil
             Menu {
-                // Same scope as the Settings card; switching on also settles cards that already waited 5 minutes, in any chat.
-                Text(L("샌드박스 밖 명령·오래 걸리는 작업·등록된 프로젝트 명령·되돌릴 수 있는 질문·Claude 샌드박스 명령과 네트워크 카드만, 5분 동안 답이 없으면 앱이 허용 (모든 채팅)",
-                       "Only cards for commands outside the sandbox, long jobs, registered project commands, undoable questions and Claude's sandbox command and network cards: allowed after 5 minutes without you (all chats)"))
-                Text(L("폴더 밖 파일과 Codex가 샌드박스 밖에서 돌리려는 명령은 늘 직접 정해요", "Files outside the folders and commands Codex runs outside its sandbox always wait for you"))
-                Text(L("켜면 이미 5분 넘게 기다린 카드는 바로 허용돼요", "Switching on allows cards that already waited 5 minutes at once"))
-                Divider()
-                Button((remaining > 0 ? "" : "✓ ") + L("끔", "Off")) { AutoApproval.stop() }
-                ForEach(AutoApproval.choices, id: \.self) { seconds in
-                    Button((remaining > 0 && choice == seconds ? "✓ " : "") + AutoApproval.hours(seconds)) { AutoApproval.start(seconds) }
+                Section(L("범위", "Scope")) {
+                    Button((scope == AutoApproval.Scope.all.rawValue ? "✓ " : "") + L("전부 — 남기는 4개 빼고 다", "Everything — all but the 4 kept")) { AutoApproval.setScope(.all) }
+                    Button((scope != AutoApproval.Scope.all.rawValue ? "✓ " : "") + L("안전한 것만", "Safe cards only")) { AutoApproval.setScope(.safe) }
+                }
+                Section(L("기다림", "Wait")) {
+                    ForEach(AutoApproval.waits, id: \.self) { seconds in
+                        Button((wait == seconds ? "✓ " : "") + AutoApproval.waitTitle(seconds) + (seconds < 1 ? L(" — 카드 없이 기록만", " — no card, only the log") : "")) { AutoApproval.setWait(seconds) }
+                    }
+                }
+                Section(L("기간", "Length")) {
+                    Button((on ? "" : "✓ ") + L("끔", "Off")) { AutoApproval.stop() }
+                    ForEach(AutoApproval.choices + [AutoApproval.forever], id: \.self) { seconds in
+                        Button((on && choice == seconds ? "✓ " : "") + AutoApproval.hours(seconds)) { AutoApproval.start(seconds) }
+                    }
                 }
                 Divider()
+                Button(L("최근 자동 승인 보기 (\(center.autoApproved.count))", "Recently auto-approved (\(center.autoApproved.count))")) {
+                    DispatchQueue.main.async { panel.recent = true }
+                }
                 let count = permissions.entries(room: room).count
                 Button(L("이 채팅에서 허용한 것 \(count)개", "Allowed in this chat (\(count))")) {
                     DispatchQueue.main.async { panel.open = true }
                 }
+                Divider()
+                Text(L("남기는 4개: stable · 비밀번호 · 자기 창 · 디스크 지우기", "Always yours: stable · passwords · the app's own windows · wiping disks"))
+                Text(L("켜면 이미 기다림보다 오래 기다린 카드는 바로 허용돼요 (모든 채팅)", "Switching on allows cards that already waited longer at once (all chats)"))
             } label: {
-                Label(remaining > 0 ? L("자동 승인 · \(AutoApproval.left(remaining))", "Auto-approve · \(AutoApproval.left(remaining))") : L("자동 승인", "Auto-approve"),
-                      systemImage: remaining > 0 ? "checkmark.shield.fill" : "checkmark.shield")
+                Label(left.map { L("자동 승인 · ", "Auto-approve · ") + $0 } ?? L("자동 승인", "Auto-approve"),
+                      systemImage: on ? "checkmark.shield.fill" : "checkmark.shield")
                     .font(.system(size: 12))
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .foregroundColor(remaining > 0 ? .accentColor : .secondary)   // on the menu, as the linked-folders menu
-            .help(remaining > 0
-                  ? L("자동 승인 켜짐: \(AutoApproval.left(remaining)) 남음. 샌드박스 밖 명령·프로젝트 명령·되돌릴 수 있는 질문 카드는 5분 동안 내 답이 없으면 앱이 허용해요. stable 배포, 메일·외부 MCP, 맥 조작, sudo·Keychain·git push 같은 명령은 항상 내가 정해요. 모든 채팅에 같이 적용돼요.",
-                      "Auto-approve on: \(AutoApproval.left(remaining)) left. A card the app may settle is allowed after 5 minutes without you. Stable, mail and outside MCP tools, Mac control and commands like sudo, Keychain or git push always wait for you. Applies to every chat.")
-                  : L("자동 승인 시간 정하기: 켜 둔 동안 샌드박스 밖 명령·프로젝트 명령·되돌릴 수 있는 질문 카드는 5분 동안 내 답이 없으면 앱이 허용해요. 켜면 이미 5분 넘게 기다린 카드는 바로 허용돼요. 모든 채팅에 같이 적용돼요.",
-                      "Set the auto-approve time: while on, a card the app may settle is allowed after 5 minutes without you; switching on allows cards that already waited 5 minutes at once. Applies to every chat."))
+            .foregroundColor(on ? .accentColor : .secondary)   // on the menu, as the linked-folders menu
+            .help(on
+                  ? L("자동 승인 켜짐: ", "Auto-approve on: ") + (AutoApproval.summary(now: context.date) ?? "")
+                    + L(". 범위 안의 카드는 기다림 동안 내 답이 없으면 앱이 허용해요(바로: 카드 없이). stable 배포, sudo·Keychain 같은 비밀번호, 디스크 지우기는 항상 내가 정해요. 모든 채팅에 같이 적용돼요.",
+                        ". A card in scope is allowed when you do not answer within the wait (at once: no card). Stable, passwords such as sudo or the Keychain, and wiping disks always wait for you. Applies to every chat.")
+                  : L("자동 승인 정하기: 범위(안전한 것만·전부), 기다림(바로·1분·5분), 기간(1~8시간·끌 때까지). 모든 채팅에 같이 적용돼요.",
+                      "Set up auto-approve: scope (safe cards only, everything), wait (at once, 1 or 5 min) and length (1 to 8 h, until turned off). Applies to every chat."))
             .accessibilityLabel(L("자동 승인", "Auto-approve"))
-            .accessibilityValue(remaining > 0 ? L("켜짐, \(AutoApproval.left(remaining)) 남음", "On, \(AutoApproval.left(remaining)) left") : L("끔", "Off"))
+            .accessibilityValue(on ? L("켜짐, ", "On, ") + (AutoApproval.summary(now: context.date) ?? "") : L("끔", "Off"))
         }
         .popover(isPresented: $panel.open, arrowEdge: .bottom) { ChatPermissionList(room: room) }
-        .onChange(of: room) { _ in panel.open = false }
+        .popover(isPresented: $panel.recent, arrowEdge: .bottom) { AutoApprovedList() }
+        .onChange(of: room) { _ in panel.open = false; panel.recent = false }
     }
 }
 
-private final class ChatPermissionPanel: ObservableObject { @Published var open = false }
+// What the timer allowed since the app started, newest first, and the whole log (AutoApproval.logFile).
+struct AutoApprovedList: View {
+    @ObservedObject private var center = ProjectCenter.shared
+
+    // The command of a command card, else the card's first line (an AI's question).
+    static func line(_ detail: String) -> String {
+        let lines = detail.split(separator: "\n").map(String.init)
+        return lines.first { $0.hasPrefix("$ ") } ?? lines.first ?? ""
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(L("최근 자동 승인", "Recently auto-approved")).font(.headline)
+            if center.autoApproved.isEmpty {
+                Text(L("앱을 켠 뒤 자동으로 허용한 카드가 없어요.", "Nothing was auto-approved since the app started."))
+                    .font(.system(size: 12)).foregroundColor(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(center.autoApproved) { request in
+                            Text(request.created.formatted(date: .omitted, time: .shortened) + " · " + request.title + " · " + Self.line(request.detail))
+                                .font(.system(size: 11)).foregroundColor(.secondary).lineLimit(2).truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
+                        }
+                    }
+                }
+                .frame(maxHeight: 260)
+            }
+            Button(L("전체 기록 열기", "Open the whole log")) { Self.openLog() }
+                .disabled(!FileManager.default.fileExists(atPath: AutoApproval.logFile.path))
+        }
+        .frame(width: 360, alignment: .leading)
+        .padding(14)
+    }
+
+    static func openLog() {
+        let file = AutoApproval.logFile
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([file])
+    }
+}
+
+private final class ChatPermissionPanel: ObservableObject { @Published var open = false; @Published var recent = false }
 
 struct ChatPermissionList: View {
     let room: UUID

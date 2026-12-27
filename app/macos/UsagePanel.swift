@@ -21,6 +21,7 @@ enum UsagePanelRow: Hashable {
 
 enum UsagePanelAction {
     case approvals, eye, chat, unloadLocal, installUpdate, settings, refresh, quit
+    case autoApprovalOff, eyeFullOff
     case color(Account.Provider)
     case login(String)   // an account id: Settings' Sign in… (for local models, its models or server)
 }
@@ -28,6 +29,8 @@ enum UsagePanelAction {
 /// What the panel shows; AppDelegate fills it whenever readings, approvals or updates change.
 final class UsagePanelContent: ObservableObject {
     @Published var eyeOn = false
+    @Published var autoApproval: String?   // "전부 · 바로 · 끌 때까지" while the approval timer is on (AutoApproval.summary)
+    @Published var eyeFull = false         // Eye's hands have full access
     @Published var pending = 0
     @Published var checking = false
     @Published var shown: [AIUsage] = []
@@ -58,6 +61,14 @@ struct UsagePanelView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // What runs without the user's cards, always on top so it is not forgotten, each with its own Off.
+            if let auto = content.autoApproval {
+                PanelSwitchLine(icon: "checkmark.shield.fill", tint: .accentColor, text: L("자동 승인: ", "Auto-approve: ") + auto) { content.act(.autoApprovalOff) }
+            }
+            if content.eyeFull {
+                PanelSwitchLine(icon: "eye.fill", tint: .red, text: L("Eye 전권", "Eye full access")) { content.act(.eyeFullOff) }
+            }
+            if content.autoApproval != nil || content.eyeFull { Divider().padding(.vertical, 4) }
             if content.pending > 0 {
                 PanelLine(icon: "exclamationmark.circle.fill", tint: .orange,
                           text: L("허가 대기 \(content.pending)건…", "\(content.pending) Approval\(content.pending == 1 ? "" : "s") Waiting…")) { content.act(.approvals) }
@@ -246,6 +257,27 @@ private struct PanelLine: View {
         }
         .buttonStyle(.plainHit)
         .padding(.horizontal, 5)
+    }
+}
+
+/// A mode that is on, with its Off button at the end of the line.
+private struct PanelSwitchLine: View {
+    let icon: String
+    let tint: Color
+    let text: String
+    let off: () -> Void
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 12)).foregroundColor(tint).frame(width: 16)
+            Text(text).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+            Spacer(minLength: 4)
+            Button(action: off) {
+                Text(L("끄기", "Off")).font(.system(size: 11, weight: .medium)).padding(.horizontal, 8).frame(minWidth: 22, minHeight: 22)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.08)))
+            }
+            .buttonStyle(.plainHit)
+        }
+        .padding(.horizontal, 14).frame(minHeight: 26)
     }
 }
 

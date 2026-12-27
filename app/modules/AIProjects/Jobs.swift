@@ -113,14 +113,14 @@ public final class JobLink: ToolProvider {
         guard !command.isEmpty, command.count <= 4000, !command.contains("\0"), !why.isEmpty, why.count <= 1000 else { return ProjectTools.failure("Give the command (up to 4000 characters) and why it is needed.") }
         guard let folder = AskLink.folder(arguments["folder"] as? String, context) else { return ProjectTools.failure("The folder must be one of your linked folders or inside one.") }
         guard running(context.room).count < Self.maxRunning else { return ProjectTools.failure("This chat already runs \(Self.maxRunning) jobs. Wait for one or stop one with job_stop.") }
-        guard AskLink.shared.counted(context) else { return ProjectTools.failure("This answer already asked \(AskLink.maxCards) times. List the command for the user at the end of your reply instead.") }
-        let userOnly = AutoApproval.userOnly(command)
+        let userOnly = AutoApproval.userOnly(command), floor = AutoApproval.floor(command)
+        guard AskLink.shared.counted(context, auto: !userOnly, floor: floor) else { return ProjectTools.failure("This answer already asked \(AskLink.maxCards) times. List the command for the user at the end of your reply instead.") }
         let detail = L("앱이 AI 샌드박스 밖에서 내 계정으로 계속 실행해요. 답이 끝나도 돌고, 로그는 채팅 폴더 jobs/에 남아요 (네트워크 켜짐, Git 인증 없음, rm은 휴지통).",
                        "The app keeps it running as your user outside the AI's sandbox, also after the answer; the log goes to the chat folder's jobs/ (network on, no Git credentials, rm to the Trash).")
             + "\n" + folder + "\n$ " + command + "\n\n" + L("이유: ", "Why: ") + why
-            + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : "")
+            + (userOnly ? "\n" + AutoApproval.note(auto: false, floor: floor) : "")
         var switchedOff = false
-        let (outcome, _, _) = AskLink.shared.card(L("오래 걸리는 작업 시작", "Start a long job"), detail, auto: !userOnly, allowLabel: L("시작", "Start"), context: context,
+        let (outcome, _, _) = AskLink.shared.card(L("오래 걸리는 작업 시작", "Start a long job"), detail, auto: !userOnly, floor: floor, allowLabel: L("시작", "Start"), context: context,
                                                 stillWanted: { switchedOff = switchedOff || !AskLink.outsideAllowed(context.asker); return !switchedOff })
         guard !switchedOff, AskLink.outsideAllowed(context.asker) else { return ProjectTools.failure("Not started: " + AskLink.outsideOff) }
         guard outcome == .allowed || outcome == .autoAllowed else { return AskLink.reply(outcome, done: nil) }

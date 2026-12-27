@@ -131,6 +131,11 @@ class Grammar(unittest.TestCase):
         self.assertFalse(grammar.prefix_ok('{"action": "type", "text": "' + "a" * 201))
         self.assertTrue(grammar.finished('{"action": "wait"}'))
 
+    def test_rules_keep_sends_to_the_goal(self):
+        # Eye's full access shows no card before Send: the local model's rules hold it to what the goal asks, as the cloud's.
+        for system in (engine.SYSTEM, engine.LOCAL_SYSTEM):
+            self.assertIn("Send, delete, buy, pay or confirm only what the goal asks for", system)
+
     def test_pick_skips_what_cannot_follow(self):
         piece = lambda t: None if t == 0 else chr(t)
         self.assertEqual(grammar.pick([ord("\n"), ord("w")], grammar.START, piece), ord("w"))

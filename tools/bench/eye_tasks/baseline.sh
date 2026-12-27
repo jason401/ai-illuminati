@@ -2,7 +2,8 @@
 # One model's runs for docs/eye-baseline.md: the smoke tasks first (every kind once), then the full runs.
 #   zsh tools/bench/eye_tasks/baseline.sh <label> <results folder> [runs, default 2; 0 = the smoke run only]
 # Eye on, the model picked in its menu, the inbox named to the app (eyeBenchInbox). Each run writes <label>-<n>.json
-# after every task. A smoke run that stops or has a runner error ends here (fix that before spending an hour);
+# and progress.json (how far the run is, run.py --progress) after every task. Run from a chat, keep the inbox and the
+# results folder in that chat's folder (not /tmp), so its AI reads them without approval cards. A smoke run that stops or has a runner error ends here (fix that before spending an hour);
 # a full run that stops ends the series, since Eye may still be acting (exit 3). Task failures never stop it; runner
 # errors in a full run (exit 4) do not either, and are the script's exit code at the end.
 set -u
@@ -13,7 +14,7 @@ cd "${0:A:h}/../../.." || exit 2
 mkdir -p "$out" || exit 2
 # caffeinate: no display sleep or screen saver meanwhile (a locked screen is waited out, up to 12 hours: unlocking is
 # the user's). The JSON is in --out; stderr keeps the runner's waits and stops.
-run() { caffeinate -di python3 -B tools/bench/eye_tasks/run.py --inbox "$inbox" --unlock-limit 43200 "$@" > /dev/null }
+run() { caffeinate -di python3 -B tools/bench/eye_tasks/run.py --inbox "$inbox" --unlock-limit 43200 --progress "$out/progress.json" "$@" > /dev/null }
 
 run --smoke --label "$label-smoke" --grace 60 --out "$out/$label-smoke.json"
 rc=$?

@@ -164,6 +164,8 @@ public struct ProjectApproval: Identifiable {
     public var scopes: [ApprovalScope] = []
     // The approval timer may allow it after AutoApproval.grace (AskUser.swift): only cards that stay on this Mac and can be undone.
     public var autoApprove = false
+    // The floor: the timer never allows it, even with its scope "all" (stable, passwords and the Keychain, wiping disks).
+    public var neverAuto = false
     // Asked while the card waits: false closes it as refused (run_outside_sandbox switched off in Settings by AI), so turning
     // the setting on again does not bring back a card asked before.
     var stillWanted: (() -> Bool)? = nil
@@ -213,6 +215,10 @@ public final class ProjectCenter: ObservableObject {
         if let given, given(request) { return (.allowed, nil) }
         var request = request
         request.deadline = deadline
+        // Auto-approve "at once": allowed before any card is shown, only kept in the recent list and its log.
+        if request.stillWanted?() != false, !token.isCancelled, Date() < deadline, let at = AutoApproval.at(request), Date() >= at {
+            return (autoAllowed(request), nil)
+        }
         DispatchQueue.main.async { self.expired.removeAll { $0.room == request.room }; self.requests.append(request) }
         defer {
             lock.lock(); decisions.removeValue(forKey: request.id); scopes.removeValue(forKey: request.id); lock.unlock()
@@ -222,10 +228,7 @@ public final class ProjectCenter: ObservableObject {
             lock.lock(); let answer = decisions[request.id], scope = scopes[request.id]; lock.unlock()
             if request.stillWanted?() == false { return (.refused, nil) }
             if let answer { return answer ? (.allowed, scope) : (.refused, nil) }
-            if let at = AutoApproval.at(request), Date() >= at {
-                DispatchQueue.main.async { self.autoApproved = Array(([request] + self.autoApproved).prefix(30)) }
-                return (.autoAllowed, nil)
-            }
+            if let at = AutoApproval.at(request), Date() >= at { return (autoAllowed(request), nil) }
             Thread.sleep(forTimeInterval: 0.1)
         }
         // An answer given in the last tenth of a second still counts, before any timeout.
@@ -236,6 +239,11 @@ public final class ProjectCenter: ObservableObject {
             return (.timedOut, nil)
         }
         return (.refused, nil)
+    }
+    private func autoAllowed(_ request: ProjectApproval) -> AskLink.Outcome {
+        AutoApproval.record(request)
+        DispatchQueue.main.async { self.autoApproved = Array(([request] + self.autoApproved).prefix(30)) }
+        return .autoAllowed
     }
     // One chat's cards only, refused: there is no way to turn approvals off for the whole app.
     public func cancel(room: UUID) {
@@ -933,12 +941,13 @@ public final class GitLink: ToolProvider {
     private func execute(_ name: String, _ args: [String: Any], _ run: ProjectRun, _ generation: Int, app: Bool = false) throws -> String {
         func git(_ argv: [String], timeout: TimeInterval = 120) throws -> String { try run.validate(generation); return try ProjectWork.git(argv, root: run.binding.root, token: run.attempt, timeout: min(timeout, run.deadline.timeIntervalSinceNow)) }
         func clean() throws { guard try git(["status", "--porcelain"]).isEmpty else { throw ProjectError.make("Working tree is not clean; preserve edits and do not pull/switch/stash.") } }
-        func approve(_ title: String, _ detail: String, command: String? = nil, same: String? = nil) throws {
+        func approve(_ title: String, _ detail: String, command: String? = nil, same: String? = nil, floor: Bool = false) throws {
             run.beginApproval(); defer { run.endApproval() }
             let deadline = min(run.deadline, Date().addingTimeInterval(900))
             var asked = ProjectApproval(room: run.room, run: run.id, title: title, detail: detail)
             asked.command = command; asked.same = same
             asked.autoApprove = command != nil   // a registered project command (the approval timer may allow it)
+            asked.neverAuto = floor
             guard ProjectCenter.shared.approve(asked, token: run.attempt, deadline: deadline) else {
                 // 15 minutes unanswered counts as no: the user is away. The chat keeps a note with Ask again.
                 if Date() >= deadline, !run.attempt.isCancelled { throw ProjectError.make("Project approval timed out after 15 minutes; treated as refused. Stop and tell the user they can ask again.") }
@@ -1008,7 +1017,7 @@ public final class GitLink: ToolProvider {
             let range = previous.isEmpty ? sha : previous + ".." + sha
             let summary = try git(["log", "-20", "--oneline", range])
             let changes = previous.isEmpty ? "" : try git(["diff", "--no-ext-diff", "--no-textconv", "--stat", previous, sha])
-            try approve("stable 배포 / Publish stable", run.binding.root + "\n" + run.binding.remoteURL + "\nExact SHA: " + sha + "\n" + summary + "\n" + changes)
+            try approve("stable 배포 / Publish stable", run.binding.root + "\n" + run.binding.remoteURL + "\nExact SHA: " + sha + "\n" + summary + "\n" + changes, floor: true)
             try clean()
             let result = try git(["push", run.binding.remote, sha + ":refs/heads/stable"], timeout: 180)
             run.pushed = true; return result + "\nPublished " + sha

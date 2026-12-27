@@ -3,7 +3,7 @@
 
   python3 -B tools/bench/eye_tasks/run.py --dry-run [--smoke]
   python3 -B tools/bench/eye_tasks/run.py --inbox /path/to/empty/test/inbox [--task ID] [--smoke] [--lang en] [--label haiku]
-                                          [--out haiku-1.json]
+                                          [--out haiku-1.json] [--progress progress.json]
 
 report.py builds the baseline table from these result files. --task takes a task id or a unique start of one
 (browser-10); --smoke runs the first task of each kind, to try every kind's setup before a full run.
@@ -15,6 +15,9 @@ with the model and the account chosen in its own menu, so a run uses that subscr
 request.json (id, task, max_steps, goal OR audio path) and atomically returns result.json with the
 same id and steps, status, error, heard and timings. It finishes using the audio before replying.
 Point it at the named inbox. Only one request may be outstanding.
+An AI that runs this from a chat keeps the inbox, --out and --progress inside its chat folder (mkdir -m 700
+<chat folder>/bench/inbox), not /tmp: it reads them there without an approval card while the run goes on. --progress
+is a small file rewritten with --out: how many tasks are done and passed, which one runs now, why it stopped.
 The five settings tasks use a disposable preferences page. Mail, calendar and notes use offline
 test records. These are fixture results, not native app measurements. Finder uses real scratch files.
 
@@ -361,6 +364,9 @@ def run(args, tasks, steps, save=lambda report: None):
             save(report())
             if stopped:
                 break
+    except (SystemExit, KeyboardInterrupt):   # job_stop (SIGTERM) or Ctrl-C: --progress says so, not "still running"
+        stopped = stopped or "stopped from outside (job_stop or Ctrl-C)"
+        raise
     finally:
         shutil.rmtree(scratch, ignore_errors=True)   # Finder may still be writing its .DS_Store there
         save(report())
@@ -381,14 +387,31 @@ def smoke(tasks):
     return [next(t for t in tasks if t["kind"] == kind) for kind in judge.COUNTS]
 
 
-def writer(path):
-    if not path:
+def progress(report, now=None):
+    """How far a run is, for --progress: done and passed counts, the failed ids, the task running now, why it stopped."""
+    rows = report["results"]
+    done = [r for r in rows if r.get("pass") is not None]
+    current = next((r["id"] for r in rows if r.get("pass") is None), None)
+    return {"label": report["label"], "requested": report["requested"], "done": len(done), "passed": report["passed"],
+            "failed": [r["id"] for r in done if r["pass"] is False], "current": current, "stopped": report["stopped"],
+            "over": report["stopped"] is not None or (current is None and len(done) == report["requested"]),
+            "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(now))}
+
+
+def writer(path, progress_path=None):
+    if not path and not progress_path:
         return lambda report: None
 
+    def put(target, value):
+        tmp = target.with_name(f".{target.name}.tmp")
+        tmp.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, target)
+
     def save(report):
-        tmp = path.with_name(f".{path.name}.tmp")
-        tmp.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, path)
+        if path:
+            put(path, report)
+        if progress_path:
+            put(progress_path, progress(report))
     return save
 
 
@@ -407,6 +430,7 @@ def main():
     parser.add_argument("--busy-limit", type=float, default=1200)
     parser.add_argument("--unlock-limit", type=float, default=1200, help="seconds to wait for a locked screen")
     parser.add_argument("--out", type=Path, help="the result file, rewritten after every task")
+    parser.add_argument("--progress", type=Path, help="a small progress file, rewritten with --out")
     parser.add_argument("--label", help="the model picked in Eye's menu, for report.py (Eye is not told)")
     args = parser.parse_args()
     if args.inbox:
@@ -427,7 +451,7 @@ def main():
         tasks = list({t["id"]: t for t in chosen}.values())
     # job_stop and Ctrl-C end the run through the finally blocks: Chrome and Finder closed, the results written.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(STOPPED))
-    report = run(args, tasks, data["max_steps"], writer(args.out))
+    report = run(args, tasks, data["max_steps"], writer(args.out, args.progress))
     print(json.dumps(report, ensure_ascii=False))
     if report["stopped"]:
         print("stopped: " + report["stopped"], file=sys.stderr)

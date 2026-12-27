@@ -723,17 +723,13 @@ private struct SettingsAction: View {
             EyeModelCard(eye: eye, card: { title, help, content in SettingsCard(title: title, help: help) { content } },
                          row: { title, content in SettingsRow(title: title) { content } })
             SettingsCard(title: "Eye of Providence") {
-                SettingsRow(title: L("손", "Hands")) {
-                    Toggle(L("마우스·키보드 조작 켜기", "Enable mouse and keyboard control"),
-                           isOn: Binding(get: { eye.handsOn }, set: { eye.setHands($0, askAlways: eye.handsAskAlways) })).disabled(eye.state == .working)
-                }
-                if eye.handsOn {
-                    SettingsRow(title: L("카드 정책", "Card policy")) {
-                        Picker("", selection: Binding(get: { eye.handsAskAlways }, set: { eye.setHands(true, askAlways: $0) })) {
-                            Text(L("일반 자동 · 위험만 카드", "General auto · risky only")).tag(false)
-                            Text(L("모든 조작 매번 카드", "Ask on every action")).tag(true)
-                        }.labelsHidden().disabled(eye.state == .working)
-                    }
+                // Full access: no card but for password apps; own windows and password fields stay refused (EyeHands.fullAccess).
+                SettingsRow(title: L("손 권한", "Hands")) {
+                    Picker("", selection: Binding(get: { eye.handsMode }, set: { eye.setHandsMode($0) })) {
+                        ForEach([EyeController.HandsMode.off, .risky, .full, .askAlways], id: \.self) { Text(EyeController.handsTitle($0)).tag($0) }
+                    }.labelsHidden()
+                    .help(L("전권: 보내기·삭제·결제·Return·터미널·설정 앱까지 카드 없이 해요. 비밀번호 칸과 AI Illuminati 창은 막고, 암호 관리 앱만 물어요. 카드 대신 한 일은 Eye 패널의 빨간 '전권'에 모여요. 멈추기: Esc 두 번 · \"멈춰\" · 패널의 멈춤·끄기.",
+                            "Full access: sends, deletes, pays, presses Return and uses Terminal or Settings without a card. Password fields and AI Illuminati's windows stay refused; only password apps are asked. What it did instead of a card is listed under the red Full access badge in Eye's panel. Stop: Esc twice · \"stop\" · the panel's Stop or Turn Off."))
                 }
                 SettingsRow(title: L("동작 속도", "Action speed")) {
                     Picker("", selection: $eye.speed) {
@@ -1495,11 +1491,14 @@ struct AICommonSettings: View {
     }
 }
 
-// The approval timer (AutoApproval, AIProjects): for the chosen time a card the app may settle (a command outside the
-// sandbox, a registered project command, a question the AI marked undoable) waits 5 minutes for the user, then the app allows it.
+// The approval timer (AutoApproval, AIProjects): for the chosen time (or until turned off) a card in its scope waits the
+// chosen time for the user (at once: no card), then the app allows it. Scope "safe": a command outside the sandbox, a
+// registered project command, a question the AI marked undoable; "all": everything but stable, passwords and wiping disks.
 private struct AutoApprovalCard: View {
     @AppStorage(AutoApproval.untilKey, store: .app) private var until: Double = 0
     @AppStorage(AutoApproval.choiceKey, store: .app) private var choice: Double = 0
+    @AppStorage(AutoApproval.waitKey, store: .app) private var wait: Double = 300
+    @AppStorage(AutoApproval.scopeKey, store: .app) private var scope: String = AutoApproval.Scope.safe.rawValue
     @ObservedObject private var center = ProjectCenter.shared
 
     // The command of a run_outside_sandbox card, else the card's first line (an AI's question).
@@ -1510,30 +1509,46 @@ private struct AutoApprovalCard: View {
 
     var body: some View {
         SettingsCard(title: L("자동 승인", "Auto-approve"),
-                     help: L("켜 둔 시간 동안 AI가 승인 카드를 띄우면 5분 동안 내 답을 기다리고, 답이 없으면 앱이 대신 허용해요. 샌드박스 밖 명령, 오래 걸리는 작업, 등록된 프로젝트 명령, AI가 되돌릴 수 있다고 한 질문, Claude 샌드박스 명령과 네트워크 접속 카드만 해당해요. stable 배포, 메일·외부 MCP, 맥 조작, Mendeley, sudo·Keychain·git push 같은 명령, AI 폴더 밖 파일(읽기 포함), Codex가 샌드박스 밖에서 돌리려는 명령은 항상 내가 직접 정해요.",
-                             "While on, an approval card waits 5 minutes for you, then the app allows it. Only commands outside the sandbox, long jobs, registered project commands, questions the AI marked undoable, and Claude's sandbox command and network access cards. Stable, mail and outside MCP tools, Mac control, Mendeley, commands like sudo, Keychain or git push, files outside the AI's folders (reads too) and commands Codex wants to run outside its sandbox always wait for you.")) {
+                     help: L("켜 둔 동안 범위 안의 승인 카드는 기다림 동안 내 답이 없으면 앱이 대신 허용해요. '바로'는 카드를 띄우지 않고 기록만 남겨요. 범위 '안전한 것만': 샌드박스 밖 명령, 오래 걸리는 작업, 등록된 프로젝트 명령, AI가 되돌릴 수 있다고 한 질문, Claude 샌드박스 명령과 네트워크 접속 카드. 범위 '전부': 맥 조작, 메일·외부 MCP, Mendeley, AI 폴더 밖 파일, git push·osascript 같은 명령까지. 어느 범위든 stable 배포, sudo·security·Keychain 같은 비밀번호, 디스크 지우기(diskutil erase, rm -rf ~)는 항상 내가 직접 정해요. 기록: ~/Library/Logs/AI Illuminati/auto-approved.jsonl",
+                             "While on, an approval card in scope is allowed when you do not answer within the wait. At once shows no card and only keeps the log. Safe cards only: commands outside the sandbox, long jobs, registered project commands, questions the AI marked undoable, Claude's sandbox command and network cards. Everything: also Mac control, mail and outside MCP tools, Mendeley, files outside the AI's folders and commands such as git push or osascript. In either scope stable, passwords (sudo, security, the Keychain) and wiping disks (diskutil erase, rm -rf ~) always wait for you. Log: ~/Library/Logs/AI Illuminati/auto-approved.jsonl")) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                let remaining = until - context.date.timeIntervalSince1970
-                SettingsRow(title: remaining > 0 ? L("켜짐 · \(AutoApproval.left(remaining)) 남음", "On · \(AutoApproval.left(remaining)) left") : L("자동 승인", "Auto-approve")) {
-                    SettingsMenu(options: [(L("끔", "Off"), 0.0)] + AutoApproval.choices.map { (AutoApproval.hours($0), $0) }, selection: Binding(
-                        get: { remaining > 0 ? choice : 0 },
+                let left = AutoApproval.shownLeft(until, now: context.date)
+                SettingsRow(title: left.map { L("켜짐 · ", "On · ") + $0 + (AutoApproval.endless(until) ? "" : L(" 남음", " left")) } ?? L("자동 승인", "Auto-approve")) {
+                    SettingsMenu(options: [(L("끔", "Off"), 0.0)] + (AutoApproval.choices + [AutoApproval.forever]).map { (AutoApproval.hours($0), $0) }, selection: Binding(
+                        get: { left != nil ? choice : 0 },
                         set: { seconds in
-                            if seconds > 0 { AutoApproval.start(seconds) } else { AutoApproval.stop() }
+                            if seconds != 0 { AutoApproval.start(seconds) } else { AutoApproval.stop() }
                         }))
                 }
             }
-            if !center.autoApproved.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L("최근 자동 승인", "Recently auto-approved")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                    ForEach(center.autoApproved.prefix(5)) { request in
-                        Text(request.created.formatted(date: .omitted, time: .shortened) + " · " + request.title + " · " + Self.line(request.detail))
-                            .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10).padding(.vertical, 6)
+            SettingsRow(title: L("범위", "Scope")) {
+                SettingsMenu(options: AutoApproval.Scope.allCases.map { (AutoApproval.scopeTitle($0), $0.rawValue) }, selection: Binding(
+                    get: { scope }, set: { AutoApproval.setScope(AutoApproval.Scope(rawValue: $0) ?? .safe) }))
             }
+            SettingsRow(title: L("기다림", "Wait")) {
+                SettingsMenu(options: AutoApproval.waits.map { (AutoApproval.waitTitle($0), $0) }, selection: Binding(
+                    get: { wait }, set: { AutoApproval.setWait($0) }))
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(L("최근 자동 승인", "Recently auto-approved")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button(L("전체 기록 보기", "Show the whole log")) {
+                        NSWorkspace.shared.activateFileViewerSelecting([AutoApproval.logFile])
+                    }
+                    .disabled(!FileManager.default.fileExists(atPath: AutoApproval.logFile.path))
+                }
+                if center.autoApproved.isEmpty {
+                    Text(L("앱을 켠 뒤로는 없어요.", "None since the app started.")).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                ForEach(center.autoApproved.prefix(8)) { request in
+                    Text(request.created.formatted(date: .omitted, time: .shortened) + " · " + request.title + " · " + Self.line(request.detail))
+                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.vertical, 6)
         }
     }
 }

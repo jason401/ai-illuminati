@@ -278,6 +278,11 @@ extension MacControl {
         public var infiniteUserPause = false
         /// Require Esc twice within 1.0 s to stop instead of single Esc (Eye sessions only; other AIs stay single Esc).
         public var doubleEscStop = false
+        /// Eye's full access (Settings › Eye › Hands, read live): no card at all but for password apps; what a card would
+        /// have asked is noted as allowed (the action log and `fullAccessDone`) when it is allowed, before it runs; the
+        /// action's own line follows only once it ran. The chat's mac_* tools never have it.
+        var fullAccess: () -> Bool = { false }
+        var fullAccessDone: (String, Bool) -> Void = { _, _ in }
         /// Action pacing for Eye cursor movement and typing (seconds; 0 = instant for non-Eye AIs).
         public var moveDuration: TimeInterval = 0
         public var typeInterval: TimeInterval = 0.008
@@ -304,6 +309,9 @@ extension MacControl {
         public let detail: String
         /// true once the answer stopped (Esc, Stop, its end): the card goes at once instead of waiting out its time.
         public var ended: @Sendable () -> Bool = { false }
+        /// A password app, or any card of Eye's (its own hands setting decides, never the chat's approval timer):
+        /// the approval timer never allows it (AutoApproval's floor).
+        public var neverAuto = false
     }
     public static var approve: (Approval) -> Bool = { _ in false }
     public static var approvalWait: TimeInterval = 60
@@ -353,10 +361,14 @@ extension MacControl {
     static func asksAlways(_ bundle: String) -> Bool {
         alwaysAsk.contains(bundle) || bundle.hasPrefix("com.jetbrains.") || bundle.hasPrefix("com.google.android.studio")
     }
+    // The keychain and password managers: asked even with Eye's full access, and never allowed by the approval timer.
+    static let passwordApps: Set<String> = ["com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password", "com.agilebits.onepassword7",
+                                            "com.bitwarden.desktop", "org.keepassxc.keepassxc", "com.lastpass.LastPass", "com.dashlane.Dashlane"]
 
     /// What one action may do. own: the target is AI Illuminati; secure: typing would go into a password field.
+    /// full: Eye's full access, every other app without a card but password apps (own windows and password fields stay refused).
     static func verdict(rule: CapabilityRule, bundle: String, own: Bool, secure: Bool, allowed: Set<String>, refused: Set<String>,
-                        reaskSensitive: Bool = false) -> Verdict {
+                        reaskSensitive: Bool = false, full: Bool = false) -> Verdict {
         if rule == .off { return .block(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings).")) }
         if own {
             return .block(L("AI Illuminati 자기 창은 누르거나 입력할 수 없어요. 다른 앱을 쓰세요.",
@@ -368,6 +380,7 @@ extension MacControl {
             return .block(L("이 답에서 사용자가 이 앱 사용을 허락하지 않았어요. 다시 시도하지 말고 결과에 남기세요.",
                             "The user did not allow this app in this answer. Do not retry; say so in your result."))
         }
+        if full && rule == .on { return passwordApps.contains(bundle) ? .ask : .allow }
         if reaskSensitive && asksAlways(bundle) { return .ask }
         if allowed.contains(bundle) { return .allow }
         return rule == .ask || asksAlways(bundle) ? .ask : .allow
@@ -612,13 +625,24 @@ extension MacControl {
         var target = resolve()
         var asked = false, confirmed = risky == nil
         while true {
-            let rule = AICapabilities.rule(session.account, capability)
-            let decision = verdict(rule: rule, bundle: target.bundle, own: target.own, secure: typing && secureFocus(),
-                                   allowed: session.allowedApps, refused: session.refusedApps, reaskSensitive: session.reaskSensitive)
+            let rule = AICapabilities.rule(session.account, capability), full = session.fullAccess()
+            let secure = typing && secureFocus()
+            let decision = verdict(rule: rule, bundle: target.bundle, own: target.own, secure: secure,
+                                   allowed: session.allowedApps, refused: session.refusedApps, reaskSensitive: session.reaskSensitive, full: full)
             if case .block(let why) = decision {
                 session.note(L("막음 · ", "Refused · ") + action + " · " + target.name)
                 throw HandError(message: why)
             }
+            // Full access: no card. What one would have asked (a risky action, or an app asked about) is logged instead.
+            if full, decision == .allow, !confirmed || verdict(rule: rule, bundle: target.bundle, own: target.own, secure: secure,
+                                                               allowed: session.allowedApps, refused: session.refusedApps,
+                                                               reaskSensitive: session.reaskSensitive) == .ask {
+                let line = fullAccessLine(risky: confirmed ? nil : risky, action: action, app: target.name)
+                session.note(line)
+                session.fullAccessDone(line, !confirmed)
+                return target
+            }
+            if full, decision == .allow { return target }
             if (decision == .allow || (asked && session.reaskSensitive && asksAlways(target.bundle))) && confirmed { return target }
             let appCard = decision == .ask
             guard !(appCard && asked) else { throw HandError(message: L("허락을 받지 못했어요.", "Not allowed.")) }
@@ -626,7 +650,8 @@ extension MacControl {
             let title = risky.map { riskyTitle(session.speaker, target.name, $0) } ?? verb(target.name)
             let before = target
             let yes = await card(session, title: title,
-                                 detail: action + "\n" + L("앱: ", "App: ") + target.name + " (" + target.bundle + ")" + (detail.isEmpty ? "" : "\n" + detail))
+                                 detail: action + "\n" + L("앱: ", "App: ") + target.name + " (" + target.bundle + ")" + (detail.isEmpty ? "" : "\n" + detail),
+                                 bundle: target.bundle)
             guard !session.stopped else { throw HandError(message: L("사용자가 멈췄어요.", "The user stopped it.")) }
             guard yes else {
                 // A refused app is not asked about again in this answer; a refused risky action leaves the app allowed.
@@ -648,12 +673,18 @@ extension MacControl {
         }
     }
 
+    /// The action log's line for what full access allowed without a card: "전권 허용 · 보내기 버튼 · Mail".
+    static func fullAccessLine(risky: String?, action: String, app: String) -> String {
+        L("전권 허용 · ", "Allowed by full access · ") + (risky ?? action) + " · " + app
+    }
+
     // One card; the user's answer (no answer in approvalWait = no). The card leaves as soon as the answer stops.
-    @MainActor private static func card(_ session: Session, title: String, detail: String) async -> Bool {
+    @MainActor private static func card(_ session: Session, title: String, detail: String, bundle: String = "") async -> Bool {
         session.eyeCard?(true)
         defer { session.eyeCard?(false) }
         var card = Approval(room: session.room, title: title, detail: detail)
         card.ended = { [session] in session.stopped }
+        card.neverAuto = passwordApps.contains(bundle) || session.account.id == EyeHands.accountID
         return await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInitiated).async { done.resume(returning: approve(card)) }
         }

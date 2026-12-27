@@ -89,13 +89,21 @@ EyeCloudEvent | enum EyeCloudEvent
 EyeCloudEvent.end(_:) | case end(Result<[EyeAnswer], EyeFailure>?)
 EyeCloudEvent.lines(_:) | case lines([EyeAnswer])
 EyeController | @MainActor final class EyeController
+EyeController.HandsMode | enum HandsMode
+EyeController.HandsMode.askAlways | case askAlways
+EyeController.HandsMode.full | case full
+EyeController.HandsMode.init(rawValue:) | init?(rawValue: String)
+EyeController.HandsMode.off | case off
+EyeController.HandsMode.risky | case risky
 EyeController.State | typealias State = EyeRun.State
 EyeController.busy | @MainActor var busy: Bool { get }
 EyeController.canTurnOn | @MainActor var canTurnOn: Bool { get }
 EyeController.cloudLimit | nonisolated static let cloudLimit: Int
 EyeController.display | @Published @MainActor var display: Int { get set }
 EyeController.handsAskAlways | @MainActor var handsAskAlways: Bool { get }
+EyeController.handsMode | @MainActor var handsMode: EyeController.HandsMode { get }
 EyeController.handsOn | @MainActor var handsOn: Bool { get }
+EyeController.handsTitle(_:) | @MainActor static func handsTitle(_ mode: EyeController.HandsMode) -> String
 EyeController.hidePanel() | @MainActor func hidePanel()
 EyeController.installHotKey() | @MainActor func installHotKey()
 EyeController.instructions | @Published @MainActor var instructions: String { get set }
@@ -106,6 +114,7 @@ EyeController.limit | @Published @MainActor var limit: Int { get set }
 EyeController.link | @MainActor var link: (any EyeAppLink<[String : AIUsage], RunConditions>)?
 EyeController.listenWhenMinimized | @Published @MainActor var listenWhenMinimized: Bool { get set }
 EyeController.setHands(_:askAlways:) | @MainActor func setHands(_ on: Bool, askAlways: Bool = false)
+EyeController.setHandsMode(_:) | @MainActor func setHandsMode(_ mode: EyeController.HandsMode)
 EyeController.shared | @MainActor static let shared: EyeController
 EyeController.shortcut | @Published @MainActor var shortcut: Int { get set }
 EyeController.showPanel(focus:) | @MainActor func showPanel(focus: Bool)
@@ -159,6 +168,7 @@ EyeHands.app(named:) | static func app(named said: String) -> String?
 EyeHands.begin(room:speed:cursorMove:stop:note:) | static func begin(room: UUID?, speed: EyeSpeed = .balanced, cursorMove: ((CGPoint) -> Void)? = nil, stop: @escaping () -> Void, note: @escaping (String) -> Void) -> UUID
 EyeHands.clickLabel(_:) | static func clickLabel(_ words: String) -> String?
 EyeHands.finish(_:) | static func finish(_ scope: UUID)
+EyeHands.fullAccess | static var fullAccess: Bool { get }
 EyeHands.guardAction(_:scope:seen:check:card:) | @MainActor static func guardAction(_ action: EyeHands.Action, scope: UUID, seen: EyeHands.Observation, check: @escaping () -> String?, card: @escaping (Bool) -> Void) -> String?
 EyeHands.isCardFreeEarly(_:) | @MainActor static func isCardFreeEarly(_ action: EyeHands.Action) -> Bool
 EyeHands.isFront(_:) | @MainActor static func isFront(_ bundleOrName: String) -> Bool
@@ -480,6 +490,7 @@ MacControl | enum MacControl
 MacControl.Approval | struct Approval
 MacControl.Approval.detail | let detail: String
 MacControl.Approval.ended | var ended: @Sendable () -> Bool
+MacControl.Approval.neverAuto | var neverAuto: Bool
 MacControl.Approval.room | let room: UUID?
 MacControl.Approval.title | let title: String
 MacControl.Session | final class Session

@@ -30,6 +30,13 @@ public enum EyeHands {
     public static let accountID = "eye-of-providence"
     /// The account MacControl checks: its own rules in AI Settings' terms (input, apps), "ask" until the user changes it.
     /// A model on this Mac by kind, not by provider name (G8): the traits table always has one local provider.
+    /// Full access (the user's wish, 2026-12-26: "asked once, then every permission until I stop it"): with the hands on,
+    /// Eye asks no card but for password apps; AI Illuminati's own windows and password fields stay refused, and what a card
+    /// would have asked is logged (EyeFullAccess). Read live, so turning it off holds from the next action.
+    static let fullAccessKey = "eyeHandsFull"
+    public static var fullAccess: Bool {
+        UserDefaults.app.bool(forKey: fullAccessKey) && AICapabilities.rule(account, .input) == .on
+    }
     public static var account: Account {
         Account(id: accountID, provider: Account.Provider.allCases.first { $0.traits.kind == .local }!, name: "Eye of Providence", model: "eye")
     }
@@ -231,12 +238,12 @@ public enum EyeHands {
         case .openApp(let bundle):
             return MacControl.verdict(rule: AICapabilities.rule(account, .apps), bundle: bundle,
                                       own: bundle == Bundle.main.bundleIdentifier, secure: false,
-                                      allowed: [], refused: [], reaskSensitive: true) == .allow
+                                      allowed: [], refused: [], reaskSensitive: true, full: fullAccess) == .allow
         case .scroll:
             let frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
             return MacControl.verdict(rule: AICapabilities.rule(account, .input), bundle: frontBundle,
                                       own: frontBundle == Bundle.main.bundleIdentifier, secure: false,
-                                      allowed: [], refused: [], reaskSensitive: true) == .allow
+                                      allowed: [], refused: [], reaskSensitive: true, full: fullAccess) == .allow
         default:
             return false
         }
@@ -424,6 +431,8 @@ public enum EyeHands {
         session.reaskSensitive = true
         session.infiniteUserPause = true
         session.doubleEscStop = true
+        session.fullAccess = { fullAccess }
+        session.fullAccessDone = { line, risky in MainActor.assumeIsolated { EyeFullAccess.record(line, risky: risky) } }
         session.moveDuration = speed.moveDuration
         session.typeInterval = speed.typeInterval
         session.cursorMove = cursorMove
@@ -566,5 +575,19 @@ public enum EyeHands {
         }
         let text = ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
         return (result["isError"] as? Bool != true, EyeToolText.forEye(text))
+    }
+}
+
+/// What full access allowed without a card (noted before the action runs; the action log says whether it ran), newest
+/// last (Eye's panel lists them under its red badge), and one eye.jsonl row each: only whether it was a risky action or an
+/// app a card would have asked about, never names or text (EyeTiming's rule).
+@MainActor enum EyeFullAccess {
+    private(set) static var recent: [String] = []
+    static var changed: () -> Void = {}
+    struct Row: Encodable { var kind = "full_access"; let risky: Bool }
+    static func record(_ line: String, risky: Bool, now: Date = Date()) {
+        recent = Array((recent + [now.formatted(date: .omitted, time: .shortened) + " " + line]).suffix(30))
+        EyeTiming.append(Row(risky: risky))
+        changed()
     }
 }

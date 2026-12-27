@@ -51,10 +51,12 @@ private final class ScreenTools: ToolProvider {
     }
 
     // A Mac control card (MacControl "ask"): the chat's approval card, so it shows in the chat, the 🔴 strip, the inbox and
-    // the Dock; 60 seconds without an answer is no. Tests replace MacControl.approve.
+    // the Dock; 60 seconds without an answer is no (auto-approve "Everything" allows it, never for a password app).
+    // Tests replace MacControl.approve.
     static func approve(_ card: MacControl.Approval) -> Bool {
         var request = ProjectApproval(room: card.room ?? UUID(), run: UUID(), title: card.title, detail: card.detail)
         request.allowLabel = L("이번 답에서 허용", "Allow for this answer")
+        request.neverAuto = card.neverAuto
         // The card leaves the chat and the inbox as soon as its answer stops (Esc, Stop, the answer's end).
         let token = DebateCancellation(), done = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {

@@ -189,9 +189,34 @@ import AIModels
         let rule: CapabilityRule = on ? (askAlways ? .ask : .on) : .off
         AICapabilities.set(rule, for: EyeHands.account, .apps)
         AICapabilities.set(rule, for: EyeHands.account, .input)
+        if rule != .on { UserDefaults.app.removeObject(forKey: EyeHands.fullAccessKey) }
         objectWillChange.send()
         panel?.refresh()
     }
+    /// Settings › Eye › Hands and the first Turn On: off, a card for every action, a card only for risky ones, or full access.
+    public enum HandsMode: String, CaseIterable { case off, askAlways, risky, full }
+    public var handsMode: HandsMode {
+        switch AICapabilities.rule(EyeHands.account, .input) {
+        case .off: return .off
+        case .ask: return .askAlways
+        case .on: return EyeHands.fullAccess ? .full : .risky
+        }
+    }
+    public func setHandsMode(_ mode: HandsMode) {
+        setHands(mode != .off, askAlways: mode == .askAlways)
+        if mode == .full { UserDefaults.app.set(true, forKey: EyeHands.fullAccessKey) } else { UserDefaults.app.removeObject(forKey: EyeHands.fullAccessKey) }
+        objectWillChange.send()
+        panel?.refresh()
+    }
+    public static func handsTitle(_ mode: HandsMode) -> String {
+        switch mode {
+        case .off: return L("끔", "Off")
+        case .askAlways: return L("모든 조작 매번 묻기", "Ask on every action")
+        case .risky: return L("위험한 것만 묻기", "Ask only for risky actions")
+        case .full: return L("전권", "Full access")
+        }
+    }
+
     /// W12: user custom instructions appended to the system prompt on the next keyframe (never weakens safety rules).
     @Published public var instructions: String = EyeInstructions.text {
         didSet {
@@ -753,17 +778,34 @@ import AIModels
         return why + " · " + L("로컬 모델로 바꾸는 중이야. 준비되면 다시 말해줘.", "Switching to the local model. Say it again once ready.")
     }
 
-    // Eye always acts (no observe-only mode). A new install's hands are off: the first Turn On asks once, in one sheet.
+    // Eye always acts (no observe-only mode). The first Turn On asks once how much Eye may do (2026-12-26: also who answered
+    // the older on/off question, once): full access, a card only for risky actions, or not now (the hands stay as they are).
+    static let handsAskedKey = "eyeHandsAskedFull"
     private func askHandsOnce() {
-        guard !handsOn, !UserDefaults.app.bool(forKey: "eyeHandsAsked") else { return }
+        guard handsMode != .full, !UserDefaults.app.bool(forKey: Self.handsAskedKey) else { return }
+        UserDefaults.app.set(true, forKey: Self.handsAskedKey)
         UserDefaults.app.set(true, forKey: "eyeHandsAsked")
         let alert = NSAlert()
-        alert.messageText = L("Eye가 직접 해요", "Eye does it for you")
-        alert.informativeText = L("일반 앱 열기·확인된 버튼 누르기는 바로 하고, 보내기·삭제·결제·알림 확인·Return·민감한 앱(설정·터미널·암호 관리자)·미확인 좌표는 매번 카드로 물어요. 설정 › AI별 권한에서 '묻기'로 바꿀 수 있어요.",
-                                  "Verified general actions run right away. Sending, deleting, paying, alert confirmations, Return, sensitive apps (Settings, Terminal, password managers) and unverified coordinates always show an approval card. Change to Ask in AI Settings any time.")
-        alert.addButton(withTitle: L("켜기", "Turn On"))
+        alert.messageText = L("Eye에게 얼마나 맡길까요?", "How much should Eye do on its own?")
+        alert.informativeText = L("""
+            전권: 카드 없이 보내기·삭제·결제·Return·터미널·설정 앱까지 바로 해요. 비밀번호 칸과 AI Illuminati 창은 계속 막고, 암호 관리 앱만 물어요. 카드 대신 한 일은 패널의 빨간 '전권'에 모여요. Eye가 착각하면 확인 없이 보내거나 지울 수 있어요.
+            위험한 것만 묻기: 일반 동작은 바로, 보내기·삭제·결제·Return·민감한 앱·미확인 좌표는 카드로 물어요.
+            멈추기: Esc 두 번 · "멈춰" · 패널의 멈춤·끄기 · 메뉴바의 Eye 끄기
+            설정 › Eye › 손에서 언제든 바꿀 수 있어요.
+            """, """
+            Full access: sends, deletes, pays, presses Return and uses Terminal or Settings without a card. Password fields and AI Illuminati's windows stay refused; only password apps are asked. What it did instead of a card is listed under the red Full access badge in the panel. If Eye is wrong, it may send or delete without a check.
+            Ask only for risky actions: general actions run at once; sending, deleting, paying, Return, sensitive apps and unverified coordinates ask on a card.
+            Stop: Esc twice · "stop" · the panel's Stop or Turn Off · Turn Off Eye in the menu bar
+            Change it any time in Settings › Eye › Hands.
+            """)
+        alert.addButton(withTitle: L("전권으로 켜기", "Full Access"))
+        alert.addButton(withTitle: L("위험한 것만 묻기", "Ask Only for Risky Actions"))
         alert.addButton(withTitle: L("나중에", "Not Now"))
-        if alert.runModal() == .alertFirstButtonReturn { setHands(true) }
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: setHandsMode(.full)
+        case .alertSecondButtonReturn: setHandsMode(.risky)
+        default: break
+        }
     }
 
     public func turnOff(why: String? = nil) {

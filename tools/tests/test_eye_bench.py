@@ -200,6 +200,7 @@ def runner():
         except SystemExit as e:
             expect("voice-01-chat" in str(e), f"the refusal lists the candidates: {e}")
     expect([t["kind"] for t in run.smoke(all_tasks)] == list(tasks_judge.COUNTS), "the smoke run tries every kind once")
+    progressed = []   # --progress at the end of each go()
 
     def go(tasks, replies, ends=None, state=None, busy_limit=60):
         """run() over fake tasks: replies[id] lists Eye's replies (or an exception) in order; ends[id] the end state's misses."""
@@ -231,7 +232,7 @@ def runner():
         def exchange(inbox, request, timeout, grace=0):
             calls.append(request["task"])
             reply = replies[request["task"]].pop(0)
-            if isinstance(reply, Exception):
+            if isinstance(reply, BaseException):   # SystemExit too: job_stop's SIGTERM ends the run so
                 raise reply
             acted.append(1)
             reply = dict(reply, id=request["id"])
@@ -242,10 +243,11 @@ def runner():
         make = tempfile.mkdtemp
         with tempfile.TemporaryDirectory() as work:
             out = Path(work) / "out.json"
-            save = run.writer(out)
+            save = run.writer(out, Path(work) / "progress.json")
             def saving(report):
                 save(report)
                 saved.append(json.loads(out.read_text()))
+                progressed.append(json.loads((Path(work) / "progress.json").read_text()))
             with patch.object(run, "setup", setup), patch.object(run, "exchange", exchange), \
                     patch.object(run.tempfile, "mkdtemp", lambda prefix: make(prefix=prefix, dir=work)), \
                     patch.object(run, "real_state", lambda: next(reads, {"volume": "20"})), \
@@ -278,6 +280,13 @@ def runner():
     expect(rows["noted"]["pass"] is True and rows["noted"]["notes"] == ["Finder window not closed: test"], f"notes kept: {rows['noted']}")
     expect(on_disk == report and len(saved) >= 12 and saved[1]["results"][0]["pass"] is True,
            "the result file is rewritten after every task (a crash keeps what was measured)")
+    last = progressed[-1]
+    expect(last["done"] == 6 and last["requested"] == 6 and last["passed"] == report["passed"] and last["current"] is None
+           and last["over"] and set(last["failed"]) == {"broken-setup", "page-gone", "slow"} and last["label"] == "test",
+           f"--progress says how far the run is, without reading the whole result: {last}")
+    middle = run.progress({"label": "x", "requested": 3, "passed": 1, "stopped": None,
+                           "results": [{"id": "a", "pass": True}, {"id": "b", "pass": None}]})
+    expect(middle["done"] == 1 and middle["current"] == "b" and not middle["over"], f"a run in the middle names its task: {middle}")
     tool = load("bench_report_runner", TASKS / "report.py")
     with tempfile.TemporaryDirectory() as work:
         path = Path(work) / "haiku-1.json"
@@ -288,6 +297,14 @@ def runner():
 
     report, on_disk, _, calls, _ = go([task("first"), task("stuck"), task("never")],
                                       {"first": [ok], "stuck": [TimeoutError("Eye did not reply")], "never": [ok]})
+    expect(progressed[-1]["over"] and progressed[-1]["stopped"] == "stuck: Eye did not reply", f"a stopped run says why: {progressed[-1]}")
+    try:
+        go([task("cut"), task("after")], {"cut": [SystemExit(3)], "after": [ok]})
+        expect(False, "job_stop ends the run")
+    except SystemExit:
+        pass
+    expect(progressed[-1]["over"] and "from outside" in (progressed[-1]["stopped"] or "") and progressed[-1]["current"] == "cut",
+           f"after job_stop --progress says it stopped and where, not still running: {progressed[-1]}")
     expect(report["stopped"] == "stuck: Eye did not reply" and [r["id"] for r in on_disk["results"]] == ["first", "stuck"]
            and calls == ["first", "stuck"] and on_disk["results"][0]["pass"] is True,
            f"no reply stops the run (Eye may still act), what was measured is kept: {on_disk}")

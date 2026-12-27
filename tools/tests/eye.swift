@@ -369,6 +369,18 @@ func testEye() {
     expect(lines.heard == "🎙 메일" && lines.understood == "① Calculator 열기 ✓" && lines.result == EyeOutcome.done("열림").line,
            "a finished turn keeps its lines; what is being heard shows on top")
 
+    // Settings › Eye › Hands: each mode is what it says, full access only with the hands on, and any other pick ends it.
+    MainActor.assumeIsolated {
+        let eye = EyeController.shared
+        let before = eye.handsMode
+        defer { eye.setHandsMode(before) }
+        for mode in [EyeController.HandsMode.full, .risky, .full, .askAlways, .full, .off, .risky] {
+            eye.setHandsMode(mode)
+            expect(eye.handsMode == mode && EyeHands.fullAccess == (mode == .full) && eye.handsOn == (mode != .off),
+                   "hands mode \(mode) holds (full access \(EyeHands.fullAccess))")
+        }
+    }
+
     // Every request gets a result, also when Eye is off (it is off in tests): no silent path.
     MainActor.assumeIsolated {
         let eye = EyeController.shared
@@ -1181,6 +1193,8 @@ private func testEyeCloud() {
     let prompt = EyePrompt.prompt(goal: "보내기 눌러", note: "#1 button \"Send\" [1,2,3,4]", screen: screen, instructions: "Use Chrome")
     expect(prompt.contains("1512×982") && prompt.contains("click_type") && prompt.contains("Goal: 보내기 눌러")
            && prompt.contains("#1 button") && prompt.contains("Use Chrome") && prompt.contains("never an"), "the prompt has the rules, controls and goal")
+    expect(prompt.contains("Send, delete, buy, pay or confirm only what the goal asks for"),
+           "with full access no card stops a send the goal did not ask for: the prompt's rule does")
 
     // A big screen is shrunk before it leaves (positions are 0…1000 either way); a small one goes as it is.
     func png(_ w: Int, _ h: Int) -> Data {

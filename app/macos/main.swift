@@ -265,6 +265,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         switch action {
         case .refresh: refresh()   // the panel stays to show the new numbers
         case .unloadLocal: unloadLocal()
+        case .autoApprovalOff: AutoApproval.stop(); updatePanel()
+        case .eyeFullOff: Task { @MainActor in EyeController.shared.setHandsMode(.risky); self.updatePanel() }
         default:
             // The rest opens a window or quits: the panel goes first.
             panel.hide()
@@ -285,7 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
             case .quit: NSApp.terminate(nil)
             case .color(let provider): AIColorWindow.show(provider)
             case .login(let id): if let account = accounts.first(where: { $0.id == id }) { model.login(account) }
-            case .refresh, .unloadLocal: break
+            case .refresh, .unloadLocal, .autoApprovalOff, .eyeFullOff: break
             }
         }
     }
@@ -477,6 +479,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
     private func updatePanel() {
         let content = panel.content
         content.pending = ProjectCenter.shared.requests.count
+        content.autoApproval = AutoApproval.summary()
+        content.eyeFull = EyeHands.fullAccess
         content.checking = usages.isEmpty && !accounts.isEmpty
         // Current order and names from the list (readings may be a little older).
         content.shown = accounts.compactMap { account in

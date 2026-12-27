@@ -4,13 +4,26 @@ import AILocalization
 import AIRuntime
 import AIWorkspace
 
-// The approval timer (the user's choice, 2026-12-04): switched on for a while (2 or 4 hours…), a card the app may settle
-// waits `grace` (5 minutes) for the user, then the app allows it. Only cards made with `autoApprove`: never stable,
-// outside MCP tools, Mac control, Mendeley or anything else that leaves the Mac or cannot be undone.
+// The approval timer (the user's choice, 2026-12-04; widened 2026-12-26 after an hour of pressing cards): switched on for
+// 1 to 8 hours or until switched off (kept across restarts), a card the app may settle waits `grace` for the user (the
+// user's pick: at once, 1 or 5 minutes; at once shows no card), then the app allows it. Scope "safe": only cards made with
+// `autoApprove` (they stay on this Mac and can be undone). Scope "all": every card except the floor (`neverAuto`): stable,
+// passwords and the Keychain (sudo, security, password apps), wiping disks or the home folder. Mac control never touches
+// AI Illuminati's own windows or password fields, so those need no card to refuse. Every card it allowed goes to `logFile`.
 public enum AutoApproval {
     public static let untilKey = "autoApprovalUntil"
-    public static var grace: TimeInterval = 300   // tests shorten it
+    public static let waitKey = "autoApprovalWait"
+    public static let scopeKey = "autoApprovalScope"
+    public enum Scope: String, CaseIterable { case safe, all }
+    static var testGrace: TimeInterval?   // tests shorten it
+    public static let waits: [TimeInterval] = [0, 60, 300]
+    static var wait: TimeInterval { (UserDefaults.app.object(forKey: waitKey) as? Double).map { max(0, $0) } ?? 300 }
+    public static func setWait(_ seconds: TimeInterval) { UserDefaults.app.set(max(0, seconds), forKey: waitKey) }
+    public static var grace: TimeInterval { testGrace ?? wait }
+    static var scope: Scope { Scope(rawValue: UserDefaults.app.string(forKey: scopeKey) ?? "") ?? .safe }
+    public static func setScope(_ scope: Scope) { UserDefaults.app.set(scope.rawValue, forKey: scopeKey) }
     public static let choices: [TimeInterval] = [3600, 2 * 3600, 4 * 3600, 8 * 3600]
+    public static let forever: TimeInterval = -1   // the choice "until I switch it off": `until` is then Date.distantFuture
     public static var until: Date? {
         let seconds = UserDefaults.app.double(forKey: untilKey)
         return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
@@ -19,27 +32,111 @@ public enum AutoApproval {
     public static let choiceKey = "autoApprovalChoice"   // the length last picked, for the ✓ in Settings and the chat's chip
     public static func start(_ seconds: TimeInterval, now: Date = Date()) {
         UserDefaults.app.set(seconds, forKey: choiceKey)
-        UserDefaults.app.set(now.addingTimeInterval(seconds).timeIntervalSince1970, forKey: untilKey)
+        let end = seconds == forever ? Date.distantFuture : now.addingTimeInterval(seconds)
+        UserDefaults.app.set(end.timeIntervalSince1970, forKey: untilKey)
     }
     public static func stop() { UserDefaults.app.removeObject(forKey: untilKey) }
+    public static func endless(_ until: Double) -> Bool { until >= Date.distantFuture.timeIntervalSince1970 - 1 }
     // "2시간" for a choice, "1시간 52분" for what is left: the same words in Settings and the chat's chip.
-    public static func hours(_ seconds: TimeInterval) -> String { L("\(Int(seconds / 3600))시간", "\(Int(seconds / 3600)) h") }
+    public static func hours(_ seconds: TimeInterval) -> String {
+        seconds == forever ? L("끌 때까지", "Until turned off") : L("\(Int(seconds / 3600))시간", "\(Int(seconds / 3600)) h")
+    }
     public static func left(_ seconds: TimeInterval) -> String {
         let minutes = Int((seconds / 60).rounded(.up))
         return minutes >= 60 ? L("\(minutes / 60)시간 \(minutes % 60)분", "\(minutes / 60) h \(minutes % 60) min") : L("\(minutes)분", "\(minutes) min")
     }
-    // When the app would allow this card by itself; nil: it waits for the user.
-    public static func at(_ request: ProjectApproval, now: Date = Date()) -> Date? {
-        guard request.autoApprove, active(now) else { return nil }
-        let at = request.created.addingTimeInterval(grace)
-        return request.deadline.map { at < $0 } ?? true ? at : nil
+    // What is left of `until` (the stored seconds) in the same words everywhere; nil while off.
+    public static func shownLeft(_ until: Double, now: Date = Date()) -> String? {
+        let remaining = until - now.timeIntervalSince1970
+        guard remaining > 0 else { return nil }
+        return endless(until) ? L("끌 때까지", "until turned off") : left(remaining)
     }
-    // Commands the app never allows by itself (they need the user even with the timer on): passwords and the Keychain,
-    // the remote, mail, and settings or disks of the whole Mac.
+    public static func waitTitle(_ seconds: TimeInterval) -> String {
+        seconds <= 0 ? L("바로", "At once") : L("\(Int((seconds / 60).rounded()))분", "\(Int((seconds / 60).rounded())) min")
+    }
+    public static func scopeTitle(_ scope: Scope) -> String { scope == .all ? L("전부", "Everything") : L("안전한 것만", "Safe cards only") }
+    // The one-line state for the chip's help, Settings and the menu bar: "전부 · 바로 · 끌 때까지"; nil while off.
+    public static func summary(now: Date = Date()) -> String? {
+        shownLeft(UserDefaults.app.double(forKey: untilKey), now: now).map { scopeTitle(scope) + " · " + waitTitle(wait) + " · " + $0 }
+    }
+    // Whether the timer settles a card of this kind now (its cards are left out of the per-answer card limits).
+    static func covers(auto: Bool, floor: Bool, now: Date = Date()) -> Bool { active(now) && !floor && (auto || scope == .all) }
+    // When the app would allow this card by itself; nil: it waits for the user. A card refused sooner than the wait (Mac
+    // control and outside MCP tools: 60 s) is allowed a second before its end, so "no answer" never refuses it.
+    public static func at(_ request: ProjectApproval, now: Date = Date()) -> Date? {
+        guard covers(auto: request.autoApprove, floor: request.neverAuto, now: now) else { return nil }
+        let at = request.created.addingTimeInterval(grace)
+        return request.deadline.map { min(at, $0.addingTimeInterval(-1)) } ?? at
+    }
+    // The card's line on what the timer does with it.
+    static func note(auto: Bool, floor: Bool) -> String {
+        floor ? L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved")
+            : auto ? "" : L("자동 승인 범위가 '전부'일 때만 자동 승인", "Auto-approved only when the scope is Everything")
+    }
+    // The floor: what the app never allows by itself, in any scope: passwords and the Keychain, wiping disks or the home folder.
+    // The programs a command runs: each simple command's first word (after VAR=value, env, exec, nohup, time, xargs,
+    // nice and their options), unquoted and without its folder, so /usr/bin/sudo and "security" count, a path argument not.
+    static func programs(_ command: String) -> [String] {
+        let wrappers: Set<String> = ["env", "exec", "nohup", "time", "xargs", "nice", "caffeinate"]
+        let pieces = command.replacingOccurrences(of: "$(", with: ";").components(separatedBy: CharacterSet(charactersIn: ";&|()`\n"))
+        return pieces.compactMap { piece in
+            var words = piece.split(whereSeparator: { $0 == " " || $0 == "\t" }).map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
+            while let first = words.first, first.isEmpty || first.hasPrefix("-") || first.range(of: #"^[A-Za-z_][A-Za-z0-9_]*="#, options: .regularExpression) != nil
+                    || wrappers.contains((first as NSString).lastPathComponent.lowercased()) { words.removeFirst() }
+            return words.first.map { ($0 as NSString).lastPathComponent.lowercased() }
+        }
+    }
+    static func floor(_ command: String) -> Bool {
+        let names: Set<String> = ["sudo", "security", "passwd", "dscl", "chpass", "csrutil"]
+        let rules = [#"(^|[\s;&|(`])(sudo|security|passwd|dscl|chpass|csrutil|newfs\w*)(\s|$)"#,
+                     #"diskutil["']?\s+(\S+\s+)*["']?(erase\w*|zeroDisk|randomDisk|secureErase|partitionDisk|reformat|deleteContainer|deleteVolume)"#,
+                     #"(^|[\s;&|(`/"'])dd["']?\s+(\S+\s+)*["']?of=/dev/"#,
+                     #"rm["']?\s+(\S+\s+)*-\S*[rf]\S*\s+(-\S+\s+)*["']?(/|~|\$HOME|\$\{HOME\})/?\*?["']?(\s|$)"#]
+        return programs(command).contains { names.contains($0) || $0.hasPrefix("newfs") }
+            || rules.contains { command.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+    }
+    // Commands the safe scope never allows by itself: the floor, the remote, mail, and settings or disks of the whole Mac.
     static func userOnly(_ command: String) -> Bool {
+        let names: Set<String> = ["gh", "osascript", "mail", "sendmail", "launchctl", "diskutil", "shutdown", "reboot"]
         let rules = [#"(^|[\s;&|(`])(sudo|security|gh|osascript|mail|sendmail|launchctl|diskutil|csrutil|dscl|passwd|shutdown|reboot)(\s|$)"#,
-                     #"git\s+(\S+\s+)*push"#, #"defaults\s+(write|delete)"#, #"rm\s+-\S*[rf]\S*\s+(/|~/?)(\s|$)"#]
-        return rules.contains { command.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+                     #"git\s+(\S+\s+)*push"#, #"defaults\s+(\S+\s+)*(write|delete)"#]
+        return floor(command) || programs(command).contains { names.contains($0) }
+            || rules.contains { command.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
+    }
+    // The Keychain's files, by every path the question names (resolved, any case).
+    static func keychain(_ paths: [String]) -> Bool {
+        paths.contains { path in
+            let full = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).resolvingSymlinksInPath().path.lowercased()
+            return full.contains("/library/keychains") || path.lowercased().contains("/library/keychains")
+        }
+    }
+
+    // Every card the timer allowed, one JSON line each (this Mac only; 2 MiB kept twice, as eye.jsonl).
+    public static var logFile: URL {
+        URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Library/Logs/AI Illuminati/auto-approved.jsonl")
+    }
+    static let logQueue = DispatchQueue(label: "auto-approval.log", qos: .utility)
+    static func record(_ request: ProjectApproval, now: Date = Date()) {
+        let row: [String: Any] = ["at": ISO8601DateFormatter().string(from: now), "title": request.title, "detail": String(request.detail.prefix(4000)),
+                                  "room": request.room.uuidString, "waited": Int(now.timeIntervalSince(request.created).rounded()),
+                                  "scope": scope.rawValue, "wait": Int(grace)]
+        let file = logFile
+        logQueue.async {
+            let fm = FileManager.default, folder = file.deletingLastPathComponent()
+            do {
+                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                if (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 >= 2_097_152 {
+                    let old = folder.appendingPathComponent("auto-approved.previous.jsonl")
+                    if fm.fileExists(atPath: old.path) { try fm.removeItem(at: old) }
+                    try fm.moveItem(at: file, to: old)
+                }
+                if !fm.fileExists(atPath: file.path) { fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) }
+                let handle = try FileHandle(forWritingTo: file)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) + Data([10]))
+            } catch { NSLog("Auto-approval log unavailable") }
+        }
     }
 }
 
@@ -99,13 +196,14 @@ public final class AskLink: ToolProvider {
     public enum Outcome: Equatable { case allowed, autoAllowed, refused, timedOut }
 
     // One card through ProjectCenter: the project turn's clock stops while it waits, and it ends with the answer.
-    func card(_ title: String, _ detail: String, auto: Bool, allowLabel: String?, context: ToolContext, scopes: [ApprovalScope] = [],
+    func card(_ title: String, _ detail: String, auto: Bool, floor: Bool = false, allowLabel: String?, context: ToolContext, scopes: [ApprovalScope] = [],
               stillWanted: (() -> Bool)? = nil) -> (Outcome, DebateCancellation, ApprovalScope?) {
         let run = ProjectWork.run(for: context)
         let stop = answerToken
         let token = run?.attempt ?? stop.flatMap { stop in Self.onMain { stop(context.room) } } ?? DebateCancellation()
         var request = ProjectApproval(room: context.room, run: run?.id ?? UUID(), title: title, detail: detail)
         request.autoApprove = auto
+        request.neverAuto = floor
         request.allowLabel = allowLabel
         request.scopes = scopes
         request.stillWanted = stillWanted
@@ -116,7 +214,9 @@ public final class AskLink: ToolProvider {
         return (outcome, token, scope)
     }
 
-    func counted(_ context: ToolContext) -> Bool {   // job_start counts with these
+    // A card the approval timer settles is not counted: with it on, the user chose not to answer each one.
+    func counted(_ context: ToolContext, auto: Bool = false, floor: Bool = false) -> Bool {   // job_start counts with these
+        guard !AutoApproval.covers(auto: auto, floor: floor) else { return true }
         let key = context.room.uuidString + (context.turn?.uuidString ?? "") + "\(context.projectGeneration ?? -1)"
         lock.lock(); defer { lock.unlock() }
         guard asked[key, default: 0] < Self.maxCards else { return false }
@@ -128,11 +228,11 @@ public final class AskLink: ToolProvider {
         let question = (arguments["question"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let why = (arguments["why"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, question.count <= 1000, !why.isEmpty, why.count <= 1000 else { return ProjectTools.failure("Give a question and why you cannot decide it yourself (each up to 1000 characters).") }
-        guard counted(context) else { return ProjectTools.failure("This answer already asked \(Self.maxCards) times. Decide yourself or list the open question at the end of your reply.") }
         let reversible = arguments["reversible"] as? Bool == true
+        guard counted(context, auto: reversible) else { return ProjectTools.failure("This answer already asked \(Self.maxCards) times. Decide yourself or list the open question at the end of your reply.") }
         var detail = question + "\n\n" + L("AI가 정하지 못하는 이유: ", "Why the AI cannot decide: ") + why
         if let recommended = arguments["recommended"] as? String, !recommended.isEmpty { detail += "\n" + L("허용하면: ", "If allowed: ") + String(recommended.prefix(1000)) }
-        detail += "\n" + (reversible ? L("되돌릴 수 있음", "Can be undone") : L("되돌릴 수 없음 · 자동 승인 안 함", "Cannot be undone · never auto-approved"))
+        detail += "\n" + (reversible ? L("되돌릴 수 있음", "Can be undone") : L("되돌릴 수 없음", "Cannot be undone") + " · " + AutoApproval.note(auto: false, floor: false))
         let (outcome, _, _) = card(L("AI의 질문", "Question from the AI"), detail, auto: reversible, allowLabel: nil, context: context)
         return Self.reply(outcome, done: nil)
     }
@@ -143,15 +243,15 @@ public final class AskLink: ToolProvider {
         guard !command.isEmpty, command.count <= 4000, !command.contains("\0"), !why.isEmpty, why.count <= 1000 else { return ProjectTools.failure("Give the command (up to 4000 characters) and why it is needed.") }
         guard Self.outsideAllowed(context.asker) else { return ProjectTools.failure(Self.outsideOff) }
         guard let folder = Self.folder(arguments["folder"] as? String, context) else { return ProjectTools.failure("The folder must be one of your linked folders or inside one.") }
-        guard counted(context) else { return ProjectTools.failure("This answer already asked \(Self.maxCards) times. List the commands for the user at the end of your reply instead.") }
+        let userOnly = AutoApproval.userOnly(command), floor = AutoApproval.floor(command)
+        guard counted(context, auto: !userOnly, floor: floor) else { return ProjectTools.failure("This answer already asked \(Self.maxCards) times. List the commands for the user at the end of your reply instead.") }
         let minutes = max(1, min(45, arguments["timeout_minutes"] as? Int ?? 10))
-        let userOnly = AutoApproval.userOnly(command)
         let detail = L("AI 샌드박스 밖에서 내 계정으로 실행해요 (네트워크 켜짐, Git 인증 없음, rm은 휴지통).", "Runs as your user outside the AI's sandbox (network on, no Git credentials, rm to the Trash).")
             + "\n" + folder + "\n$ " + command + "\n\n" + L("이유: ", "Why: ") + why
-            + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : "")
+            + (userOnly ? "\n" + AutoApproval.note(auto: false, floor: floor) : "")
         // Switched off while the card waits: the card closes at once, and stays closed if it is switched on again.
         var switchedOff = false
-        let (outcome, token, _) = card(L("샌드박스 밖 명령", "Run outside the sandbox"), detail, auto: !userOnly, allowLabel: L("실행", "Run"), context: context,
+        let (outcome, token, _) = card(L("샌드박스 밖 명령", "Run outside the sandbox"), detail, auto: !userOnly, floor: floor, allowLabel: L("실행", "Run"), context: context,
                                     stillWanted: { switchedOff = switchedOff || !Self.outsideAllowed(context.asker); return !switchedOff })
         guard !switchedOff, Self.outsideAllowed(context.asker) else { return ProjectTools.failure("Not run: " + Self.outsideOff) }
         guard outcome == .allowed || outcome == .autoAllowed else { return Self.reply(outcome, done: nil) }
@@ -215,19 +315,19 @@ public final class AskLink: ToolProvider {
                 return .allow
             }
         }
+        let (title, detail, auto, floor) = Self.describe(question, codex: codex)
         let key = question.call.isEmpty ? context.room.uuidString + (context.turn?.uuidString ?? "") : question.call
         lock.lock()
-        let fresh = nativeAsked[key, default: 0] < Self.maxNative
-        if fresh { nativeAsked[key, default: 0] += 1 }
+        let fresh = AutoApproval.covers(auto: auto, floor: floor) || nativeAsked[key, default: 0] < Self.maxNative
+        if fresh && !AutoApproval.covers(auto: auto, floor: floor) { nativeAsked[key, default: 0] += 1 }
         lock.unlock()
         guard fresh else { return .deny("This answer already asked the user \(Self.maxNative) times. Continue without it and list what is left at the end of your reply.") }
-        let (title, detail, auto) = Self.describe(question, codex: codex)
         var over = false, off = false
         // No "Always in this project" when its file cannot be saved (one this version cannot read is never overwritten).
         let scopes: [ApprovalScope] = rules.isEmpty ? [] : project == nil || !PermissionRules.shared.canSave ? [.chat] : [.chat, .project]
         // Codex's allow for a host holds for the rest of its answer (acceptForSession), so the button says so.
         let once = codex && network ? L("이 답 동안", "For this answer") : L("이번 한 번", "Just this once")
-        let (outcome, _, scope) = card(title, detail, auto: auto, allowLabel: once, context: context, scopes: scopes,
+        let (outcome, _, scope) = card(title, detail, auto: auto, floor: floor, allowLabel: once, context: context, scopes: scopes,
                                        stillWanted: { over = over || question.over(); off = off || !Self.outsideAllowed(context.asker); return !over && !off })
         // Again after the card: the switch or the answer may have changed since the card's last look, before anything is saved.
         off = off || !Self.outsideAllowed(context.asker); over = over || question.over()
@@ -273,22 +373,23 @@ public final class AskLink: ToolProvider {
         return rules == [shown] ? rules : []
     }
 
-    // The card's words for one question, and whether the approval timer may allow it: never a user-only command, one
-    // too long to show whole (the check reads all of it, the card only its start), a file outside the AI's folders (no
-    // backup to undo a change, and a read may be a key or a login), or a command Codex runs outside its sandbox. codex:
-    // Codex asks (its commands run as the user once allowed). The folder a command runs in and a change's diff are shown.
-    static func describe(_ question: NativePermission, codex: Bool = false) -> (String, String, Bool) {
+    // The card's words for one question, whether the safe scope may allow it, and whether it is the floor (never by the
+    // timer). The safe scope never allows a user-only command, one too long to show whole (the check reads all of it, the
+    // card only its start), a file outside the AI's folders (no backup to undo a change, and a read may be a key or a
+    // login), or a command Codex runs outside its sandbox; scope "all" allows them but the floor (the Keychain's files too).
+    // codex: Codex asks (its commands run as the user once allowed). The folder a command runs in and a change's diff are shown.
+    static func describe(_ question: NativePermission, codex: Bool = false) -> (String, String, Bool, Bool) {
         let input = question.input
         func text(_ key: String) -> String { String((input[key] as? String ?? "").prefix(4000)) }
-        let never = "\n" + L("자동 승인 안 함", "Never auto-approved")
+        let never = "\n" + AutoApproval.note(auto: false, floor: false)
         let said = question.summary.map { "\n\n" + L("AI 설명: ", "The AI says: ") + String($0.prefix(1000)) } ?? ""
         switch question.tool {
         case "SandboxNetworkAccess":
             return (L("네트워크 접속", "Network access"),
-                    L("AI 샌드박스에서 이 주소에 접속하려고 해요: ", "The AI's sandbox wants to connect to: ") + text("host"), true)
+                    L("AI 샌드박스에서 이 주소에 접속하려고 해요: ", "The AI's sandbox wants to connect to: ") + text("host"), true, false)
         case "Bash":
             let whole = input["command"] as? String ?? "", command = text("command")
-            let userOnly = AutoApproval.userOnly(whole), cut = command.count < whole.count
+            let userOnly = AutoApproval.userOnly(whole), floor = AutoApproval.floor(whole), cut = command.count < whole.count
             let head = codex ? L("Codex가 샌드박스 밖에서 내 계정으로 실행하려는 명령이에요 (Git 인증 없음, rm은 실제 삭제).",
                                  "Codex wants to run this as your user outside its sandbox (no Git credentials, regular rm deletes files).")
                              : L("AI 샌드박스 규칙 밖의 명령이에요.", "A command outside the AI's sandbox rules.")
@@ -296,16 +397,18 @@ public final class AskLink: ToolProvider {
                     head + (text("cwd").isEmpty ? "" : "\n" + L("폴더: ", "Folder: ") + text("cwd")) + "\n$ " + command
                     + (cut ? "\n… " + L("(\(whole.count)자 중 앞부분만 보여요)", "(only the start of \(whole.count) characters)") : "")
                     + (text("description").isEmpty ? "" : "\n\n" + L("AI 설명: ", "The AI says: ") + text("description"))
-                    + (userOnly ? "\n" + L("직접 확인이 필요한 명령 · 자동 승인 안 함", "Needs your own check · never auto-approved") : cut || codex ? never : ""),
-                    !userOnly && !cut && !codex)
+                    + (userOnly ? "\n" + AutoApproval.note(auto: false, floor: floor) : cut || codex ? never : ""),
+                    !userOnly && !cut && !codex, floor)
         case "Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep":
-            let path = [text("file_path"), text("notebook_path"), text("path"), question.blockedPath ?? ""].first { !$0.isEmpty } ?? ""
-            let diff = text("diff")
+            let paths = [text("file_path"), text("notebook_path"), text("path"), question.blockedPath ?? ""].filter { !$0.isEmpty }
+            let path = paths.first ?? ""
+            let diff = text("diff"), keychain = AutoApproval.keychain(paths)
             return (L("파일 접근", "File access") + " · " + question.tool, L("AI 폴더 밖의 파일이에요: ", "A file outside the AI's folders: ") + path + said
-                    + (diff.isEmpty ? "" : "\n\n" + L("바뀌는 내용:", "The change:") + "\n" + diff) + never, false)
+                    + (diff.isEmpty ? "" : "\n\n" + L("바뀌는 내용:", "The change:") + "\n" + diff)
+                    + (keychain ? "\n" + AutoApproval.note(auto: false, floor: true) : never), false, keychain)
         default:
             let data = (try? JSONSerialization.data(withJSONObject: input, options: [.sortedKeys])) ?? Data()
-            return (L("도구 사용", "Use a tool") + " · " + question.tool, String(String(decoding: data, as: UTF8.self).prefix(2000)) + said + never, false)
+            return (L("도구 사용", "Use a tool") + " · " + question.tool, String(String(decoding: data, as: UTF8.self).prefix(2000)) + said + never, false, false)
         }
     }
 
@@ -325,7 +428,11 @@ public final class AskLink: ToolProvider {
     }
 
     static func prefix(_ outcome: Outcome) -> String {
-        outcome == .autoAllowed ? "Allowed by the app's approval timer: the user did not answer in \(Int(AutoApproval.grace / 60)) minutes. Say so in your reply.\n" : "Allowed by the user.\n"
+        guard outcome == .autoAllowed else { return "Allowed by the user.\n" }
+        let wait = AutoApproval.grace
+        return (wait <= 0 ? "Allowed at once by the app's auto-approval, which the user switched on (no card waited for them)."
+                : "Allowed by the app's auto-approval: the user did not answer within \(Int((wait / 60).rounded(.up))) minute\(wait > 60 ? "s" : "").")
+            + " Say so in your reply.\n"
     }
     static func reply(_ outcome: Outcome, done: String?) -> [String: Any] {
         let text: String

@@ -1,6 +1,7 @@
 import Foundation
 import ApplicationServices
 import AIAccounts
+import AILocalization
 import AIProjects
 @testable import AIChat
 @testable import AIEye
@@ -247,6 +248,37 @@ func testMacHands() {
     expect(MacControl.enabled(gemini) && names(gemini) == ["mac_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_run"], "Gemini gets Mac tools like the others")
     let local = Account(id: "mac-hands-local-\(UUID())", provider: .ollama, name: "Gemma")
     AICapabilities.set(.on, for: local, .input)
+    // Eye's full access (2026-12-26): no app is asked, Terminal and Settings included, but password apps; own windows and
+    // password fields stay refused; the hands switched off refuse as before.
+    func full(_ bundle: String, own: Bool = false, secure: Bool = false, rule: CapabilityRule = .on) -> MacControl.Verdict {
+        MacControl.verdict(rule: rule, bundle: bundle, own: own, secure: secure, allowed: [], refused: [], reaskSensitive: true, full: true)
+    }
+    for bundle in ["com.apple.Terminal", "com.apple.systempreferences", "com.apple.Settings", "com.microsoft.VSCode", "com.apple.mail", "com.google.Chrome"] {
+        expect(full(bundle) == .allow, "full access: \(bundle) without a card")
+    }
+    for bundle in ["com.apple.keychainaccess", "com.apple.Passwords", "com.1password.1password"] {
+        expect(full(bundle) == .ask, "full access still asks for the password app \(bundle)")
+    }
+    expect(blocked(full("local.aiilluminati", own: true)) && blocked(full("com.apple.Safari", secure: true)) && blocked(full("com.apple.TextEdit", rule: .off)),
+           "full access: own windows, password fields and hands off are still refused")
+    expect(full("com.apple.Terminal", rule: .ask) == .ask, "ask on every action is not full access")
+    expect(MacControl.fullAccessLine(risky: L("보내기 버튼", "Send button"), action: "Click", app: "Mail") == L("전권 허용 · 보내기 버튼 · Mail", "Allowed by full access · Send button · Mail"),
+           "what a card would have asked is one line of the action log")
+    expect(!first.fullAccess(), "the chat's mac_* tools never have full access")
+    let handsBefore = AICapabilities.rule(EyeHands.account, .input), fullBefore = UserDefaults.app.object(forKey: EyeHands.fullAccessKey)
+    defer {
+        AICapabilities.set(handsBefore, for: EyeHands.account, .input)
+        if let fullBefore { UserDefaults.app.set(fullBefore, forKey: EyeHands.fullAccessKey) } else { UserDefaults.app.removeObject(forKey: EyeHands.fullAccessKey) }
+    }
+    AICapabilities.set(.on, for: EyeHands.account, .input)
+    UserDefaults.app.set(true, forKey: EyeHands.fullAccessKey)
+    let fullScope = EyeHands.begin(room: nil, stop: {}, note: { _ in })
+    let fullSession = MacControl.session(fullScope)
+    expect(EyeHands.fullAccess && fullSession?.fullAccess() == true && fullSession?.riskyReturn == true,
+           "an Eye goal with full access skips cards but still notices risky actions, to log them")
+    AICapabilities.set(.ask, for: EyeHands.account, .input)
+    expect(!EyeHands.fullAccess && fullSession?.fullAccess() == false, "read live: ask on every action ends full access from the next action")
+    AICapabilities.set(.on, for: EyeHands.account, .input)
     expect(!MacControl.enabled(local) && names(local).isEmpty, "the local model gets no Mac tools")
 
     // A call outside a live answer, or after Esc, does nothing.
@@ -265,6 +297,11 @@ func testMacHands() {
     MacControl.end(scope)
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     expect(session.stopped && run("mac_type", ["text": "hi"], scope: scope)["isError"] as? Bool == true, "an ended answer types nothing")
+    // Stopped (Esc twice, "stop", the panel): the next action of a full-access goal does nothing either.
+    MacControl.end(fullScope)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    expect(fullSession?.stopped == true && run("mac_click", ["x": 1, "y": 1], scope: fullScope)["isError"] as? Bool == true
+           && run("mac_key", ["keys": "return"], scope: fullScope)["isError"] as? Bool == true, "a stopped full-access goal clicks and presses nothing")
     if !AXIsProcessTrusted() {
         let live = UUID()
         MacControl.begin(live, MacControl.Session(account: account, room: UUID(), speaker: "Claude (개인)"))

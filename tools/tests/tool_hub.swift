@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import AIAccounts
 import AIChatRecords
@@ -420,16 +421,16 @@ func testAskUser() {
     context.turn = UUID()
 
     // The timer: a reversible question and an ordinary command are allowed after the grace; user-only ones wait.
-    let grace = AutoApproval.grace, plain = AskLink.plainWait
-    AutoApproval.grace = 0.5; AskLink.plainWait = 2
-    defer { AutoApproval.grace = grace; AskLink.plainWait = plain; AutoApproval.stop() }
+    let plain = AskLink.plainWait
+    AutoApproval.testGrace = 0.5; AskLink.plainWait = 2
+    defer { AutoApproval.testGrace = nil; AskLink.plainWait = plain; AutoApproval.stop() }
     AutoApproval.start(3600)
     expect(AutoApproval.active(), "the timer is on for its time")
     expect(UserDefaults.app.double(forKey: AutoApproval.choiceKey) == 3600, "the picked length is kept for the ✓ in Settings and the chat's chip")
     expect(AutoApproval.hours(7200).contains("2") && AutoApproval.left(3 * 60 + 1).contains("4") && AutoApproval.left(3720).contains("2"),
            "the chip and Settings show the timer in the same words")
     let auto = call("run_outside_sandbox", ["command": "echo auto > auto.txt", "why": "test"], context, answer: nil)
-    expect(!auto.error && auto.text.contains("approval timer") && FileManager.default.fileExists(atPath: folder.appendingPathComponent("auto.txt").path),
+    expect(!auto.error && auto.text.contains("auto-approval") && auto.text.contains("did not answer") && FileManager.default.fileExists(atPath: folder.appendingPathComponent("auto.txt").path),
            "the timer allows an ordinary command after the grace: \(auto.text)")
     expect(ProjectCenter.shared.autoApproved.first?.detail.contains("echo auto") == true, "and keeps it in the recent list")
     let push = call("run_outside_sandbox", ["command": "git push origin main", "why": "test"], context, answer: nil)
@@ -447,10 +448,67 @@ func testAskUser() {
     // The card's countdown says which way it goes.
     var shown = ProjectApproval(room: room, run: UUID(), title: "t", detail: "d", deadline: Date().addingTimeInterval(600))
     shown.autoApprove = true
-    AutoApproval.grace = 300; AutoApproval.start(3600)
+    AutoApproval.testGrace = 300; AutoApproval.start(3600)
     expect(AutoApproval.at(shown) != nil, "an auto-approvable card shows when the app allows it")
     AutoApproval.stop()
     expect(AutoApproval.at(shown) == nil, "with the timer off it shows the refusal time as before")
+
+    // 2026-12-26: the wait is the user's (at once: no card), "until turned off" has no end, scope "all" takes every card
+    // but the floor, cards it settles are not counted against the 3 per answer, and each goes to the log.
+    AutoApproval.testGrace = nil
+    try? FileManager.default.removeItem(at: AutoApproval.logFile)
+    expect(AutoApproval.wait == 300 && AutoApproval.scope == .safe, "a new install waits 5 minutes for safe cards only")
+    AutoApproval.setWait(0); AutoApproval.setScope(.all); AutoApproval.start(AutoApproval.forever)
+    defer { AutoApproval.setWait(300); AutoApproval.setScope(.safe) }
+    let stored = UserDefaults.app.double(forKey: AutoApproval.untilKey)
+    expect(AutoApproval.active(Date().addingTimeInterval(50 * 365 * 86400)) && AutoApproval.endless(stored)
+           && AutoApproval.shownLeft(stored) == L("끌 때까지", "until turned off") && AutoApproval.hours(AutoApproval.forever) == L("끌 때까지", "Until turned off"),
+           "until turned off has no end (it is a stored date, so a restart keeps it)")
+    expect(AutoApproval.summary() == AutoApproval.scopeTitle(.all) + " · " + AutoApproval.waitTitle(0) + " · " + L("끌 때까지", "until turned off"),
+           "the menu bar line names scope, wait and length: \(AutoApproval.summary() ?? "nil")")
+    context.turn = UUID()
+    var cardsShown = 0
+    let watch = ProjectCenter.shared.$requests.sink { if $0.contains(where: { $0.room == room }) { cardsShown += 1 } }
+    for n in 1...4 {
+        let quick = call("run_outside_sandbox", ["command": "echo git push \(n) > all-\(n).txt", "why": "test"], context, answer: nil)
+        expect(!quick.error && quick.text.contains("at once") && FileManager.default.fileExists(atPath: folder.appendingPathComponent("all-\(n).txt").path),
+               "scope all, at once: user-only command \(n) runs without a card and past the 3-card limit: \(quick.text)")
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    expect(cardsShown == 0, "at once shows no card at all")
+    watch.cancel()
+    AutoApproval.logQueue.sync {}
+    let logged = ((try? String(contentsOf: AutoApproval.logFile, encoding: .utf8)) ?? "").split(separator: "\n")
+    expect(logged.count >= 4 && logged.last?.contains("all-4.txt") == true && logged.last?.contains("\"scope\":\"all\"") == true,
+           "each card the app allowed is one line of auto-approved.jsonl: \(logged.last ?? "none")")
+    for floor in ["sudo ls", "security find-generic-password -s x", "rm -rf ~", "rm -rf $HOME", "diskutil eraseDisk APFS X disk4", "passwd",
+                  "/usr/bin/sudo -n true", "x; \"security\" dump-keychain", "rm -rf \"$HOME/\"", "/bin/rm -r -f ~/*", "dd if=x of=/dev/disk2",
+                  "env -i A=1 /usr/bin/sudo ls", "$(sudo id)"] {
+        expect(AutoApproval.floor(floor) && AutoApproval.userOnly(floor), "\(floor) is the floor")
+    }
+    for not in ["git push origin main", "osascript -e 'return 1'", "defaults write x y 1", "rm -rf build", "rm -rf ~/Downloads/x", "diskutil list", "securityd",
+                guardedGitCheck, "[[ $(command -v security) == */bin/security ]]"] {
+        expect(!AutoApproval.floor(not), "\(not) is not the floor")
+    }
+    expect(AutoApproval.userOnly("/usr/bin/osascript -e 1") && AutoApproval.userOnly("defaults -currentHost write x y 1"), "the safe scope reads programs by path too")
+    expect(AutoApproval.keychain(["/tmp/x", "~/Library/KEYCHAINS/login.keychain-db"]) && !AutoApproval.keychain(["/tmp/Library/Key"]),
+           "the Keychain's files are the floor by any of the question's paths, in any case")
+    let floorCall = call("run_outside_sandbox", ["command": "sudo -n true", "why": "test"], context, answer: false)
+    expect(floorCall.error && floorCall.card?.neverAuto == true && floorCall.card?.detail.contains(L("자동 승인 안 함", "never auto-approved")) == true,
+           "sudo still waits for the user with everything allowed: \(floorCall.text)")
+    // Mac control and outside MCP cards end in 60 s: with "all" they are allowed (at the latest a second before), never stable.
+    var mac = ProjectApproval(room: room, run: UUID(), title: "mac", detail: "Click", deadline: Date().addingTimeInterval(60))
+    expect(AutoApproval.at(mac).map { $0 <= Date().addingTimeInterval(0.5) } == true, "a Mac control card is allowed at once")
+    AutoApproval.setWait(300)
+    expect(AutoApproval.at(mac).map { abs($0.timeIntervalSince(mac.deadline!.addingTimeInterval(-1))) < 0.01 } == true,
+           "with 5 minutes it is allowed a second before its 60 s end instead of refused")
+    mac.neverAuto = true
+    expect(AutoApproval.at(mac) == nil, "the floor (stable, password apps) is never allowed by the app")
+    AutoApproval.setScope(.safe)
+    expect(AutoApproval.at(ProjectApproval(room: room, run: UUID(), title: "mac", detail: "Click", deadline: Date().addingTimeInterval(60))) == nil,
+           "safe cards only: Mac control waits for the user as before")
+    AutoApproval.stop()
+    expect(!AutoApproval.active() && AutoApproval.summary() == nil, "switched off, it is off")
     // Its timed-out notes stay with this room, not the next test's.
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     ProjectCenter.shared.cancel(room: room)

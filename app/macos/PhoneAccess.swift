@@ -919,8 +919,8 @@ final class KeychainAccess: ObservableObject {
                 let sealed = SealedSettings.retryKeychain()
                 PhoneServer.shared.retryKeychain()
                 self.result = allowed && sealed && PhoneServer.shared.problem != PhoneServer.keychainProblem
-                    ? L("키체인 접근을 확인했어요.", "Keychain access verified.")
-                    : L("아직 막혀 있어요. 다시 눌러 항목마다 ‘항상 허용’을 고르세요.", "Still blocked. Try again and choose Always Allow for each item.")
+                    ? L("허용됨", "Allowed")
+                    : L("막힘: 다시 눌러 ‘항상 허용’", "Blocked: retry, Always Allow")
                 self.busy = false
             }
         }

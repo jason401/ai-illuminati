@@ -98,7 +98,59 @@ struct ChatPath: View {
                     Text(discussion.sessionNote).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
                 }
             }
+        } else if discussion.viewingBoard && discussion.boardProject != nil && discussion.boardTab == .todo {
+            // A project's whole board: the way back to its Project info.
+            Button(action: { discussion.showBoardTab(.info) }) {
+                Label(L("프로젝트 정보", "Project info"), systemImage: "chevron.left").font(.system(size: 13, weight: .medium)).frame(minHeight: 24)
+            }
+            .buttonStyle(.plainHit).foregroundColor(.accentColor)
+            .help(L("프로젝트 정보로 돌아가기 (할 일은 오른쪽에)", "Back to Project info (TODOs on the right)"))
+        } else if discussion.viewingBoard {
+            title(discussion.boardProject != nil ? L("프로젝트 정보", "Project info") : L("할 일 보드", "TODO board"))
+        } else if let space = discussion.viewingSpace {
+            SpaceHeader(discussion: discussion, id: space, actions: false)
+        } else if let remote = discussion.viewingRemote {
+            HStack(spacing: 6) {
+                title(remote.snapshot?.title ?? remote.chat.title)
+                Text(L("\(remote.chat.deviceName) · 읽기 전용", "\(remote.chat.deviceName) · read only"))
+                    .font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
+            }
         }
+    }
+
+    private func title(_ text: String) -> some View { Text(text).font(.system(size: 13, weight: .medium)).lineLimit(1) }
+}
+
+// Opens or closes a project's TODO panel (it takes the inbox's place); the orange number counts what waits for the user.
+struct TodoPanelButton: View {
+    @ObservedObject var discussion: Discussion
+    let project: String
+    @ObservedObject private var todos = TodoStore.shared
+    @ObservedObject private var layout = ChatLayout.shared   // the panel's fit decides whether it shows
+    @ObservedObject private var pin = SidebarPin.shared
+    @ObservedObject private var connect = MacConnect.shared
+
+    var body: some View {
+        let shown = ChatPanelVisibility.todoProject(discussion) != nil
+        let lists = todos.snapshot.lists.filter { $0.project.map(SidebarProjects.key) == project }.map(\.id)
+        let waiting = SidebarProjects.waiting(todos.snapshot, lists: lists)
+        Button(action: { discussion.showTodoPanel(!shown) }) {
+            HStack(spacing: 5) {
+                Image(systemName: "checklist")
+                Text(L("할 일", "TODOs"))
+                if waiting > 0 {
+                    Text("\(waiting)").font(.system(size: 10, weight: .semibold).monospacedDigit()).foregroundColor(.white)
+                        .padding(.horizontal, 5).frame(minWidth: 16, minHeight: 16).background(Color.orange, in: Capsule())
+                }
+            }
+            .font(.system(size: 12, weight: .medium)).foregroundColor(shown ? .accentColor : .primary)
+            .padding(.horizontal, 9).frame(height: 24)
+            .background(shown ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plainHit)
+        .help(shown ? L("할 일 패널 닫기", "Close the TODO panel")
+                    : L("오른쪽에 이 프로젝트의 할 일 보기 (알림함은 닫혀요)", "Show this project's TODOs on the right (closes the inbox)"))
     }
 }
 
@@ -117,6 +169,10 @@ struct ChatControls: View {
                 controls(compact: true).fixedSize()
             }
             .frame(maxWidth: layout.wide ? 580 : 340, alignment: .trailing)
+        } else if discussion.viewingBoard, discussion.boardTab == .info, let project = discussion.boardProject {
+            TodoPanelButton(discussion: discussion, project: project).fixedSize()
+        } else if let space = discussion.viewingSpace {
+            SpaceHeader(discussion: discussion, id: space, actions: true).fixedSize()
         } else {
             Color.clear.frame(width: 1, height: 24)   // AppKit treats a zero-sized toolbar view as ambiguous
         }

@@ -54,6 +54,17 @@ enum ChatPanelVisibility {
         return (panel, answer, fits)
     }
 
+    // The project whose TODO panel is open: the toolbar's TODO button and the content read the same answer.
+    static func todoProject(_ d: Discussion) -> String? {
+        let layout = ChatLayout.shared
+        let fits = layout.wide && SidebarPin.shared.pinned ? layout.todoFit : layout.todoFitAlone
+        let info = d.viewingBoard && d.boardTab == .info
+        return d.boardProject.flatMap { project in
+            !d.inboxShown && shownMac == nil && shows(manuallyOpened: info && d.todoPanelOpened, automatic: info, fits: fits,
+                                                     wasClosed: d.todoPanelWasClosed(project)) ? project : nil
+        }
+    }
+
     static func chat(available: Bool, showingChat: Bool, hasAnswer: Bool, notesOpened: Bool, fits: Bool, notesClosed: Bool) -> ChatPanel {
         guard available && showingChat else { return .none }
         if hasAnswer { return .answers }
@@ -127,13 +138,7 @@ struct ChatView<Model: ChatSettings>: View {
         let macInline = inline ? layout.macFit : layout.macFitAlone
         let panelAvailable = !inboxShown && macShown == nil
         let todoInline = inline ? layout.todoFit : layout.todoFitAlone
-        let showingInfo = discussion.viewingBoard && discussion.boardTab == .info
-        let todoProject = discussion.boardProject.flatMap { project -> String? in
-            guard panelAvailable && ChatPanelVisibility.shows(manuallyOpened: showingInfo && discussion.todoPanelOpened,
-                                                              automatic: showingInfo, fits: todoInline,
-                                                              wasClosed: discussion.todoPanelWasClosed(project)) else { return nil }
-            return project
-        }
+        let todoProject = ChatPanelVisibility.todoProject(discussion)
         let room = discussion.currentID
         let showingChat = discussion.showingChat
         let answersAvailable = panelAvailable && showingChat
@@ -151,7 +156,7 @@ struct ChatView<Model: ChatSettings>: View {
                     // Never wider than what is left: something too wide is cut on the right, the sidebar stays whole.
                     Group {
                         if discussion.viewingAssistant { ChatApp.screens.assistant(discussion) }
-                        else { chat(todoShown: todoProject != nil) }
+                        else { chat() }
                     }
                         .frame(minWidth: 0, maxWidth: .infinity).clipped()
                     if panel != .none && notesInline {
@@ -440,28 +445,6 @@ struct ChatView<Model: ChatSettings>: View {
         }
     }
 
-    // Opens or closes a project's TODO panel (it takes the inbox's place); the orange number counts what waits for the user.
-    private func todoPanelButton(_ project: String, shown: Bool) -> some View {
-        let lists = todos.snapshot.lists.filter { $0.project.map(SidebarProjects.key) == project }.map(\.id)
-        let waiting = SidebarProjects.waiting(todos.snapshot, lists: lists)
-        return Button(action: { discussion.showTodoPanel(!shown) }) {
-            HStack(spacing: 5) {
-                Image(systemName: "checklist")
-                Text(L("할 일", "TODOs"))
-                if waiting > 0 {
-                    Text("\(waiting)").font(.system(size: 10, weight: .semibold).monospacedDigit()).foregroundColor(.white)
-                        .padding(.horizontal, 5).frame(minWidth: 16, minHeight: 16).background(Color.orange, in: Capsule())
-                }
-            }
-            .font(.system(size: 12, weight: .medium)).foregroundColor(shown ? .accentColor : .primary)
-            .padding(.horizontal, 9).frame(height: 24)
-            .background(shown ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plainHit)
-        .help(shown ? L("할 일 패널 닫기", "Close the TODO panel")
-                    : L("오른쪽에 이 프로젝트의 할 일 보기 (알림함은 닫혀요)", "Show this project's TODOs on the right (closes the inbox)"))
-    }
 
     // Keep the Unread header in view and limit the rows' height so projects still have room in a short window.
     @ViewBuilder private var unreadChats: some View {
@@ -1102,38 +1085,9 @@ struct ChatView<Model: ChatSettings>: View {
         }
     }
 
-    private func chat(todoShown: Bool) -> some View {
+    private func chat() -> some View {
         VStack(spacing: 0) {
-            if !discussion.showingChat {
-                HStack(spacing: 8) {
-                    if discussion.viewingBoard, let project = discussion.boardProject {
-                        // A project folder: its Project info with the TODO panel's button, or its whole board with the way back.
-                        if discussion.boardTab == .todo {
-                            Button(action: { discussion.showBoardTab(.info) }) {
-                                Label(L("프로젝트 정보", "Project info"), systemImage: "chevron.left").font(.system(size: 13, weight: .medium)).frame(minHeight: 24)
-                            }
-                            .buttonStyle(.plainHit).foregroundColor(.accentColor)
-                            .help(L("프로젝트 정보로 돌아가기 (할 일은 오른쪽에)", "Back to Project info (TODOs on the right)"))
-                            WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else {
-                            Text(L("프로젝트 정보", "Project info")).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                            WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                            todoPanelButton(project, shown: todoShown)
-                        }
-                    } else if discussion.viewingBoard {
-                        Text(L("할 일 보드", "TODO board")).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                        WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if let space = discussion.viewingSpace {
-                        SpaceHeader(discussion: discussion, id: space)
-                    } else if let remote = discussion.viewingRemote {
-                        Text(remote.snapshot?.title ?? remote.chat.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                        Text(L("\(remote.chat.deviceName) · 읽기 전용", "\(remote.chat.deviceName) · read only"))
-                            .font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
-                        WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                }
-                .padding(.leading, 12).padding(.trailing, 18).frame(height: 40)
-            }
+            // Every screen's title and actions are in the toolbar (ChatToolbar: ChatPath, ChatControls).
             // Another chat waits for approval: say so here, whichever chat is open.
             ApprovalBanner(discussion: discussion)
             if discussion.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil && !discussion.current.turns.isEmpty {

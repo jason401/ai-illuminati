@@ -619,7 +619,14 @@ import AIWorkspace
             click(controls, x: controls.bounds.maxX - 12)
             precondition(ChatPanelVisibility.current(chat).panel == .none)
             click(path, x: 12)
-            precondition(chat.viewingBoard && chat.boardTab == .info && controls.intrinsicContentSize.width <= 1)
+            settle(window, 0.4)
+            // Project info: its title and TODO button are in the toolbar too, no header row in the content.
+            precondition(chat.viewingBoard && chat.boardTab == .info && controls.intrinsicContentSize.width > 40)
+            try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("header-info-\(theme).png"))
+            let todoShown = ChatPanelVisibility.todoProject(chat) != nil
+            click(controls, x: controls.bounds.midX)
+            precondition((ChatPanelVisibility.todoProject(chat) != nil) != todoShown, "the toolbar's TODO button toggles the panel")
+            click(controls, x: controls.bounds.midX)
             chat.viewingBoard = false
             // A model starting while jobs are running: even its long chip must leave all actions in the toolbar.
             let local = Account(id: "preview-local", provider: .ollama, name: "Preview local model", model: "long-preview-model:latest")

@@ -325,21 +325,24 @@ enum SpaceStyle {
     }
 }
 
-// The header row above an open Space (beside the sidebar button): its name, Undo and its versions.
+// An open Space in the toolbar (ChatToolbar): its name on the left (actions false), Undo, export and versions on the right.
 struct SpaceHeader: View {
     @ObservedObject var discussion: Discussion
     let id: String
+    let actions: Bool
     @ObservedObject private var store = SpaceStore.shared
     @ObservedObject private var refiner = SpaceRefiner.shared
 
     var body: some View {
         let manifest = store.manifest(id)
         let versions = manifest.map { _ in SpaceStore.versions(id) } ?? []
-        HStack(spacing: 8) {
-            Image(systemName: SpaceStyle.icon(manifest?.icon ?? "")).foregroundColor(SpaceStyle.color(manifest?.color ?? ""))
-            Text(manifest?.name ?? "Space").font(.system(size: 13, weight: .medium)).lineLimit(1)
-            Text(L("\(manifest?.version ?? 1)판", "v\(manifest?.version ?? 1)")).font(.system(size: 11)).foregroundColor(.secondary)
-            WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
+        if !actions {
+            HStack(spacing: 8) {
+                Image(systemName: SpaceStyle.icon(manifest?.icon ?? "")).foregroundColor(SpaceStyle.color(manifest?.color ?? ""))
+                Text(manifest?.name ?? "Space").font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Text(L("\(manifest?.version ?? 1)판", "v\(manifest?.version ?? 1)")).font(.system(size: 11)).foregroundColor(.secondary)
+            }
+        } else { HStack(spacing: 8) {
             Button(action: {
                 do { try store.undo(id) } catch { refiner.notes[id] = error.localizedDescription }
             }) { Label(L("되돌리기", "Undo"), systemImage: "arrow.uturn.backward").frame(height: 24) }
@@ -361,7 +364,7 @@ struct SpaceHeader: View {
                 .help(L("판 목록: 고르면 그 판의 화면으로 돌아가요. 데이터는 그대로지만, 그 뒤에 데이터 키가 바뀌었으면 그때 데이터로 돌아가요 (되돌리기 가능)",
                         "Versions: pick one to bring its page back. The data stays, unless its keys changed since; then that version's data comes back too (can be undone)"))
                 .disabled(refiner.pending[id] != nil)
-        }
+        } }
     }
 }
 

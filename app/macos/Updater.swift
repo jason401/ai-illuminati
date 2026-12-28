@@ -65,7 +65,10 @@ final class Updater: ObservableObject {
         let state = loadState()
         reported = state
         status = Self.describe(state)
-        if state["status"] == "available", let next = state["next"], next != revision { available = next }
+        let pending = state["status"] == "companion" && state["lastCompanion"] != "foreign"
+        if let next = state["next"], pending || (state["status"] == "available" && next != revision) {
+            available = next
+        }
     }
 
     func start() {
@@ -100,7 +103,7 @@ final class Updater: ObservableObject {
     /// True while `branch` is still the chosen channel (asked from the update queue).
     private func still(_ branch: String) -> Bool { DispatchQueue.main.sync { channel == branch } }
 
-    /// Looks for a new version on the chosen channel. Changes nothing on this Mac's app.
+    /// Checks for a new version and can finish an already requested companion swap.
     func check() {
         guard !checking, !installing, waitingChannel == nil else { return }
         checking = true
@@ -110,10 +113,14 @@ final class Updater: ObservableObject {
         work.async {
             defer { DispatchQueue.main.async { self.finished(branch) } }
             do {
-                try self.withSource(branch) { step in
+                try self.withSource(branch) { step, companion in
                     // The channel changed while this ran: its result belongs to the other channel.
                     guard self.still(branch) else { return }
-                    self.report(["status": "available", "current": self.revision, "next": step.new])
+                    var state = ["status": companion ? "companion" : "available", "current": self.revision, "next": step.new]
+                    if companion && self.loadState()["lastCompanionRevision"] != step.new {
+                        state["lastCompanion"] = ""
+                    }
+                    self.report(state)
                     self.setAvailable(step.new)
                 }
             } catch {
@@ -143,7 +150,20 @@ final class Updater: ObservableObject {
             defer { DispatchQueue.main.async { self.settle(); self.finished(branch) } }
             if self.migrating { return self.handoff(staged: Bundle.main.bundleURL, next: self.revision) }
             do {
-                try self.withSource(branch) { step in
+                try self.withSource(branch) { step, companion in
+                    if companion {
+                        try step.advance(self.gitStep)
+                        self.update { $0.move(to: 2) }
+                        do {
+                            _ = try self.companion("prepare")
+                            guard self.still(branch) else { return }
+                            let result = try self.companion("apply")
+                            self.companionResult(result, step: step)
+                        } catch {
+                            if self.still(branch) { self.companionResult("failed", step: step) }
+                        }
+                        return
+                    }
                     // A build made earlier for this version (e.g. while waiting for a chat) is reused.
                     let ready = (try? self.git("rev-parse", "HEAD")) == step.new && !step.switching
                         && (NSDictionary(contentsOf: self.staged.appendingPathComponent("Contents/Info.plist"))?["AISourceRevision"] as? String) == step.new
@@ -197,9 +217,30 @@ final class Updater: ObservableObject {
 
     // MARK: Steps
 
-    /// Holds the source lock, fetches `branch` and calls `body` only when it is newer than the
-    /// running app. Other outcomes are reported here.
-    private func withSource(_ branch: String, _ body: (ChannelStep) throws -> Void) throws {
+    private func companion(_ action: String, compare: String? = nil) throws -> String {
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/companion.py")
+        return try execute(["/usr/bin/python3", "-IB", helper.path, action, root.path, target.path] + (compare.map { [$0] } ?? []),
+                           timeout: action == "prepare" ? 540 : 30, step: action, live: action == "prepare")
+    }
+
+    static func companionStatus(_ output: String) -> String {
+        ["installed", "current", "absent", "running", "foreign"].contains(output) ? output : "failed"
+    }
+
+    static func mayFinishCompanion(_ saved: [String: String], revision: String) -> Bool {
+        saved["lastCompanion"] == "running" && saved["lastCompanionRevision"] == revision
+    }
+
+    private func companionResult(_ output: String, step: ChannelStep) {
+        let result = Self.companionStatus(output)
+        let pending = result == "failed" || result == "running"
+        setAvailable(pending ? step.new : nil)
+        report(["status": pending || result == "foreign" ? "companion" : "current", "current": revision,
+                "next": step.new, "lastCompanion": result, "lastCompanionRevision": step.new])
+    }
+
+    /// The second argument is true when the installed main binary needs no replacement.
+    private func withSource(_ branch: String, _ body: (ChannelStep, Bool) throws -> Void) throws {
         try FileManager.default.createDirectory(at: root.deletingLastPathComponent(), withIntermediateDirectories: true)
         let lockPath = root.deletingLastPathComponent().appendingPathComponent("source.lock").path
         let lockFD = open(lockPath, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
@@ -225,10 +266,33 @@ final class Updater: ObservableObject {
         }
         let step = try ChannelStep.look(branch: branch, revision: revision, git: gitStep)
         switch step.outcome {
-        case .newer: try body(step)
-        case .current:
-            setAvailable(nil)
-            report(["status": "current", "current": revision])
+        case .newer, .current:
+            guard step.mainUnchanged(revision: revision, git: gitStep) else { return try body(step, false) }
+            // The installed helper compares inputs without executing checkout code.
+            let checkedOut = try git("rev-parse", "HEAD") == step.new
+            if !checkedOut && step.outcome == .current &&
+                (try? git("merge-base", "--is-ancestor", step.old, step.new)) == nil {
+                setAvailable(nil)
+                report(["status": "current", "current": revision])
+                return
+            }
+            let result = try companion("check", compare: checkedOut ? nil : step.new)
+            guard still(branch) else { return }
+            if result != "pending" {
+                companionResult(result, step: step)
+            } else if checkedOut && Self.mayFinishCompanion(loadState(), revision: step.new) {
+                // Retry only the already approved revision, with no build or launch.
+                // Missing or stale candidates return to the normal Update Now flow.
+                if let applied = try? companion("apply") {
+                    companionResult(applied, step: step)
+                } else {
+                    report(["status": "companion", "current": revision, "next": step.new,
+                            "lastCompanion": "failed"])
+                    try body(step, true)
+                }
+            } else {
+                try body(step, true)
+            }
         case .localCommits: report(["status": "local-commits"])
         case .otherBranch: report(["status": "other-branch", "detail": step.head])
         case .localBuild:
@@ -365,7 +429,11 @@ final class Updater: ObservableObject {
                 catch { report(["status": "failed", "detail": "Login item registration failed: \(error)"]) }
             }
             let updates = updates, revision = revision
-            let ack = { InstallAck.write(token: token, revision: revision, in: updates) }
+            let ack = { [weak self] in
+                InstallAck.write(token: token, revision: revision, in: updates)
+                // The installer records the optional result only after this ACK.
+                DispatchQueue.main.async { self?.refreshInstallResult(attempts: 25) }
+            }
             guard record["remote"] as? Bool == true else { return ack() }
             // Started from the phone page: only a page that answers again counts as started; stop asking a little
             // before the installer gives up, so no late acknowledgement is left behind.
@@ -373,6 +441,23 @@ final class Updater: ObservableObject {
             InstallAck.whenReady(phoneReady, until: Date().addingTimeInterval(seconds), then: ack)
         } else if record["phase"] as? String == "failed", record["restoreLogin"] as? Bool == true {
             try? SMAppService.mainApp.register()
+        }
+    }
+
+    private func refreshInstallResult(attempts: Int) {
+        guard attempts > 0, !checking, !installing else { return }
+        schedule(after: 2) { updater in
+            guard !updater.checking, !updater.installing else { return }
+            let state = updater.loadState()
+            if state["status"] == "updated", state["current"] == updater.revision {
+                updater.reported = state
+                updater.status = Self.describe(state)
+                if ["failed", "running"].contains(state["lastCompanion"] ?? "") {
+                    updater.setAvailable(updater.revision)
+                }
+                if state["lastCompanion"] != nil { return }
+            }
+            updater.refreshInstallResult(attempts: attempts - 1)
         }
     }
 
@@ -442,6 +527,7 @@ final class Updater: ObservableObject {
         var env = ProcessInfo.processInfo.environment
         for key in ["PWD", "OLDPWD", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"] { env.removeValue(forKey: key) }
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+        env["AI_INSTALL_DIR"] = target.deletingLastPathComponent().path
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         return env
@@ -516,7 +602,19 @@ final class Updater: ObservableObject {
             f.dateFormat = Calendar.current.isDateInToday(at) ? "a h:mm" : "M/d a h:mm"
             return " · " + f.string(from: at)
         }()
+        if ["companion", "updated"].contains(s["status"] ?? "") {
+            if s["lastCompanion"] == "foreign" {
+                return L("다른 위치에 있거나 서명을 확인할 수 없는 동반 앱은 그대로 뒀어요.", "Companion app left in place. Check its location or signature.") + when
+            }
+            if s["lastCompanion"] == "running" {
+                return L("동반 앱 종료 후 다음 업데이트 확인 때 교체해요.", "The next update check after the companion quits will finish installing it.") + when
+            }
+            if s["lastCompanion"] == "failed" {
+                return L("본체는 최신이에요. 동반 앱 설치 실패 · ‘지금 업데이트’로 재시도해 주세요.", "Main app up to date. Companion install failed. Click Update Now to retry.") + when
+            }
+        }
         switch s["status"] ?? "" {
+        case "companion": return L("동반 앱 설치 또는 업데이트가 있어요.", "Companion app install or update available.") + when
         case "checking": return L("새 버전 확인 중…", "Checking for a new version…")
         case "testing": return L("새 버전(\(short(s["next"]))) 시험 중…", "Testing new version \(short(s["next"]))…")
         case "building": return L("새 버전(\(short(s["next"]))) 준비 중…", "Preparing new version \(short(s["next"]))…")
@@ -628,6 +726,14 @@ struct ChannelStep {
             if !ancestor(revision, new) { return step(new, .ahead) }
         }
         return step(new, .newer)
+    }
+
+    /// Compare the real binary revision every time, including after companion-only
+    /// updates. Never mark the main binary as built from a revision it did not run.
+    func mainUnchanged(revision: String, git: Git) -> Bool {
+        if outcome == .current { return true }
+        guard outcome == .newer, !revision.isEmpty else { return false }
+        return (try? git(["diff", "--quiet", revision, new, "--", ".", ":(exclude)apps/**"], 60)) != nil
     }
 
     /// Moves the checkout to the new commit: a fast-forward, or onto the other channel's branch.

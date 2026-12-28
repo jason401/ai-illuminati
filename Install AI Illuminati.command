@@ -16,7 +16,18 @@ finish() {
 }
 trap finish EXIT
 
-print "AI Illuminati ${RELEASE_TAG} — build on this Mac"
+# Release ZIPs retain their pinned tag. An official Git checkout installs its
+# own channel into a fresh clone, without building uncommitted developer files.
+REF="$RELEASE_TAG"
+HERE="${0:A:h}"
+if [[ -e "$HERE/.git" ]]; then
+  ORIGIN=$(/usr/bin/git -C "$HERE" remote get-url origin 2>/dev/null || true)
+  BRANCH=$(/usr/bin/git -C "$HERE" branch --show-current 2>/dev/null || true)
+  if [[ "${ORIGIN%.git}" == "${REPOSITORY%.git}" || "${ORIGIN%.git}" == "git@github.com:jason401/ai-illuminati" ]]; then
+    if [[ "$BRANCH" == main || "$BRANCH" == stable ]]; then REF="$BRANCH"; fi
+  fi
+fi
+print "AI Illuminati ${REF} — build on this Mac"
 print 'First finish any active AI Illuminati work and quit the existing app.'
 print 'This creates/reuses a local code-signing identity; approve macOS prompts yourself.'
 print 'No password or API key is requested by this script.\n'
@@ -31,7 +42,7 @@ mkdir -p "$CACHE_ROOT"
 INSTALL_WORK=$(mktemp -d "$CACHE_ROOT/install.XXXXXX")
 print "Source/build folder: $INSTALL_WORK/source"
 # A fresh checkout keeps developer projects and existing account folders untouched.
-/usr/bin/git clone --branch "$RELEASE_TAG" --single-branch "$REPOSITORY" "$INSTALL_WORK/source"
+/usr/bin/git clone --branch "$REF" --single-branch "$REPOSITORY" "$INSTALL_WORK/source"
 cd "$INSTALL_WORK/source"
 /bin/zsh tools/setup_signing.sh
 # A fresh source checkout also supports installations made before the public history cleanup.

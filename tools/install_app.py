@@ -135,6 +135,19 @@ def recover(support):
         return record
 
 
+def install_companion(staged, target):
+    # Only read the plan and helper from the verified copy, after main startup.
+    resources = target / 'Contents/Resources'
+    receipt = resources / 'companion.json'
+    if not receipt.is_file():
+        return 'absent'
+    result = subprocess.run(['/usr/bin/python3', '-IB', str(resources / 'companion.py'),
+                             'install', str(staged.parent), str(target)], check=True,
+                            stdout=subprocess.PIPE, text=True, timeout=45)
+    status = result.stdout.strip()
+    return status if status in ('current', 'installed', 'absent', 'running', 'foreign') else 'failed'
+
+
 def install(staged, target, current, support, parent_pid, token, restore_login, quit_parent=False, remote=False):
     support.mkdir(parents=True, exist_ok=True, mode=0o700)
     updates = support / 'updates'
@@ -239,6 +252,22 @@ def install(staged, target, current, support, parent_pid, token, restore_login, 
         finally:
             ready.unlink(missing_ok=True)
             ack.unlink(missing_ok=True)
+
+        # A companion failure must never enter the main app rollback path.
+        try:
+            result = install_companion(staged, target)
+        except Exception as error:
+            print('Companion installation failed:', error, flush=True)
+            result = 'failed'
+        try:
+            state = json.loads((support / 'update.json').read_text())
+            if state.get('status') == 'updated' and state.get('current') == revision:
+                state['lastCompanion'] = result
+                if result == 'running':
+                    state['lastCompanionRevision'] = revision
+                atomic_json(support / 'update.json', state)
+        except (OSError, ValueError) as error:
+            print('Cannot save companion status:', error, flush=True)
 
 
 def main():

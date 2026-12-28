@@ -70,6 +70,8 @@ rm -rf "$ICON_TMP"
 BUILD_VER="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 REV="$(git rev-parse HEAD 2>/dev/null || echo dev)"
 
+INPUTS="${EYE_BUILD_INPUTS:-}"
+if [[ -n "$INPUTS" && ! "$INPUTS" =~ '^[0-9a-f]{64}$' ]]; then exit 1; fi
 cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -82,6 +84,7 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>$BUILD_VER</string>
 <key>EyeSourceRevision</key><string>$REV</string>
+<key>EyeBuildInputs</key><string>$INPUTS</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>en</string><string>ko</string></array>
@@ -119,8 +122,12 @@ echo "Built & signed: $OUT"
 codesign -dr - "$OUT" 2>&1 | head -n 5
 
 if [[ "$MODE" == "--install" ]]; then
-  TARGET="/Applications/$APP_NAME"
-  STAGING="/Applications/.Eye of Providence.staging.$$.app"
+  DEST="/Applications"
+  if [[ -d "$HOME/Applications/$APP_NAME" && ! -e "$DEST/$APP_NAME" ]]; then
+    DEST="$HOME/Applications"
+  fi
+  TARGET="$DEST/$APP_NAME"
+  STAGING="$DEST/.Eye of Providence.staging.$$.app"
   if pgrep -x "$EXECUTABLE" >/dev/null 2>&1; then
     echo "Stopping running Eye of Providence before atomic install..."
     pkill -TERM -x "$EXECUTABLE" || true
@@ -148,7 +155,7 @@ if [[ "$MODE" == "--install" ]]; then
   }
   trap 'restore; exit 130' INT TERM HUP
   if [[ -d "$TARGET" ]]; then
-    BACKUP="/Applications/.Eye of Providence.backup.$$.app"
+    BACKUP="$DEST/.Eye of Providence.backup.$$.app"
     rm -rf "$BACKUP"
     mv "$TARGET" "$BACKUP"
   fi

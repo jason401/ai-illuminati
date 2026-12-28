@@ -114,6 +114,13 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 
+# The existing updater also enters here. Keep the optional build outside the
+# main bundle, binding only its input fingerprint to this signed candidate.
+if cp tools/companion.py "$OUT/Contents/Resources/"; then
+  AI_SIGNER="$SIGNING_ID" /usr/bin/python3 -IB tools/companion.py stage "$PWD" "$PWD/$OUT" ||
+    echo '{"failed":true}' > "$OUT/Contents/Resources/companion.json"
+fi
+
 echo "[5/5] Sign"
 # Pin the designated requirement to a persistent certificate, rather than each build's hash.
 REQUIREMENT="=designated => identifier \"local.aiilluminati\" and anchor H\"$SIGNING_ID\""

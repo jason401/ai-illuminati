@@ -7,6 +7,11 @@ import AIAccounts
 func testUpdateChannels() {
     expect(UpdateChannel.valid(nil) == "stable" && UpdateChannel.valid("beta") == "stable" && UpdateChannel.valid("main") == "main",
            "unknown update channels fall back to stable")
+    let pending = ["lastCompanion": "running", "lastCompanionRevision": "one"]
+    expect(Updater.mayFinishCompanion(pending, revision: "one") && !Updater.mayFinishCompanion(pending, revision: "two")
+           && !Updater.mayFinishCompanion([:], revision: "one"), "only a previously requested swap can finish on a check")
+    expect(Updater.companionStatus("warning\ninstalled") == "failed" && Updater.companionStatus("foreign") == "foreign",
+           "unknown helper output is never success")
     let chat = UUID(), cleanup = UUID(), userMeeting = UUID(), unknown = UUID()
     let links = [cleanup: cleanup, userMeeting: chat]
     expect(Updater.blockingWork([chat, cleanup, userMeeting, unknown]) { links[$0] } == 3 && Updater.blockingWork([cleanup]) { links[$0] } == 0,
@@ -52,6 +57,7 @@ func testUpdateChannels() {
            && !UpdateChannel.proceeds(started: "main", now: "stable"), "an install stops when the channel changed before the swap")
     let beta = look("main", a)
     expect(beta.outcome == .newer && beta.new == b && beta.switching, "Beta finds main from a single-branch stable checkout")
+    expect(!beta.mainUnchanged(revision: a, git: git), "main changes require the main build")
     try! beta.advance(git)
     expect(branch() == "main" && (try! git(["rev-parse", "HEAD"], 60)) == b, "the checkout follows the chosen channel")
     beta.restore(git)
@@ -67,6 +73,21 @@ func testUpdateChannels() {
     expect(branch() == "stable" && look("stable", c).outcome == .current, "the checkout is back on stable")
     _ = github("checkout", "-q", "main")
     expect(look("main", c).outcome == .ahead, "Beta behind the running app waits too")
+    _ = github("merge", "-q", "--ff-only", "stable")
+    let apps = origin.appendingPathComponent("apps/fixture")
+    try! FileManager.default.createDirectory(at: apps, withIntermediateDirectories: true)
+    try! "companion".write(to: apps.appendingPathComponent("source"), atomically: true, encoding: .utf8)
+    _ = github("add", "apps"); _ = github("commit", "-qm", "only a companion changed")
+    let companion = look("main", c)
+    expect(companion.mainUnchanged(revision: c, git: git), "companion alone needs no main build")
+    try! companion.advance(git)
+    let again = look("main", c)
+    expect(again.old == again.new && again.mainUnchanged(revision: c, git: git),
+           "after a companion update only installed inputs need checking")
+    expect(look("main", again.new).mainUnchanged(revision: again.new, git: git),
+           "same revision can repair a missing companion")
+    _ = commit("main changed again")
+    expect(!look("main", c).mainUnchanged(revision: c, git: git), "a later main change still updates the binary")
     _ = try! git(["checkout", "-q", "-b", "local"], 60)
     expect(look("stable", c).outcome == .otherBranch, "a checkout on another branch is left alone")
     let now = Date()

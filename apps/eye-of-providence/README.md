@@ -11,8 +11,16 @@ build, signature, settings, Keychain items, permissions and tests.
   (`~/Library/Application Support/AI Illuminati/modelhub.sock`, NDJSON over `AF_UNIX`). The first connection shows an
   approval card in AI Illuminati; the token it issues stays in this app's Keychain item. When AI Illuminati is not
   running the panel says so and reconnects when it comes back.
-- Independence: nothing here imports or reads AI Illuminati's `app/` or `tools/` at build or test time, and AI Illuminati
-  never names this folder. Deleting `apps/eye-of-providence/` changes nothing in AI Illuminati.
+- Independence: nothing here imports or reads AI Illuminati's `app/` or `tools/` at build or test time, and the main app has no runtime dependency on this folder. The installer skips a missing source folder.
+
+## Joint installation
+
+On macOS 14+, the source installer and Update Now stage the independent build and install it alongside the main app
+after the main app acknowledges startup. The installer checks the bundle ID, the local signing certificate and the
+fingerprint of the Swift sources, key map, icon generator and build script. Unchanged inputs need no rebuild.
+Updating just the companion leaves AI Illuminati running. An open companion stays open. The next check after it quits can
+finish the requested swap if the channel revision and signed candidate still match. Otherwise use Update Now again. Check for updates to repair a missing copy, even on the same revision.
+No installer launches the companion or grants permissions. The manual standalone commands below still work.
 
 ## Layout
 
@@ -36,7 +44,8 @@ build, signature, settings, Keychain items, permissions and tests.
 - Build: `zsh apps/eye-of-providence/tools/build.sh --stage` builds and signs `apps/eye-of-providence/build/Eye of
   Providence.app` (hardened runtime, microphone entitlement, the "AI Illuminati Local Signing" identity and a pinned
   designated requirement so macOS keeps the app's permissions across rebuilds). `--install` replaces
-  `/Applications/Eye of Providence.app` (quits a running copy first).
+  `/Applications/Eye of Providence.app` (or the existing per-user copy if it is the only one). This manual
+  command quits a running copy first.
 
 ## Data
 

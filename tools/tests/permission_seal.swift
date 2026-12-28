@@ -78,9 +78,18 @@ func testPermissionSeal() {
            "after a changed list, a switch deleted with it (and one never set) stays off instead of its default")
     AutoApproval.stop()
     expect(!AutoApproval.active() && !SealedSettings.read(AutoApproval.untilKey).broken, "a value the app removes is sealed as removed")
+    let savedScreen = defaults.string(forKey: AICapabilities.key(account, .screen))
+    let savedSeals = defaults.dictionary(forKey: SealedSettings.sealKey) as? [String: String]
     SealedSettings.refuseForTests = true
     expect(AICapabilities.rule(account, .screen) == .off && AutoApproval.wait == 300 && SealedSettings.read(AutoApproval.scopeKey).broken,
            "no Keychain: every switch reads off, the set ones too")
+    SealedSettings.set("off", forKey: AICapabilities.key(account, .screen))
+    expect(defaults.string(forKey: AICapabilities.key(account, .screen)) == savedScreen
+           && defaults.dictionary(forKey: SealedSettings.sealKey) as? [String: String] == savedSeals,
+           "locked: a write cannot change the saved value or seal")
+    SealedSettings.refuseForTests = false
+    expect(SealedSettings.retryKeychain() && AICapabilities.rule(account, .screen) == .on,
+           "explicit retry restores the original value without waiting for a cooldown")
     SealedSettings.resetForTests()
 
     // Leave the test home as a sealed one for the tests after this.
@@ -177,6 +186,21 @@ func testPhonePermissions() {
     UserDefaults.app.set("old-page-key", forKey: PhoneServer.keyKey)
     expect(server.key == "old-page-key" && UserDefaults.app.string(forKey: PhoneServer.keyKey) == nil && server.key == "old-page-key",
            "the old key moves out of the settings and keeps working")
+    PhoneKeychain.clearCache()
+    AppKeychain.refuseForTests = true
+    UserDefaults.app.set("stale-default", forKey: PhoneServer.keyKey)
+    expect(server.key == nil && !perms.paired && !AppKeychain.authorize(),
+           "refusal never uses stale defaults, generates a replacement, or grants access")
+    expect(UserDefaults.app.string(forKey: PhoneServer.keyKey) == "stale-default", "failed migration keeps the previous store")
+    AppKeychain.refuseForTests = false
+    expect(server.key == nil, "a refused read is not asked again on every redraw")
+    expect(AppKeychain.authorize(), "the explicit button reaches the unlocked Keychain")
+    server.retryKeychain()
+    expect(server.key == "old-page-key" && perms.paired, "the same phone and pairing return after unlock")
+    expect(!PhoneKeychain.set(PhoneKeychain.page, "race", createOnly: true) && server.key == "old-page-key",
+           "a competing create cannot replace the page key")
+    expect(!AppKeychain.setPhoneValue("wrong", for: "seal", createOnly: false), "the phone API cannot change the seal")
+    UserDefaults.app.removeObject(forKey: PhoneServer.keyKey)
     PhoneKeychain.set(PhoneKeychain.page, before)
     expect(server.handle(RemoteRequest(method: "GET", path: "/api/perm")).status == 200, "PhoneServer hands /api/perm to it")
     expect(call("POST", ["unpair"], key: aiKey).0 == 403 && call("POST", ["unpair"], key: phoneKey).0 == 200 && !perms.paired,

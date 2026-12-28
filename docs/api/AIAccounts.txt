@@ -52,6 +52,10 @@ AccountStore.pruneBackups() | static func pruneBackups()
 AccountStore.save(_:) | @discardableResult static func save(_ list: [Account]) -> Bool
 AccountStore.supportDir | static var supportDir: String { get }
 AccountStore.useRealHome() | static func useRealHome()
+AppKeychain | enum AppKeychain
+AppKeychain.authorize() | static func authorize() -> Bool
+AppKeychain.phoneValue(_:) | static func phoneValue(_ account: String) throws -> String?
+AppKeychain.setPhoneValue(_:for:createOnly:) | static func setPhoneValue(_ value: String?, for account: String, createOnly: Bool) -> Bool
 CapabilityRule | enum CapabilityRule
 CapabilityRule.ask | case ask
 CapabilityRule.init(rawValue:) | init?(rawValue: String)
@@ -103,6 +107,7 @@ SealedSettings.canSeal(defaults:) | static func canSeal(defaults: UserDefaults =
 SealedSettings.onBroken | static var onBroken: ((String) -> Void)?
 SealedSettings.onChange | static var onChange: ((String, Any?, Any?) -> Void)?
 SealedSettings.read(_:defaults:) | static func read(_ key: String, defaults: UserDefaults = .app) -> SealedSettings.Read
+SealedSettings.retryKeychain() | static func retryKeychain() -> Bool
 SealedSettings.sealKey | static let sealKey: String
 SealedSettings.sealed(_:) | static func sealed(_ key: String) -> Bool
 SealedSettings.set(_:forKey:defaults:) | static func set(_ value: Any?, forKey key: String, defaults: UserDefaults = .app)

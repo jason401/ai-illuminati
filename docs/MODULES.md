@@ -430,6 +430,12 @@ can share the same types. `AICapabilities.rule` is the shared read API and `AICa
 screen's write API. The settings screen decides which choices to offer each provider.
 `AICapability.outside` (2026-12-04): Settings by AI's "Outside sandbox" switch, read by AIProjects' `AskLink` before
 it offers `run_outside_sandbox` and again before it runs an allowed card.
+AppKeychain exposes the phone settings' read and write operations (phoneValue, setPhoneValue) and
+the Mac settings button's authorize action. SealedSettings.retryKeychain retries after that action without
+waiting out the failure cooldown. The sealed secret stays in AIAccounts. The separate signed XPC executable
+in tools/keychain_service restricts access to these three items and verifies the host's identifier and signer.
+Tests use memory. See tools/tests/permission_seal.swift and tools/tests/check_signing.py.
+
 `SealedSettings` (`read`, `Read`, `set`, `sealed`, `sealKey`, `anyBroken`, `canSeal`, `onBroken`, `onChange`; 2026-12-27): an AI that may run
 commands could widen its own switches with `defaults write` or the plist around every card; public because the switches' owners
 sit in AIProjects (AutoApproval) and AIRuntime (Illuminati's migration), and the App's `PhonePermissions` logs

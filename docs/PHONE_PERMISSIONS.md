@@ -86,3 +86,18 @@ Forgets the paired key → 200 `{"ok": true}`; 409 `{"error"}` when the Keychain
 ## Push
 A widening sends `title` "권한이 넓어졌어요", `body` what changed, `open` `#perm`: the page opens `#perm` for that hash
 (at start and on the service worker's message) like `#inbox`.
+
+### Keychain access after a local update
+
+The signed IlluminatiKeychain XPC service reads the existing permission seal, page key and paired
+phone digest. Normal launches and updates disable Keychain interaction. A locked or refused read
+keeps switches restricted and leaves the phone server offline. A failed lookup never rotates the QR.
+For the first transition from a version that accessed these items directly, update on the Mac.
+In Settings → General → Permissions → Keychain, choose Allow Access and, for these existing items,
+Always Allow when macOS asks. A single Allow may require another approval. A changed service build,
+toolchain or signing identity may require approval again. A phone-triggered update still rolls back if
+the original page cannot be reached. Never send the login password to the app or to a chat.
+
+The host and service check each other's signed identifier and local leaf certificate. This trust
+assumes the local signing identity is controlled by the user. Code able to sign a replacement host
+with that identity and identifier is inside the same trust boundary.

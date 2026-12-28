@@ -45,6 +45,10 @@ final class PhonePermissions {
         SealedSettings.onChange = { [weak self] key, before, after in self?.sealedChanged(key, before, after) }
         SealedSettings.onBroken = { [weak self] key in
             guard let self else { return }
+            if key == SealedSettings.sealKey {
+                self.notifyMac(L("키체인 접근 필요", "Keychain access needed"), PhoneServer.keychainProblem)
+                return
+            }
             let what = self.title(key)
             self.notifyMac(L("권한 스위치가 앱 밖에서 바뀌었어요", "A permission switch was changed outside the app"),
                            L("\(what): 꺼진 것으로 봐요. 다시 켜려면 설정에서 켜 주세요.", "\(what) is read as off. Turn it on again in Settings."))
@@ -365,41 +369,30 @@ final class PhonePermissions {
 // The phone page's key and the paired iPhone's permission key (its SHA-256) in the login Keychain, out of the settings an AI
 // can read (2026-12-27). Tests and previews keep them in memory: never the real Keychain.
 enum PhoneKeychain {
-    static let service = "AI Illuminati phone page"
     static let page = "page key", permission = "permission key"
-    private static var memory: [String: String] = [:]
     private static var cache: [String: String] = [:]
-    static var usesReal: Bool {
-        URL(fileURLWithPath: AccountStore.home).standardizedFileURL.path == FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL.path
-    }
+    // A refused read is asked again after a minute, not on each redraw of the window (each is a round trip to the service).
+    private static var failedAt: Date?
+    struct Refused: Error {}
 
-    static func get(_ account: String) -> String? {
-        guard usesReal else { return memory[account] }
+    static func read(_ account: String) throws -> String? {
         if let cached = cache[account] { return cached }
-        var out: CFTypeRef?
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account,
-                                    kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data,
-              let text = String(data: data, encoding: .utf8), !text.isEmpty else { return nil }
-        cache[account] = text
-        return text
+        if let failedAt, Date().timeIntervalSince(failedAt) < 60 { throw Refused() }
+        do {
+            let text = try AppKeychain.phoneValue(account)
+            cache[account] = text
+            return text
+        } catch { failedAt = Date(); throw error }
     }
 
-    // nil removes it. false: the Keychain refused (the caller keeps its old place).
-    @discardableResult static func set(_ account: String, _ value: String?) -> Bool {
-        guard usesReal else { memory[account] = value; return true }
-        let item: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    static func get(_ account: String) -> String? { try? read(account) }
+
+    @discardableResult static func set(_ account: String, _ value: String?, createOnly: Bool = false) -> Bool {
         cache[account] = nil
-        guard let value else {
-            let status = SecItemDelete(item as CFDictionary)
-            return status == errSecSuccess || status == errSecItemNotFound
-        }
-        let data = Data(value.utf8)
-        var status = SecItemUpdate(item as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd(item.merging([kSecValueData as String: data, kSecAttrLabel as String: service]) { a, _ in a } as CFDictionary, nil)
-        }
-        if status == errSecSuccess { cache[account] = value }
-        return status == errSecSuccess
+        guard AppKeychain.setPhoneValue(value, for: account, createOnly: createOnly) else { return false }
+        cache[account] = value
+        return true
     }
+
+    static func clearCache() { cache.removeAll(); failedAt = nil }
 }

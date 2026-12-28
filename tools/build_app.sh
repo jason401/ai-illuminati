@@ -64,6 +64,10 @@ for lang in en ko; do
   printf '"CFBundleDisplayName" = "AI Illuminati";\n' > "$OUT/Contents/Resources/$lang.lproj/InfoPlist.strings"
 done
 echo "[3/5] Helpers"
+if ! zsh tools/keychain_service/build.sh "$OUT" "$SIGNING_ID" "$KEYCHAIN" >>"$LOG" 2>&1; then
+  cat "$LOG"
+  exit 1
+fi
 cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py app/resources/mlx_stream.py app/resources/searxng_helper.py tools/install_app.py THIRD_PARTY_NOTICES.md LICENSE "$OUT/Contents/Resources/"
 rsync -a --exclude __pycache__ app/resources/mlx_image "$OUT/Contents/Resources/"   # the picture engine (mlx_cluster.py runs it)
 rsync -a --exclude __pycache__ app/resources/mlx_eye "$OUT/Contents/Resources/"     # ModelHub screen engine (mlx_cluster.py runs it)

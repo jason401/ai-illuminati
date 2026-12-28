@@ -57,6 +57,8 @@ public enum SealedSettings {
     public static func set(_ value: Any?, forKey key: String, defaults: UserDefaults = .app) {
         guard Thread.isMainThread else { return DispatchQueue.main.sync { set(value, forKey: key, defaults: defaults) } }
         lock.lock()
+        // Don't overwrite a sealed value while its key is locked, even transiently for observers.
+        if sealed(key), secret(defaults) == nil { lock.unlock(); return }
         let before = sealed(key) ? read(key, defaults: defaults).value : defaults.object(forKey: key)
         // UserDefaults tells its observers at once, before the seal below: a read of this key meanwhile is this change.
         writing.insert(key)
@@ -121,7 +123,6 @@ public enum SealedSettings {
 
     // MARK: The secret
 
-    static let service = "AI Illuminati permission seal", account = "seal"
     static var usesRealKeychain: Bool { AccountStore.usesRealHome }
 
     // The Keychain's secret; the first time (none there) it is made and what is stored now is sealed. nil: the Keychain
@@ -130,35 +131,41 @@ public enum SealedSettings {
     static var refuseForTests = false   // tests: a Keychain that cannot be read
     private static func secret(_ defaults: UserDefaults) -> SymmetricKey? {
         if let cachedSecret { return cachedSecret }
-        // A Keychain that refused is asked again after a minute, not on every read (it may show a prompt each time).
+        // A Keychain that refused is asked again after a minute, not on every read.
         if let failedAt, Date().timeIntervalSince(failedAt) < 60 { return nil }
         if !usesRealKeychain {
             if refuseForTests { return refused() }
             if memorySecret == nil { memorySecret = SymmetricKey(size: .bits256); migrate(defaults, memorySecret!) }
             return memorySecret
         }
-        var out: CFTypeRef?
-        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                                    kSecAttrAccount as String: account, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
-        switch SecItemCopyMatching(query as CFDictionary, &out) {
+        let (status, data) = AppKeychain.request("read", KeychainWire.seal)
+        switch status {
         case errSecSuccess:
-            guard let data = out as? Data, data.count == 32 else { return refused() }
+            guard let data, data.count == 32 else { return refused() }
             cachedSecret = SymmetricKey(data: data)
         case errSecItemNotFound:
             // Made (and what is stored sealed) only on the main thread: that writes UserDefaults under the lock, which
             // waits for the main thread's observers. Off it, every switch reads broken until the main thread's next read.
             guard Thread.isMainThread else { return nil }
+            // A missing key with an existing seal is not a fresh install.
+            guard defaults.object(forKey: sealKey) == nil else { return refused() }
             let made = SymmetricKey(size: .bits256)
             let data = made.withUnsafeBytes { Data($0) }
-            let add: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account,
-                                      kSecValueData as String: data, kSecAttrLabel as String: service]
-            guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { return refused() }
+            guard AppKeychain.request("create", KeychainWire.seal, data).0 == errSecSuccess else { return refused() }
             cachedSecret = made
             migrate(defaults, made)
         default: return refused()
         }
         return cachedSecret
     }
+    public static func retryKeychain() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        failedAt = nil
+        guard secret(.app) != nil else { return false }
+        reported.remove(sealKey)
+        return true
+    }
+
     // Every switch reads off meanwhile; the user hears it once (as a broken seal of the list itself).
     private static func refused() -> SymmetricKey? {
         failedAt = Date()

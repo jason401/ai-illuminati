@@ -693,7 +693,7 @@ private struct SettingsSegments<Value: Hashable>: View {
     }
 }
 
-private struct SettingsAction: View {
+struct SettingsAction: View {
     let title: String
     var prominent = false   // blue, for the one thing to do next (Update Now)
     let action: () -> Void
@@ -980,7 +980,6 @@ struct UpdateProgressBar: View {
 /// the app never turns a permission off itself, so Settings… opens the System Settings page where it is switched.
 private struct PermissionsCard: View {
     @ObservedObject var permissions: Permissions
-
     var body: some View {
         SettingsCard(title: L("권한", "Permissions"),
                      help: L("각 권한은 ‘설정…’으로 시스템 설정에서 켜고 꺼요. 앱이 스스로 끄지는 않아요. 화면 기록은 바꾼 뒤 AI Illuminati를 다시 열어야 해요.",
@@ -990,6 +989,7 @@ private struct PermissionsCard: View {
                 row(permission)
             }
             Divider()
+            KeychainAccessRow()   // and its divider
             SettingsRow(title: L("모든 권한", "All permissions")) {
                 SettingsAction(title: L("개인정보 보호 및 보안 열기", "Open Privacy & Security")) { permissions.open(Permissions.everything) }
             }

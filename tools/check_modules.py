@@ -4,7 +4,7 @@
 fast                 G2-G8 and S3 sizes from the files alone (no compiler); G1 is check_module_dependencies.py.
 slow MODULES TMP [CACHE]  S1 public API snapshots, S2 boundary files on modules built by build_modules.sh, and S3 again;
                      CACHE is the compiler module cache (default TMP/guard-cache; run_mode2 passes its shared one).
-sizes [--lower]      S3's file and module sizes against tools/size_limits.txt; --lower lowers its ceilings after code shrinks.
+sizes [--lower]      S3's file sizes against tools/size_limits.txt (module shares shown only); --lower lowers its ceilings after code shrinks.
 snapshot MODULES     writes docs/api/<Module>.txt from built modules (after a reviewed public change).
 guard                prints the lines of tools/module_guard.sha256 for the current files.
 """
@@ -12,7 +12,6 @@ import difflib
 import glob
 import hashlib
 import json
-import math
 import re
 import subprocess
 import sys
@@ -263,8 +262,8 @@ def read_limits(root):
     caps, ceilings, problems = {}, {}, []
     for line in rows(root / LIMITS):
         parts = line.split("\t")
-        if len(parts) != 4 or parts[0] not in ("cap", "file", "module") or not parts[3].strip():
-            problems.append(f"S3 {LIMITS}: `{line}` needs cap|file|module<TAB>name<TAB>number<TAB>reason")
+        if len(parts) != 4 or parts[0] not in ("cap", "file") or not parts[3].strip():
+            problems.append(f"S3 {LIMITS}: `{line}` needs cap|file<TAB>name<TAB>number<TAB>reason")
             continue
         try:
             number = float(parts[2])
@@ -276,13 +275,13 @@ def read_limits(root):
         if key in table:
             problems.append(f"S3 {LIMITS}: {parts[1]} is listed twice")
         table[key] = number
-    for name in ("file-lines", "module-share"):
-        if name not in caps:
-            problems.append(f"S3 {LIMITS}: no `cap<TAB>{name}` line")
+    if "file-lines" not in caps:
+        problems.append(f"S3 {LIMITS}: no `cap<TAB>file-lines` line")
     return caps, ceilings, problems
 
 
 def measure_sizes(root):
+    """Lines per file, and each module's share of all module lines (reported only; no module cap)."""
     files = {str(Path(p).relative_to(root)): len(Path(p).read_text().splitlines())
              for p in glob.glob(str(root / "app/macos/*.swift")) + glob.glob(str(root / "app/modules/*/*.swift"))}
     lines = {}
@@ -298,35 +297,24 @@ def size_problems(root):
     caps, ceilings, failed = read_limits(root)
     if failed:
         return failed, []
-    files, shares = measure_sizes(root)
+    files, _ = measure_sizes(root)
     warned = []
     lower = "python3 tools/check_modules.py sizes --lower"
-    for (kind, name), ceiling in sorted(ceilings.items()):
-        cap = caps["file-lines" if kind == "file" else "module-share"]
-        have = files.get(name) if kind == "file" else shares.get(name)
+    cap = caps["file-lines"]
+    for (_, name), ceiling in sorted(ceilings.items()):
+        have = files.get(name)
         if have is None:
             failed.append(f"S3 {LIMITS}: {name} is listed but missing (drop it: {lower})")
         elif ceiling <= cap:
             failed.append(f"S3 {LIMITS}: {name}'s ceiling {ceiling:g} is not over the cap {cap:g}; drop the line")
-        elif (have if kind == "file" else ceil_share(have)) < ceiling:
-            size = f"{have} lines" if kind == "file" else f"{have:.2f}%"
-            warned.append(f"S3 {name}: {size}, under its ceiling {ceiling:g}; lower the ceiling: {lower}")
+        elif have < ceiling:
+            warned.append(f"S3 {name}: {have} lines, under its ceiling {ceiling:g}; lower the ceiling: {lower}")
     for rel, have in sorted(files.items()):
-        limit = ceilings.get(("file", rel), caps["file-lines"])
+        limit = ceilings.get(("file", rel), cap)
         if have > limit:
             failed.append(f"S3 {rel}: {have} lines, over its {'ceiling' if ('file', rel) in ceilings else 'cap'} "
-                          f"{limit:g} ({LIMITS}): split the file or move the work to the module that owns it")
-    for name, have in sorted(shares.items()):
-        limit = ceilings.get(("module", name), caps["module-share"])
-        if have > limit:
-            failed.append(f"S3 {name}: {have:.2f}% of all module lines, over its "
-                          f"{'ceiling' if ('module', name) in ceilings else 'cap'} {limit:g}% ({LIMITS}): "
-                          "put new code in the module that owns it, or move code out of this one")
+                          f"{limit:g} ({LIMITS}): split the file")
     return failed, warned
-
-
-def ceil_share(share):
-    return math.ceil(round(share * 10, 6)) / 10
 
 
 def lowered_limits(root):
@@ -334,20 +322,19 @@ def lowered_limits(root):
     caps, _, problems = read_limits(root)
     if problems:
         raise SystemExit("\n".join(problems))
-    files, shares = measure_sizes(root)
+    files, _ = measure_sizes(root)
     out = []
     for line in (root / LIMITS).read_text().splitlines(True):
         parts = line.rstrip("\n").split("\t")
         if line.lstrip().startswith("#") or not line.strip() or parts[0] == "cap":
             out.append(line)
             continue
-        kind, name, ceiling = parts[0], parts[1], float(parts[2])
-        have = files.get(name) if kind == "file" else (ceil_share(shares[name]) if name in shares else None)
-        cap = caps["file-lines" if kind == "file" else "module-share"]
-        if have is None or have <= cap:
+        name, ceiling = parts[1], float(parts[2])
+        have = files.get(name)
+        if have is None or have <= caps["file-lines"]:
             continue
         if have < ceiling:
-            parts[2] = f"{have:g}" if kind == "file" else f"{have:.1f}"
+            parts[2] = f"{have:g}"
         out.append("\t".join(parts) + "\n")
     return "".join(out)
 
@@ -403,7 +390,7 @@ if __name__ == "__main__":
         for rel, have in sorted(files.items(), key=lambda item: -item[1])[:15]:
             print(f"{have:6d}  {rel}  (limit {ceilings.get(('file', rel), caps.get('file-lines', 0)):g})")
         for name, have in sorted(shares.items(), key=lambda item: -item[1]):
-            print(f"{have:6.2f}% {name}  (limit {ceilings.get(('module', name), caps.get('module-share', 0)):g}%)")
+            print(f"{have:6.2f}% {name}")
         s3_sizes(); report("S3 sizes")
     elif command == "snapshot":
         built, tmp = sys.argv[2], sys.argv[3]

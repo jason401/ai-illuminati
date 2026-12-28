@@ -709,6 +709,14 @@ in fast (pre-commit) and still in slow. `# baseline-lines` is no longer read. Ha
 ChatWindow −500 lines warns, then `--lower` sets 4,463 and AIChat 37.2 and fast passes. The AIChat split measure that
 set AIChat's ceiling: `docs/aichat-split-measure.md` (all three candidates NO-GO).
 
+### S3 module share cap removed (2026-12-27)
+
+Guard change by the user's decision in chat ("모듈 점유율 상한은 없애 … 사이즈가 커지면, 나중에 최적화를 하면서
+분리하면 되지"). A share moves when other modules shrink, and with a ceiling that only goes down a 30-line feature failed
+by 0.01% and was squeezed to fit. Removed from `tools/size_limits.txt` (`cap module-share`, `module AIChat 37.2`) and
+from `tools/check_modules.py`; `sizes` still prints each module's share. The file cap (1,500 lines and per-file ceilings)
+stays. `test_size_limits.py` now checks that a growing module never fails. Hashes updated for the three files.
+
 ### G8 direct model access (2026-12-25)
 
 With user approval, P0-2 adds a warning to the fast checks and runs `test_model_access.py` in run_mode2 stage 1.

@@ -166,9 +166,8 @@ struct ChatView<Model: ChatSettings>: View {
                     }
                 }
                 if overSidebar {
-                    // Under the right panels. Its top redraws the sidebar button where it was, to pin or hide from here.
-                    slidOver(sidebar(top: 40).overlay(alignment: .topLeading) { sidebarButton(cover: true).padding(.leading, 12).frame(height: 40) }
-                        .onHover { pin.hover("panel", $0, holds: discussion.sidebarSearching) }, from: .leading)
+                    // Under the right panels and the toolbar, whose sidebar button pins or hides from here.
+                    slidOver(sidebar().onHover { pin.hover("panel", $0, holds: discussion.sidebarSearching) }, from: .leading)
                 }
                 if let todoProject, !todoInline { slidOver(ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)) }
                 if inboxShown && !notesInline { slidOver(InboxPanel(discussion: discussion) { discussion.inboxShown = false }) }
@@ -251,7 +250,7 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     // Pinned, Working and Unread stay above the project and recent chat list.
-    private func sidebar(top: CGFloat = 16) -> some View {
+    private func sidebar() -> some View {
         let chats = discussion.listedConversations.filter {
             $0.hasContent && (!discussion.sidebarSearching || ChatSearch.passes($0, side: discussion.searchSide, kind: discussion.searchKind))
         }
@@ -261,8 +260,9 @@ struct ChatView<Model: ChatSettings>: View {
             ? (projects: [], loose: [])
             : SidebarProjects.group(chats, todo: todos.snapshot, pinned: folds.pinnedProjects, names: projectInfo.names)
         return VStack(alignment: .leading, spacing: 0) {
-            // The title bar above is macOS's own; it moves the window (no drag view of ours there).
-            Color.clear.frame(height: top)
+            // The toolbar above is macOS's own; it moves the window (no drag view of ours there). Pinned and peeking start
+            // alike, the first row right under the toolbar, level with the chat header.
+            Color.clear.frame(height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 ChatApp.screens.assistantRow(discussion)
                 SidebarRow(discussion: discussion, title: L("새 대화", "New chat"), symbol: "square.and.pencil") {
@@ -1096,20 +1096,11 @@ struct ChatView<Model: ChatSettings>: View {
         }
     }
 
-    // Click: pin or hide. Resting on it peeks (SidebarPin).
-    private func sidebarButton(cover: Bool = false) -> some View {
-        Button(action: { pin.click() }) { Image(systemName: "sidebar.left").frame(width: 24, height: 24) }
-            .buttonStyle(.plainHit).foregroundColor(pin.showsPinned ? .accentColor : .secondary)
-            .help(pin.showsPinned ? L("사이드바 숨기기", "Hide sidebar") : L("사이드바 고정 (올려두면 잠깐 보여요)", "Pin sidebar (rest the pointer here to peek)"))
-            .onHover { pin.hover(cover ? "cover" : "button", $0) }
-    }
-
     private func chat(notesShown: Bool, todoShown: Bool) -> some View {
         VStack(spacing: 0) {
             // Every mode shares the plain chat's layout; a team mode only adds a pill and a settings chip
-            // in the message box.
+            // in the message box. The sidebar button is in the toolbar (ChatToolbar).
             HStack(spacing: 8) {
-                sidebarButton()
                 if discussion.viewingBoard, let project = discussion.boardProject {
                     // A project folder: its Project info with the TODO panel's button, or its whole board with the way back.
                     if discussion.boardTab == .todo {
@@ -3275,11 +3266,7 @@ public final class ChatWindow {
             let host = Self.host(discussion, discussion.model)
             let w = ChatDragWindow(contentViewController: host)
             w.title = L("AI Illuminati 채팅", "AI Illuminati Chat")
-            // One surface from the title bar down, like the desktop chat apps.
-            w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-            // Opaque title bar on purpose (see WindowDrag.swift): a transparent one jumps between displays.
-            w.titlebarSeparatorStyle = .none
-            w.titleVisibility = .hidden
+            ChatToolbar.style(w)   // the title bar: opaque, the sidebar button beside the traffic lights
             w.minimumContentSize = ChatViewSize.minSize
             w.setContentSize(NSSize(width: 1040, height: 720))
             w.isReleasedWhenClosed = false

@@ -11,7 +11,7 @@ final class SidebarPin: ObservableObject {
     @Published var pinned = UserDefaults.app.object(forKey: pinnedKey) as? Bool ?? true { didSet { UserDefaults.app.set(pinned, forKey: Self.pinnedKey) } }
     @Published var floating = false
     @Published var peek = false
-    private var inside: Set<String> = []   // "button", "cover" (the button redrawn over the peek, to pin from there), "panel"
+    private var inside: Set<String> = []   // "button" (in the toolbar, ChatToolbar), "panel"
     private var holds = false              // searching in the sidebar
     private var suppressedAt: NSPoint?     // just unpinned under the pointer: no peek until it moves off (else it flashes back)
     private var pending: DispatchWorkItem?
@@ -45,7 +45,7 @@ final class SidebarPin: ObservableObject {
     func hover(_ part: String, _ isInside: Bool, holds: Bool = false) {
         if isInside { inside.insert(part) } else { inside.remove(part) }
         self.holds = holds
-        // Enter and exit both fire as the redrawn button swaps under a still pointer: only moving off ends it.
+        // Unpinned under a still pointer: only moving off ends the hold.
         if let at = suppressedAt {
             let now = NSEvent.mouseLocation
             guard hypot(now.x - at.x, now.y - at.y) >= 20 else { return }
@@ -63,7 +63,7 @@ final class SidebarPin: ObservableObject {
 
     func close() {
         pending?.cancel()
-        inside.subtract(["cover", "panel"])
+        inside.remove("panel")
         if peek { peek = false }
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil

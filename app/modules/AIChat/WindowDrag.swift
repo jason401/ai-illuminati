@@ -34,6 +34,14 @@ class ChatDragWindow: NSWindow {
         set { super.contentMinSize = NSSize(width: max(newValue.width, minimumContentSize.width),
                                             height: max(newValue.height, minimumContentSize.height)) }
     }
+    // The toolbar holds the sidebar button (ChatToolbar): its context menu's Hide Toolbar would lose it for good.
+    override func toggleToolbarShown(_ sender: Any?) {}
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        item.action != #selector(toggleToolbarShown(_:)) && super.validateUserInterfaceItem(item)
+    }
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(toggleToolbarShown(_:)) && super.validateMenuItem(menuItem)
+    }
     func performTitlebarAction(_ action: WindowDoubleClickAction) {
         switch action {
         case .none: break

@@ -44,6 +44,33 @@ elif [[ ${2-} == --side-panels ]]; then
         "$PREVIEW_DIR/render" "$OUTPUT_DIR/todo-$LABEL" --projects
     done
   done
+elif [[ ${2-} == --toolbar || ${2-} == --fullscreen ]]; then
+  # The chat window's toolbar is installed only for an app: run the renderer from a throwaway .app bundle (own bundle ID,
+  # test home). --fullscreen really enters full screen for a few seconds.
+  APP="$PREVIEW_DIR/ChatToolbarPreview.app"
+  mkdir -p "$APP/Contents/MacOS"
+  cp "$PREVIEW_DIR/render" "$APP/Contents/MacOS/ChatToolbarPreview"
+  cat > "$APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.ai-illuminati.chat-toolbar-preview</string>
+<key>CFBundleName</key><string>ChatToolbarPreview</string>
+<key>CFBundleExecutable</key><string>ChatToolbarPreview</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>
+PLIST
+  if [[ ${2-} == --fullscreen ]]; then
+    # Opened through LaunchServices so it may become the active app: an inactive app's full screen shows no toolbar.
+    open -W -n --env AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/toolbar" --stdout "$PREVIEW_DIR/out.txt" --stderr "$PREVIEW_DIR/out.txt" \
+      "$APP" --args "$OUTPUT_DIR" --fullscreen
+    cat "$PREVIEW_DIR/out.txt"
+    grep -q '^PASS' "$PREVIEW_DIR/out.txt"
+  else
+    AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/toolbar" "$APP/Contents/MacOS/ChatToolbarPreview" "$OUTPUT_DIR" "${@:2}"
+  fi
 else
   AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/data" "$PREVIEW_DIR/render" "$OUTPUT_DIR" "${@:2}"
 fi

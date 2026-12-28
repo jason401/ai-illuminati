@@ -366,12 +366,13 @@ import AIWorkspace
         if let scene = ProcessInfo.processInfo.environment["CHAT_TODO_GOAL"] {
             try todoGoal(scene, chat: chat)
         }
+        if CommandLine.arguments.contains("--toolbar") { return try toolbar(chat: chat, model: model, output: output) }
+        if CommandLine.arguments.contains("--fullscreen") { return try fullScreen(chat: chat, model: model, output: output) }
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             let host = NSHostingController(rootView: ChatView(discussion: chat, model: model).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
             host.sizingOptions = []
             let window = ChatDragWindow(contentViewController: host)
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-            window.titlebarSeparatorStyle = .none; window.titleVisibility = .hidden
+            ChatToolbar.style(window)
             window.appearance = NSAppearance(named: appearance)
             window.contentMinSize = ChatViewSize.minSize
             // CHAT_WIDTH renders a narrow window (CHAT_HEIGHT a taller one); CHAT_SIDEBAR=1 peeks the sidebar there, 0 unpins it.
@@ -463,6 +464,140 @@ import AIWorkspace
                 todo.state = .review; todo.result = "녹음 상태와 권한 안내를 추가하고 마이크 입력 테스트를 마쳤어."
             }
         }
+    }
+
+    // The real chat window path (ChatToolbar.style) inside a throwaway .app bundle (render_chat.sh --toolbar): pinned, hidden
+    // and peeking, dark and light. Shown at alpha 0 and ignoring the mouse, so the toolbar is installed but nothing shows on screen.
+    // The peek comes from SidebarHover's tracking callbacks; leaving it and Esc close it through SidebarPin.
+    private static func toolbar(chat: Discussion, model: AppModel, output: URL) throws {
+        setvbuf(stdout, nil, _IONBF, 0)
+        NSApp.setActivationPolicy(.accessory)
+        let pin = SidebarPin.shared
+        var spots: Set<String> = []
+        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+            let theme = appearance == .darkAqua ? "dark" : "light"
+            for state in ["pinned", "hidden", "peek"] {
+                pin.close(); pin.floating = false; pin.pinned = state == "pinned"
+                let window = chatWindow(chat, model, appearance)
+                let hover = try sidebarItem(window)
+                func pointer(_ kind: NSEvent.EventType) {
+                    let event = NSEvent.enterExitEvent(with: kind, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                       context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!
+                    kind == .mouseEntered ? hover.mouseEntered(with: event) : hover.mouseExited(with: event)
+                    settle(window, 0.45)
+                }
+                if state == "peek" {
+                    pointer(.mouseEntered)
+                    precondition(pin.peek, "resting on the toolbar button peeks")
+                }
+                let button = hover.convert(hover.bounds, to: nil), zoom = window.standardWindowButton(.zoomButton)!
+                let lights = zoom.convert(zoom.bounds, to: nil)
+                precondition(button.minX > lights.maxX && button.minX - lights.maxX < 40 && abs(button.midY - lights.midY) < 2,
+                             "the sidebar button sits right of the traffic lights: \(button) vs \(lights)")
+                spots.insert("\(button)")
+                try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("toolbar-\(state)-\(theme).png"))
+                print("\(theme) \(state): button \(button), traffic lights end \(lights.maxX), content top inset \(window.frame.height - window.contentLayoutRect.maxY)")
+                if state == "peek" {
+                    pointer(.mouseExited)
+                    precondition(!pin.peek, "leaving the button closes the peek")
+                    pointer(.mouseEntered)
+                    precondition(pin.peek, "peeks again")
+                    let esc = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                               characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+                    NSApp.sendEvent(esc)
+                    var queued = 0
+                    if pin.peek {   // local monitors may run only for events taken from the queue
+                        NSApp.postEvent(esc, atStart: false)
+                        while let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.3), inMode: .default, dequeue: true) { queued += 1; NSApp.sendEvent(event) }
+                    }
+                    precondition(!pin.peek, "Esc closes the peek (queued events: \(queued), window \(esc.window.map { "\($0)" } ?? "nil"), visible chat windows \(NSApp.windows.filter { $0 is ChatDragWindow && $0.isVisible }.count))")
+                    pointer(.mouseExited)
+                }
+                window.orderOut(nil); window.contentView = nil
+            }
+        }
+        // Last (unpinning holds the peek off until the real pointer moves): a click on the toolbar button pins, a second
+        // hides again, sent through the window as a real click goes.
+        pin.close(); pin.pinned = false
+        let window = chatWindow(chat, model, .aqua), hover = try sidebarItem(window)
+        let center = hover.convert(NSPoint(x: hover.bounds.midX, y: hover.bounds.midY), to: nil)
+        func click() {
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(NSEvent.mouseEvent(with: kind, location: center, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+            }
+            settle(window, 0.3)
+        }
+        click(); let pinned = pin.pinned
+        click()
+        precondition(pinned && !pin.pinned, "clicking the toolbar button pins and hides (pinned after one click: \(pinned))")
+        window.orderOut(nil); window.contentView = nil
+        precondition(spots.count == 1, "the sidebar button stays in one place: \(spots)")
+        print("PASS: toolbar sidebar button beside the traffic lights (pinned, hidden, peek; click, hover, leave and Esc)")
+    }
+
+    // Full screen for real (render_chat.sh --fullscreen): the toolbar and its sidebar button stay shown. Takes the screen a few seconds.
+    private static func fullScreen(chat: Discussion, model: AppModel, output: URL) throws {
+        setvbuf(stdout, nil, _IONBF, 0)   // the findings print before a failed check stops the run
+        NSApp.setActivationPolicy(.regular)
+        NSApp.finishLaunching()
+        NSApp.activate(ignoringOtherApps: true)
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
+        let window = chatWindow(chat, model, .aqua)
+        window.alphaValue = 1; window.ignoresMouseEvents = false
+        window.makeKeyAndOrderFront(nil)
+        settle(window, 0.5)
+        window.toggleFullScreen(nil)
+        for _ in 0..<100 where !window.styleMask.contains(.fullScreen) { settle(window, 0.1) }
+        settle(window, 1.5)
+        let full = window.styleMask.contains(.fullScreen)
+        let hover = try sidebarItem(window)
+        let host = hover.window
+        let onScreen = host.map { $0.convertToScreen(hover.convert(hover.bounds, to: nil)) }
+        print("active \(NSApp.isActive), key \(window.isKeyWindow), presentation \(NSApp.presentationOptions.rawValue), toolbar auto-hides \(NSApp.presentationOptions.contains(.autoHideToolbar))")
+        if let host { print("button window frame \(host.frame), on screen \(host.occlusionState.contains(.visible))") }
+        print("full screen \(full), toolbar visible \(window.toolbar?.isVisible == true), button window \(host.map { "\(type(of: $0)) visible \($0.isVisible)" } ?? "none"), button on screen \(onScreen.map { "\($0)" } ?? "-"), screen \(window.screen?.frame ?? .zero)")
+        let shown = full && window.toolbar?.isVisible == true && host?.isVisible == true && host?.occlusionState.contains(.visible) == true
+            && (window.screen.map { $0.frame.contains(onScreen ?? .zero) } ?? false)
+        if let host { try writeBitmap(host.contentView!.superview ?? host.contentView!, to: output.appendingPathComponent("toolbar-fullscreen.png")) }
+        try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("toolbar-fullscreen-window.png"))
+        if full { window.toggleFullScreen(nil); for _ in 0..<100 where window.styleMask.contains(.fullScreen) { settle(window, 0.1) } }
+        settle(window, 0.5)
+        window.orderOut(nil)
+        precondition(shown, "full screen keeps the toolbar and the sidebar button shown")
+        print("PASS: full screen keeps the toolbar and its sidebar button")
+    }
+
+    private static func chatWindow(_ chat: Discussion, _ model: AppModel, _ appearance: NSAppearance.Name) -> ChatDragWindow {
+        let host = NSHostingController(rootView: ChatView(discussion: chat, model: model).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
+        host.sizingOptions = []
+        let window = ChatDragWindow(contentViewController: host)
+        ChatToolbar.style(window)
+        window.appearance = NSAppearance(named: appearance)
+        window.minimumContentSize = ChatViewSize.minSize
+        window.setContentSize(NSSize(width: 1040, height: 720))
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.alphaValue = 0; window.ignoresMouseEvents = true
+        window.orderFront(nil)
+        settle(window, 0.3)
+        return window
+    }
+
+    private static func sidebarItem(_ window: NSWindow) throws -> SidebarHover {
+        guard let view = window.toolbar?.items.first(where: { $0.itemIdentifier == ChatToolbar.sidebar })?.view as? SidebarHover else {
+            throw NSError(domain: "render", code: 1, userInfo: [NSLocalizedDescriptionKey: "no sidebar item in the chat toolbar"])
+        }
+        return view
+    }
+
+    // Events are taken from the queue too (activation, full screen and the posted Esc arrive as events), as NSApp.run would.
+    private static func settle(_ window: NSWindow, _ seconds: Double) {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            window.contentView?.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+            if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.04), inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+        } while Date() < end
     }
 
     private static func writeBitmap(_ view: NSView, to url: URL) throws {

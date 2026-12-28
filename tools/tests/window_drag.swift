@@ -54,5 +54,21 @@ func testWindowDrag() {
     chat.contentView?.layoutSubtreeIfNeeded()
     chat.contentMinSize = .zero
     expect(chat.contentMinSize == NSSize(width: 560, height: 480), "the chat window keeps its minimum size after the hosting view resets it")
+    // The chat window's title bar (ChatToolbar.style): a toolbar with the sidebar button, still opaque, no drag view of ours.
+    let styled = ChatDragWindow(contentViewController: NSHostingController(rootView: Color.clear))
+    ChatToolbar.style(styled)
+    let toolbar = styled.toolbar
+    expect(styled.toolbarStyle == .unifiedCompact && toolbar?.allowsUserCustomization == false && toolbar?.displayMode == .iconOnly
+           && toolbar?.items.map(\.itemIdentifier) == [ChatToolbar.sidebar, .flexibleSpace] && toolbar?.items.first?.view is SidebarHover,
+           "the chat toolbar: the sidebar button (with its own tracking) then empty space, not customizable")
+    func dragViews(_ view: NSView) -> Bool { view is WindowDragView || view.subviews.contains(where: dragViews) }
+    expect(!styled.titlebarAppearsTransparent && styled.isMovable && styled.styleMask.contains(.fullSizeContentView)
+           && !dragViews(styled.contentView!.superview!), "the toolbar keeps the title bar opaque and native-dragged")
+    let button = toolbar?.items.first?.view
+    expect(button?.mouseDownCanMoveWindow == false && button?.subviews.first?.mouseDownCanMoveWindow == false, "pressing the sidebar button never drags the window")
+    styled.toggleToolbarShown(nil)
+    let hide = NSMenuItem(title: "Hide Toolbar", action: #selector(NSWindow.toggleToolbarShown(_:)), keyEquivalent: "")
+    expect(toolbar?.isVisible == true && !styled.validateMenuItem(hide) && !styled.validateUserInterfaceItem(hide),
+           "the toolbar cannot be hidden: it holds the sidebar button")
     print("PASS: native window drag from empty header areas (performDrag, double-click preferences, traffic lights and resize edges)")
 }

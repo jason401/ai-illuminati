@@ -335,14 +335,13 @@ struct SpaceHeader: View {
 
     var body: some View {
         let manifest = store.manifest(id)
-        let versions = manifest.map { _ in SpaceStore.versions(id) } ?? []
         if !actions {
             HStack(spacing: 8) {
                 Image(systemName: SpaceStyle.icon(manifest?.icon ?? "")).foregroundColor(SpaceStyle.color(manifest?.color ?? ""))
                 Text(manifest?.name ?? "Space").font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Text(L("\(manifest?.version ?? 1)판", "v\(manifest?.version ?? 1)")).font(.system(size: 11)).foregroundColor(.secondary)
             }
-        } else { HStack(spacing: 8) {
+        } else { let versions = manifest.map { _ in SpaceStore.versions(id) } ?? []; HStack(spacing: 8) {
             Button(action: {
                 do { try store.undo(id) } catch { refiner.notes[id] = error.localizedDescription }
             }) { Label(L("되돌리기", "Undo"), systemImage: "arrow.uturn.backward").frame(height: 24) }

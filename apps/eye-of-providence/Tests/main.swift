@@ -431,6 +431,49 @@ func testModelHubClientAndRemoteBrain() {
     print("PASS: ModelHubClient & RemoteScreenBrain (handshake, token persist, 0600 file handoff, stream, cancel, screen.session.*, disconnect recovery, protocol mismatch, no re-ask after denial)")
 }
 
+// Exercise the app's background loop without calling connectNow or nudging it to retry.
+func testModelHubAutoConnect() {
+    let path = EyeStore.home + "/late-hub.sock"
+    let tokens = ModelHubTokenStore(useRealKeychain: false)
+    let client = ModelHubClient(socketPath: { path }, tokenStore: tokens)
+    var connections = 0
+    client.onConnected = { connections += 1 }
+    client.startAutoConnect()
+    defer { client.stopAutoConnect(); client.disconnect() }
+
+    let offline = ModelHubClient.ConnectionState.disconnected(L("AI Illuminati가 꺼져 있어요", "AI Illuminati is not running"))
+    eyeSpin(5) { client.connectionState == offline }
+    expect(client.connectionState == offline, "starting without a socket publishes the offline notice")
+
+    let first = FakeModelHubServer(socketPath: path)
+    first.start()
+    eyeSpin(10) { connections == 1 && client.hubStatus.online && !client.snapshot.models.isEmpty }
+    expect(connections == 1 && client.isConnected && client.hubStatus.online && !client.snapshot.models.isEmpty,
+           "a late server connects and refreshes status and models automatically")
+    let issued = first.issuedToken
+    expect(tokens.load() == issued, "first connection stored the token")
+    first.stop()
+    eyeSpin(5) { !client.connectionState.isConnected }
+    expect(!client.isConnected && !client.connectionState.isConnected, "server exit publishes the drop")
+
+    let second = FakeModelHubServer(socketPath: path)
+    let lock = NSLock()
+    var tokenRejected = false
+    second.script = { op, params, reply, _ in
+        guard op == "hello", params["token"] as? String != issued else { return false }
+        lock.withLock { tokenRejected = true }
+        reply(["type": "error", "code": ModelHubErrorCode.denied, "message": "expected saved token"])
+        return true
+    }
+    second.start()
+    defer { second.stop() }
+    eyeSpin(10) { connections == 2 || lock.withLock { tokenRejected } }
+    expect(!lock.withLock { tokenRejected }, "restart hello had a missing or wrong token (\(client.connectionState))")
+    expect(connections == 2 && client.connectionState.isConnected && (try? client.fetchStatus().get())?.online == true,
+           "automatic reconnect failed after restart (connections=\(connections), state=\(client.connectionState))")
+    print("PASS: ModelHub automatic connection after offline start and server restart")
+}
+
 // MARK: - Test 3: ScreenAndHands Security Hardening & EyeSealedSettings (#7)
 
 func testScreenAndHandsSecurity() {
@@ -675,6 +718,7 @@ func testAutoQuitAndApproval() {
 // Run all tests
 testIsolationAndMigration()
 testModelHubClientAndRemoteBrain()
+testModelHubAutoConnect()
 testScreenAndHandsSecurity()
 testCoreAndVoice()
 testHoverPanelRulesAndRender()

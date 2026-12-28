@@ -79,9 +79,52 @@ There is no matched baseline for a speed comparison. Keep the approval checks en
 The prior app process terminated normally at 12:55:39 after the last recorded inbox heartbeat at 12:38:00.
 The precise idle start was not recorded. The independent clock test checks the 15-minute threshold.
 
+## 2026-12-27 · standalone follow-up on the previous host
+
+During the phone-initiated update to `9c947dc`, macOS logged a Keychain prompt for the new host.
+The installer rolled back after 180 seconds without a startup acknowledgement. The logs do not
+establish why the phone page failed its readiness check.
+
+The signed candidate contained AIMacControl and omitted the embedded Eye symbols, keymap and
+microphone and speech usage descriptions as intended. The running host still reported `37dc67e`
+and included the embedded Eye. The following checks cover the standalone app with that older host.
+
+- With the standalone process absent, chat read Calculator via Accessibility and a window screenshot,
+  clicked a digit and verified the changed display. Repeat on the post-split host.
+- Launched the installed Eye with `EYE_MODELHUB_SOCK` pointing to a missing path inside a private
+  temporary directory. The panel reported that AI Illuminati was not running. After that path was
+  linked to the running host's socket, the same Eye process connected without a manual retry.
+  The socket pair was observed after about 2.2 s. The panel showed Ready, the model list populated,
+  and Settings showed ModelHub connected and all five permissions allowed. The host stayed running.
+- The isolated `testModelHubAutoConnect` starts the client before the server, stops the first server,
+  then starts a second server that requires the saved token. Only the app's automatic loop connects.
+- After removing the temporary path and both bench preferences, launched the installed Eye normally
+  in the background with the default 15-minute timeout. The process exited after **900.22 s** from
+  the launch request (monotonic clock, kqueue process exit event). macOS reported a normal exit.
+  Idle RSS sampled every 10 s after startup was 62.0–65.1 MiB, median 64.6 MiB (89 samples).
+  No microphone was attached, so silent listening is covered only by the clock test.
+
+Haiku retried the six incomplete tasks with the existing approval policy. None met the end-state
+checks. The runner measured wall time including approval waits and retries.
+
+| Task | Steps | Wall time (s) | Stop reason |
+|---|---:|---:|---|
+| Browser | 2 | 13.970 | Repeated screen changes |
+| Finder | 0 | 64.444 | Click not authorized |
+| Settings fixture | 0 | 66.212 | Click not authorized |
+| Mail fixture | 2 | 14.852 | Repeated screen changes |
+| Calendar fixture | 1 | 7.132 | Repeated screen changes |
+| Voice chat fixture | 0 | 62.675 | Click not authorized |
+
+The voice fixture transcribed a synthesized audio file and reached the click card. Live microphone
+input remains unverified. The Settings fixture is a practice page and does not test macOS System
+Settings protection. Both bench inbox preferences were cleared after use.
+
 ## Remaining device checks
 
-After updating AI Illuminati, remove its microphone and speech permissions, then verify spoken input
-with an audio source, protected-window behavior, chat controls with the standalone app closed, idle exit
-and reconnection across a host restart. The host's isolated build and tests ran with the entire apps
-directory absent. The replacement-client test uses an injected peer identity over a real Unix socket.
+Verify the installed host revision after the beta update. Repeat chat control with Eye closed,
+the protected-window checks under full access, and a real host restart. The final isolation checklist
+also requires testing live speech with an input device while the host's microphone access is off
+or absent from the permission list. Other checks can run with host permissions unchanged.
+The host's isolated build and tests ran with the entire apps directory absent. The replacement-client
+test uses an injected peer identity over a real Unix socket.

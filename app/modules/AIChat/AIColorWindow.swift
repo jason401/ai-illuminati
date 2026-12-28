@@ -4,7 +4,7 @@ import AIAccounts
 import AILocalization
 
 // One small window for an AI's color, opened from "<AI> 색 바꾸기…" on its name (chat labels, the participant
-// chips, the usage menu) and from Settings > Appearance. There is only one: opening it for another AI switches it.
+// chips, the usage menu) and from Settings > Display. There is only one: opening it for another AI switches it.
 // Every choice applies at once (AIColors.set), so the chat, the menu and the sidebar show it while choosing.
 public enum AIColorWindow {
     private static var panel: ColorPanelWindow?

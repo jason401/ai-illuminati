@@ -407,11 +407,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         }
     }
 
-    // Bars show the accounts checked in Settings → Appearance, in Settings order, including unknown readings.
+    // Bars show the accounts checked in Settings → Display, in Settings order, including unknown readings.
     // Percentage text keeps its existing per-provider summary.
     private func updateTitle() {
         let groups: [(String, Account.Provider)] = [("Cl", .claude), ("Cx", .codex), ("Gm", .gemini)]
-        // Only the accounts checked in Settings → Appearance.
+        // Only the accounts checked in Settings → Display.
         let listed = model.menuBarAccounts
         let shown = Set(listed.map(\.id))
         let visible = usages.filter { $0.account.map { shown.contains($0.id) } == true }

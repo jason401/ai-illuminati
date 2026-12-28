@@ -3,7 +3,7 @@ import SwiftUI
 import AILocalization
 import AIChat
 
-// One Settings window, reused. Its own tab bar gives the six tabs the same width (toolbar tabs follow their
+// One Settings window, reused. Its own tab bar gives the tabs the same width (toolbar tabs follow their
 // label's width and pushed the last ones under »); the tab view below still holds the pages.
 final class SettingsWindow {
     static var wantedTab: Int?   // the next show opens this tab (2: Accounts, 4: MCP)
@@ -13,7 +13,7 @@ final class SettingsWindow {
     private var window: NSWindow?
     private var tabs: NSTabViewController?
     private let bar = SettingsTabBarState()
-    static let size = NSSize(width: 440, height: 540)   // one page; the tab bar sits above it
+    static let size = NSSize(width: 334, height: 540)   // one page; the tab bar sits above it
     static let barHeight: CGFloat = 56
 
     private func tab<V: View>(_ content: V, symbol: String) -> NSTabViewItem {
@@ -28,8 +28,8 @@ final class SettingsWindow {
     }
 
     func updateLanguage() {
-        guard let items = tabs?.tabViewItems, items.count == 6 else { return }
-        let titles = [L("일반", "General"), L("모양", "Appearance"), L("계정", "Accounts"), L("채팅", "Chat"), "MCP"]
+        let titles = [L("일반", "General"), L("화면", "Display"), L("계정", "Accounts"), L("채팅", "Chat"), "MCP"]
+        guard let items = tabs?.tabViewItems, items.count == titles.count else { return }
         for (item, title) in zip(items, titles) {
             item.label = title
             item.viewController?.title = title
@@ -97,7 +97,7 @@ final class SettingsTabBarState: ObservableObject {
     @Published var selected = 0
 }
 
-// Six cells of one width (icon over label), like System Settings' old toolbar but even; ⌘1–⌘6 pick a tab.
+// Cells of one width (icon over label), like System Settings' old toolbar but even; ⌘1, ⌘2… pick a tab.
 private struct SettingsTabBar: View {
     @ObservedObject var state: SettingsTabBarState
     let select: (Int) -> Void

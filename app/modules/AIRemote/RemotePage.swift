@@ -139,8 +139,7 @@ public enum RemotePage {
             "permWait": L("대기", "Wait"), "permRecent": L("최근 자동 승인", "Recent auto-approvals"),
             "permAI": L("AI별 설정", "Settings by AI"), "permLocked": L("잠김", "Locked"), "permMac": L("macOS 권한", "macOS permissions"),
             "permMacNote": L("Mac의 시스템 설정에서 바꿀 수 있어요.", "Change these permissions in System Settings on the Mac."), "permUnknown": L("확인 불가", "Unknown"),
-            "permSeal": L("앱 밖에서 바뀐 권한은 다시 설정할 때까지 꺼진 것으로 처리해요.",
-                          "Permissions changed outside the app stay off until you set them again."), "permOn": L("켜기", "Turn on"), "permView": L("보기 전용", "View only"),
+            "permOn": L("켜기", "Turn on"), "permView": L("보기 전용", "View only"),
             "permPair": L("이 iPhone으로 바꾸기", "Use this iPhone"), "permCode": L("Mac의 iPhone 창에 이 숫자를 입력해 주세요.", "Type this number in the Mac's iPhone window."),
             "permExpires": L("{n}분 동안 유효해요.", "Valid for {n} minutes."), "permExpired": L("번호가 만료됐어요. 다시 시도해 주세요.", "The code expired. Try again."),
             "permUnpair": L("이 iPhone 연결 해제", "Unpair this iPhone"), "permUnpairAsk": L("이 iPhone에서 권한 변경을 중단할까요?", "Stop allowing this iPhone to change permissions?"),
@@ -1790,7 +1789,6 @@ function renderPerm() {
       '<div class="digits">' + esc(permPair.code) + '</div>' + esc(S.permCode) + '<small>' + esc(S.permExpires.replace('{n}', permPair.minutes)) + '</small>' :
       '<button id="permPair"' + (permBusy || permOffline ? ' disabled' : '') + '>' + esc(S.permPair) + '</button>') + '</div>';
   }
-  if (perm && perm.sealBroken) h += '<div class="foot warning">' + esc(S.permSeal) + '</div>';
   if (perm) h += ai ? permRows(ai) : permGroups();
   if (box._html !== h) { box._html = h; box.innerHTML = h; }
 }

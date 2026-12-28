@@ -768,31 +768,6 @@ public final class Discussion: ObservableObject {
     }
     static let effortMark = " · "
 
-    // Meetings, votes and several views think hard (CloudEffort). They reach models.answer, which tests replace, so
-    // instead of a new parameter the asking thread is marked while it waits; ChatModels reads the mark.
-    private static let hardKey = "AIIlluminati.thinkHard"
-    static var thinkingHardHere: Bool { Thread.current.threadDictionary[hardKey] as? Bool ?? false }
-    static func thinkingHard<T>(_ on: Bool, _ body: () -> T) -> T {
-        let dictionary = Thread.current.threadDictionary, before = dictionary[hardKey]
-        if on { dictionary[hardKey] = true }
-        defer { dictionary[hardKey] = before }
-        return body()
-    }
-    // The chat's own model and thinking (chatPicks) reach models.answer the same way.
-    private static let picksKey = "AIIlluminati.chatPicks"
-    static var picksHere: (model: String?, effort: String?) {
-        let saved = Thread.current.threadDictionary[picksKey] as? [String: String] ?? [:]
-        return (saved["model"], saved["effort"])
-    }
-    static func picking<T>(_ picks: (model: String?, effort: String?), _ body: () -> T) -> T {
-        let dictionary = Thread.current.threadDictionary, before = dictionary[picksKey]
-        var saved: [String: String] = [:]
-        saved["model"] = picks.model; saved["effort"] = picks.effort
-        dictionary[picksKey] = saved
-        defer { dictionary[picksKey] = before }
-        return body()
-    }
-
     // Starts the next batch of a chat's queue. Returns why nothing started (the queue stays), nil when it started or was empty.
     @discardableResult
     func flushQueue(_ room: UUID) -> String? {

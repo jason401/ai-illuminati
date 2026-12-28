@@ -20,7 +20,7 @@ struct AutoApprovalChip: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            // The stored values redraw it; what it shows is what holds (a value changed outside the app reads off: SealedSettings).
+            // The stored values redraw it; what it shows is what holds.
             let left = AutoApproval.shownLeft(self.until > 0 ? AutoApproval.untilSeconds : 0, now: context.date), on = left != nil
             let scope = self.scope.isEmpty ? "" : AutoApproval.scope.rawValue, wait = self.wait >= 0 ? AutoApproval.wait : 0
             Menu {

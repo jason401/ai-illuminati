@@ -1027,8 +1027,17 @@ func testRoute() {
     expect(decide("WORK") == (.work, "C") && asked == 1, "the judge's word decides")
     expect(decide("maybe") == (.one, nil) && decide(nil, question: "이 버그 고쳐줘") == (.work, nil), "no clear verdict: the expressions, never everyone")
     expect(decide(nil, judge: nil, question: "어느 쪽이 나아?") == (.all, nil) && asked == 3, "no judge: nobody is asked")
-    expect(decide("MEETING", offered: [.one, .work]) == (.one, nil) && decide("WORK", question: "읽어만 봐") == (.one, "C"),
-           "a way not offered is not taken; never work when told not to change")
+    expect(decide("MEETING", offered: [.one, .work]) == (.one, "C") && decide("ALL", offered: [.one, .work], question: "이 버그 고쳐줘") == (.one, "C")
+           && decide("WORK", question: "읽어만 봐") == (.one, "C"),
+           "a way not offered is one, still the judge's verdict; never work when told not to change")
+    for told in ["수정하지 마", "고치지 마", "건드리지 마세요", "손대지 마", "건들지 마", "코드 수정은 하지 마", "변경하지 마", "변경은 하지 마",
+                 "뭘 하지는 마", "수정하지 말고 의견만"] {
+        expect(Route.forbidsChanges(told) && Route.adjust(.work, question: told) == .one && decide("WORK", question: told) == (.one, "C"),
+               "\(told): forbids changes, also when the judge says WORK")
+    }
+    expect(!Route.forbidsChanges("이 버그 고쳐줘") && !Route.forbidsChanges("마무리해줘") && !Route.forbidsChanges("> 수정하지 마\n이제 수정해줘"),
+           "an order to change does not forbid; a quoted one is old text")
+    expect(Route.rule(question: "ㅇㅋ", previous: nil) == .one && Route.rule(question: "ㅇㅋ 좋아!", previous: nil) == .one, "ㅇㅋ is plain agreement")
     expect(Discussion.routeNote(.one, by: "Claude · Haiku", names: ["Claude"]).contains("Haiku") && Discussion.routeNote(.all, by: nil, names: ["A", "B"]).contains("2")
            && Discussion.routeNote(.one, by: nil, names: ["A"]).contains(L("규칙", "rules")), "the label says who answers and who judged")
 

@@ -39,12 +39,12 @@ func testPhonePermPage() {
     const row = {title:'Terminal', value:'on', choices:['off','on'], applies:true, enabled:true};
     const ai = {id:'a', name:'Example', summary:'Summary', notes:['<private>'], rows:[
       row, {...row, enabled:false}, {...row, applies:false}, {...row, locked:true}, {...row, choices:['off','ask','on']}]};
-    perm = {device:'Mini', live:[], canChange:false, sealBroken:true, ais:[ai], choiceTitles:{off:'Off', ask:'Ask', on:'On'},
+    perm = {device:'Mini', live:[], canChange:false, ais:[ai], choiceTitles:{off:'Off', ask:'Ask', on:'On'},
       auto:{lengths:[], scopes:[], waits:[], recent:[{title:'Recent item', at:'2026-12-27T00:00:00Z', detail:'<test>'}]},
       mac:[{title:'Screen', ok:true}, {title:'Notifications', ok:null}]};
     const draw = () => { renderPerm(); return $('perm').innerHTML; };
     let h = draw();
-    check($('chatTitle').textContent === 'Mini · ' + S.perm && h.includes(S.permPair) && h.includes(S.permSeal), 'view only');
+    check($('chatTitle').textContent === 'Mini · ' + S.perm && h.includes(S.permPair), 'view only');
     check(!h.includes('class="group live"') && !h.includes('Recent item') && h.includes('class="status ok"'), 'groups');
     check(h.includes('data-pick="autoLength" disabled') && !h.includes('aria-pressed='), 'controls');
     perm.canChange = true; perm.live = [{id:'auto', text:'Auto'}]; permRecent = true; h = draw();

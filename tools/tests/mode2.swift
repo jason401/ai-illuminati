@@ -64,6 +64,7 @@ struct FakeModels: ChatModelAccess {
         case .workspace(let binding): if let onWorkspace { return onWorkspace(account, call.prompt, binding, cancel, progress) }
         case .pictures: if let onPictures { return onPictures(account, call.prompt, call.images, call.timeout, cancel, call.web) }
         case .collaboration: if let onCollaboration { return onCollaboration(account, call.prompt, call.images, cancel) }
+        case .plain: if let onAnswer { return onAnswer(account, call.prompt, call.timeout, cancel, call.web) }
         case .chat: break
         }
         return real.ask(account, call, cancel: cancel, progress: progress)
@@ -4339,7 +4340,7 @@ func testIlluminati() {
     let illuminati = Illuminati.account
     func clean() {
         keys.forEach(defaults.removeObject)
-        for who in [gemma, qwen, mlx, illuminati] { for c in AICapability.allCases { SealedSettings.set(nil, forKey: AICapabilities.key(who, c)) } }
+        for who in [gemma, qwen, mlx, illuminati] { for c in AICapability.allCases { PermissionSwitches.set(nil, forKey: AICapabilities.key(who, c)) } }
         Illuminati.save([]); Illuminati.roomForTests = nil
     }
     clean(); defer { clean(); defaults.set(true, forKey: "localEnabled") }

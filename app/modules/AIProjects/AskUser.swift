@@ -9,8 +9,7 @@ import AIWorkspace
 // user's pick: at once, 1 or 5 minutes; at once shows no card), then the app allows it. Scope "safe": only cards made with
 // `autoApprove` (they stay on this Mac and can be undone). Scope "all": every card except the floor (`neverAuto`): stable,
 // passwords and the Keychain (sudo, security, password apps), wiping disks or the home folder, and the app's own permission
-// switches (`switches`: an AI must not widen what it may do, 2026-12-27; SealedSettings also voids a value changed
-// around the app). Mac control never touches
+// switches (`switches`: an AI must not widen what it may do, 2026-12-27). Mac control never touches
 // AI Illuminati's own windows or password fields, so those need no card to refuse. Every card it allowed goes to `logFile`.
 public enum AutoApproval {
     public static let untilKey = "autoApprovalUntil"
@@ -19,27 +18,27 @@ public enum AutoApproval {
     public enum Scope: String, CaseIterable { case safe, all }
     static var testGrace: TimeInterval?   // tests shorten it
     public static let waits: [TimeInterval] = [0, 60, 300]
-    // The switches are sealed (SealedSettings): one changed outside the app reads as its narrowest (off, safe, 5 minutes).
-    public static var wait: TimeInterval { (SealedSettings.read(waitKey).value as? Double).map { max(0, $0) } ?? 300 }
-    public static func setWait(_ seconds: TimeInterval) { SealedSettings.set(max(0, seconds), forKey: waitKey) }
+    // Permission switches (PermissionSwitches): every change the app makes is logged and a widening reaches the iPhone.
+    public static var wait: TimeInterval { (PermissionSwitches.value(waitKey) as? NSNumber).map { max(0, $0.doubleValue) } ?? 300 }
+    public static func setWait(_ seconds: TimeInterval) { PermissionSwitches.set(max(0, seconds), forKey: waitKey) }
     public static var grace: TimeInterval { testGrace ?? wait }
-    public static var scope: Scope { Scope(rawValue: SealedSettings.read(scopeKey).value as? String ?? "") ?? .safe }
-    public static func setScope(_ scope: Scope) { SealedSettings.set(scope.rawValue, forKey: scopeKey) }
+    public static var scope: Scope { Scope(rawValue: PermissionSwitches.value(scopeKey) as? String ?? "") ?? .safe }
+    public static func setScope(_ scope: Scope) { PermissionSwitches.set(scope.rawValue, forKey: scopeKey) }
     public static let choices: [TimeInterval] = [3600, 2 * 3600, 4 * 3600, 8 * 3600]
     public static let forever: TimeInterval = -1   // the choice "until I switch it off": `until` is then Date.distantFuture
     public static var until: Date? {
         let seconds = untilSeconds
         return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
     }
-    public static var untilSeconds: Double { (SealedSettings.read(untilKey).value as? NSNumber)?.doubleValue ?? 0 }
+    public static var untilSeconds: Double { (PermissionSwitches.value(untilKey) as? NSNumber)?.doubleValue ?? 0 }
     public static func active(_ now: Date = Date()) -> Bool { (until ?? .distantPast) > now }
     public static let choiceKey = "autoApprovalChoice"   // the length last picked, for the ✓ in Settings and the chat's chip
     public static func start(_ seconds: TimeInterval, now: Date = Date()) {
         UserDefaults.app.set(seconds, forKey: choiceKey)
         let end = seconds == forever ? Date.distantFuture : now.addingTimeInterval(seconds)
-        SealedSettings.set(end.timeIntervalSince1970, forKey: untilKey)
+        PermissionSwitches.set(end.timeIntervalSince1970, forKey: untilKey)
     }
-    public static func stop() { SealedSettings.set(nil, forKey: untilKey) }
+    public static func stop() { PermissionSwitches.set(nil, forKey: untilKey) }
     public static func endless(_ until: Double) -> Bool { until >= Date.distantFuture.timeIntervalSince1970 - 1 }
     // "2시간" for a choice, "1시간 52분" for what is left: the same words in Settings and the chat's chip.
     public static func hours(_ seconds: TimeInterval) -> String {
@@ -101,8 +100,9 @@ public enum AutoApproval {
     }
     // The app's permission switches in its settings (local.aiilluminati, and a sub-app's own local.aiilluminati.<name>):
     // writing, deleting or renaming one of them, writing, deleting or importing the whole domain, or naming its plist file
-    // in any command by any path (plutil, PlistBuddy, cp, a script). A key the floor cannot see (built in a script) still
-    // reads off: SealedSettings. Other keys stay as before: user-only, so only scope "all" allows them by itself.
+    // in any command by any path (plutil, PlistBuddy, cp, a script). Reading the whole domain or a phone.* key
+    // (`defaults read`/`export`) too: the phone page's key sits there (2026-12-28) and opens the chats and approvals.
+    // Other keys stay as before: user-only, so only scope "all" allows them by itself.
     static let switchKeys = #"(autoApproval\w*|modelHubClients|aiCapabilities\.[\w.-]*|phone\.[\w.-]*|permissionSeal\w*)"#
     static func switches(_ command: String) -> Bool {
         let domain = #"["']?(\S*/)?local\.aiilluminati(\.[\w-]+)?(\.plist)?["']?"#
@@ -113,6 +113,7 @@ public enum AutoApproval {
                      #"defaults["']?\s+(\S+\s+)*(write|delete)\s+"# + domain + #"\s+["']?("# + switchKeys + #"|[{$`])"#,
                      #"defaults["']?\s+(\S+\s+)*(import|rename)\s+"# + domain,
                      #"defaults["']?\s+(\S+\s+)*delete\s+"# + domain + #"\s*($|[;&|)`\n])"#,
+                     #"defaults["']?\s+(\S+\s+)*(read|export)\s+["']?(\S*/)?local\.aiilluminati(\.plist)?["']?\s*($|[;&|)`\n]|-|["']?phone\.|[$`{])"#,
                      #"local\.aiilluminati[^/\s"']*\.plist"#]
         return command.range(of: "local.aiilluminati", options: .caseInsensitive) != nil
             && rules.contains { command.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }

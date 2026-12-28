@@ -989,7 +989,6 @@ private struct PermissionsCard: View {
                 row(permission)
             }
             Divider()
-            KeychainAccessRow()   // and its divider
             SettingsRow(title: L("모든 권한", "All permissions")) {
                 SettingsAction(title: L("개인정보 보호 및 보안 열기", "Open Privacy & Security")) { permissions.open(Permissions.everything) }
             }
@@ -1403,7 +1402,7 @@ private struct AutoApprovalCard: View {
                      help: L("켜 둔 동안 범위 안의 승인 카드는 기다림 동안 내 답이 없으면 앱이 대신 허용해요. '바로'는 카드를 띄우지 않고 기록만 남겨요. 범위 '안전한 것만': 샌드박스 밖 명령, 오래 걸리는 작업, 등록된 프로젝트 명령, AI가 되돌릴 수 있다고 한 질문, Claude 샌드박스 명령과 네트워크 접속 카드. 범위 '전부': 맥 조작, 메일·외부 MCP, Mendeley, AI 폴더 밖 파일, git push·osascript 같은 명령까지. 어느 범위든 stable 배포, sudo·security·Keychain 같은 비밀번호, 코드 서명·시스템 설정 조작, 디스크 지우기(diskutil erase, rm -rf ~)는 항상 내가 직접 정해요. 기록: ~/Library/Logs/AI Illuminati/auto-approved.jsonl",
                              "While on, an approval card in scope is allowed when you do not answer within the wait. At once shows no card and only keeps the log. Safe cards only: commands outside the sandbox, long jobs, registered project commands, questions the AI marked undoable, Claude's sandbox command and network cards. Everything: also Mac control, mail and outside MCP tools, Mendeley, files outside the AI's folders and commands such as git push or osascript. In either scope stable, passwords (sudo, security, the Keychain), code signing, System Settings control and wiping disks (diskutil erase, rm -rf ~) always wait for you. Log: ~/Library/Logs/AI Illuminati/auto-approved.jsonl")) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                // What holds (SealedSettings), redrawn by the stored values.
+                // What holds, redrawn by the stored values.
                 let until = self.until > 0 ? AutoApproval.untilSeconds : 0, left = AutoApproval.shownLeft(until, now: context.date)
                 SettingsRow(title: left.map { L("켜짐 · ", "On · ") + $0 + (AutoApproval.endless(until) ? "" : L(" 남음", " left")) } ?? L("자동 승인", "Auto-approve")) {
                     SettingsMenu(options: [(L("끔", "Off"), 0.0)] + (AutoApproval.choices + [AutoApproval.forever]).map { (AutoApproval.hours($0), $0) }, selection: Binding(

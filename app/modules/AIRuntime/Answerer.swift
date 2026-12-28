@@ -93,6 +93,9 @@ enum Answerer {
     static func ask(_ account: Account, prompt: String, timeout: TimeInterval = 240, cancellation: DebateCancellation? = nil,
                     images: [URL] = [], web: Bool = false, session: NativeSessionCall? = nil, run: RunConditions,
                     progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, Failure> {
+        // Mac control ends once, after the last model tried: a second model that took over keeps the screen tools
+        // (until 2026-12-28 they were revoked when the first one failed to start).
+        defer { run.screenTools?.finish() }
         // Illuminati: its model for this answer first (the pick, the chat's earlier one, else by memory), so everything
         // below sees one model; the chat shows which (`.model`), and its speed and memory are kept for the next pick.
         let need = Illuminati.Need(pictures: !images.isEmpty, tools: run.hands != nil && LocalHands.enabled(account),
@@ -169,7 +172,6 @@ enum Answerer {
     private static func answer(_ account: Account, prompt: String, timeout: TimeInterval, cancellation: DebateCancellation?,
                                images: [URL], web: Bool, session: NativeSessionCall?, run: RunConditions,
                                progress: ((AnswerProgress) -> Void)?) -> Result<String, Failure> {
-        defer { run.screenTools?.finish() }
         // Read once, so a change in Settings never switches models in the middle of one answer.
         let model = CloudModels.model(account, picked: run.model)
         let effort = CloudEffort.level(account, hard: run.thinkHard, harder: run.thinkHarder, picked: run.effort, model: model)

@@ -7,7 +7,7 @@ import AIModels
 
 // Local Unix domain socket server for ModelHub API v1 (modelhub.sock).
 // AIRuntime owns transport, kernel peer verification (LOCAL_PEERTOKEN + SecCode), and ModelHub execution;
-// App owns authorization policy, SealedSettings storage, and approval cards via ModelHubAuthorizer.
+// App owns authorization policy, the client list's storage, and approval cards via ModelHubAuthorizer.
 
 public struct ModelHubPeer: Equatable, Sendable {
     public let pid: pid_t
@@ -110,7 +110,7 @@ public enum ModelHubCrypto {
     }
 }
 
-/// Approved external client record (stored in SealedSettings by App; raw token is never persisted server-side).
+/// Approved external client record (stored in the App's settings; raw token is never persisted server-side).
 public struct ModelHubClientRecord: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var displayName: String

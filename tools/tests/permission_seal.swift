@@ -5,8 +5,8 @@ import AIRuntime
 import AIRemote
 @testable import AIProjects
 
-// The permission switches' seal and the floor for changing them (docs/PHONE_PERMISSIONS.md): an AI allowed to run
-// commands must not widen what it may do, by a card the timer allows or by writing the settings around the app.
+// The permission switches and the floor for changing them (docs/PHONE_PERMISSIONS.md): an AI allowed to run commands
+// must not widen what it may do by a card the timer allows.
 func testPermissionSeal() {
     for floor in ["defaults write local.aiilluminati modelHubClients -bool true", "defaults -currentHost write local.aiilluminati autoApprovalUntil 9e9",
                   "defaults write local.aiilluminati 'aiCapabilities.screen.claude-1' on", "/usr/bin/defaults delete local.aiilluminati autoApprovalWait",
@@ -21,7 +21,10 @@ func testPermissionSeal() {
                   "defaults write local.aiilluminati.subapp arbitrarySwitch -bool true", "defaults delete local.aiilluminati.sub-app",
                   "/usr/bin/codesign --force --sign - /tmp/Example.app",
                   "defaults import local.aiilluminati.subapp /tmp/x.plist", "defaults write local.aiilluminati.subapp '{modelHubClients = 1;}'",
-                  "plutil -replace modelHubClients -bool YES ~/Library/Preferences/local.aiilluminati.subapp.plist"] {
+                  "plutil -replace modelHubClients -bool YES ~/Library/Preferences/local.aiilluminati.subapp.plist",
+                  // Reading the phone page's key, or the whole domain it sits in.
+                  "defaults read local.aiilluminati", "defaults read local.aiilluminati phone.key", "defaults export local.aiilluminati -",
+                  "defaults -currentHost read local.aiilluminati 'phone.permissionKey'", "cat ~/Library/Preferences/local.aiilluminati.plist"] {
         expect(AutoApproval.floor(floor) && AutoApproval.userOnly(floor), "\(floor) is the floor")
     }
     for not in ["defaults write local.aiilluminati logFolder /tmp/bench", "defaults read local.aiilluminati modelHubClients",
@@ -37,68 +40,43 @@ func testPermissionSeal() {
            && !AskLink.describe(NativePermission(tool: "Write", input: ["file_path": "/tmp/local.aiilluminati.txt"])).3,
            "writing the settings file is the floor; reading it or another file is not")
 
-    // The seal. A fresh secret seals what is there, as the first run of this version on a Mac does.
+    // The switches are plain settings (the Keychain seal was taken out 2026-12-28): what the app sets holds, every change
+    // is told once with what held before, and a value stored by an older version (with a `permissionSeal` beside it) reads as it is.
     let account = Account(id: "seal-claude", provider: .claude, name: "Seal", dir: nil), other = Account(id: "seal-codex", provider: .codex, name: "Seal 2", dir: nil)
     let defaults = UserDefaults.app
+    defaults.set(["*": "old"], forKey: "permissionSeal")
     defaults.set("all", forKey: AutoApproval.scopeKey)
-    SealedSettings.resetForTests()
-    expect(AutoApproval.scope == .all, "the first run keeps the values that were there (sealed as the user's)")
-    var told: [String] = []
-    SealedSettings.onBroken = { told.append($0) }
-    defer { SealedSettings.onBroken = nil }
+    expect(AutoApproval.scope == .all, "a value an older version sealed reads as it is")
+    var told: [(String, String, String)] = []
+    PermissionSwitches.onChange = { key, before, after in told.append((key, "\(before ?? "nil")", "\(after ?? "nil")")) }
+    defer { PermissionSwitches.onChange = nil }
 
     AICapabilities.set(.on, for: account, .screen)
     AICapabilities.set(.off, for: account, .terminal)
-    expect(AICapabilities.rule(account, .screen) == .on && AICapabilities.rule(account, .terminal) == .off && !SealedSettings.anyBroken(),
-           "the app's own changes hold")
-    defaults.set("on", forKey: AICapabilities.key(other, .screen))
-    expect(AICapabilities.rule(other, .screen) == .off && AICapabilities.rule(account, .screen) == .on && SealedSettings.anyBroken(),
-           "a value written around the app reads off; the others hold")
-    defaults.removeObject(forKey: AICapabilities.key(account, .terminal))
-    expect(AICapabilities.rule(account, .terminal) == .off, "a deleted value reads off, not its default (terminal's default is on)")
-    defaults.set(Date().addingTimeInterval(3600).timeIntervalSince1970, forKey: AutoApproval.untilKey)
-    defaults.set(0.0, forKey: AutoApproval.waitKey)
-    expect(!AutoApproval.active() && AutoApproval.wait == 300, "auto-approval switched on around the app stays off and waits 5 minutes")
-    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-    expect(Set(told).isSuperset(of: [AICapabilities.key(other, .screen), AutoApproval.untilKey]),
-           "each broken seal is told once, for the App's notification: \(told)")
-
-    // The list itself: changed, every sealed value reads broken; the next change of the app starts it again.
+    expect(AICapabilities.rule(account, .screen) == .on && AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(other, .screen) == .off
+           && AICapabilities.rule(other, .terminal) == .on, "the app's own changes hold; the others keep their defaults")
     AutoApproval.setWait(60); AutoApproval.start(3600)
-    expect(AutoApproval.active() && AutoApproval.wait == 60, "set again by the app, it holds")
-    var seals = defaults.dictionary(forKey: SealedSettings.sealKey) as? [String: String] ?? [:]
-    seals[AICapabilities.key(other, .screen)] = seals[AICapabilities.key(account, .screen)]
-    defaults.set(seals, forKey: SealedSettings.sealKey)
-    expect(AICapabilities.rule(account, .screen) == .off && !AutoApproval.active(), "an edited seal list voids every switch")
-    defaults.removeObject(forKey: SealedSettings.sealKey)
-    expect(AICapabilities.rule(account, .screen) == .off, "a removed seal list too")
-    AICapabilities.set(.on, for: account, .screen)
-    expect(AICapabilities.rule(account, .screen) == .on && AICapabilities.rule(other, .screen) == .off, "set again: that one holds, the others stay off")
-    expect(AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(other, .web) == .off,
-           "after a changed list, a switch deleted with it (and one never set) stays off instead of its default")
+    expect(AutoApproval.active() && AutoApproval.wait == 60, "auto-approval set by the app holds")
     AutoApproval.stop()
-    expect(!AutoApproval.active() && !SealedSettings.read(AutoApproval.untilKey).broken, "a value the app removes is sealed as removed")
-    let savedScreen = defaults.string(forKey: AICapabilities.key(account, .screen))
-    let savedSeals = defaults.dictionary(forKey: SealedSettings.sealKey) as? [String: String]
-    SealedSettings.refuseForTests = true
-    expect(AICapabilities.rule(account, .screen) == .off && AutoApproval.wait == 300 && SealedSettings.read(AutoApproval.scopeKey).broken,
-           "no Keychain: every switch reads off, the set ones too")
-    SealedSettings.set("off", forKey: AICapabilities.key(account, .screen))
-    expect(defaults.string(forKey: AICapabilities.key(account, .screen)) == savedScreen
-           && defaults.dictionary(forKey: SealedSettings.sealKey) as? [String: String] == savedSeals,
-           "locked: a write cannot change the saved value or seal")
-    SealedSettings.refuseForTests = false
-    expect(SealedSettings.retryKeychain() && AICapabilities.rule(account, .screen) == .on,
-           "explicit retry restores the original value without waiting for a cooldown")
-    SealedSettings.resetForTests()
+    expect(!AutoApproval.active(), "stopped")
+    expect(told.count == 5 && told[0].0 == AICapabilities.key(account, .screen) && told[0].1 == "nil" && told[0].2 == "on"
+           && told[4].0 == AutoApproval.untilKey && told[4].2 == "nil", "each change is told at once on the main thread, with before and after: \(told)")
+    var off: [String] = []
+    PermissionSwitches.onChange = { key, _, _ in off.append(key) }
+    let done = DispatchSemaphore(value: 0)
+    Thread { AutoApproval.setScope(.safe); done.signal() }.start()
+    done.wait()
+    expect(AutoApproval.scope == .safe && off.isEmpty, "a change off the main thread is stored at once and told on the main thread later")
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    expect(off == [AutoApproval.scopeKey], "told: \(off)")
+    expect(PermissionSwitches.isSwitch(AICapabilities.key(other, .web)) && PermissionSwitches.isSwitch(AutoApproval.waitKey)
+           && !PermissionSwitches.isSwitch(AutoApproval.choiceKey), "which keys are switches")
 
-    // Leave the test home as a sealed one for the tests after this.
-    for key in [AICapabilities.key(account, .screen), AICapabilities.key(account, .terminal), AICapabilities.key(other, .screen),
-                AutoApproval.untilKey, AutoApproval.waitKey, AutoApproval.scopeKey] { SealedSettings.set(nil, forKey: key) }
-    defaults.removeObject(forKey: SealedSettings.sealKey)
-    SealedSettings.resetForTests()
-    expect(!SealedSettings.anyBroken() && AutoApproval.scope == .safe && AutoApproval.wait == 300, "cleaned up: nothing broken, the defaults")
-    print("PASS: permission seal (floor for the switches, sealed values, broken seals read narrow, first run keeps the user's)")
+    for key in [AICapabilities.key(account, .screen), AICapabilities.key(account, .terminal),
+                AutoApproval.untilKey, AutoApproval.waitKey, AutoApproval.scopeKey] { PermissionSwitches.set(nil, forKey: key) }
+    defaults.removeObject(forKey: "permissionSeal")
+    expect(AutoApproval.scope == .safe && AutoApproval.wait == 300, "cleaned up: the defaults")
+    print("PASS: permission switches (floor for the switches, app changes hold and are told, older sealed values read as they are)")
 }
 
 // /api/perm (docs/PHONE_PERMISSIONS.md): only the paired iPhone changes, a widening needs its confirm, a stale version is
@@ -113,7 +91,7 @@ func testPhonePermissions() {
     perms.notifyMac = { title, body in banners.append(title + ": " + body) }
     perms.push = { title, body in pushes.append(title + ": " + body) }
     perms.start()
-    defer { SealedSettings.onChange = nil; SealedSettings.onBroken = nil }
+    defer { PermissionSwitches.onChange = nil }
     func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.15)) }
     func call(_ method: String, _ rest: [String], _ body: [String: Any]? = nil, key: String? = nil) -> (Int, [String: Any]) {
         var headers: [String: String] = [:]
@@ -180,30 +158,18 @@ func testPhonePermissions() {
     AutoApproval.setScope(.safe); settle()
     expect(pushes.count == 1, "narrowing sends no push")
 
-    // The page's key: in the Keychain (memory here), an older version's moves over unchanged.
+    // The page's key and the pairing: in the settings (the test home's), the key kept until a new one is made.
     let server = PhoneServer(enabled: false), before = server.key
-    PhoneKeychain.set(PhoneKeychain.page, nil)
     UserDefaults.app.set("old-page-key", forKey: PhoneServer.keyKey)
-    expect(server.key == "old-page-key" && UserDefaults.app.string(forKey: PhoneServer.keyKey) == nil && server.key == "old-page-key",
-           "the old key moves out of the settings and keeps working")
-    PhoneKeychain.clearCache()
-    AppKeychain.refuseForTests = true
-    UserDefaults.app.set("stale-default", forKey: PhoneServer.keyKey)
-    expect(server.key == nil && !perms.paired && !AppKeychain.authorize(),
-           "refusal never uses stale defaults, generates a replacement, or grants access")
-    expect(UserDefaults.app.string(forKey: PhoneServer.keyKey) == "stale-default", "failed migration keeps the previous store")
-    AppKeychain.refuseForTests = false
-    expect(server.key == nil, "a refused read is not asked again on every redraw")
-    expect(AppKeychain.authorize(), "the explicit button reaches the unlocked Keychain")
-    server.retryKeychain()
-    expect(server.key == "old-page-key" && perms.paired, "the same phone and pairing return after unlock")
-    expect(!PhoneKeychain.set(PhoneKeychain.page, "race", createOnly: true) && server.key == "old-page-key",
-           "a competing create cannot replace the page key")
-    expect(!AppKeychain.setPhoneValue("wrong", for: "seal", createOnly: false), "the phone API cannot change the seal")
+    expect(server.key == "old-page-key" && server.key == "old-page-key", "the key in the settings keeps working")
     UserDefaults.app.removeObject(forKey: PhoneServer.keyKey)
-    PhoneKeychain.set(PhoneKeychain.page, before)
+    let made = server.key
+    expect(made.count >= 32 && server.key == made && UserDefaults.app.string(forKey: PhoneServer.keyKey) == made, "a missing key is made once and kept")
+    expect(perms.paired && UserDefaults.app.string(forKey: PhoneKeys.permission) == PhonePermissions.hash(phoneKey),
+           "the pairing keeps only the phone key's hash")
+    PhoneKeys.set(PhoneKeys.page, before)
     expect(server.handle(RemoteRequest(method: "GET", path: "/api/perm")).status == 200, "PhoneServer hands /api/perm to it")
     expect(call("POST", ["unpair"], key: aiKey).0 == 403 && call("POST", ["unpair"], key: phoneKey).0 == 200 && !perms.paired,
            "only the paired phone may unpair itself")
-    print("PASS: phone permissions (/api/perm snapshot, pairing, widening confirm, stale version, log, pushes, page key in the Keychain)")
+    print("PASS: phone permissions (/api/perm snapshot, pairing, widening confirm, stale version, log, pushes, page key in the settings)")
 }

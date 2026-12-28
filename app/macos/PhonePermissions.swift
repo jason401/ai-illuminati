@@ -40,21 +40,9 @@ final class PhonePermissions {
     private var pending: [Pending] = []
     static let codeMinutes = 10, maxPending = 3
 
-    // App start: the seal's two hooks.
+    // App start: every change of a permission switch is logged here.
     func start() {
-        SealedSettings.onChange = { [weak self] key, before, after in self?.sealedChanged(key, before, after) }
-        SealedSettings.onBroken = { [weak self] key in
-            guard let self else { return }
-            if key == SealedSettings.sealKey {
-                self.notifyMac(L("키체인 접근 필요", "Keychain access needed"), PhoneServer.keychainProblem)
-                return
-            }
-            let what = self.title(key)
-            self.notifyMac(L("권한 스위치가 앱 밖에서 바뀌었어요", "A permission switch was changed outside the app"),
-                           L("\(what): 꺼진 것으로 봐요. 다시 켜려면 설정에서 켜 주세요.", "\(what) is read as off. Turn it on again in Settings."))
-            self.push(L("권한 스위치가 앱 밖에서 바뀌었어요", "A permission switch was changed outside the app"), what)
-            self.log(["who": "outside", "what": key, "broken": true])
-        }
+        PermissionSwitches.onChange = { [weak self] key, before, after in self?.switchChanged(key, before, after) }
     }
 
     // MARK: Routes (PhoneServer.handle: /api/perm...)
@@ -66,7 +54,8 @@ final class PhonePermissions {
         case ("POST", ["pair"]): return pair(request, now: now)
         case ("POST", ["unpair"]):
             guard authorized(request) else { return .json(["error": L("이 iPhone은 권한을 바꿀 수 없어요.", "This iPhone cannot change permissions."), "pair": true], status: 403) }
-            return unpair() ? .json(["ok": true]) : .error(409, Self.unpairProblem)
+            unpair()
+            return .json(["ok": true])
         default: return .error(404, "not found")
         }
     }
@@ -96,25 +85,20 @@ final class PhonePermissions {
             if found.count > 1 { pending.removeAll() }
             return L("숫자가 맞지 않아요. iPhone의 권한 화면에서 다시 시작해 주세요.", "The digits do not match. Start again on the iPhone's 권한 screen.")
         }
-        guard PhoneKeychain.set(PhoneKeychain.permission, match.hash) else {
-            return L("키체인에 저장하지 못했어요.", "Could not save it in the Keychain.")
-        }
+        PhoneKeys.set(PhoneKeys.permission, match.hash)
         pending.removeAll()
         log(["who": "mac", "what": "pairing", "after": "paired"])
         return nil
     }
-    var paired: Bool { PhoneKeychain.get(PhoneKeychain.permission) != nil }
-    // false: the Keychain kept it (the paired phone still may change permissions).
-    @discardableResult func unpair() -> Bool {
+    var paired: Bool { PhoneKeys.get(PhoneKeys.permission) != nil }
+    func unpair() {
         pending.removeAll()
-        guard PhoneKeychain.set(PhoneKeychain.permission, nil) else { return false }
+        PhoneKeys.set(PhoneKeys.permission, nil)
         log(["who": "mac", "what": "pairing", "after": "unpaired"])
-        return true
     }
-    static let unpairProblem = L("키체인에서 지우지 못해 연결을 끊지 못했어요.", "Could not disconnect: the Keychain kept the key.")
 
     private func authorized(_ request: RemoteRequest) -> Bool {
-        guard let given = request.headers["x-perm-key"], given.count == 64, let saved = PhoneKeychain.get(PhoneKeychain.permission) else { return false }
+        guard let given = request.headers["x-perm-key"], given.count == 64, let saved = PhoneKeys.get(PhoneKeys.permission) else { return false }
         let a = Array(Self.hash(given.lowercased()).utf8), b = Array(saved.utf8)
         return a.count == b.count && zip(a, b).reduce(0) { $0 | ($1.0 ^ $1.1) } == 0
     }
@@ -180,7 +164,7 @@ final class PhonePermissions {
             return ["id": "\(permission)", "title": permission.title, "ok": ok]
         }
         return ["version": version(), "device": device(), "paired": paired, "canChange": request.map(authorized) ?? false,
-                "sealBroken": SealedSettings.anyBroken(), "live": live, "auto": auto, "ais": ais, "mac": mac,
+                "live": live, "auto": auto, "ais": ais, "mac": mac,
                 "choiceTitles": Dictionary(uniqueKeysWithValues: CapabilityRule.allCases.map { ($0.rawValue, CapabilityRows.ruleTitle($0)) })]
     }
 
@@ -266,7 +250,7 @@ final class PhonePermissions {
         if let wide = widening(change, now: now), body["confirm"] as? Bool != true {
             return .json(["error": wide.question, "confirm": true, "question": wide.question, "detail": wide.detail], status: 409)
         }
-        // The seal tells each change at once on the main thread (this handler's), so the flag names who made it.
+        // Each change is told at once on the main thread (this handler's), so the flag names who made it.
         fromPhone = true
         apply(change, now: now)
         fromPhone = false
@@ -282,7 +266,6 @@ final class PhonePermissions {
         case AutoApproval.scopeKey: return L("자동 승인 범위", "Auto-approve scope")
         case AutoApproval.waitKey: return L("자동 승인 기다림", "Auto-approve wait")
         case ModelHubClientsStore.settingsKey: return L("ModelHub 외부 앱", "ModelHub external apps")
-        case SealedSettings.sealKey: return L("권한 봉인 (키체인을 읽지 못해 모든 스위치를 꺼진 것으로 봐요)", "The permission seal (the Keychain could not be read: every switch reads off)")
         default:
             let parts = key.split(separator: ".").map(String.init)   // aiCapabilities.<capability>.<account id>
             guard parts.count >= 3, let c = AICapability(rawValue: parts[1]) else { return key }
@@ -308,8 +291,8 @@ final class PhonePermissions {
         }
     }
 
-    private func sealedChanged(_ key: String, _ before: Any?, _ after: Any?) {
-        guard SealedSettings.sealed(key), "\(before ?? "nil")" != "\(after ?? "nil")" else { return }
+    private func switchChanged(_ key: String, _ before: Any?, _ after: Any?) {
+        guard PermissionSwitches.isSwitch(key), "\(before ?? "nil")" != "\(after ?? "nil")" else { return }
         let wide = Self.wider(key, before, after), phone = fromPhone
         log(["who": phone ? "phone" : "mac", "what": key, "before": Self.shown(key, before), "after": Self.shown(key, after), "wider": wide])
         changed()
@@ -366,33 +349,18 @@ final class PhonePermissions {
     }
 }
 
-// The phone page's key and the paired iPhone's permission key (its SHA-256) in the login Keychain, out of the settings an AI
-// can read (2026-12-27). Tests and previews keep them in memory: never the real Keychain.
-enum PhoneKeychain {
-    static let page = "page key", permission = "permission key"
-    private static var cache: [String: String] = [:]
-    // A refused read is asked again after a minute, not on each redraw of the window (each is a round trip to the service).
-    private static var failedAt: Date?
-    struct Refused: Error {}
+// The phone page's key and the paired iPhone's permission key (its SHA-256, so the stored value opens nothing) in the
+// app's settings (tests and previews: their own). They sat in the Keychain from 2026-12-27; taken out again 2026-12-28
+// (the user's decision): a Keychain that could not be read stopped the page with no way back. An AI's command that would
+// write them waits for the user (AutoApproval.switches: phone.*).
+enum PhoneKeys {
+    static let page = PhoneServer.keyKey, permission = "phone.permissionKey"
 
-    static func read(_ account: String) throws -> String? {
-        if let cached = cache[account] { return cached }
-        if let failedAt, Date().timeIntervalSince(failedAt) < 60 { throw Refused() }
-        do {
-            let text = try AppKeychain.phoneValue(account)
-            cache[account] = text
-            return text
-        } catch { failedAt = Date(); throw error }
+    static func get(_ key: String) -> String? {
+        UserDefaults.app.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    static func get(_ account: String) -> String? { try? read(account) }
-
-    @discardableResult static func set(_ account: String, _ value: String?, createOnly: Bool = false) -> Bool {
-        cache[account] = nil
-        guard AppKeychain.setPhoneValue(value, for: account, createOnly: createOnly) else { return false }
-        cache[account] = value
-        return true
+    static func set(_ key: String, _ value: String?) {
+        if let value { UserDefaults.app.set(value, forKey: key) } else { UserDefaults.app.removeObject(forKey: key) }
     }
-
-    static func clearCache() { cache.removeAll(); failedAt = nil }
 }

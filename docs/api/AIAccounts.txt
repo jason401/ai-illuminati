@@ -52,10 +52,6 @@ AccountStore.pruneBackups() | static func pruneBackups()
 AccountStore.save(_:) | @discardableResult static func save(_ list: [Account]) -> Bool
 AccountStore.supportDir | static var supportDir: String { get }
 AccountStore.useRealHome() | static func useRealHome()
-AppKeychain | enum AppKeychain
-AppKeychain.authorize() | static func authorize() -> Bool
-AppKeychain.phoneValue(_:) | static func phoneValue(_ account: String) throws -> String?
-AppKeychain.setPhoneValue(_:for:createOnly:) | static func setPhoneValue(_ value: String?, for account: String, createOnly: Bool) -> Bool
 CapabilityRule | enum CapabilityRule
 CapabilityRule.ask | case ask
 CapabilityRule.init(rawValue:) | init?(rawValue: String)
@@ -67,6 +63,11 @@ EnterpriseLock.init(organization:name:lockedAt:) | init(organization: String, na
 EnterpriseLock.lockedAt | var lockedAt: Date
 EnterpriseLock.name | var name: String
 EnterpriseLock.organization | var organization: String
+PermissionSwitches | enum PermissionSwitches
+PermissionSwitches.isSwitch(_:) | static func isSwitch(_ key: String) -> Bool
+PermissionSwitches.onChange | static var onChange: ((String, Any?, Any?) -> Void)?
+PermissionSwitches.set(_:forKey:defaults:) | static func set(_ value: Any?, forKey key: String, defaults: UserDefaults = .app)
+PermissionSwitches.value(_:defaults:) | static func value(_ key: String, defaults: UserDefaults = .app) -> Any?
 ProviderTraits | struct ProviderTraits
 ProviderTraits.Catalog | enum Catalog
 ProviderTraits.Catalog.appServer | case appServer
@@ -98,17 +99,4 @@ ProviderTraits.streams | let streams: Bool
 ProviderTraits.toolRules | let toolRules: ProviderTraits.ToolRules
 ProviderTraits.userSettings | let userSettings: Bool
 ProviderTraits.youtube | let youtube: Bool
-SealedSettings | enum SealedSettings
-SealedSettings.Read | struct Read
-SealedSettings.Read.broken | let broken: Bool
-SealedSettings.Read.value | let value: Any?
-SealedSettings.anyBroken(defaults:) | static func anyBroken(defaults: UserDefaults = .app) -> Bool
-SealedSettings.canSeal(defaults:) | static func canSeal(defaults: UserDefaults = .app) -> Bool
-SealedSettings.onBroken | static var onBroken: ((String) -> Void)?
-SealedSettings.onChange | static var onChange: ((String, Any?, Any?) -> Void)?
-SealedSettings.read(_:defaults:) | static func read(_ key: String, defaults: UserDefaults = .app) -> SealedSettings.Read
-SealedSettings.retryKeychain() | static func retryKeychain() -> Bool
-SealedSettings.sealKey | static let sealKey: String
-SealedSettings.sealed(_:) | static func sealed(_ key: String) -> Bool
-SealedSettings.set(_:forKey:defaults:) | static func set(_ value: Any?, forKey key: String, defaults: UserDefaults = .app)
 extension Foundation: UserDefaults.app | static var app: UserDefaults { get }

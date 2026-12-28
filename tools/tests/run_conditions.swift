@@ -45,7 +45,7 @@ func runConditionsCapture() -> String {
     setenv("PATH", "/usr/bin:/bin", 1); setenv("GH_TOKEN", "test-token", 1); setenv("SSH_AUTH_SOCK", "/tmp/test-agent", 1)
     defer {
         UserDefaults.app.set(wasLocal, forKey: "localEnabled"); Answerer.launchForTests = nil
-        SealedSettings.set(wasAutoApproval, forKey: AutoApproval.untilKey)   // sealed: a raw write reads off
+        PermissionSwitches.set(wasAutoApproval, forKey: AutoApproval.untilKey)
         for key in ["PATH", "GH_TOKEN", "SSH_AUTH_SOCK"] + guarded { if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) } }
     }
 
@@ -165,7 +165,7 @@ func runConditionsCapture() -> String {
         let label = account.id == school.id ? "codex-school" : account.provider.rawValue
         let variants = account.id == school.id ? [(false, false), (true, false), (true, true)] : [(false, false), (true, false)]
         for (fullAuto, timer) in variants {
-            SealedSettings.set(timer ? Date().addingTimeInterval(3600).timeIntervalSince1970 : nil, forKey: AutoApproval.untilKey)
+            PermissionSwitches.set(timer ? Date().addingTimeInterval(3600).timeIntervalSince1970 : nil, forKey: AutoApproval.untilKey)
             let suffix = timer ? "-timer" : ""
             let root = URL(fileURLWithPath: home).appendingPathComponent("run-conditions-project-\(label)-\(fullAuto)\(suffix)")
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -198,7 +198,7 @@ func runConditionsCapture() -> String {
            "a new school approval is declined if the timer was turned off after launch")
     let timerOffRun = RunConditions.app(school, schoolAuto)
     expect(timerOffRun.permission == nil, "school full auto with the timer off has no permission handler")
-    SealedSettings.set(Date().addingTimeInterval(3600).timeIntervalSince1970, forKey: AutoApproval.untilKey)
+    PermissionSwitches.set(Date().addingTimeInterval(3600).timeIntervalSince1970, forKey: AutoApproval.untilKey)
     expect(timerOffRun.permission == nil && RunConditions.app(school, schoolAuto).permission != nil,
            "turning on the timer enables approvals for the next school full auto answer")
     AutoApproval.stop()

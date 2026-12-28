@@ -96,22 +96,24 @@ extension Discussion {
             let invocation = activeWorkspace.map { WorkspaceInvocation(binding: $0, room: room) }
             return Discussion.steered(.app(account, invocation, screen: screen), steering).thinkingHard(hard).picking(model: picks.model, effort: picks.effort, room: room.uuidString)
         }
+        // What the call carries, the same with a session or without (what a fake answers by; until 2026-12-28 a session
+        // call was always .chat, which no fake takes, so tests with a session reached the real CLI): the folders, else
+        // Mac control's screen tools (.chat: no fake bypasses them), else pictures, else nothing (a plain answer).
+        // Without folders the conditions are built here to know whether screen tools came (they start Mac control).
+        let early = activeWorkspace == nil && screen != nil ? conditions() : nil
+        let kind: ChatCall.Kind = activeWorkspace.map { .workspace($0) }
+            ?? (early?.screenTools != nil ? .chat : pictures.isEmpty ? .plain : .pictures)
+        let run: () -> RunConditions = { early ?? conditions() }
         // Only dedicated Claude / ChatGPT accounts keep sessions; others (Gemini) take the normal path.
         if let room = activeSessionRoom, ModelHub.sessions(account) != nil {
             let sessions = ChatCall.Sessions(room: room, speaker: label(account), fresh: fresh.map(wrap),
                                              note: { text in DispatchQueue.main.async { self.sessionNote = text } })
-            return models.ask(account, ChatCall(kind: .chat, prompt: full, images: pictures, timeout: timeout, web: web, run: conditions, sessions: sessions),
+            return models.ask(account, ChatCall(kind: kind, prompt: full, images: pictures, timeout: timeout, web: web, run: run, sessions: sessions),
                               cancel: token, progress: progress)
         }
-        if let binding = activeWorkspace {
-            return models.ask(account, ChatCall(kind: .workspace(binding), prompt: start, images: pictures, timeout: timeout, web: web, run: conditions),
-                              cancel: token, progress: progress)
-        }
-        let run = conditions()
-        if pictures.isEmpty && run.screenTools == nil {
-            return Discussion.thinkingHard(hard) { Discussion.picking(picks) { models.answer(account, prompt: start, timeout: timeout, cancel: token, web: web) } }
-        }
-        return models.ask(account, ChatCall(kind: run.screenTools == nil ? .pictures : .chat, prompt: start, images: pictures, timeout: timeout, web: web, run: { run }),
+        // Without folders too the chat's conditions go along: the stream and model name (progress), steering, and the
+        // room a model on this Mac stays pinned to (until 2026-12-28 this path dropped them).
+        return models.ask(account, ChatCall(kind: kind, prompt: start, images: pictures, timeout: timeout, web: web, run: run),
                           cancel: token, progress: progress)
     }
 }

@@ -20,15 +20,12 @@ public enum CapabilityRule: String, CaseIterable {
 public enum AICapabilities {
     public static func rule(_ account: Account, _ capability: AICapability) -> CapabilityRule {
         if capability == .userSettings && (!account.provider.traits.userSettings || account.isSchool) { return .off }
-        // Changed outside the app (SealedSettings): off until the user sets it again.
-        let saved = SealedSettings.read(key(account, capability))
-        guard !saved.broken else { return .off }
-        return (saved.value as? String).flatMap(CapabilityRule.init(rawValue:)) ?? capability.defaultRule
+        return (PermissionSwitches.value(key(account, capability)) as? String).flatMap(CapabilityRule.init(rawValue:)) ?? capability.defaultRule
     }
 
     public static func set(_ rule: CapabilityRule, for account: Account, _ capability: AICapability) {
         if capability == .userSettings && (!account.provider.traits.userSettings || account.isSchool) { return }
-        SealedSettings.set(rule.rawValue, forKey: key(account, capability))
+        PermissionSwitches.set(rule.rawValue, forKey: key(account, capability))
     }
 
     public static func key(_ account: Account, _ capability: AICapability) -> String {

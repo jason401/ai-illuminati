@@ -257,29 +257,18 @@ final class PhoneServer: ObservableObject {
         self.enabled = enabled
     }
 
-    // Only a confirmed missing item permits migration or creation. Never acknowledge an
-    // update with a temporary key that the phone which started it cannot know.
-    var key: String? {
-        do {
-            if let key = try PhoneKeychain.read(PhoneKeychain.page) { return key }
-        } catch { return nil }
-        let old = UserDefaults.app.string(forKey: Self.keyKey)
-        let key = old.flatMap { $0.isEmpty ? nil : $0 } ?? RemoteHTTP.newKey()
-        guard PhoneKeychain.set(PhoneKeychain.page, key, createOnly: true) else { return nil }
-        if old != nil { UserDefaults.app.removeObject(forKey: Self.keyKey) }
+    // The page's key, made the first time it is needed and kept until "New key". A key made because none was there
+    // (also one the 12-27 version moved into the Keychain) locks out the phones that subscribed with the old one, as New key does.
+    var key: String {
+        if let key = PhoneKeys.get(PhoneKeys.page) { return key }
+        let key = RemoteHTTP.newKey()
+        PhoneKeys.set(PhoneKeys.page, key)
+        if !push.devices.isEmpty { push.removeAll() }
         return key
     }
-    static let keychainProblem = L("설정 → 일반 → 권한에서 키체인 접근을 허용해 주세요. 기존 키는 그대로 유지돼요.",
-                                   "Allow Keychain access in Settings → General → Permissions. Your existing keys are preserved.")
     func address(_ status: TailnetStatus) -> String? {
-        guard let url = status.url, let key else { return nil }
+        guard let url = status.url else { return nil }
         return url.absoluteString + "?k=" + key
-    }
-
-    func retryKeychain() {
-        PhoneKeychain.clearCache()
-        if problem == Self.keychainProblem { problem = nil }
-        if enabled, !running, let discussion { start(discussion: discussion) }
     }
 
     // After each Tailscale check: which other Macs are online, and what this Mac's page offers them (DeviceSync
@@ -329,18 +318,15 @@ final class PhoneServer: ObservableObject {
     }
 
     func newKey() {
-        // Refused by the Keychain: nothing changes and the window says so (the old key would still be read from there).
-        guard PhoneKeychain.set(PhoneKeychain.page, RemoteHTTP.newKey()) else { problem = Self.keychainProblem; return }
-        UserDefaults.app.removeObject(forKey: Self.keyKey)
+        PhoneKeys.set(PhoneKeys.page, RemoteHTTP.newKey())
         push.removeAll()   // the phones that subscribed with the old key are locked out too
-        if !PhonePermissions.shared.unpair() { problem = PhonePermissions.unpairProblem }   // and the one that could change permissions
+        PhonePermissions.shared.unpair()   // and the one that could change permissions
         if running { server?.stop(); server = nil; running = false; listen() }
         PhoneAccess.shared.refresh()   // the other Macs get the new address
     }
 
     private func listen() {
         guard server == nil else { return }
-        guard let key else { problem = Self.keychainProblem; return }
         let icon = NSApp.applicationIconImage.flatMap { Self.png($0, size: 180) }
         let server = RemoteServer(port: Self.port, key: key, page: { RemotePage.html() }, icon: icon, push: push) { [weak self] request in
             self?.handle(request) ?? .error(404, "not found")
@@ -398,7 +384,7 @@ final class PhoneServer: ObservableObject {
     // After an update started from the phone page: true once this page answers its key on 127.0.0.1 and Tailscale
     // runs and serves it, so the phone can reach the new app. Calls back on the main queue.
     func reachable(_ done: @escaping (Bool) -> Void) {
-        guard enabled, running, let key else { return done(false) }
+        guard enabled, running else { return done(false) }
         Self.probe(port: Self.port, key: key) { ok in
             guard ok else { return done(false) }
             PhoneAccess.shared.refresh { status in done(status.state == .running && status.servesPhone) }
@@ -862,7 +848,7 @@ struct PhonePairingSection: View {
                 Button(L("연결", "Connect"), action: confirm).disabled(draft.code.filter(\.isNumber).count != 6)
                 if draft.paired {
                     Button(L("연결 끊기", "Disconnect")) {
-                        if PhonePermissions.shared.unpair() { draft.paired = false } else { draft.problem = PhonePermissions.unpairProblem }
+                        PhonePermissions.shared.unpair(); draft.paired = false
                     }
                 }
             }
@@ -900,49 +886,5 @@ struct MacConnectToggle: View {
         }
         .toggleStyle(.switch)
         .disabled(!sync.settings.enabled)
-    }
-}
-
-// Only this local button may let the login keychain ask about the existing items: never a launch or an update.
-// (An ObservableObject, not @State: this Mac's Command Line Tools cannot build SwiftUI's @State macro.)
-final class KeychainAccess: ObservableObject {
-    static let shared = KeychainAccess()
-    @Published private(set) var busy = false
-    @Published private(set) var result: String?
-
-    func allow() {
-        guard !busy else { return }
-        busy = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            let allowed = AppKeychain.authorize()
-            DispatchQueue.main.async {
-                let sealed = SealedSettings.retryKeychain()
-                PhoneServer.shared.retryKeychain()
-                self.result = allowed && sealed && PhoneServer.shared.problem != PhoneServer.keychainProblem
-                    ? L("허용됨", "Allowed")
-                    : L("막힘: 다시 눌러 ‘항상 허용’", "Blocked: retry, Always Allow")
-                self.busy = false
-            }
-        }
-    }
-}
-
-// The Keychain row of Settings' Permissions card.
-struct KeychainAccessRow: View {
-    @ObservedObject private var keychain = KeychainAccess.shared
-    var body: some View {
-        Group {
-            SettingsRow(title: L("키체인", "Keychain"),
-                        info: L("업데이트 뒤 권한 스위치나 iPhone 연결이 꺼졌다면 여기서 되살려요. IlluminatiKeychain이 기존 키를 물으면 항목마다 ‘항상 허용’을 고르세요. 그 뒤 업데이트는 다시 묻지 않아요.",
-                                "If permission switches or iPhone access stopped after an update, restore them here. When IlluminatiKeychain asks for an existing key, choose Always Allow for each. Later updates do not ask again.")) {
-                Text(keychain.result ?? "").font(.system(size: 11)).lineLimit(2).minimumScaleFactor(0.85)
-                    .foregroundStyle(Color.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                SettingsAction(title: keychain.busy ? L("확인 중…", "Checking…") : L("접근 허용…", "Allow Access…")) { keychain.allow() }
-                    .frame(width: 84)
-                    .disabled(keychain.busy)
-            }
-            Divider()
-        }
     }
 }

@@ -6,8 +6,8 @@ import AIWorkspace
 // The one way a chat reaches its models (B1): a plain answer, a call the chat built itself, a picture by this Mac.
 // ChatModels runs them through ModelHub and the CLIs; tests set `Discussion.models` to a fake and answer by the call's kind.
 protocol ChatModelAccess {
-    // A plain answer (meetings, votes, several views, helpers): no folders, no pictures. Thinking hard and the chat's
-    // picks come from the asking thread (Discussion.thinkingHard / picking), not from parameters.
+    // A plain answer for a helper (the picture maker, a reader): no folders, no pictures, the account's own model.
+    // A chat's answers go through `ask` (.plain without folders or pictures), with the chat's conditions.
     func answer(_ account: Account, prompt: String, timeout: TimeInterval, cancel: RunCancellation, web: Bool) -> Result<String, ModelFailure>
     // A call as the chat built it: folders, pictures, a collaboration speech, the chat's CLI session.
     func ask(_ account: Account, _ call: ChatCall, cancel: RunCancellation, progress: ((RunProgress) -> Void)?) -> Result<String, ModelFailure>
@@ -19,7 +19,8 @@ protocol ChatModelAccess {
 // One model call a chat built. `kind` is what a fake answers by; the rest is how the real call runs.
 struct ChatCall {
     enum Kind {
-        case chat                       // no fake took these before: they always reach the model
+        case chat                       // no fake takes these: they always reach the model
+        case plain                      // no folders, no pictures: a fake answers it as `answer`
         case workspace(WorkspaceBinding)   // folders attached (mode 0 always), the binding the AI sees
         case pictures                   // pictures attached, no folders
         case collaboration              // one speech of a collaboration (mode 3)
@@ -48,8 +49,7 @@ struct ChatCall {
 
 struct ChatModels: ChatModelAccess {
     func answer(_ account: Account, prompt: String, timeout: TimeInterval, cancel: RunCancellation, web: Bool) -> Result<String, ModelFailure> {
-        let run = RunConditions.app(account).tagged("meeting").thinkingHard(Discussion.thinkingHardHere)
-            .picking(model: Discussion.picksHere.model, effort: Discussion.picksHere.effort)
+        let run = RunConditions.app(account).tagged("meeting")
         return ModelHub.ask(account, ModelRequest(prompt: prompt, web: web, timeout: timeout, run: run), cancel: cancel, progress: nil)
     }
 

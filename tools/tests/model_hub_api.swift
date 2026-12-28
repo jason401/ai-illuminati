@@ -7,7 +7,7 @@ import AIModels
 @testable import AIProjects
 
 // Phase 1 app-level tests for ModelHub API (ModelHubApp.swift):
-// - SealedSettings persistence & tamper fail-closed for "modelHubClients" + AutoApproval.floor
+// - "modelHubClients" persistence, an unreadable list fails closed, + AutoApproval.floor
 // - First-time connection approval card with neverAuto=true (not auto-approved even when scope=.all, wait=0)
 // - Issued 256-bit token stored only as SHA-256 hash; valid reconnect without card; wrong token rejected without card
 // - Revoking disconnects active socket immediately and rejects subsequent requests
@@ -35,10 +35,10 @@ func testModelHubAPI() {
         return out
     }
 
-    // 2. SealedSettings store, neverAuto approval card, token issuance & verification.
+    // 2. The client list, neverAuto approval card, token issuance & verification.
     let store = ModelHubClientsStore()
     defer {
-        SealedSettings.set(nil, forKey: ModelHubClientsStore.settingsKey)
+        PermissionSwitches.set(nil, forKey: ModelHubClientsStore.settingsKey)
         AutoApproval.stop()
         AutoApproval.setScope(.safe)
         AutoApproval.setWait(300)
@@ -125,43 +125,28 @@ func testModelHubAPI() {
     expect(PhonePermissions.wider(ModelHubClientsStore.settingsKey, nil, savedRaw),
            "adding an external client counts as widening")
 
-    // 5. Tampering with UserDefaults directly fails closed!
-    UserDefaults.app.set(savedRaw + " ", forKey: ModelHubClientsStore.settingsKey)
-    expect(store.isRevoked(clientID: clientID), "tampered seal makes isRevoked fail closed")
-    // A broken list reads empty, but the app gets a new card, with its old token too (one broken seal once blocked
-    // every app for good): only the newly approved app is kept, the old token stays refused, the seal reads whole.
+    // 5. A list that no longer reads (changed around the app) fails closed: the old token is refused without a card,
+    // and the app without a token gets a new card; only the newly approved app is kept.
+    UserDefaults.app.set("garbled", forKey: ModelHubClientsStore.settingsKey)
+    expect(store.isRevoked(clientID: clientID), "an unreadable list makes isRevoked fail closed")
     seenCard = nil
-    switch store.authenticate(peer: peer, appName: "Viewer", token: issuedToken, cancel: RunCancellation()) {
+    if case .denied(let code, _) = store.authenticate(peer: peer, appName: "Viewer", token: issuedToken, cancel: RunCancellation()) {
+        expect(code == ModelHubErrorCode.unauthorized && seenCard == nil, "the old token on an unreadable list is refused without a card")
+    } else { expect(false, "the old token on an unreadable list is refused") }
+    switch store.authenticate(peer: peer, appName: "Viewer", token: nil, cancel: RunCancellation()) {
     case .approved(let client, let token):
-        expect(seenCard != nil && token != nil && token != issuedToken && client.id != clientID,
-               "tampered seal never passes the old token; a new card approves the app again")
-        expect(!SealedSettings.read(ModelHubClientsStore.settingsKey).broken && store.clients.map(\.id) == [client.id],
-               "approving after a broken seal keeps only that app and reseals the list")
-        seenCard = nil
-        if case .approved = store.authenticate(peer: peer, appName: "Viewer", token: issuedToken, cancel: RunCancellation()) {
-            expect(false, "a token from the broken list stays refused")
-        }
-        expect(seenCard == nil, "the old token on a whole list is refused without a card")
+        expect(seenCard != nil && token != nil && token != issuedToken && client.id != clientID && store.clients.map(\.id) == [client.id],
+               "a new card approves the app again and keeps only it")
     case .denied(let code, let msg):
-        expect(false, "broken list must still allow a new approval card: \(code) \(msg)")
+        expect(false, "an unreadable list must still allow a new approval card: \(code) \(msg)")
     }
-    // No Keychain: no card, and never a token for a list that could not be sealed.
-    UserDefaults.app.set("[]", forKey: ModelHubClientsStore.settingsKey)
-    SealedSettings.refuseForTests = true
-    seenCard = nil
-    if case .approved = store.authenticate(peer: peer, appName: "Viewer", token: nil, cancel: RunCancellation()) {
-        expect(false, "no Keychain: no approval")
-    }
-    expect(seenCard == nil, "no Keychain: no card that could not be kept")
-    SealedSettings.refuseForTests = false
-    SealedSettings.resetForTests()
 
-    // The hang of 2026-12-27: a socket thread approved (writing the sealed list) while the main thread read a switch,
+    // The hang of 2026-12-27: a socket thread approved (writing the list) while the main thread read a switch,
     // with an observer of UserDefaults on the main queue. The write and the reads both finish now.
-    SealedSettings.set(nil, forKey: ModelHubClientsStore.settingsKey)
+    PermissionSwitches.set(nil, forKey: ModelHubClientsStore.settingsKey)
     store.reload()
     let mainWatch = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { _ in
-        _ = SealedSettings.read("autoApprovalUntil")
+        _ = PermissionSwitches.value("autoApprovalUntil")
     }
     let hangPeer = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: "local.test.hang", signingCertSHA256: String(repeating: "12", count: 32))
     var hangResult: ModelHubAuthResult?
@@ -180,7 +165,7 @@ func testModelHubAPI() {
 
     // The bundled Eye, signed with this app's own certificate: no card on a first install, a token AI Illuminati no
     // longer knows replaced at once, a revoke kept until the row is removed. Any other signature still gets the card.
-    SealedSettings.set(nil, forKey: ModelHubClientsStore.settingsKey)
+    PermissionSwitches.set(nil, forKey: ModelHubClientsStore.settingsKey)
     store.reload()
     store.ownCertSHA256 = nil
     expect(!store.isCompanion(ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: ModelHubClientsStore.companionBundleID,
@@ -203,12 +188,12 @@ func testModelHubAPI() {
         expect(store.clients.filter { $0.bundleID == eye.bundleID }.count == 1, "the Eye keeps one row")
         eyeID = c.id
     } else { expect(false, "a stale Eye token is replaced") }
-    // A broken seal: the Eye registers again by itself.
-    UserDefaults.app.set((UserDefaults.app.string(forKey: ModelHubClientsStore.settingsKey) ?? "") + " ", forKey: ModelHubClientsStore.settingsKey)
+    // An unreadable list: the Eye registers again by itself.
+    UserDefaults.app.set("garbled", forKey: ModelHubClientsStore.settingsKey)
     if case .approved(let c, let t) = eyeHello(eye, eyeToken) {
-        expect(t != nil && seenCard == nil && !SealedSettings.read(ModelHubClientsStore.settingsKey).broken, "a broken seal re-registers the Eye")
+        expect(t != nil && seenCard == nil && store.clients.map(\.id) == [c.id], "an unreadable list re-registers the Eye")
         eyeID = c.id
-    } else { expect(false, "a broken seal re-registers the Eye") }
+    } else { expect(false, "an unreadable list re-registers the Eye") }
     store.revoke(eyeID)
     if case .denied(let code, _) = eyeHello(eye, nil) {
         expect(code == ModelHubErrorCode.denied && seenCard == nil, "a revoked Eye stays out, without a card")
@@ -234,9 +219,9 @@ func testModelHubAPI() {
     else { expect(false, "a refused card does not approve") }
     store.ownCertSHA256 = nil
 
-    // Restore cleanly through SealedSettings, then test:
+    // Restore cleanly through PermissionSwitches, then test:
     // 6. Real ProjectCenter.shared approval card path (askApproval == nil!) under AutoApproval scope .all wait 0!
-    SealedSettings.set(nil, forKey: ModelHubClientsStore.settingsKey)
+    PermissionSwitches.set(nil, forKey: ModelHubClientsStore.settingsKey)
     store.reload()
     store.askApproval = nil
     let realCardPeer = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: "local.test.realcard",
@@ -289,7 +274,7 @@ func testModelHubAPI() {
     expect(store.isRevoked(clientID: realCardClientID), "revoked client stays revoked after concurrent approvals")
 
     // 8. Live socket start/revoke/stop + real localhost HTTP mlx_eye pretend server + mid-flight HTTP cancel!
-    SealedSettings.set(nil, forKey: ModelHubClientsStore.settingsKey)
+    PermissionSwitches.set(nil, forKey: ModelHubClientsStore.settingsKey)
     store.reload()
     struct FixedPeer: ModelHubPeerVerifier {
         let peer: ModelHubPeer

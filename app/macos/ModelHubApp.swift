@@ -8,7 +8,7 @@ import AIProjects
 import AIIntegrations
 
 // App wiring and policy for the local ModelHub API (modelhub.sock):
-// - Manages approved external client records sealed in Keychain-backed SealedSettings ("modelHubClients").
+// - Manages approved external client records, a permission switch ("modelHubClients", PermissionSwitches).
 // - Shows a `neverAuto` approval card when a newly signed app connects for the first time; the bundled Eye of
 //   Providence, signed with this app's own certificate, is registered without one.
 // - Exposes a Settings card to view, disconnect, or revoke approved external apps.
@@ -28,7 +28,7 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
 
     func reload() {
         let records = lock.withLock { () -> [ModelHubClientRecord] in
-            let r = readSealedLocked()
+            let r = readLocked()
             cached = r
             loaded = true
             return r
@@ -36,25 +36,23 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
         publish(records)
     }
 
-    private func readSealedLocked() -> [ModelHubClientRecord] {
-        let read = SealedSettings.read(Self.settingsKey)
-        guard !read.broken else { return [] }
-        guard let json = read.value as? String, let data = json.data(using: .utf8),
+    private func readLocked() -> [ModelHubClientRecord] {
+        guard let json = PermissionSwitches.value(Self.settingsKey) as? String, let data = json.data(using: .utf8),
               let decoded = try? JSONDecoder().decode([ModelHubClientRecord].self, from: data) else { return [] }
         return decoded
     }
 
-    private func saveSealedLocked(_ records: [ModelHubClientRecord]) {
+    private func saveLocked(_ records: [ModelHubClientRecord]) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let json = (try? encoder.encode(records)).flatMap { String(data: $0, encoding: .utf8) }
-        SealedSettings.set(records.isEmpty ? nil : json, forKey: Self.settingsKey)
+        PermissionSwitches.set(records.isEmpty ? nil : json, forKey: Self.settingsKey)
         cached = records
         loaded = true
     }
 
-    // Every change of the sealed list runs on the main thread before taking the lock: the seal's write waits for the
-    // main thread (SealedSettings.set), so a socket thread holding this lock meanwhile hung the app (2026-12-27).
+    // Every change of the list runs on the main thread before taking the lock, so changes from socket threads and the
+    // Settings card come one after another and the change log hears them in order.
     private func onMain<T>(_ body: () -> T) -> T { Thread.isMainThread ? body() : DispatchQueue.main.sync(execute: body) }
 
     // Off the main thread the list shown is read again on the main thread: a snapshot posted from a socket thread could
@@ -67,22 +65,12 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
         }
     }
 
+    // Read again on every check, so a revoke stored meanwhile holds at once.
     private func currentRecords() -> [ModelHubClientRecord] {
-        let (records, broken): ([ModelHubClientRecord], Bool) = lock.withLock {
-            // Re-verify the seal on every authorization check so external tampering fails closed immediately.
-            let read = SealedSettings.read(Self.settingsKey)
-            guard !read.broken else {
-                cached = []; loaded = true
-                return ([], true)
-            }
-            if !loaded {
-                cached = readSealedLocked()
-                loaded = true
-            }
-            return (cached, false)
+        lock.withLock {
+            cached = readLocked(); loaded = true
+            return cached
         }
-        if broken { publish([]) }
-        return records
     }
 
     func displayName(for clientID: String) -> String? {
@@ -91,12 +79,10 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
 
     func revoke(_ clientID: String) {
         let updated: [ModelHubClientRecord]? = onMain { lock.withLock {
-            let read = SealedSettings.read(Self.settingsKey)
-            guard !read.broken else { return nil }
-            var list = readSealedLocked()
+            var list = readLocked()
             guard let idx = list.firstIndex(where: { $0.id == clientID }) else { return nil }
             list[idx].revoked = true
-            saveSealedLocked(list)
+            saveLocked(list)
             return list
         } }
         if let updated { onMain { publish(updated) } }
@@ -105,10 +91,8 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
 
     func remove(_ clientID: String) {
         let updated: [ModelHubClientRecord]? = onMain { lock.withLock {
-            let read = SealedSettings.read(Self.settingsKey)
-            guard !read.broken else { return nil }
-            let list = readSealedLocked().filter { $0.id != clientID }
-            saveSealedLocked(list)
+            let list = readLocked().filter { $0.id != clientID }
+            saveLocked(list)
             return list
         } }
         if let updated { onMain { publish(updated) } }
@@ -150,7 +134,7 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
     }
 
     /// The bundled Eye, signed with this very certificate: it is registered without a card, and a token it lost or
-    /// that no longer matches (re-signed, seal reset) is replaced at once, so a first install or an update never hangs.
+    /// that no longer matches (re-signed, list removed) is replaced at once, so a first install or an update never hangs.
     static var revokedCompanion: String {
         L("AI Illuminati 설정 → ModelHub 외부 앱에서 Eye of Providence 연결을 차단했어요. 그 줄을 지운 뒤 '다시 연결'을 누르세요.",
           "Eye of Providence is revoked in AI Illuminati Settings → ModelHub External Apps. Remove that row, then press Reconnect.")
@@ -162,20 +146,10 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
     }
 
     func authenticate(peer: ModelHubPeer, appName: String, token: String?, cancel: RunCancellation) -> ModelHubAuthResult {
-        // Atomic read + token verification under lock (fail-closed if seal is broken).
-        // A broken list reads empty (its narrowest value): no token passes, but the app gets a new card (with or without
-        // its old token), as the user sets any broken switch again in the app; without that, one broken seal blocked
-        // every app for good. No Keychain: nothing could be sealed, so no card either.
+        // Atomic read + token verification under lock.
         let companion = isCompanion(peer)
         let precheck: Result<ModelHubClientRecord?, ModelHubWireError> = lock.withLock {
-            if SealedSettings.read(Self.settingsKey).broken {
-                cached = []; loaded = true
-                if SealedSettings.canSeal() { return .success(nil) }
-                return .failure(ModelHubWireError(ModelHubErrorCode.unauthorized,
-                                                  L("권한 봉인을 확인할 수 없어 외부 앱 연결이 차단되었어요.",
-                                                    "External app access is blocked because the permission seal could not be verified.")))
-            }
-            let list = readSealedLocked()
+            let list = readLocked()
             cached = list; loaded = true
             if let token, !token.isEmpty {
                 let givenHash = ModelHubCrypto.sha256Hex(token)
@@ -252,19 +226,18 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
             tokenHash: ModelHubCrypto.sha256Hex(rawToken),
             scopes: ModelHubWire.defaultScopes
         )
-        // Serialize the list update so concurrent revokes/approvals never overwrite each other. A list broken meanwhile
-        // is dropped: only this approved app is kept.
-        // The token goes out only once the list reads back whole (a Keychain that failed meanwhile saved no seal).
+        // Serialize the list update so concurrent revokes/approvals never overwrite each other.
+        // The token goes out only once the list reads back with this app.
         let sameApp = { (r: ModelHubClientRecord) in r.bundleID == peer.bundleID && r.signingCertSHA256 == peer.signingCertSHA256 }
         let committed: Bool? = onMain {
             let ok: Bool? = lock.withLock {
-                let kept = SealedSettings.read(Self.settingsKey).broken ? [] : readSealedLocked()
+                let kept = readLocked()
                 // No card asked the user for the companion: a revoke made since its check stays (nil = revoked).
                 if keepRevoke, kept.contains(where: { $0.revoked && sameApp($0) }) { return nil }
                 var updated = kept.filter { !sameApp($0) }
                 updated.append(record)
-                saveSealedLocked(updated)
-                guard !SealedSettings.read(Self.settingsKey).broken, readSealedLocked().contains(where: { $0.id == record.id }) else {
+                saveLocked(updated)
+                guard readLocked().contains(where: { $0.id == record.id }) else {
                     cached = []
                     return false
                 }
@@ -275,14 +248,13 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
         }
         guard let committed else { return .denied(code: ModelHubErrorCode.denied, message: Self.revokedCompanion) }
         guard committed else {
-            return .denied(code: ModelHubErrorCode.unauthorized,
-                           message: L("권한 봉인을 확인할 수 없어 외부 앱 연결이 차단되었어요.",
-                                      "External app access is blocked because the permission seal could not be verified."))
+            return .denied(code: ModelHubErrorCode.failed,
+                           message: L("외부 앱 연결을 저장하지 못했어요.", "Could not save the external app's connection."))
         }
         return .approved(client: record, issuedToken: rawToken)
     }
 
-    /// Count of active (non-revoked) clients in a serialized sealed value (used by PhonePermissions).
+    /// Count of active (non-revoked) clients in a stored list (used by PhonePermissions).
     static func activeCount(in value: Any?) -> Int {
         guard let json = value as? String, let data = json.data(using: .utf8),
               let records = try? JSONDecoder().decode([ModelHubClientRecord].self, from: data) else { return 0 }

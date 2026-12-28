@@ -7,8 +7,8 @@ wired in `PhoneAccess.handle`); the page (`AIRemote/RemotePage.swift`) only show
 ## Who may change what
 - Reading needs the chat key (`x-remote-key` / `k`) like every `/api/` call.
 - Changing needs the **permission key** too: header `x-perm-key`, 64 hex characters the phone made itself, kept in the
-  page's `localStorage` (`permKey`). The Mac keeps only its SHA-256, in the Keychain; it is never in `remote.json`, so
-  another Mac or an AI that read the chat key can look but not change.
+  page's `localStorage` (`permKey`). The Mac keeps only its SHA-256, in the app's settings (`phone.permissionKey`; it
+  is never in `remote.json`, and a hash opens nothing), so another Mac or an AI that read the chat key can look but not change.
 - Pairing (once): the phone makes the key, sends it (`POST /api/perm/pair`), shows the 6 digits the Mac answers; the user
   types them in the Mac's iPhone window. Only the key whose digits the user typed is kept (a second pending key with the
   same digits: neither). Digits last 10 minutes; at most 3 wait at once.
@@ -23,7 +23,6 @@ wired in `PhoneAccess.handle`); the page (`AIRemote/RemotePage.swift`) only show
   "device": "Mini",
   "paired": true,
   "canChange": true,
-  "sealBroken": false,
   "live": [{"id": "auto", "text": "자동 승인: 전부 · 바로 · 끌 때까지"}],
   "auto": {
     "on": true, "left": "끌 때까지",
@@ -50,7 +49,6 @@ wired in `PhoneAccess.handle`); the page (`AIRemote/RemotePage.swift`) only show
   `locked` true shows "잠김" (an Enterprise account's own settings); `enabled` false is grey (outside the sandbox with
   the terminal off). `notes` go under the AI's rows.
 - `mac[].ok` null: not known on this Mac. These are shown only; changing them is the Mac's System Settings.
-- `sealBroken`: a switch was changed outside the app and is read as off until set again (a warning line).
 - `canChange` false: view only (no key, or not the paired one); the page offers [이 iPhone으로 바꾸기].
 
 ## POST /api/perm (header `x-perm-key`)
@@ -81,23 +79,16 @@ The page keeps the key (`localStorage.permKey`), shows the digits with "Mac의 i
 reads `GET /api/perm` with the key every 2 s until `canChange` is true.
 
 ## POST /api/perm/unpair (header `x-perm-key`)
-Forgets the paired key → 200 `{"ok": true}`; 409 `{"error"}` when the Keychain kept it (still paired).
+Forgets the paired key → 200 `{"ok": true}`.
 
 ## Push
 A widening sends `title` "권한이 넓어졌어요", `body` what changed, `open` `#perm`: the page opens `#perm` for that hash
 (at start and on the service worker's message) like `#inbox`.
 
-### Keychain access after a local update
+### Where the keys are (2026-12-28)
 
-The signed IlluminatiKeychain XPC service reads the existing permission seal, page key and paired
-phone digest. Normal launches and updates disable Keychain interaction. A locked or refused read
-keeps switches restricted and leaves the phone server offline. A failed lookup never rotates the QR.
-For the first transition from a version that accessed these items directly, update on the Mac.
-In Settings → General → Permissions → Keychain, choose Allow Access and, for these existing items,
-Always Allow when macOS asks. A single Allow may require another approval. A changed service build,
-toolchain or signing identity may require approval again. A phone-triggered update still rolls back if
-the original page cannot be reached. Never send the login password to the app or to a chat.
-
-The host and service check each other's signed identifier and local leaf certificate. This trust
-assumes the local signing identity is controlled by the user. Code able to sign a replacement host
-with that identity and identifier is inside the same trust boundary.
+The page's key (`phone.key`) and the paired phone's SHA-256 (`phone.permissionKey`) are in the app's settings. From
+2026-12-27 they sat in the Keychain behind a signed XPC service with the permission seal; that was taken out (the
+user's decision) because a Keychain that could not be read stopped the phone page and every switch with no way back.
+An AI's command that would write `phone.*` or a permission switch waits for the user (`AutoApproval.switches`).
+A page key that the 12-27 version moved into the Keychain is not read back: the app makes a new one, so scan the new QR.

@@ -150,12 +150,14 @@ enum Route {
 
     // MARK: Fixed rules, the same for every judge
 
+    // "수정하지 마" and "수정하지 말고" alike (the bare 마 is the commonest; it was missed until 2026-12-28).
     static let noChanges = try! NSRegularExpression(pattern:
-        #"수정\s*(은|을|는)?\s*하지\s*말|수정하지\s*말|읽어만|확인만|계획만|의견만|건드리지\s*말|고치지\s*말|손대지\s*말|코드\s*건들지\s*마|뭘\s*하지는\s*말"#)
+        #"(수정|변경)\s*(은|을|는)?\s*하지\s*(는\s*)?(마|말)|(수정|변경|고치|손대|건드리|건들)\s*(하)?\s*(지|진|지는)\s*(마|말)|읽어만|확인만|계획만|의견만|뭘\s*하지는\s*(마|말)"#)
     static let asksViews = try! NSRegularExpression(pattern:
         #"어떻게\s*생각|동의\s*(해|함|하)|의견\s*(줘|ㄱㄱ|좀|주)|어느\s*쪽|뭐가\s*(더\s*)?나아|나으려나|좋으려나|다들"#)
+    // Matched against `key`, which drops ㅇ: "ㅇㅋ" arrives as "ㅋ".
     static let agreement = try! NSRegularExpression(pattern:
-        #"^(좋[네아다요]*|ㅇㅋ|오케이|ok|굿|ㄳ|고마워|감사)+(이제)?(다된듯|된듯|됐네)?\??$"#)
+        #"^(좋[네아다요]*|ㅇ?ㅋ|오케이|ok|굿|ㄳ|고마워|감사)+(이제)?(다된듯|된듯|됐네)?\??$"#)
     static let offer = try! NSRegularExpression(pattern:
         #"(가자|ㄱㄱ|진행|해 ?줘|해 ?봐)["'”’」]?\s*(라고|하시면|해 주세요)|(고칠|구현할|수정할|바꿀|올릴|배포할|진행할|시작할|넣을)게요"#)
     static let go: Set<String> = ["가자", "ㄱㄱ", "고고", "해줘", "해봐", "진행해", "그걸로하자", "그렇게하자", "그거로하자", "goahead", "go",
@@ -199,7 +201,10 @@ enum Route {
     static func found(_ pattern: NSRegularExpression, _ text: String) -> Bool {
         pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
-    static func forbidsChanges(_ question: String) -> Bool { found(noChanges, question) }
+    // Quoted lines (">") are old text, not orders: a quoted "수정하지 마" does not hold for "이제 수정해줘".
+    static func forbidsChanges(_ question: String) -> Bool {
+        found(noChanges, question.components(separatedBy: "\n").filter { !$0.hasPrefix(">") }.joined(separator: "\n"))
+    }
     // The message without spaces, punctuation and trailing ㅇ, lowercased: "ㅇㅋ 좋아!" → "ㅋ좋아".
     static func key(_ question: String) -> String {
         question.lowercased().filter { !($0.isWhitespace || ".!,~ㅇ".contains($0)) }
@@ -297,11 +302,12 @@ enum Route {
         return found.count == 1 ? found.first : nil
     }
 
-    // The judge's verdict when it gives one of the ways offered, with the name of who judged; else the expressions (by nil).
+    // The judge's verdict, with the name of who judged; a way not offered here (a local judge's ALL) is one, the answer
+    // that does least harm, and still the judge's (it was asked and answered). No judge or no clear word: the expressions (by nil).
     static func decide(question: String, offered: [RouteChoice], judge: RouteJudge?, ask: (RouteJudge) -> String?,
                        label: (RouteJudge) -> String) -> (route: RouteChoice, by: String?) {
-        if let judge, let reply = ask(judge), let route = parse(reply), offered.contains(route) || route == .one {
-            return (adjust(route, question: question), label(judge))
+        if let judge, let reply = ask(judge), let route = parse(reply) {
+            return (adjust(offered.contains(route) ? route : .one, question: question), label(judge))
         }
         return (regexRoute(question, offered: offered), nil)
     }

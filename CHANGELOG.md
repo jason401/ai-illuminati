@@ -77,7 +77,7 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 
 ### iPhone and Macs
 - **(Beta)** iPhone 권한 screen: tap the Mac's name at the top for what runs without cards (with Off and Turn all off), auto-approval, Eye's hands, Settings by AI and the macOS permissions (to look at). Only the iPhone you pair by typing its 6 digits on the Mac may change them; widening asks once more, and every change is logged and announced (permission-changes.jsonl).
-- **(Beta)** Permission switches are sealed: one changed outside the app (defaults write, the settings file) reads as off until you set it again, and an AI's command that would change them always waits for you, even with auto-approve Everything. The phone page's key moved to the Keychain (phones keep working).
+- **(Beta)** An AI's command that would change a permission switch (defaults write, the settings file) always waits for you, even with auto-approve Everything. The Keychain seal on the switches and the phone page's key in the Keychain were taken out again: when the Keychain could not be read, auto-approve and Settings by AI could not be changed and the iPhone page stopped. If the iPhone link stopped working with that version, scan the new QR on the Mac.
 - iPhone page through Tailscale: chats, photos, approvals, Inbox, usage, Project info (read only), update this Mac.
 - **(Beta)** iPhone: pick a chat's account, model and thinking; Return sends.
 - Chats from other Macs through iCloud Drive, read only, continued as a new chat.

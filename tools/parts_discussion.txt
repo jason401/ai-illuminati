@@ -1,0 +1,13 @@
+# Ratchet for `Discussion` references inside AIChat part files (G9).
+# Part file location rule: any `.swift` source file under `app/modules/AIChat/Parts/` is a part file (non-`.swift` files are ignored, matching G4/G8/S3).
+# Format (one line per part file): file<TAB>allowed_count<TAB>memo
+# Example: app/modules/AIChat/Parts/Drafts.swift	0	draft state extracted from Discussion
+#
+# Rules checked by `tools/check_modules.py` (`parts_discussion_problems`):
+# - Counts `\bDiscussion\b` in Swift code (comments and string literals ignored, including `\(...)` interpolation — check interpolation by hand, like G5/G8) in every `.swift` file under `app/modules/AIChat/Parts/`.
+# - Unlisted part file -> failure (add its line here).
+# - Count > allowed_count -> failure (cannot increase Discussion coupling).
+# - Count < allowed_count -> failure (ratchet: lower allowed_count here; counts only go down).
+# - Listed file missing -> failure (remove its line).
+# - Currently empty: no part files exist yet (first parts land in AIChat round 3 P1/P2).
+# This file is guarded in `tools/module_guard.sha256` (G7).

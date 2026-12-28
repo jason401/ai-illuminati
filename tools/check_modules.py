@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Module guards (docs/MODULES.md "Rules"). Run through tools/check_modules.sh.
 
-fast                 G2-G8 and S3 sizes from the files alone (no compiler); G1 is check_module_dependencies.py.
+fast                 G2-G9 and S3 sizes from the files alone (no compiler); G1 is check_module_dependencies.py.
 slow MODULES TMP [CACHE]  S1 public API snapshots, S2 boundary files on modules built by build_modules.sh, and S3 again;
                      CACHE is the compiler module cache (default TMP/guard-cache; run_mode2 passes its shared one).
 sizes [--lower]      S3's file sizes against tools/size_limits.txt (module shares shown only); --lower lowers its ceilings after code shrinks.
@@ -31,7 +31,8 @@ GUARDED = ["tools/check_modules.sh", "tools/check_modules.py", "tools/check_modu
            "tools/tests/test_module_dependencies.py", "tools/module_graph.txt", "tools/module_extensions.txt",
            "tools/build_modules.sh", "tools/setup_dev.sh", ".githooks/pre-commit", ".githooks/pre-push",
            "tools/affected_tests.py", "tools/size_limits.txt", "tools/tests/test_size_limits.py",
-           "tools/tests/test_own_extensions.py"]
+           "tools/tests/test_own_extensions.py", "tools/parts_discussion.txt",
+           "tools/tests/test_parts_discussion.py"]
 MODE2 = "tools/tests/run_mode2.sh"
 BLOCK = re.compile(r"^# >>> module checks.*?^# <<< module checks[^\n]*$", re.M | re.S)
 MODE2_BLOCKS = 2
@@ -246,6 +247,66 @@ def g8_model_access():
     failures.extend(locked)
 
 
+PARTS_LIST = "tools/parts_discussion.txt"
+PARTS_DIR = "app/modules/AIChat/Parts"
+DISCUSSION_WORD = re.compile(r"\bDiscussion\b")
+
+
+def parts_discussion_problems(root):
+    """Ratchet for `Discussion` word counts in AIChat part files (tools/parts_discussion.txt). Every violation fails."""
+    list_path = root / PARTS_LIST
+    if not list_path.is_file():
+        return [f"G9 {PARTS_LIST}: missing"]
+    failed, expected = [], {}
+    for line in rows(list_path):
+        parts = line.split("\t")
+        if len(parts) != 3 or not parts[0].strip() or not parts[1].strip() or not parts[2].strip():
+            failed.append(f"G9 {PARTS_LIST}: `{line}` needs file<TAB>count<TAB>memo")
+            continue
+        rel, count_str = parts[0].strip(), parts[1].strip()
+        segs = rel.split("/")
+        if (not rel.startswith(PARTS_DIR + "/") or len(segs) < 5 or not rel.endswith(".swift")
+                or any(s in ("", ".", "..") for s in segs)):
+            failed.append(f"G9 {PARTS_LIST}: `{rel}` is not a Swift file under {PARTS_DIR}/")
+            continue
+        if not re.fullmatch(r"\d+", count_str):
+            failed.append(f"G9 {PARTS_LIST}: `{line}`: {count_str} is not a non-negative integer")
+            continue
+        if rel in expected:
+            failed.append(f"G9 {PARTS_LIST}: {rel} is listed twice")
+            continue
+        expected[rel] = int(count_str)
+    found = set()
+    parts_dir = root / PARTS_DIR
+    if parts_dir.is_dir():
+        for path in sorted(parts_dir.rglob("*.swift")):
+            if not path.is_file():
+                continue
+            rel = str(path.relative_to(root))
+            found.add(rel)
+            count = len(DISCUSSION_WORD.findall(code_only(path.read_text())))
+            if rel not in expected:
+                failed.append(f"G9 {rel}: unlisted part file ({count} Discussion); add it to {PARTS_LIST}")
+            elif count > expected[rel]:
+                failed.append(
+                    f"G9 {rel}: {count} Discussion references, over allowed {expected[rel]} ({PARTS_LIST}); "
+                    "reduce Discussion coupling"
+                )
+            elif count < expected[rel]:
+                failed.append(
+                    f"G9 {rel}: {count} Discussion references, under allowed {expected[rel]} ({PARTS_LIST}); "
+                    f"lower the number to {count} (ratchet)"
+                )
+    for rel in sorted(set(expected) - found):
+        failed.append(f"G9 {PARTS_LIST}: {rel} is listed but missing; remove its line")
+    return failed
+
+
+def g9_parts_discussion():
+    """Ratchet for Discussion references inside app/modules/AIChat/Parts/ (tools/parts_discussion.txt)."""
+    failures.extend(parts_discussion_problems(ROOT))
+
+
 # Slow checks: on modules built by build_modules.sh.
 def api(built, name, tmp, cache):
     out = Path(tmp) / "symbols" / name
@@ -434,8 +495,8 @@ def report(label):
 if __name__ == "__main__":
     command = sys.argv[1] if len(sys.argv) > 1 else "fast"
     if command == "fast":
-        g2_required_files(); g3_app_files(); g4_extensions(); g5_testable(); g6_documents(); g7_guard(); g8_model_access(); s3_sizes()
-        report("module guards G2-G8 (required files, App files, extensions, @testable, documents, guard hashes, model access), S3 sizes")
+        g2_required_files(); g3_app_files(); g4_extensions(); g5_testable(); g6_documents(); g7_guard(); g8_model_access(); g9_parts_discussion(); s3_sizes()
+        report("module guards G2-G9 (required files, App files, extensions, @testable, documents, guard hashes, model access, part Discussion ratchet), S3 sizes")
     elif command == "slow":
         built, tmp = sys.argv[2], sys.argv[3]
         cache = sys.argv[4] if len(sys.argv) > 4 else f"{tmp}/guard-cache"

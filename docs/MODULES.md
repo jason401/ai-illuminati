@@ -32,7 +32,8 @@ Examples:
 
 ### Never, and what needs the user's approval
 Never: a dependency outside `tools/module_graph.txt`; logic in an `extension` of another module's type (the old
-`extension Discussion` sprawl); a Core/Common module; bulk `public` (each public name gets its reason in the map below);
+`extension Discussion` sprawl) or new chat features extending `Discussion` (put new chat logic in its own type —
+value, protocol, or `ChatRun` — instead of adding to the E2 `own` list); a Core/Common module; bulk `public` (each public name gets its reason in the map below);
 splitting AutoGuard; `@testable import` in app files or contract tests; `git commit --no-verify`.
 User approval: graph changes, a new module, removing or merging modules, changing a guard device (G7).
 A failing check means the code changes, not the check. If a check must change, write why here and tell the user.
@@ -43,7 +44,7 @@ A failing check means the code changes, not the check. If a check must change, w
 | G1 graph (fast) | each `dependencies` file and each actual import stays inside `tools/module_graph.txt`; reverse edges, unused or repeated declarations and cycles fail (`check_module_dependencies.py`, from step A, now reads the graph file) | a one-line detour through `dependencies` |
 | G2 required files (fast) | every module folder has `dependencies` (empty = none), `boundary`, `tools/tests/<name>_contract.swift` (AIFoo → foo) and `docs/api/<Name>.txt`; a contract with no module fails. run_mode2 finds contracts and boundaries from the module folders (no hand list) | a module without contract or boundary; dropping one from a list |
 | G3 App files (fast) | every `app/macos/*.swift` is in `tools/app_files.txt` with a reason | new features piling into the App |
-| G4 outside extensions (fast, **warning**) | an `extension` of a type another module declares `public`, outside that module, unless listed in `tools/module_extensions.txt` with a reason | logic scattered over other modules' types |
+| G4 extensions (fast: outside **warning**, `own` **fail**) | an `extension` of a type another module declares `public`, outside that module, unless listed in `tools/module_extensions.txt` with a reason (warning); `own` rows (`own<TAB>file<TAB>type<TAB>reason`) lock a module's own type (e.g. `AIChat`/`Discussion`, E2): unlisted files with `extension <type>` and listed files that no longer have it both **fail** (ratchet: list only shrinks) | logic scattered over other modules' types; new features extending `Discussion` |
 | G5 `@testable` (fast) | none in `app/macos` or `*_contract.swift` (comments and strings ignored) | app files using insides through the test build's `-enable-testing` |
 | G6 documents (fast) | the backticked `AI…` names in AGENTS.md "Module rules" and the `### AI…` sections under "Module map" here equal the module folders; that section ≤ 2,000 characters; AGENTS.md + CLAUDE.md ≤ 25,000 (the app passes 30,000, AGENTS.md first); `tools/test_map.txt` has a line per module, real test names only, and every test a module's rows below name (`tools/affected_tests.py`, guarded too) | stale rule documents; a selective run that skips a named test |
 | G7 guard hashes (fast) | sha256 of the guard files and run_mode2's `# >>> module checks` blocks (exactly two) against `tools/module_guard.sha256`; update with `zsh tools/check_modules.sh guard` | quietly weakening a guard: the change shows in the same commit |
@@ -57,10 +58,12 @@ a time or a number of commits: (1) no false hit on correct code: a full `check_m
 extension of a module's own type inside it, of an Apple type, or of a type no module declares public gives no warning;
 (2) no missed case among the supported ones: a copy test of each (`extension <OtherModuleType>` in an App file and in another
 module, `extension AIChat.Discussion` with the module name, a nested `extension Type.Inner`, with `public`/`private` and a
-plain `@attribute`) warns; (3) `tools/module_extensions.txt` still has its 17 lines, none added to make it pass; (4) the
-limits are written here. Known limits (not caught, regex not a parser): an attribute with arguments before `extension`
-(`@available(...) extension X`), a constrained extension of a standard type (`extension Array where Element == X`), types
-declared public only inside an extension or a nested type, `tools/tests/` files and folders below a module's top level.
+plain `@attribute`) warns; (3) `tools/module_extensions.txt` still has its 17 outside-module lines (excluding `own` ratchet lines), none added to make it pass; (4) the
+limits are written here. Known limits of the outside-module G4 warning (not caught, regex not a parser): an attribute
+with arguments before `extension` (`@available(...) extension X`), a constrained extension of a standard type
+(`extension Array where Element == X`), types declared public only inside an extension or a nested type, `tools/tests/`
+files and folders below a module's top level. (The `own` ratchet check uses `rglob` and matches attributes with
+arguments and multiline `extension` headers.)
 
 Hooks: `.githooks/pre-commit` (fast) and `.githooks/pre-push` (`run_mode2.sh --modules`: stages 1-2), installed by
 `zsh tools/setup_dev.sh` (`core.hooksPath`, never overwriting another value); run_mode2 warns when they are missing.
@@ -73,9 +76,9 @@ Hidden coupling (globals, notifications, shared files; D11) is not a graph matte
 below cover it.
 
 ### Exceptions (each with its reason; the full list)
-- G4: 17 existing extensions in `tools/module_extensions.txt` (3 App tool providers for Integrations types, the App's run
+- G4: 17 existing outside-module extensions in `tools/module_extensions.txt` (3 App tool providers for Integrations types, the App's run
   policy on `RunConditions`/`GeminiLinks`, Login's Ollama installer, a menu display helper, and 10 inside modules: display
-  colors/titles, the TODO seam, one-field helpers, the chat's picture and routing helpers). The file is guarded (G7).
+  colors/titles, the TODO seam, one-field helpers, the chat's picture and routing helpers), plus `own` ratchet lines for existing `AIChat` `extension Discussion` files (E2, shrinking only). The file is guarded (G7).
 - G1: `AIIntegrations` → `AIRuntime` is interface-only (`AIRuntime*` in the graph): Swift must see a module a
   dependency's public interface names.
 - G1: `AIModels*` on every module above AIRuntime (2026-12-22): a non-resilient module's imports must be loadable by its

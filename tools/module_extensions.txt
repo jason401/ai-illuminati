@@ -1,6 +1,10 @@
 # Allowed extensions of another module's type outside it (G4), with the reason. One line: file<TAB>type<TAB>reason.
 # Everything else that extends another module's type is a warning (G4 is a warning until it has shown no false hits).
 # These were in the code when the check came (step M, 2026-11-12); a new line here is a guard change.
+#
+# Own-module type extension allowlist (E2, ratchet): own<TAB>file<TAB>type<TAB>reason.
+# Within a guarded module (e.g. AIChat for Discussion), any file outside this list with `extension <type>` fails,
+# and any listed file that no longer contains `extension <type>` fails until its line is removed (list only shrinks).
 app/macos/DriveTools.swift	DriveLink	the app makes Integrations types tool providers (step I: the module has no tool provider)
 app/macos/ExternalMCPTools.swift	ExternalMCP	the app makes Integrations types tool providers (step I)
 app/macos/ToolHub.swift	FaceLink	the app makes Integrations types tool providers (step I)
@@ -18,3 +22,26 @@ app/modules/AIChat/Solo.swift	SpaceStore	syncing the Spaces folder shrinks pictu
 app/modules/AIChat/TodoChatsApp.swift	TodoScheduler	Discussion plugs into the scheduler as TodoChats (P0 seam)
 app/modules/AIProjects/ProjectWork.swift	ProjectBinding	one computed key (groupKey) of a Workspace value
 app/modules/AIWorkspace/Workspace.swift	GeminiLinks	the folder mode's note for agy, next to the folder rules it describes
+own	app/modules/AIChat/AgentRooms.swift	Discussion	agent progress logs and room state updates (E2 ratchet)
+own	app/modules/AIChat/Attachments.swift	Discussion	attachments, workspace level and undo actions (E2 ratchet)
+own	app/modules/AIChat/ChatFind.swift	Discussion	in-chat find and jumping to a turn (E2 ratchet)
+own	app/modules/AIChat/ChatGoal.swift	Discussion	goal continuation, pause/resume and lock wait (E2 ratchet)
+own	app/modules/AIChat/ChatSearch.swift	Discussion	sidebar search navigation and opening results (E2 ratchet)
+own	app/modules/AIChat/ChatTools.swift	Discussion	wiring search_chats/read_chat tool callbacks (E2 ratchet)
+own	app/modules/AIChat/Collaboration.swift	Discussion	collaboration run mode and artifact opening (E2 ratchet)
+own	app/modules/AIChat/Debate.swift	Discussion	debate run mode and participant ordering (E2 ratchet)
+own	app/modules/AIChat/Delegate.swift	Discussion	sub-room delegation, queuing and join checks (E2 ratchet)
+own	app/modules/AIChat/DeviceSync.swift	Discussion	cross-Mac chat sync hooks on Discussion (E2 ratchet)
+own	app/modules/AIChat/Enterprise.swift	Discussion	Enterprise lock checks and restricted actions (E2 ratchet)
+own	app/modules/AIChat/Meeting.swift	Discussion	meeting run mode and AI-held meetings (E2 ratchet)
+own	app/modules/AIChat/Peer.swift	Discussion	peer review and ask_ai session helpers (E2 ratchet)
+own	app/modules/AIChat/ProjectChat.swift	Discussion	project chat / TODO opening and project solo run (E2 ratchet)
+own	app/modules/AIChat/ProjectCreate.swift	Discussion	wiring project creation callbacks (E2 ratchet)
+own	app/modules/AIChat/RoomDocuments.swift	Discussion	room document session reset and attachment helpers (E2 ratchet)
+own	app/modules/AIChat/Route.swift	Discussion	message routing judge and opinion digest helpers (E2 ratchet)
+own	app/modules/AIChat/SidebarProjects.swift	Discussion	project board opening and sidebar project state (E2 ratchet)
+own	app/modules/AIChat/Solo.swift	Discussion	solo run mode, chat folders and Space lock lookup (E2 ratchet)
+own	app/modules/AIChat/SpaceView.swift	Discussion	Space viewing and refinement actions (E2 ratchet)
+own	app/modules/AIChat/SubRoomViews.swift	Discussion	sub-room split watching and view state (E2 ratchet)
+own	app/modules/AIChat/TodoChatsApp.swift	Discussion	TodoChats protocol conformance for TodoScheduler (E2 ratchet)
+own	app/modules/AIChat/Vote.swift	Discussion	vote run mode (E2 ratchet)

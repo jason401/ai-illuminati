@@ -30,7 +30,8 @@ GUARDED = ["tools/check_modules.sh", "tools/check_modules.py", "tools/check_modu
            "tools/model_access.py", "tools/model_access.txt", "tools/tests/test_model_access.py",
            "tools/tests/test_module_dependencies.py", "tools/module_graph.txt", "tools/module_extensions.txt",
            "tools/build_modules.sh", "tools/setup_dev.sh", ".githooks/pre-commit", ".githooks/pre-push",
-           "tools/affected_tests.py", "tools/size_limits.txt", "tools/tests/test_size_limits.py"]
+           "tools/affected_tests.py", "tools/size_limits.txt", "tools/tests/test_size_limits.py",
+           "tools/tests/test_own_extensions.py"]
 MODE2 = "tools/tests/run_mode2.sh"
 BLOCK = re.compile(r"^# >>> module checks.*?^# <<< module checks[^\n]*$", re.M | re.S)
 MODE2_BLOCKS = 2
@@ -92,10 +93,65 @@ def g3_app_files():
 OWNED = re.compile(r"^(?:@\w+(?:\([^)]*\))?[ \t]+)*(?:public|open)[ \t]+(?:(?:final|indirect)[ \t]+)*"
                    r"(?:class|struct|enum|protocol|actor|typealias)[ \t]+([A-Z]\w*)", re.M)
 EXTENSION = re.compile(r"^[ \t]*(?:@\w+[ \t]+)*(?:(?:public|private|fileprivate|internal)[ \t]+)?extension[ \t]+([A-Z]\w*(?:\.[A-Z]\w*)*)", re.M)
+OWN_GUARDED = {("AIChat", "Discussion")}
+
+
+def own_extension_problems(root):
+    """Ratchet for extensions of a module's own type (tools/module_extensions.txt `own` rows). Every violation fails."""
+    failed, own_allowed, targets = [], set(), set()
+    for line in rows(root / "tools/module_extensions.txt"):
+        parts = line.split("\t")
+        if parts[0] != "own":
+            continue
+        if len(parts) != 4 or not parts[1].strip() or not parts[2].strip() or not parts[3].strip():
+            failed.append(f"G4 tools/module_extensions.txt: `{line}` needs own<TAB>file<TAB>type<TAB>reason")
+            continue
+        rel, typ = parts[1].strip(), parts[2].strip()
+        segs = rel.split("/")
+        if (not rel.startswith("app/modules/") or len(segs) < 4 or not rel.endswith(".swift")
+                or any(s in ("", ".", "..") for s in segs)):
+            failed.append(f"G4 tools/module_extensions.txt: `{rel}` is not a module Swift file")
+            continue
+        if (rel, typ) in own_allowed:
+            failed.append(f"G4 tools/module_extensions.txt: own {rel} {typ} is listed twice")
+            continue
+        own_allowed.add((rel, typ))
+        targets.add((segs[2], typ))
+    for mod, typ in OWN_GUARDED:
+        if (root / "app/modules" / mod).is_dir():
+            targets.add((mod, typ))
+    for mod, typ in sorted(targets):
+        pattern = re.compile(
+            r"(?<![.`A-Za-z0-9_])extension\s+(?:" + re.escape(mod) + r"\s*\.\s*)?" + re.escape(typ) + r"\b(?!\s*\.)"
+        )
+        allowed_here = {rel for rel, t in own_allowed if t == typ and rel.split("/")[2] == mod}
+        found_files = set()
+        mod_dir = root / "app/modules" / mod
+        if mod_dir.is_dir():
+            for path in sorted(mod_dir.rglob("*.swift")):
+                rel = str(path.relative_to(root))
+                text = code_only(path.read_text())
+                matches = list(pattern.finditer(text))
+                if not matches:
+                    continue
+                found_files.add(rel)
+                if rel not in allowed_here:
+                    for match in matches:
+                        line = text.count("\n", 0, match.start()) + 1
+                        failed.append(
+                            f"G4 {rel}:{line}: extension {typ} in {mod} is outside the own allowlist in "
+                            "tools/module_extensions.txt; put new logic in its own type instead of extending it"
+                        )
+        for rel in sorted(allowed_here - found_files):
+            if not (root / rel).is_file():
+                failed.append(f"G4 tools/module_extensions.txt: own {rel} ({typ}) is listed but missing; remove its line")
+            else:
+                failed.append(f"G4 tools/module_extensions.txt: own {rel} no longer has extension {typ}; remove its line")
+    return failed
 
 
 def g4_extensions():
-    """Another module's type extended outside it. Warning only until it has shown no false hits."""
+    """Another module's type extended outside it (warning), plus own-module extension ratchets (failure)."""
     owner = {}
     for name in modules():
         for file in (MODULES / name).glob("*.swift"):
@@ -104,6 +160,8 @@ def g4_extensions():
     allowed = set()
     for line in rows(ROOT / "tools/module_extensions.txt"):
         parts = line.split("\t")
+        if parts[0] == "own":
+            continue
         if len(parts) < 3 or not parts[2].strip():
             failures.append(f"G4 tools/module_extensions.txt: `{line}` needs file<TAB>type<TAB>reason")
         allowed.add(tuple(parts[:2]))
@@ -120,6 +178,7 @@ def g4_extensions():
                 line = text.count("\n", 0, match.start()) + 1
                 warnings.append(f"G4 {rel}:{line}: extension of {typ} ({'/'.join(sorted(owner[typ]))}) outside its module; "
                                 "put the logic in its module, or list it with a reason in tools/module_extensions.txt")
+    failures.extend(own_extension_problems(ROOT))
 
 
 def g5_testable():

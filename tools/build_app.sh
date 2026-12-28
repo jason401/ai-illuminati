@@ -64,13 +64,21 @@ for lang in en ko; do
   printf '"CFBundleDisplayName" = "AI Illuminati";\n' > "$OUT/Contents/Resources/$lang.lproj/InfoPlist.strings"
 done
 echo "[3/5] Helpers"
-cpapp/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py app/resources/mlx_stream.py app/resources/searxng_helper.py tools/install_app.py THIRD_PARTY_NOTICES.md LICENSE "$OUT/Contents/Resources/"
-rsync -a --exclude __pycache__ app/resources/mlx_image "$OUT/Contents/Resources/"   # the picture engine (mlx_cluster.py runs it)
-rsync -a --exclude __pycache__ app/resources/mlx_eye "$OUT/Contents/Resources/"     # ModelHub screen engine (mlx_cluster.py runs it)
+# A helper that fails to copy stops the build: a bundle without install_app.py fails at the updater's Prepare.
+if ! cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py app/resources/mlx_stream.py app/resources/searxng_helper.py tools/install_app.py THIRD_PARTY_NOTICES.md LICENSE "$OUT/Contents/Resources/" \
+   || ! rsync -a --exclude __pycache__ app/resources/mlx_image "$OUT/Contents/Resources/" \
+   || ! rsync -a --exclude __pycache__ app/resources/mlx_eye "$OUT/Contents/Resources/"; then
+  echo "Copying the helpers failed."
+  exit 1
+fi
+# mlx_image is the picture engine, mlx_eye the ModelHub screen engine; mlx_cluster.py runs both.
 # Paper projects: the template and the scripts create_project copies, and the paper_check the app runs after an answer.
 mkdir -p "$OUT/Contents/Resources/paper"
-cp -R tools/paper/template "$OUT/Contents/Resources/paper/template"
-cp tools/paper/paper_check.py tools/paper/cite_evidence.py tools/paper/data_manifest.py tools/paper/ieee_reference.py tools/paper/bib_sync.py "$OUT/Contents/Resources/paper/"
+if ! cp -R tools/paper/template "$OUT/Contents/Resources/paper/template" \
+   || ! cp tools/paper/paper_check.py tools/paper/cite_evidence.py tools/paper/data_manifest.py tools/paper/ieee_reference.py tools/paper/bib_sync.py "$OUT/Contents/Resources/paper/"; then
+  echo "Copying the paper template failed."
+  exit 1
+fi
 if ! xcrun swiftc -swift-version 5 -O -o "$OUT/Contents/Resources/WorkspaceDocument" tools/workspace_document.swift >>"$LOG" 2>&1; then
   cat "$LOG"
   exit 1
@@ -120,6 +128,14 @@ if cp tools/companion.py "$OUT/Contents/Resources/"; then
   AI_SIGNER="$SIGNING_ID" /usr/bin/python3 -IB tools/companion.py stage "$PWD" "$PWD/$OUT" ||
     echo '{"failed":true}' > "$OUT/Contents/Resources/companion.json"
 fi
+
+# The same four files install_app.py's verify requires; check here so a bad bundle never reaches Prepare.
+for resource in workspace_mcp.py WorkspaceDocument install_app.py InstallBridge; do
+  if [[ ! -f "$OUT/Contents/Resources/$resource" ]]; then
+    echo "Missing bundled resource: $resource"
+    exit 1
+  fi
+done
 
 echo "[5/5] Sign"
 # Pin the designated requirement to a persistent certificate, rather than each build's hash.

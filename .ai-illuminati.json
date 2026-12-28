@@ -158,6 +158,7 @@
     "test-ai-face-host": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testExternalMCP,testRemoteMCP,testInbox,testToolHub", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-shard1-top": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=-", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "render-toolbar": {"executable": "/usr/bin/env", "args": ["CHAT_LANGUAGE=ko", "/bin/zsh", "tools/tests/render_chat.sh", "/tmp/ai-chat-toolbar", "--toolbar"]},
+    "render-chat-header": {"executable": "/usr/bin/env", "args": ["CHAT_LANGUAGE=ko", "/bin/zsh", "tools/tests/render_chat.sh", "dist/chat-header", "--toolbar", "--jobs"]},
     "render-toolbar-fullscreen": {"executable": "/bin/zsh", "args": ["tools/tests/render_chat.sh", "/tmp/ai-chat-toolbar", "--fullscreen"]},
     "test-affected-toolbar": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIChat/ChatToolbar.swift", "app/modules/AIChat/ChatWindow.swift", "app/modules/AIChat/SidebarPin.swift", "tools/tests/window_drag.swift", "tools/tests/render_chat.swift", "tools/tests/render_chat.sh"]},
     "render-settings":{"executable": "/bin/zsh", "args": ["tools/tests/render_settings.sh", "/tmp/ai-settings-previews"]},

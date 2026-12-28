@@ -56,11 +56,16 @@ func testWindowDrag() {
     expect(chat.contentMinSize == NSSize(width: 560, height: 480), "the chat window keeps its minimum size after the hosting view resets it")
     // The chat window's title bar (ChatToolbar.style): a toolbar with the sidebar button, still opaque, no drag view of ours.
     let styled = ChatDragWindow(contentViewController: NSHostingController(rootView: Color.clear))
-    ChatToolbar.style(styled)
+    ChatToolbar.style(styled, discussion: Discussion(model: AppModel(persist: false)))
     let toolbar = styled.toolbar
     expect(styled.toolbarStyle == .unifiedCompact && toolbar?.allowsUserCustomization == false && toolbar?.displayMode == .iconOnly
-           && toolbar?.items.map(\.itemIdentifier) == [ChatToolbar.sidebar, .flexibleSpace] && toolbar?.items.first?.view is SidebarHover,
-           "the chat toolbar: the sidebar button (with its own tracking) then empty space, not customizable")
+           && toolbar?.items.map(\.itemIdentifier) == [ChatToolbar.sidebar, ChatToolbar.path, .flexibleSpace, ChatToolbar.controls]
+           && toolbar?.items.first?.view is SidebarHover, "the chat toolbar keeps the sidebar and path left, controls right")
+    let path = toolbar?.items.first { $0.itemIdentifier == ChatToolbar.path }
+    let controls = toolbar?.items.last
+    expect(path?.visibilityPriority == .low && controls?.visibilityPriority == .high
+           && path?.view?.mouseDownCanMoveWindow == false && controls?.view?.mouseDownCanMoveWindow == false,
+           "the path yields to the controls and neither starts window drags")
     func dragViews(_ view: NSView) -> Bool { view is WindowDragView || view.subviews.contains(where: dragViews) }
     expect(!styled.titlebarAppearsTransparent && styled.isMovable && styled.styleMask.contains(.fullSizeContentView)
            && !dragViews(styled.contentView!.superview!), "the toolbar keeps the title bar opaque and native-dragged")

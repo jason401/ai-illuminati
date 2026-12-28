@@ -44,6 +44,16 @@ enum ChatPanelVisibility {
 
     enum ChatPanel { case none, notes, answers }
 
+    // The toolbar toggle and the content must agree even when another panel covers notes.
+    static func current(_ d: Discussion) -> (panel: ChatPanel, answer: PanelAnswer?, inline: Bool) {
+        let layout = ChatLayout.shared
+        let fits = layout.wide && SidebarPin.shared.pinned ? layout.notesFit : layout.notesFitAlone
+        let answer = d.answersPanel.flatMap { PanelAnswer($0, in: d.current) }
+        let panel = chat(available: !d.inboxShown && shownMac == nil, showingChat: d.showingChat, hasAnswer: answer != nil,
+                         notesOpened: d.notesPanelOpened, fits: fits, notesClosed: d.notesPanelClosedRooms.contains(d.currentID))
+        return (panel, answer, fits)
+    }
+
     static func chat(available: Bool, showingChat: Bool, hasAnswer: Bool, notesOpened: Bool, fits: Bool, notesClosed: Bool) -> ChatPanel {
         guard available && showingChat else { return .none }
         if hasAnswer { return .answers }
@@ -111,7 +121,7 @@ struct ChatView<Model: ChatSettings>: View {
         let inline = wide && pin.pinned
         let overSidebar = !inline && (pin.pinned && pin.floating || pin.peek)   // floating (no dim, until unpinned) or peeking
         // The notes sit beside the chat when it keeps at least `wide` points, else they slide over it.
-        let notesInline = inline ? layout.notesFit : layout.notesFitAlone
+        let (panel, answer, notesInline) = ChatPanelVisibility.current(discussion)
         let inboxShown = discussion.inboxShown
         let macShown = inboxShown ? nil : ChatPanelVisibility.shownMac
         let macInline = inline ? layout.macFit : layout.macFitAlone
@@ -127,11 +137,7 @@ struct ChatView<Model: ChatSettings>: View {
         let room = discussion.currentID
         let showingChat = discussion.showingChat
         let answersAvailable = panelAvailable && showingChat
-        let answer = discussion.answersPanel.flatMap { PanelAnswer($0, in: discussion.current) }
         let stale = answer == nil ? discussion.answersPanel : nil
-        let panel = ChatPanelVisibility.chat(available: panelAvailable, showingChat: showingChat, hasAnswer: answer != nil,
-                                             notesOpened: discussion.notesPanelOpened, fits: notesInline,
-                                             notesClosed: discussion.notesPanelClosedRooms.contains(room))
         // A clicked photo is shown large over the whole window until it is closed.
         let photoShown = photo.image != nil && !discussion.viewingBoard && discussion.viewingSpace == nil
         Group {
@@ -145,7 +151,7 @@ struct ChatView<Model: ChatSettings>: View {
                     // Never wider than what is left: something too wide is cut on the right, the sidebar stays whole.
                     Group {
                         if discussion.viewingAssistant { ChatApp.screens.assistant(discussion) }
-                        else { chat(notesShown: panel == .notes, todoShown: todoProject != nil) }
+                        else { chat(todoShown: todoProject != nil) }
                     }
                         .frame(minWidth: 0, maxWidth: .infinity).clipped()
                     if panel != .none && notesInline {
@@ -261,7 +267,7 @@ struct ChatView<Model: ChatSettings>: View {
             : SidebarProjects.group(chats, todo: todos.snapshot, pinned: folds.pinnedProjects, names: projectInfo.names)
         return VStack(alignment: .leading, spacing: 0) {
             // The toolbar above is macOS's own; it moves the window (no drag view of ours there). Pinned and peeking start
-            // alike, the first row right under the toolbar, level with the chat header.
+            // alike, the first row right under the toolbar.
             Color.clear.frame(height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 ChatApp.screens.assistantRow(discussion)
@@ -1096,40 +1102,38 @@ struct ChatView<Model: ChatSettings>: View {
         }
     }
 
-    private func chat(notesShown: Bool, todoShown: Bool) -> some View {
+    private func chat(todoShown: Bool) -> some View {
         VStack(spacing: 0) {
-            // Every mode shares the plain chat's layout; a team mode only adds a pill and a settings chip
-            // in the message box. The sidebar button is in the toolbar (ChatToolbar).
-            HStack(spacing: 8) {
-                if discussion.viewingBoard, let project = discussion.boardProject {
-                    // A project folder: its Project info with the TODO panel's button, or its whole board with the way back.
-                    if discussion.boardTab == .todo {
-                        Button(action: { discussion.showBoardTab(.info) }) {
-                            Label(L("프로젝트 정보", "Project info"), systemImage: "chevron.left").font(.system(size: 13, weight: .medium)).frame(minHeight: 24)
+            if !discussion.showingChat {
+                HStack(spacing: 8) {
+                    if discussion.viewingBoard, let project = discussion.boardProject {
+                        // A project folder: its Project info with the TODO panel's button, or its whole board with the way back.
+                        if discussion.boardTab == .todo {
+                            Button(action: { discussion.showBoardTab(.info) }) {
+                                Label(L("프로젝트 정보", "Project info"), systemImage: "chevron.left").font(.system(size: 13, weight: .medium)).frame(minHeight: 24)
+                            }
+                            .buttonStyle(.plainHit).foregroundColor(.accentColor)
+                            .help(L("프로젝트 정보로 돌아가기 (할 일은 오른쪽에)", "Back to Project info (TODOs on the right)"))
+                            WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            Text(L("프로젝트 정보", "Project info")).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                            WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
+                            todoPanelButton(project, shown: todoShown)
                         }
-                        .buttonStyle(.plainHit).foregroundColor(.accentColor)
-                        .help(L("프로젝트 정보로 돌아가기 (할 일은 오른쪽에)", "Back to Project info (TODOs on the right)"))
+                    } else if discussion.viewingBoard {
+                        Text(L("할 일 보드", "TODO board")).font(.system(size: 13, weight: .medium)).lineLimit(1)
                         WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        Text(L("프로젝트 정보", "Project info")).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    } else if let space = discussion.viewingSpace {
+                        SpaceHeader(discussion: discussion, id: space)
+                    } else if let remote = discussion.viewingRemote {
+                        Text(remote.snapshot?.title ?? remote.chat.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                        Text(L("\(remote.chat.deviceName) · 읽기 전용", "\(remote.chat.deviceName) · read only"))
+                            .font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
                         WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                        todoPanelButton(project, shown: todoShown)
                     }
-                } else if discussion.viewingBoard {
-                    Text(L("할 일 보드", "TODO board")).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let space = discussion.viewingSpace {
-                    SpaceHeader(discussion: discussion, id: space)
-                } else if let remote = discussion.viewingRemote {
-                    Text(remote.snapshot?.title ?? remote.chat.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    Text(L("\(remote.chat.deviceName) · 읽기 전용", "\(remote.chat.deviceName) · read only"))
-                        .font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
-                    WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    soloHeader(notesShown: notesShown)
                 }
+                .padding(.leading, 12).padding(.trailing, 18).frame(height: 40)
             }
-            .padding(.leading, 12).padding(.trailing, 18).frame(height: 40)
             // Another chat waits for approval: say so here, whichever chat is open.
             ApprovalBanner(discussion: discussion)
             if discussion.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil && !discussion.current.turns.isEmpty {
@@ -2174,73 +2178,6 @@ struct ChatView<Model: ChatSettings>: View {
         ForEach(folderSources.list, id: \.id) { source in Button(source.addTitle) { source.add() } }
     }
 
-    // Mode 0: this chat's folder and links on the right; everything else lives in the message box.
-    private func soloHeader(notesShown: Bool) -> some View {
-        let room = discussion.currentID
-        let project = WorkingChats.titleProject(discussion.current, in: discussion.conversations, todo: todos.snapshot, names: projectInfo.names)
-        let titled = !discussion.current.turns.isEmpty
-        return HStack(spacing: 6) {
-            // A project's chat: "📁 Project › Title", the project dimmed and opening its Project info. The title
-            // shortens first; a new chat shows the project alone.
-            if let project {
-                Button(action: { discussion.openBoard(project: project.id) }) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder").font(.system(size: 12))
-                        Text(project.name).lineLimit(1).truncationMode(.tail)
-                    }
-                    .font(.system(size: 13)).frame(minHeight: 24)
-                }
-                .buttonStyle(.plainHit).foregroundColor(.secondary)
-                .layoutPriority(1)
-                .help(L("\(project.name) 프로젝트 정보 열기", "Open \(project.name)'s Project info"))
-                if titled {
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary)
-                }
-            }
-            Text(titled ? discussion.current.title : "")
-                .font(.system(size: 13, weight: .medium)).lineLimit(1)
-                .onTapGesture(count: 2) { discussion.rename(discussion.currentID) }
-                .help(L("두 번 눌러 이름 바꾸기", "Double-click to rename"))
-                .disabled(discussion.running || discussion.importingMaterials)
-            if !discussion.sessionNote.isEmpty {
-                Text(discussion.sessionNote).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
-            }
-            WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-            LocalChip(discussion: discussion)   // a model on this Mac answers this chat: its GPU and memory
-            ChatJobsChip(room: discussion.currentID).id(discussion.currentID)
-            AutoApprovalChip(room: discussion.currentID)
-            if let workspace = discussion.current.workspace {
-                Menu {
-                    ForEach(workspace.roots, id: \.path) { root in
-                        Button(root.path) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: root.path)]) }
-                    }
-                    Divider()
-                    Button(L("연결 끊기", "Disconnect")) { discussion.restartRoomSessions(disconnect: true) }
-                } label: {
-                    Label((workspace.isFullAuto ? L("완전 자동 · ", "Full auto · ") : "") + L("연결 \(workspace.roots.count)개", "\(workspace.roots.count) linked"),
-                          systemImage: workspace.isFullAuto ? "bolt.fill" : "link")
-                        .font(.system(size: 12))
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .disabled(discussion.running || discussion.importingMaterials)
-                .foregroundColor(.secondary)
-                .help(discussion.configuration.mode == 0
-                      ? L("이 대화에 연결한 폴더: AI가 읽고 쓰고 지울 수 있어요 (답하기 전에 자동 백업)", "Folders linked to this chat: its AI may read, edit and delete (backed up before each answer)")
-                      : L("이 대화에 연결한 폴더: 권한은 모드 설정(입력창 오른쪽)에서 정해요", "Folders linked to this chat: set access in the mode settings (right of the message box)"))
-            }
-            Button(action: {
-                discussion.answersPanel = nil
-                discussion.showNotesPanel(!notesShown, room: room)
-            }) {
-                Image(systemName: "note.text").frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plainHit)
-            .foregroundColor(notesShown ? .accentColor : .secondary)
-            .help(notesShown ? L("메모 접기", "Hide notes") : L("메모 펼치기 (AI는 읽기만 해요)", "Show notes (the AI only reads them)"))
-            .accessibilityLabel(L("메모", "Notes"))
-        }
-    }
-
     // Who answers: automatic (most usage left), or the accounts checked for this chat. Two or more checked: in a
     // plain chat all answer every message at the same time; in a project chat one works (the lead) and the others
     // review its changes. @ in a message calls others for that message only.
@@ -3266,7 +3203,7 @@ public final class ChatWindow {
             let host = Self.host(discussion, discussion.model)
             let w = ChatDragWindow(contentViewController: host)
             w.title = L("AI Illuminati 채팅", "AI Illuminati Chat")
-            ChatToolbar.style(w)   // the title bar: opaque, the sidebar button beside the traffic lights
+            ChatToolbar.style(w, discussion: discussion)
             w.minimumContentSize = ChatViewSize.minSize
             w.setContentSize(NSSize(width: 1040, height: 720))
             w.isReleasedWhenClosed = false

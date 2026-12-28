@@ -73,6 +73,7 @@ private final class LocalLoadWatch: ObservableObject {
 
 struct LocalChip: View {
     @ObservedObject var discussion: Discussion
+    let compact: Bool
     @StateObject private var watch = LocalLoadWatch()
     @StateObject private var state = LocalChipState()
 
@@ -83,7 +84,10 @@ struct LocalChip: View {
         let answering = discussion.running && loaded?.answering == true
         Group {
             if let account, loaded != nil || starting {
-                Button { state.open.toggle() } label: { chip(account, loaded, answering: answering, starting: starting) }
+                Button { state.open.toggle() } label: {
+                    if !compact { chip(account, loaded, answering: answering, starting: starting) }
+                    else { Image(systemName: "cpu").frame(width: 24, height: 22).foregroundColor(starting ? .orange : .green).accessibilityLabel(account.name) }
+                }
                     .buttonStyle(.plainHit)
                     .help(L("이 채팅의 로컬 모델 · 메모리: 모델 몫(초록) · 사용/전체. 눌러서 GPU와 메모리 보기",
                             "This chat's local model · memory: its part (green) · used/total. Click for GPU and memory"))

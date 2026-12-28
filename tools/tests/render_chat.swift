@@ -372,7 +372,7 @@ import AIWorkspace
             let host = NSHostingController(rootView: ChatView(discussion: chat, model: model).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
             host.sizingOptions = []
             let window = ChatDragWindow(contentViewController: host)
-            ChatToolbar.style(window)
+            ChatToolbar.style(window, discussion: chat)
             window.appearance = NSAppearance(named: appearance)
             window.contentMinSize = ChatViewSize.minSize
             // CHAT_WIDTH renders a narrow window (CHAT_HEIGHT a taller one); CHAT_SIDEBAR=1 peeks the sidebar there, 0 unpins it.
@@ -534,6 +534,115 @@ import AIWorkspace
         window.orderOut(nil); window.contentView = nil
         precondition(spots.count == 1, "the sidebar button stays in one place: \(spots)")
         print("PASS: toolbar sidebar button beside the traffic lights (pinned, hidden, peek; click, hover, leave and Esc)")
+        try chatHeaders(chat, model, output)
+    }
+
+    // Switch rooms and resize the same window. A long name must give up width before any control goes to overflow.
+    private static func chatHeaders(_ chat: Discussion, _ model: AppModel, _ output: URL) throws {
+        var project = chat.current   // --jobs uses this room's id
+        project.title = "Window spacing preview and toolbar layout with a long conversation title"
+        var plain = Conversation()
+        plain.turns = project.turns
+        plain.title = project.title
+        let repo = ProjectBinding(root: "/tmp/preview/AI Illuminati", common: "/tmp/preview/AI Illuminati/.git", remote: "origin", remoteURL: "")
+        project.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: repo.root, directory: true, writable: true)], project: repo)
+        chat.conversations = [plain, project]
+        chat.currentID = plain.id
+        for appearance in [NSAppearance.Name.darkAqua, .aqua] {
+            let theme = appearance == .darkAqua ? "dark" : "light"
+            let window = chatWindow(chat, model, appearance)
+            let toolbar = window.toolbar!
+            let path = toolbar.items.first { $0.itemIdentifier == ChatToolbar.path }!.view!
+            let controls = toolbar.items.last!.view!
+            func click(_ view: NSView, x: CGFloat, count: Int = 1) {
+                let point = view.convert(NSPoint(x: x, y: view.bounds.midY), to: nil)
+                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    window.sendEvent(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!)
+                }
+                settle(window, 0.2)
+            }
+            // Stop tracking before an action is chosen. Nothing in these menus should run in a preview.
+            func checkMenu(x: CGFloat) {
+                var opened = false
+                let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+                    guard let menu = note.object as? NSMenu else { return }
+                    opened = true
+                    menu.cancelTracking()
+                }
+                click(controls, x: x)
+                NotificationCenter.default.removeObserver(token)
+                print("menu at \(x): \(opened)")
+            }
+            for room in [plain, project] {
+                chat.currentID = room.id
+                settle(window, 0.4)
+                print("room change: \(path.convert(path.bounds, to: nil)) \(controls.convert(controls.bounds, to: nil))")
+                precondition(controls.convert(controls.bounds, to: nil).maxX <= window.frame.width)
+                let name = room.workspace == nil ? "plain" : "project"
+                var widePath: CGFloat = 0, wideControls: CGFloat = 0
+                for width in [1040, ChatViewSize.minSize.width] {
+                    window.setContentSize(NSSize(width: width, height: 600))
+                    settle(window, 0.3)
+                    let stem = "header-\(name)-\(Int(width))-\(theme)"
+                    print("\(stem) window \(window.frame.width) path \(path.frame.width) fitting \(path.fittingSize.width) controls \(controls.frame.width) intrinsic \(controls.intrinsicContentSize.width)")
+                    try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent(stem + ".png"))
+                    let visible = toolbar.visibleItems?.compactMap(\.view) ?? []
+                    precondition(visible.contains(path) && visible.contains(controls) && window.frame.width == width)
+                    if width == ChatViewSize.minSize.width {
+                        precondition(path.frame.width < widePath && controls.frame.width >= wideControls - 1)
+                    } else {
+                        widePath = path.frame.width
+                        wideControls = controls.frame.width
+                    }
+                }
+                if room.workspace == nil {
+                    checkMenu(x: 12)
+                    var renamed = false
+                    let timer = Timer(timeInterval: 0.02, repeats: true) { _ in
+                        guard let modal = NSApp.modalWindow else { return }
+                        modal.alphaValue = 0
+                        renamed = true
+                        NSApp.abortModal()
+                    }
+                    RunLoop.main.add(timer, forMode: .modalPanel)
+                    click(path, x: 40)
+                    click(path, x: 40, count: 2)
+                    timer.invalidate()
+                    print("rename dialog: \(renamed)")
+                } else {
+                    checkMenu(x: controls.bounds.maxX - 60)
+                }
+            }
+            click(controls, x: controls.bounds.maxX - 12)
+            precondition(ChatPanelVisibility.current(chat).panel == .notes)
+            click(controls, x: controls.bounds.maxX - 12)
+            precondition(ChatPanelVisibility.current(chat).panel == .none)
+            click(path, x: 12)
+            precondition(chat.viewingBoard && chat.boardTab == .info && controls.intrinsicContentSize.width <= 1)
+            chat.viewingBoard = false
+            // A model starting while jobs are running: even its long chip must leave all actions in the toolbar.
+            let local = Account(id: "preview-local", provider: .ollama, name: "Preview local model", model: "long-preview-model:latest")
+            model.accounts = [local]
+            chat.conversations[1].turns[0].finalBy = chat.label(local)
+            chat.running = true
+            settle(window, 0.5)
+            print("busy: \(path.convert(path.bounds, to: nil)) \(controls.convert(controls.bounds, to: nil))")
+            try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("header-busy-\(theme).png"))
+            print("busy path \(path.frame.width) controls \(controls.frame.width) intrinsic \(controls.intrinsicContentSize.width)")
+            precondition(toolbar.visibleItems?.contains { $0.view === controls } == true && path.window === window)
+            precondition(controls.convert(controls.bounds, to: nil).maxX <= window.frame.width)
+            click(controls, x: controls.bounds.maxX - 12)
+            precondition(ChatPanelVisibility.current(chat).panel == .notes)
+            click(controls, x: controls.bounds.maxX - 12)
+            chat.running = false
+            chat.conversations[1] = project
+            model.accounts = []
+            chat.currentID = plain.id
+            settle(window, 0.2)
+            window.orderOut(nil); window.contentView = nil
+        }
+        print("PASS: chat toolbar at minimum width, notes toggle and Project info")
     }
 
     // Full screen for real (render_chat.sh --fullscreen): the toolbar and its sidebar button stay shown. Takes the screen a few seconds.
@@ -572,7 +681,7 @@ import AIWorkspace
         let host = NSHostingController(rootView: ChatView(discussion: chat, model: model).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
         host.sizingOptions = []
         let window = ChatDragWindow(contentViewController: host)
-        ChatToolbar.style(window)
+        ChatToolbar.style(window, discussion: chat)
         window.appearance = NSAppearance(named: appearance)
         window.minimumContentSize = ChatViewSize.minSize
         window.setContentSize(NSSize(width: 1040, height: 720))

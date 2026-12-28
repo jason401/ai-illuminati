@@ -71,7 +71,7 @@ final class AppModel: ObservableObject {
             onDisplayChange?()
         }
     }
-    // Accounts left out of the menu bar bars and numbers (Settings → Appearance). The usage menu still lists them;
+    // Accounts left out of the menu bar bars and numbers (Settings → Display). The usage menu still lists them;
     // a new account starts shown.
     @Published var menuBarHidden: Set<String> {
         didSet {

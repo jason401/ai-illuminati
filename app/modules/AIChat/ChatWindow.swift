@@ -4685,7 +4685,7 @@ func localizedNotice(_ text: String) -> String {
     return text
 }
 
-// The colors the user can give each AI (Settings > Appearance, or the AI's title in the usage menu): one of the
+// The colors the user can give each AI (Settings > Display, or the AI's title in the usage menu): one of the
 // presets, which have a dark- and a light-mode shade like the brand colors, or any color from the color panel.
 // Saved in UserDefaults "aiColors" as provider → preset id or "#RRGGBB"; nothing saved = the brand color.
 // The colors are read when drawn, so views showing them only need to redraw (they watch `revisionKey` with @AppStorage).

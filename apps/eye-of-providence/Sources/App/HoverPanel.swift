@@ -389,17 +389,22 @@ private final class EyeHoverWindow: NSPanel {
     private var statusRow: some View {
         HStack(spacing: 6) {
             Text(statusDot).font(.system(size: 12))
+            // Not connected: the reason says what fixes it, so it gets up to three lines (all of it on hover).
             Text(statusSummary)
                 .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1)
+                .lineLimit(client.isConnected ? 1 : 3)
                 .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(statusSummary)
             Spacer()
             if !client.isConnected {
+                // AI Illuminati off: open it. Running but refusing: just try again (after the fix the text names).
+                let running = FileManager.default.fileExists(atPath: client.socketPath())
                 Button {
-                    eye.openAIIlluminati()
+                    if !running { eye.openAIIlluminati() }
                     client.triggerReconnect()
                 } label: {
-                    Text(L("AI Illuminati 열기", "Open AI Illuminati"))
+                    Text(running ? L("다시 연결", "Reconnect") : L("AI Illuminati 열기", "Open AI Illuminati"))
                         .font(.system(size: 11, weight: .medium))
                         .padding(.horizontal, 8).frame(minHeight: 22)
                         .background(RoundedRectangle(cornerRadius: 5).fill(Color.accentColor.opacity(0.16)))

@@ -108,7 +108,7 @@ Signing setup creates a local code-signing certificate and private key on your M
 
 On `main`, **Install AI Illuminati.command** in an official Git checkout downloads a fresh copy of that channel. The published 0.2.0 ZIP still installs its pinned tag.
 
-On macOS 14 or later, builds from this revision and **Update Now** also install **Eye of Providence** next to AI Illuminati when its sources are present. It stays closed until you open it. Approve its own macOS permissions and ModelHub connection on first use. If it is running, the next update check after it quits can finish the prepared swap. If the candidate is unavailable, use **Update Now** again. A failed companion build leaves the main installation usable. See [the companion guide](apps/eye-of-providence/README.md).
+On macOS 14 or later, builds from this revision and **Update Now** also install **Eye of Providence** next to AI Illuminati when its sources are present. It stays closed until you open it. Approve its own macOS permissions on first use; it connects to AI Illuminati's ModelHub by itself, with no approval card. If it is running, the next update check after it quits can finish the prepared swap. If the candidate is unavailable, use **Update Now** again. A failed companion build leaves the main installation usable. See [the companion guide](apps/eye-of-providence/README.md).
 
 Claude Code, Codex, and Antigravity CLI (agy) are **separately installed and licensed tools**, not included in this package. Codex is located in supported standard executable paths or a supported app bundle. See [usage and prerequisites](docs/USAGE.md).
 

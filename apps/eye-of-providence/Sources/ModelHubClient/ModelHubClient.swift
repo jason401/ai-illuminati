@@ -189,8 +189,13 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
                         continue
                     }
                     if err.code == ModelHubErrorCode.denied {
-                        // The user said no (or let the card pass): no new card every few seconds; Reconnect asks again.
+                        // The user said no: no new card every few seconds; Reconnect asks again.
                         waitReconnect(seconds: 3600)
+                        continue
+                    }
+                    if err.code == ModelHubErrorCode.timeout || err.code == ModelHubErrorCode.unauthorized {
+                        // A card nobody answered, or a signature or seal that needs the user: ask again, but slowly.
+                        waitReconnect(seconds: 30)
                         continue
                     }
                     let wait: TimeInterval = stateLock.withLock {
@@ -218,7 +223,7 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
 
     /// Connects to `modelhub.sock`, completes v1 `hello`, persists any newly issued token, and starts the reader thread.
     @discardableResult
-    func connectNow(timeout: TimeInterval = 125) -> Result<ConnectionState, ModelHubClientError> {
+    func connectNow(timeout: TimeInterval = 125, dropStaleToken: Bool = true) -> Result<ConnectionState, ModelHubClientError> {
         if isConnected { return .success(stateNow) }
         let path = socketPath()
         guard FileManager.default.fileExists(atPath: path) else {
@@ -318,9 +323,19 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
         case .failure(let err):
             if err.code == ModelHubErrorCode.protocolMismatch {
                 disconnect(reason: err.message, nextState: .protocolMismatch(err.message))
-            } else {
-                // If stored token was revoked or rejected, keep state clear so user knows to re-approve or reset token.
+            } else if dropStaleToken, err.code == ModelHubErrorCode.unauthorized, let savedToken, !savedToken.isEmpty {
+                // A token AI Illuminati no longer knows (re-signed, list reset) never passes again: drop it and say hello
+                // once more without one, so the app registers again instead of being refused for ever. Once only: a
+                // Keychain that kept the token must not loop here.
+                tokenStore.save(nil)
                 disconnect(reason: err.message)
+                return connectNow(timeout: timeout, dropStaleToken: false)
+            } else {
+                var why = err.message
+                if err.code == ModelHubErrorCode.denied && !why.contains(L("다시 연결", "Reconnect")) {
+                    why += " " + L("'다시 연결'을 누르면 다시 시도해요.", "Press Reconnect to try again.")
+                }
+                disconnect(reason: why)
             }
             return .failure(err)
         }

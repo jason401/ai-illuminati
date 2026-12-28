@@ -65,8 +65,8 @@ import SwiftUI
              help: L("Eye of Providence는 AI Illuminati와 분리된 독립 앱이므로, 시스템 설정에서 화면 기록 · 손쉬운 사용 · 마이크 · 음성 인식을 한 번 켜 주세요.",
                      "Eye of Providence is an independent app separate from AI Illuminati. Enable Screen Recording, Accessibility, Microphone, and Speech Recognition once in System Settings.")) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(L("1. 화면 기록 허용 → 2. 손쉬운 사용 허용 → 3. 마이크·음성 인식 허용 → 4. AI Illuminati 승인 카드 허용",
-                       "1. Allow Screen Recording → 2. Allow Accessibility → 3. Allow Microphone & Speech → 4. Allow card in AI Illuminati"))
+                Text(L("1. 화면 기록 허용 → 2. 손쉬운 사용 허용 → 3. 마이크 허용 → 4. 음성 인식 허용. AI Illuminati와는 켜져 있으면 저절로 연결돼요.",
+                       "1. Allow Screen Recording → 2. Allow Accessibility → 3. Allow Microphone → 4. Allow Speech Recognition. The Eye connects to AI Illuminati by itself while it runs."))
                     .font(.system(size: 12))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -76,22 +76,32 @@ import SwiftUI
 
     private var modelHubCard: some View {
         card(title: L("ModelHub 연결", "ModelHub Connection"),
-             help: L("Eye of Providence는 AI Illuminati의 로컬 ModelHub API(modelhub.sock)로 모델 추론만 요청해요. 처음 연결할 때 AI Illuminati에 승인 카드가 떠요.",
-                     "Eye of Providence requests AI model inference from AI Illuminati over the local ModelHub API (modelhub.sock). First connection asks for approval in AI Illuminati.")) {
+             help: L("Eye of Providence는 AI Illuminati의 로컬 ModelHub API(modelhub.sock)로 모델 추론만 요청해요. AI Illuminati와 같은 서명으로 함께 설치되니 승인 없이 바로 연결돼요.",
+                     "Eye of Providence requests AI model inference from AI Illuminati over the local ModelHub API (modelhub.sock). It is installed with AI Illuminati under the same signature, so it connects without an approval.")) {
             row(L("상태", "Status")) {
-                Text(client.connectionState.label)
+                Text(client.isConnected ? client.connectionState.label : L("연결 안 됨", "Not connected"))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(client.isConnected ? Color.primary : Color.orange)
                 Spacer()
                 Button(L("다시 연결", "Reconnect")) { client.triggerReconnect() }
                 Button(L("AI Illuminati 열기", "Open AI Illuminati")) { eye.openAIIlluminati() }
             }
+            // The whole reason, on its own lines: it names what fixes the connection.
+            if !client.isConnected {
+                Text(client.connectionState.label)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10).padding(.bottom, 6)
+            }
             Divider()
             row(L("인증 토큰", "Auth token")) {
                 Text(client.tokenStore.load() == nil ? L("미발급", "Not issued") : L("키체인에 저장됨", "Saved in Keychain"))
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                 Spacer()
-                Button(L("토큰 초기화 및 재승인", "Reset Token & Re-approve")) { client.resetTokenAndReconnect() }
+                Button(L("토큰 초기화 후 다시 연결", "Reset Token & Reconnect")) { client.resetTokenAndReconnect() }
             }
         }
     }

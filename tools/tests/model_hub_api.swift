@@ -178,6 +178,62 @@ func testModelHubAPI() {
     NotificationCenter.default.removeObserver(mainWatch)
     if case .approved? = hangResult {} else { expect(false, "approval from a socket thread while the main thread reads switches finishes (no hang)") }
 
+    // The bundled Eye, signed with this app's own certificate: no card on a first install, a token AI Illuminati no
+    // longer knows replaced at once, a revoke kept until the row is removed. Any other signature still gets the card.
+    SealedSettings.set(nil, forKey: ModelHubClientsStore.settingsKey)
+    store.reload()
+    store.ownCertSHA256 = nil
+    expect(!store.isCompanion(ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: ModelHubClientsStore.companionBundleID,
+                                           signingCertSHA256: "")), "an unsigned build has no companion")
+    let mine = String(repeating: "5e", count: 32)
+    store.ownCertSHA256 = mine
+    let eye = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: ModelHubClientsStore.companionBundleID, signingCertSHA256: mine)
+    func eyeHello(_ peer: ModelHubPeer, _ token: String?) -> ModelHubAuthResult {
+        store.authenticate(peer: peer, appName: "Eye of Providence", token: token, cancel: RunCancellation())
+    }
+    seenCard = nil
+    var eyeToken = "", eyeID = ""
+    if case .approved(let c, let t) = eyeHello(eye, nil) { eyeToken = t ?? ""; eyeID = c.id }
+    expect(seenCard == nil && eyeToken.count == 64, "the bundled Eye registers without a card and gets a token")
+    if case .approved(let c, let t) = eyeHello(eye, eyeToken) {
+        expect(c.id == eyeID && t == nil, "the Eye's token reconnects it")
+    } else { expect(false, "the Eye's token reconnects it") }
+    if case .approved(let c, let t) = eyeHello(eye, String(repeating: "00", count: 32)) {
+        expect(t != nil && t != eyeToken && c.id != eyeID && seenCard == nil, "a stale Eye token is replaced without a card")
+        expect(store.clients.filter { $0.bundleID == eye.bundleID }.count == 1, "the Eye keeps one row")
+        eyeID = c.id
+    } else { expect(false, "a stale Eye token is replaced") }
+    // A broken seal: the Eye registers again by itself.
+    UserDefaults.app.set((UserDefaults.app.string(forKey: ModelHubClientsStore.settingsKey) ?? "") + " ", forKey: ModelHubClientsStore.settingsKey)
+    if case .approved(let c, let t) = eyeHello(eye, eyeToken) {
+        expect(t != nil && seenCard == nil && !SealedSettings.read(ModelHubClientsStore.settingsKey).broken, "a broken seal re-registers the Eye")
+        eyeID = c.id
+    } else { expect(false, "a broken seal re-registers the Eye") }
+    store.revoke(eyeID)
+    if case .denied(let code, _) = eyeHello(eye, nil) {
+        expect(code == ModelHubErrorCode.denied && seenCard == nil, "a revoked Eye stays out, without a card")
+    } else { expect(false, "a revoked Eye stays out") }
+    store.remove(eyeID)
+    if case .approved = eyeHello(eye, nil) {} else { expect(false, "removing the revoked row lets the Eye in again") }
+    expect(seenCard == nil, "the Eye never shows a card")
+    let otherCert = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: ModelHubClientsStore.companionBundleID,
+                                 signingCertSHA256: String(repeating: "6f", count: 32))
+    _ = eyeHello(otherCert, nil)
+    expect(seenCard != nil, "an Eye bundle ID with another certificate gets the card")
+    seenCard = nil
+    if case .denied(let code, _) = eyeHello(otherCert, String(repeating: "00", count: 32)) {
+        expect(code == ModelHubErrorCode.unauthorized && seenCard == nil, "another certificate's wrong token is refused as before")
+    } else { expect(false, "another certificate's wrong token is refused") }
+    // An unanswered card is asked again later; only a pressed deny says denied.
+    let timedPeer = ModelHubPeer(pid: getpid(), uid: geteuid(), bundleID: "local.test.timed", signingCertSHA256: String(repeating: "7a", count: 32))
+    store.askApproval = { _, _, _ in .timedOut }
+    if case .denied(let code, _) = eyeHello(timedPeer, nil) { expect(code == ModelHubErrorCode.timeout, "an unanswered card says timeout") }
+    else { expect(false, "an unanswered card does not approve") }
+    store.askApproval = { _, _, _ in .refused }
+    if case .denied(let code, _) = eyeHello(timedPeer, nil) { expect(code == ModelHubErrorCode.denied, "a refused card says denied") }
+    else { expect(false, "a refused card does not approve") }
+    store.ownCertSHA256 = nil
+
     // Restore cleanly through SealedSettings, then test:
     // 6. Real ProjectCenter.shared approval card path (askApproval == nil!) under AutoApproval scope .all wait 0!
     SealedSettings.set(nil, forKey: ModelHubClientsStore.settingsKey)

@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftUI
 import AIAccounts
 import AILocalization
@@ -8,7 +9,8 @@ import AIIntegrations
 
 // App wiring and policy for the local ModelHub API (modelhub.sock):
 // - Manages approved external client records sealed in Keychain-backed SealedSettings ("modelHubClients").
-// - Shows a `neverAuto` approval card when a newly signed app connects for the first time.
+// - Shows a `neverAuto` approval card when a newly signed app connects for the first time; the bundled Eye of
+//   Providence, signed with this app's own certificate, is registered without one.
 // - Exposes a Settings card to view, disconnect, or revoke approved external apps.
 final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @unchecked Sendable {
     static let settingsKey = "modelHubClients"
@@ -129,11 +131,42 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
         account.provider == .codex ? CodexMCP.off(account) : []
     }
 
+    /// Eye of Providence ships with this app: tools/companion.py builds it on this Mac with the same signing identity.
+    static let companionBundleID = "local.aiilluminati.eyeofprovidence"
+    /// Leaf certificate hash of this app's own signature; nil when unsigned or ad-hoc (tests, previews), so then no
+    /// app counts as the companion. Tests set it.
+    var ownCertSHA256: String? = ModelHubClientsStore.selfCertSHA256()
+
+    static func selfCertSHA256() -> String? {
+        var selfRef: SecCode?, staticRef: SecStaticCode?, infoRef: CFDictionary?
+        guard SecCodeCopySelf([], &selfRef) == errSecSuccess, let me = selfRef,
+              SecCodeCopyStaticCode(me, [], &staticRef) == errSecSuccess, let staticCode = staticRef,
+              SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &infoRef) == errSecSuccess,
+              let info = infoRef as? [String: Any] else { return nil }
+        let flags = (info[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+        guard flags & SecCodeSignatureFlags.adhoc.rawValue == 0,
+              let leaf = (info[kSecCodeInfoCertificates as String] as? [SecCertificate])?.first else { return nil }
+        return ModelHubCrypto.sha256Hex(SecCertificateCopyData(leaf) as Data)
+    }
+
+    /// The bundled Eye, signed with this very certificate: it is registered without a card, and a token it lost or
+    /// that no longer matches (re-signed, seal reset) is replaced at once, so a first install or an update never hangs.
+    static var revokedCompanion: String {
+        L("AI Illuminati 설정 → ModelHub 외부 앱에서 Eye of Providence 연결을 차단했어요. 그 줄을 지운 뒤 '다시 연결'을 누르세요.",
+          "Eye of Providence is revoked in AI Illuminati Settings → ModelHub External Apps. Remove that row, then press Reconnect.")
+    }
+
+    func isCompanion(_ peer: ModelHubPeer) -> Bool {
+        guard let mine = ownCertSHA256, !mine.isEmpty else { return false }
+        return peer.bundleID == Self.companionBundleID && peer.signingCertSHA256 == mine
+    }
+
     func authenticate(peer: ModelHubPeer, appName: String, token: String?, cancel: RunCancellation) -> ModelHubAuthResult {
         // Atomic read + token verification under lock (fail-closed if seal is broken).
         // A broken list reads empty (its narrowest value): no token passes, but the app gets a new card (with or without
         // its old token), as the user sets any broken switch again in the app; without that, one broken seal blocked
         // every app for good. No Keychain: nothing could be sealed, so no card either.
+        let companion = isCompanion(peer)
         let precheck: Result<ModelHubClientRecord?, ModelHubWireError> = lock.withLock {
             if SealedSettings.read(Self.settingsKey).broken {
                 cached = []; loaded = true
@@ -152,6 +185,15 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
                 }) {
                     return .success(match)
                 }
+            }
+            if companion {
+                // A revoke in Settings still holds; removing the row there lets the Eye in again.
+                if list.contains(where: { $0.revoked && $0.bundleID == peer.bundleID && $0.signingCertSHA256 == peer.signingCertSHA256 }) {
+                    return .failure(ModelHubWireError(ModelHubErrorCode.denied, Self.revokedCompanion))
+                }
+                return .success(nil)
+            }
+            if let token, !token.isEmpty {
                 return .failure(ModelHubWireError(ModelHubErrorCode.unauthorized,
                                                   L("인증 토큰이 맞지 않거나 연결이 해제되었어요.", "Client token is invalid or revoked.")))
             }
@@ -165,6 +207,7 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
         case .success(nil):
             break
         }
+        if companion { return register(peer: peer, appName: appName, keepRevoke: true) }
 
         // First-time registration (no token): require explicit user approval via a `neverAuto` card (outside lock!).
         let certShort = String(peer.signingCertSHA256.prefix(16))
@@ -186,9 +229,19 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
         let outcome = askApproval?(request, cancel, deadline)
             ?? ProjectCenter.shared.decision(request, token: cancel, deadline: deadline)
         guard outcome == .allowed else {
-            let code = cancel.isCancelled ? ModelHubErrorCode.cancelled : ModelHubErrorCode.denied
-            return .denied(code: code, message: L("사용자가 외부 앱 연결을 허용하지 않았어요.", "External app connection was denied."))
+            if cancel.isCancelled { return .denied(code: ModelHubErrorCode.cancelled, message: "Cancelled") }
+            // A card nobody answered is asked again later; only a pressed "deny" makes the app wait for the user.
+            if outcome == .timedOut {
+                return .denied(code: ModelHubErrorCode.timeout,
+                               message: L("AI Illuminati의 연결 승인 카드가 시간 안에 눌리지 않았어요. 곧 다시 물어요.",
+                                          "The approval card in AI Illuminati was not answered in time. It will ask again shortly."))
+            }
+            return .denied(code: ModelHubErrorCode.denied, message: L("사용자가 외부 앱 연결을 허용하지 않았어요.", "External app connection was denied."))
         }
+        return register(peer: peer, appName: appName)
+    }
+
+    private func register(peer: ModelHubPeer, appName: String, keepRevoke: Bool = false) -> ModelHubAuthResult {
         guard let rawToken = ModelHubCrypto.randomTokenHex(byteCount: 32) else {
             return .denied(code: ModelHubErrorCode.failed, message: "Could not generate client token")
         }
@@ -202,10 +255,13 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
         // Serialize the list update so concurrent revokes/approvals never overwrite each other. A list broken meanwhile
         // is dropped: only this approved app is kept.
         // The token goes out only once the list reads back whole (a Keychain that failed meanwhile saved no seal).
-        let committed: Bool = onMain {
-            let ok: Bool = lock.withLock {
+        let sameApp = { (r: ModelHubClientRecord) in r.bundleID == peer.bundleID && r.signingCertSHA256 == peer.signingCertSHA256 }
+        let committed: Bool? = onMain {
+            let ok: Bool? = lock.withLock {
                 let kept = SealedSettings.read(Self.settingsKey).broken ? [] : readSealedLocked()
-                var updated = kept.filter { !($0.bundleID == peer.bundleID && $0.signingCertSHA256 == peer.signingCertSHA256) }
+                // No card asked the user for the companion: a revoke made since its check stays (nil = revoked).
+                if keepRevoke, kept.contains(where: { $0.revoked && sameApp($0) }) { return nil }
+                var updated = kept.filter { !sameApp($0) }
                 updated.append(record)
                 saveSealedLocked(updated)
                 guard !SealedSettings.read(Self.settingsKey).broken, readSealedLocked().contains(where: { $0.id == record.id }) else {
@@ -217,6 +273,7 @@ final class ModelHubClientsStore: ObservableObject, ModelHubAuthorizer, @uncheck
             publish(lock.withLock { cached })
             return ok
         }
+        guard let committed else { return .denied(code: ModelHubErrorCode.denied, message: Self.revokedCompanion) }
         guard committed else {
             return .denied(code: ModelHubErrorCode.unauthorized,
                            message: L("권한 봉인을 확인할 수 없어 외부 앱 연결이 차단되었어요.",
@@ -268,8 +325,8 @@ struct ModelHubClientsCard: View {
     var body: some View {
         SettingsCard(
             title: L("ModelHub 외부 앱", "ModelHub External Apps"),
-            help: L("이 Mac의 다른 서명된 앱이 로컬 소켓으로 AI 모델만 요청할 수 있어요. 처음 연결할 때 승인 카드가 뜨고, 여기서 언제든 끊을 수 있어요.",
-                    "Other signed apps on this Mac can request AI models over the local socket. First connection asks with an approval card, and you can revoke access here anytime.")
+            help: L("이 Mac의 다른 서명된 앱이 로컬 소켓으로 AI 모델만 요청할 수 있어요. 함께 설치되는 Eye of Providence는 바로 연결되고, 다른 앱은 처음 연결할 때 승인 카드가 떠요. 여기서 언제든 끊을 수 있어요.",
+                    "Other signed apps on this Mac can request AI models over the local socket. Eye of Providence, installed with this app, connects at once; other apps ask with an approval card the first time. You can revoke access here anytime.")
         ) {
             if store.clients.isEmpty {
                 Text(L("연결된 외부 앱이 없어요. 외부 앱이 처음 연결하면 승인 카드가 떠요.",

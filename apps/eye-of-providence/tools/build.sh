@@ -169,4 +169,14 @@ if [[ "$MODE" == "--install" ]]; then
     exit 1
   fi
   echo "Installed: $TARGET"
+  # The Eye talks only to an AI Illuminati signed with this very certificate: say so now, not when it fails to connect.
+  for MAIN in "/Applications/AI Illuminati.app" "$HOME/Applications/AI Illuminati.app"; do
+    [[ -d "$MAIN" ]] || continue
+    MAIN_ANCHOR=$(codesign -d -r- "$MAIN" 2>&1 | sed -nE 's/.*identifier "local\.aiilluminati" and (anchor|certificate root =) H"([0-9a-fA-F]{40})".*/\2/p' | head -n 1 || true)
+    if [[ "${MAIN_ANCHOR:u}" != "${SIGNING_ID:u}" ]]; then
+      echo "Warning: $MAIN is not signed with this \"$SIGNING_NAME\" certificate; the Eye will not connect to it." >&2
+      echo "Install AI Illuminati again from this Mac so both apps share one signature." >&2
+    fi
+    break
+  done
 fi

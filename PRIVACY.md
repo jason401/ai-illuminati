@@ -92,7 +92,9 @@ It runs only on your Mac. The developer runs no server and collects no data from
   AI service answering that chat.
 - AI Illuminati no longer asks for microphone or speech recognition access. A separately installed app handles its own
   recording permissions. Approved ModelHub clients can send text and images for inference through personal accounts
-  or local models. School and work accounts are excluded. You can revoke an external app in Settings.
+  or local models. Eye of Providence, installed with the app, connects without an approval card only when it carries
+  the same signature as AI Illuminati on this Mac. School and work accounts are excluded. You can revoke an external
+  app in Settings.
   The old local history remains read-only and excluded from device sync.
 
 ## Skills and memory
@@ -158,5 +160,5 @@ Questions: open an issue at https://github.com/jason401/ai-illuminati/issues .
 - 직접 추가한 MCP 서버: 토큰은 키체인에 저장돼요. AI가 도구를 쓰면 인자는 그 서버로, 결과는 답하는 AI로 가요.
 - iPhone 페이지(기본 꺼짐): 이 Mac의 `127.0.0.1`에서만 열리고 Tailscale이 내 tailnet으로 연결해요. QR 안의 키가 있어야 열리고, 채팅·사진·승인·사용량이 Tailscale을 거쳐 iPhone 브라우저로 가요.
 - 내 Mac 모델은 이 Mac 밖으로 보내지 않아요(MLX 두 대(Beta)는 ssh로 다른 Mac 사용). Mac 제어는 기본 꺼짐이고, 스크린샷은 답하는 AI로 보내져요.
-- AI Illuminati는 마이크와 음성 인식 권한을 요청하지 않아요. 독립 앱이 직접 권한을 관리해요. 승인한 외부 앱은 ModelHub를 통해 글과 그림을 개인 계정 또는 로컬 모델에 보낼 수 있어요. 학교·회사 계정은 제외돼요. 설정에서 외부 앱 승인을 취소할 수 있어요. 이전 로컬 기록은 읽기 전용이고 기기 간 동기화에서 제외돼요.
+- AI Illuminati는 마이크와 음성 인식 권한을 요청하지 않아요. 독립 앱이 직접 권한을 관리해요. 승인한 외부 앱은 ModelHub를 통해 글과 그림을 개인 계정 또는 로컬 모델에 보낼 수 있어요. 함께 설치되는 Eye of Providence는 이 Mac에서 AI Illuminati와 같은 서명일 때만 승인 카드 없이 연결돼요. 학교·회사 계정은 제외돼요. 설정에서 외부 앱 승인을 취소할 수 있어요. 이전 로컬 기록은 읽기 전용이고 기기 간 동기화에서 제외돼요.
 - 연결 끊기: 사이드바 공동 폴더의 Google Drive를 오른쪽 클릭 → 연결 끊기(Google에서도 취소돼요), 또는 https://myaccount.google.com/permissions

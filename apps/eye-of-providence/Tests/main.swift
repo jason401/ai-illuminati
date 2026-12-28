@@ -428,7 +428,42 @@ func testModelHubClientAndRemoteBrain() {
     refused.stopAutoConnect()
     fake.script = nil
     expect(afterDenial == 1 && hellos == 2, "a denied hello waits for Reconnect instead of a new card every few seconds (\(afterDenial), \(hellos))")
-    print("PASS: ModelHubClient & RemoteScreenBrain (handshake, token persist, 0600 file handoff, stream, cancel, screen.session.*, disconnect recovery, protocol mismatch, no re-ask after denial)")
+    expect(refused.stateNow.label.contains(L("다시 연결", "Reconnect")), "a denial says how to ask again: \(refused.stateNow.label)")
+
+    // An unanswered card: asked again later (30 s), not every few seconds.
+    hellos = 0
+    fake.script = { op, _, reply, _ in
+        guard op == "hello" else { return false }
+        hellos += 1
+        reply(["type": "error", "code": ModelHubErrorCode.timeout, "message": "card not answered"])
+        return true
+    }
+    let unanswered = ModelHubClient(socketPath: { sock }, appName: "Eye of Providence",
+                                    tokenStore: ModelHubTokenStore(useRealKeychain: false), serverCheck: AnyModelHubServer())
+    unanswered.startAutoConnect()
+    Thread.sleep(forTimeInterval: 3.5)
+    unanswered.stopAutoConnect()
+    fake.script = nil
+    expect(hellos == 1, "an unanswered card is not asked again every few seconds (\(hellos))")
+
+    // A token AI Illuminati no longer knows: dropped, and the same connect registers again without one.
+    var staleHellos: [String?] = []
+    fake.script = { op, params, reply, _ in
+        guard op == "hello" else { return false }
+        staleHellos.append(params["token"] as? String)
+        guard params["token"] as? String == "stale-token" else { return false }
+        reply(["type": "error", "code": ModelHubErrorCode.unauthorized, "message": "Client token is invalid or revoked."])
+        return true
+    }
+    let staleTokens = ModelHubTokenStore(useRealKeychain: false)
+    staleTokens.save("stale-token")
+    let stale = ModelHubClient(socketPath: { sock }, appName: "Eye of Providence", tokenStore: staleTokens, serverCheck: AnyModelHubServer())
+    let staleRes = stale.connectNow(timeout: 5)
+    fake.script = nil
+    expect(stale.isConnected && staleTokens.load() == fake.issuedToken && staleHellos == ["stale-token", nil],
+           "a stale token is dropped and a new one taken in the same connect: \(staleRes) \(staleHellos)")
+    stale.disconnect()
+    print("PASS: ModelHubClient & RemoteScreenBrain (handshake, token persist, 0600 file handoff, stream, cancel, screen.session.*, disconnect recovery, protocol mismatch, no re-ask after denial or an unanswered card, stale token replaced)")
 }
 
 // Exercise the app's background loop without calling connectNow or nudging it to retry.

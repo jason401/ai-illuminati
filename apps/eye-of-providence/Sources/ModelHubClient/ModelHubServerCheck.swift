@@ -32,9 +32,16 @@ struct SignedIlluminatiServer: ModelHubServerCheck {
         guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit as String: tokenData] as CFDictionary, [], &codeRef) == errSecSuccess,
               let code = codeRef, SecCodeCheckValidity(code, [], nil) == errSecSuccess,
               let peer = Self.signer(of: code), peer.bundleID == Self.bundleID else { return notIlluminati }
+        // Both are real AI Illuminati and Eye builds from here on: say which signature is off and what fixes it.
         var selfRef: SecCode?
-        guard SecCodeCopySelf([], &selfRef) == errSecSuccess, let me = selfRef, let mine = Self.signer(of: me),
-              mine.certSHA256 == peer.certSHA256 else { return notIlluminati }
+        guard SecCodeCopySelf([], &selfRef) == errSecSuccess, let me = selfRef, let mine = Self.signer(of: me) else {
+            return L("Eye of Providence가 AI Illuminati 서명 없이 빌드됐어요. AI Illuminati 설치 프로그램으로 다시 설치해 주세요.",
+                     "Eye of Providence was built without the AI Illuminati signature. Install it again with the AI Illuminati installer.")
+        }
+        guard mine.certSHA256 == peer.certSHA256 else {
+            return L("AI Illuminati와 Eye of Providence의 서명이 달라요. Eye of Providence를 휴지통으로 옮기고 AI Illuminati를 다시 설치하면 같은 서명으로 설치돼요.",
+                     "AI Illuminati and Eye of Providence are signed differently. Move Eye of Providence to the Trash and install AI Illuminati again; it installs Eye of Providence with the same signature.")
+        }
         return nil
     }
 

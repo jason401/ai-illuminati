@@ -8,9 +8,11 @@ build, signature, settings, Keychain items, permissions and tests.
   `/Applications/Eye of Providence.app`. Off by default: it starts only when you open it, and quits by itself after
   15 idle minutes (Settings: 5 / 15 / 30 / 60 minutes / never; a bench inbox pauses it).
 - Models: only through AI Illuminati's generic local ModelHub API v1
-  (`~/Library/Application Support/AI Illuminati/modelhub.sock`, NDJSON over `AF_UNIX`). The first connection shows an
-  approval card in AI Illuminati; the token it issues stays in this app's Keychain item. When AI Illuminati is not
-  running the panel says so and reconnects when it comes back.
+  (`~/Library/Application Support/AI Illuminati/modelhub.sock`, NDJSON over `AF_UNIX`). Signed with the same certificate as
+  AI Illuminati (the joint installation below), the Eye is registered without an approval card; the token it is issued
+  stays in this app's Keychain item, and a token AI Illuminati no longer knows is dropped and replaced at once. When AI
+  Illuminati is not running, or the two signatures differ, the panel says so and what fixes it, and reconnects when
+  it can.
 - Independence: nothing here imports or reads AI Illuminati's `app/` or `tools/` at build or test time, and the main app has no runtime dependency on this folder. The installer skips a missing source folder.
 
 ## Joint installation

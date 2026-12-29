@@ -497,7 +497,9 @@ ModelHub values (`ModelHubValues.swift`, 2026-12-25, A7): `ModelKind` (`cloud`/`
 `localOnly` plus `saved`/`init?(saved:)` for `models.json` `roles`), `ModelAsk` (per-call pick criteria), `ModelPick`
 (`picked`/`unavailable`/`none`), and `ModelTurn` (role+text turn value for local prompt encoding without AIChat types).
 `PickMoment` (2026-12-29, `newMessage`/`continuing`): what `AccountRule.pick` is told about the moment, so the chat need not
-know the rule. `ModelAsk.answerer` (A8) lets chat identify the resolved local account answering this turn so the judge reuses only that model.
+know the rule. `ModelAsk.previous` (account ID, default nil) and `ModelAsk.moment` (default `.continuing`) let clients
+pass continuity across the module boundary without implementing switching policy.
+`ModelAsk.answerer` (A8) lets chat identify the resolved local account answering this turn so the judge reuses only that model.
 `LocalLoad` (A9, with `Memory`, `Pressure` and an init): the local model in memory and the Mac's memory as plain values, so
 the chat's local chip can read ModelHub's summary without AIRuntime's LocalWatch/LocalGauge types in its signatures.
 A10 run values (2026-12-25), so ModelHub's run calls name no engine type (ImageEngine, EyeEngine move to AILocal in D2):
@@ -915,15 +917,19 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   personal account eligibility and screen permission. The CLI adapter declares which models accept screen images.
   The screen role retains the existing storage key `eye.step` for compatibility. External clients supply their own choice.
   Test coverage includes testRouteJudged, testModelHub and testModelHubList.
-- `AccountRule` (2026-12-29, `AccountRule.swift`: `pick(_:usage:previous:moment:now:localReady:)`, `Why` (`kept`/`doubled`/
-  `best`/`local`/`last`)) is the one Auto account rule, so chat and Eye stop choosing by two different rules (2/5: AIChat's
-  `AutoPick.choose(rank: .resetPace)`/`paced` call it with the chat's filtered candidates and `.newMessage` for a user
-  message's first pick; Eye moves from `CloudResolver.best` in a later step). `threshold` and `pace(_:now:)` (2/5) are
-  public so AutoPick's 10% bar and the pace its tests and TODO numbers read are this rule's, not a second copy. Callers pass only state: accounts already filtered (Enterprise lock, Auto off, login needed, failed),
-  readings, the previous account and AIModels' `PickMoment` (`newMessage`/`continuing`). The rule is AutoPick's reset pace
-  (10% kept, school 90%, 6 h floor, 7 days when unknown or stale, local, most left) plus one change: a new message moves
-  from a previous account with enough left only when the best pace is more than twice its own. `Why` is for logs and
-  tests; `localReady` defaults to `ModelHub.localReady` and lets tests stand in for this Mac. Tested in todo_work
+- **Auto account selection** lives in AIRuntime's `AccountRule`. Chat's `AutoPick.choose(rank: .resetPace)` via
+  `paced` and `ModelHub.pick` with `.auto` via `CloudResolver.best` both call `AccountRule.pick`. Clients supply
+  state (`previous`, `moment`, `allowed` for Enterprise lock or consent) and task requirements. TODO crew and
+  `.weeklyLeft` for reviewers and meetings still use AIChat's `AutoPick`.
+  Both limits must have at least 10% left. Within a provider, reset pace favors school accounts within 90% of
+  the best pace. An eligible previous account stays unless a `.newMessage` has a candidate above twice its pace.
+  ModelHub checks all providers before relaxing the floor. In each pass the highest bench score wins, then provider
+  order, then the account rule. The second pass alone uses the largest positive `leftNow` within each tie.
+  Eye sends consented accounts, failed models, scores and the previous Auto account to `models.pick` before each
+  paid step. Socket picks always use `.continuing`. Menu previews use the last snapshot. If a pick fails,
+  Eye stops the cloud step without sending the screen to a preview account. The screen and external-app exclusions still apply.
+  `threshold` and `pace(_:now:)` expose the same values to AutoPick and its tests. `Why` is for logs and
+  tests. `localReady` defaults to `ModelHub.localReady` and lets tests stand in for this Mac. Tested in todo_work
   `testAccountRule` (with `continuing` it matches `AutoPick.choose(rank: .resetPace)`). `spent(_:now:)` (4/5) is public
   so a chat with an account picked by hand stops before running one whose 5-hour or weekly limit is at 0% (fresh reading,
   known reset ahead) and says when it resets; that account has no 10% floor. Tested in `testAccountRule` and project_work

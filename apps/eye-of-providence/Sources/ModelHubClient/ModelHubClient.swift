@@ -562,17 +562,21 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
     }
 
     func pickModel(choice: ModelChoice, purpose: String = "screen", need: [ModelAbility] = [.vision, .ephemeral],
-                   skip: [String] = [], probe: Bool = false) -> Result<ModelPick, ModelHubClientError> {
+                   skip: [String] = [], probe: Bool = false, previous: String? = nil,
+                   allowed: [String]? = nil, scores: [String: Double] = [:]) -> Result<ModelPick, ModelHubClientError> {
         guard let choiceJSON = try? ModelHubJSON.from(ModelHubChoiceDTO(choice)) else {
             return .failure(ModelHubClientError(ModelHubErrorCode.invalidRequest, "Failed to encode choice"))
         }
-        let params: [String: ModelHubJSON] = [
+        var params: [String: ModelHubJSON] = [
             "choice": choiceJSON,
             "purpose": .string(purpose),
             "need": .array(need.map { .string($0.rawValue) }),
             "skip": .array(skip.map { .string($0) }),
             "probe": .bool(probe)
         ]
+        if let previous { params["previous"] = .string(previous) }
+        if let allowed { params["allowed"] = .array(allowed.map(ModelHubJSON.string)) }
+        if !scores.isEmpty { params["scores"] = .object(scores.mapValues(ModelHubJSON.double)) }
         return sendRequest(op: "models.pick", params: params, timeout: 15).map { data in
             let obj = data.objectValue ?? [:]
             switch obj["status"]?.stringValue {
@@ -606,7 +610,7 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
         }
     }
 
-    func inferRun(ref: ModelRef, callerId: String? = nil, prompt: String, images: [Data] = [],
+    func inferRun(ref: ModelRef, callerId: String? = nil, previous: String? = nil, prompt: String, images: [Data] = [],
                   ephemeral: Bool = true, stream: Bool = true, purpose: String = "screen",
                   timeoutSec: TimeInterval = 120, cancel: RunCancellation? = nil,
                   onEvent: ((String) -> Void)? = nil, onChunk: ((String) -> Void)? = nil) -> Result<String, ModelHubClientError> {
@@ -623,6 +627,7 @@ final class ModelHubClient: ObservableObject, @unchecked Sendable {
                 "timeoutSec": .double(timeoutSec)
             ]
             if let callerId { params["callerId"] = .string(callerId) }
+            if let previous { params["previous"] = .string(previous) }
             if !inputs.isEmpty, let encoded = try? ModelHubJSON.from(inputs) { params["images"] = encoded }
             return self.sendRequest(op: "infer.run", params: params, timeout: timeoutSec + 10,
                                     cancel: cancel, onEvent: onEvent, onChunk: onChunk).flatMap { data in

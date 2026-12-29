@@ -58,7 +58,8 @@ public enum ModelHub {
             let providers = Account.Provider.allCases.filter { $0.traits.kind == .cloud }
             if online, let pick = CloudResolver.best(accounts, usage: usage, providers: providers, tier: tier,
                                                      allowed: allowed, models: models, googleReachable: googleReachable,
-                                                     need: need, skip: ask.skip, score: ask.score) {
+                                                     need: need, skip: ask.skip, score: ask.score,
+                                                     previous: ask.previous, moment: ask.moment) {
                 return .picked(CloudResolver.info(pick), note: nil)
             }
         case .localOnly: break

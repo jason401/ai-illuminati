@@ -53,7 +53,7 @@ import Darwin
     let eye = hub.makeEye()
     defer { eye.setChoice(.localOnly); eye.turnOff() }
     eye.setChoice(.fixed(.cloud(accountID: accountID, model: "haiku", effort: "low")))
-    expect(eye.selectCloud() != nil && eye.usingCloud && eye.cloud?.account.id == accountID, "controller selects the fake Claude account")
+    expect(eyeSelectCloud(eye) != nil && eye.usingCloud && eye.cloud?.account.id == accountID, "controller selects the fake Claude account")
     let display = CGRect(x: 0, y: 0, width: 1512, height: 982)
     let marks = EyeMarkSnapshot(appBundle: "com.apple.Safari", appPID: 1, display: display,
                                 marks: [EyeMark(number: 7, role: "AXTextField", label: "To", box: CGRect(x: 100, y: 100, width: 200, height: 24))])

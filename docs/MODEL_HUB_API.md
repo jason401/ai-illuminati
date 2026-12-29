@@ -37,6 +37,12 @@ Match responses by request ID. Consume streaming chunks and events until an `ok`
 | Screen | `screen.session.` followed by `start`, `keyframe`, `delta`, `decide`, `score`, `checkpoint`, `restore`, `reset` or `stop` |
 | Local engine | `screen.engine.install`, `screen.model.pull` |
 
+`models.pick` and `infer.run` accept optional `params.previous` (last account ID string, absent means none). Auto can keep it on `models.pick`. `infer.run` always uses the authorized `ref`.
+For `models.pick`, Eye can narrow cloud access with `allowed` (an array of consented account IDs) and send
+`scores` (model ID to numeric bench score). Omit either to use the server defaults. A measured model
+beats an unmeasured one within the same quota pass. Socket requests always continue the same work.
+Malformed lists or scores (including null) return `invalid_request`. The server still checks every account.
+
 The server enforces account restrictions, tool isolation and input limits. Clients handle
 screen capture, consent to send images, any resulting actions and user confirmation.
 The API grants no Mac input or chat access. Use private, caller-owned image files

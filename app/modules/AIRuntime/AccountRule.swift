@@ -2,8 +2,8 @@ import Foundation
 import AIAccounts
 import AIModels
 
-// The one rule for which account answers when the user left it on Auto (chat through AIChat's AutoPick since 2/5, Eye
-// through CloudResolver from a later step). Callers pass only state: the accounts they may use (Enterprise lock, Auto
+// Shared by chat's AutoPick (.resetPace) and ModelHub's CloudResolver (Auto within a provider).
+// Callers pass only state: the accounts they may use (Enterprise lock, Auto
 // off, login needed and failed accounts already left out), the readings, the account that answered last and whether this
 // is a new user message or the same work going on. It reads no settings and starts nothing.
 public enum AccountRule {

@@ -1,3 +1,4 @@
+import Foundation
 import AIAccounts
 import AILocalization
 import AIModels
@@ -13,9 +14,10 @@ enum CloudResolver {
 
     static func best(_ accounts: [Account], usage: [String: AIUsage], providers: [Account.Provider], tier: ModelTier,
                      allowed: (Account) -> Bool, models: (Account) -> [String], googleReachable: () -> Bool = { false },
-                     need: Set<ModelAbility> = [], skip: Set<String> = [], score: ((ModelInfo) -> Double?)? = nil) -> Pick? {
+                     need: Set<ModelAbility> = [], skip: Set<String> = [], score: ((ModelInfo) -> Double?)? = nil,
+                     previous: String? = nil, moment: PickMoment = .continuing) -> Pick? {
         guard let policy = rules[tier] else { return nil }
-        var winner: Pick?, high: Double?
+        let now = Date()
         var google: Bool?
         func reachable() -> Bool {
             if let google { return google }
@@ -23,40 +25,55 @@ enum CloudResolver {
             google = result
             return result
         }
-        // Stable sort preserves menu order on ties. Without scores stop before probing a later provider.
-        for provider in providers {
-            guard let rule = policy[provider.traits.catalog], let cli = CLIAdapters.adapter(provider) else { continue }
-            let ready = accounts.compactMap { account -> (Account, Double)? in
-                guard account.provider == provider, allowed(account) else { return nil }
-                let reading = usage[account.id], left = reading?.leftNow ?? 50
-                return reading?.needsLogin != true && left > 0 ? (account, left) : nil
-            }.sorted { $0.1 > $1.1 }
-            for (account, _) in ready {
-                let pick: Pick
-                switch rule {
-                case .quick:
-                    guard let quick = cli.quickPick({ models(account) }, googleReachable: reachable) else { continue }
-                    pick = Pick(account: account, model: quick.model, effort: quick.effort)
-                case .named(let model):
-                    pick = Pick(account: account, model: model, effort: "low")
-                case .mid:
-                    guard provider.traits.catalog != .list || reachable(),
-                          let model = midModel(models(account)) else { continue }
-                    pick = Pick(account: account, model: model, effort: "low")
+        // Try every provider above the floor before allowing any low account. Within each pass a measured
+        // score beats an unmeasured model, then provider order breaks ties. No score: avoid later probes.
+        for fallback in [false, true] {
+            var winner: Pick?, high: Double?
+            for provider in providers {
+                guard let rule = policy[provider.traits.catalog], let cli = CLIAdapters.adapter(provider) else { continue }
+                let rows = accounts.compactMap { account -> (pick: Pick, score: Double?)? in
+                    guard account.provider == provider, allowed(account) else { return nil }
+                    let reading = usage[account.id]
+                    guard reading?.needsLogin != true, AccountRule.enough(reading, now: now) != fallback else { return nil }
+                    if fallback && (reading?.leftNow ?? 50) <= 0 { return nil }
+                    let pick: Pick
+                    switch rule {
+                    case .quick:
+                        guard let quick = cli.quickPick({ models(account) }, googleReachable: reachable) else { return nil }
+                        pick = Pick(account: account, model: quick.model, effort: quick.effort)
+                    case .named(let model):
+                        pick = Pick(account: account, model: model, effort: "low")
+                    case .mid:
+                        guard provider.traits.catalog != .list || reachable(),
+                              let model = midModel(models(account)) else { return nil }
+                        pick = Pick(account: account, model: model, effort: "low")
+                    }
+                    guard !skipped(pick, skip) else { return nil }
+                    if need.isEmpty && score == nil { return (pick, nil) }
+                    let row = info(pick)
+                    guard need.isSubset(of: row.abilities) else { return nil }
+                    return (pick, score?(row))
                 }
-                guard !skipped(pick, skip) else { continue }
-                if need.isEmpty && score == nil { return pick }
-                let row = info(pick)
-                guard need.isSubset(of: row.abilities) else { continue }
-                guard let score else { return pick }
-                if winner == nil { winner = pick }
-                if let value = score(row), high.map({ value > $0 }) ?? true {
-                    winner = pick
-                    high = value
+                guard !rows.isEmpty else { continue }
+                let top = rows.compactMap(\.score).max()
+                if winner != nil {
+                    guard let top, high.map({ top > $0 }) ?? true else { continue }
                 }
+                let tied = rows.filter { $0.score == top }.map(\.pick)
+                if fallback {
+                    // Preserve the old positive-left fallback, including its stable ties and no school bonus.
+                    func left(_ pick: Pick) -> Double { usage[pick.account.id]?.leftNow ?? 50 }
+                    winner = tied.max { left($0) < left($1) }
+                } else if let best = AccountRule.pick(tied.map(\.account), usage: usage, previous: previous,
+                                                      moment: moment, now: now) {
+                    winner = tied.first { $0.account.id == best.account.id }
+                }
+                if score == nil { return winner }
+                high = top
             }
+            if let winner { return winner }
         }
-        return winner
+        return nil
     }
 
     static let midWords = ["terra", "sol"]

@@ -123,6 +123,10 @@ enum EyeConsent {
         let model: String?
         let effort: String?
         var ref: ModelRef { .cloud(accountID: account.id, model: model, effort: effort) }
+        func matches(_ row: ModelInfo) -> Bool {
+            guard case .cloud(let id, let name, _) = row.ref else { return false }
+            return id == account.id && name == model
+        }
     }
 
     @Published private(set) var cloud: CloudStep?
@@ -130,6 +134,7 @@ enum EyeConsent {
     private var activeCloud: CloudStep? { taskCloud?.step ?? cloud }
     @Published private(set) var broken: [String: String] = [:]
     private var cloudCancel: RunCancellation?
+    private var previousCloudID: String?   // last Auto call, never a menu preview or warmup
     private var activeCallerID: String?
     private var activeCallerKey: String?
     private var switched: String?
@@ -362,6 +367,7 @@ enum EyeConsent {
 
     func turnOff(why: String? = nil) {
         run.stop()
+        previousCloudID = nil
         cloud = nil
         overlay?.hideCursor()
         state = why.map { .failed($0) } ?? .off
@@ -437,12 +443,26 @@ enum EyeConsent {
         Self.who(pick.account) + (pick.model.map { " · " + modelTitle(pick.account, $0) } ?? "")
     }
 
+    private func autoModels(_ tier: ModelTier) -> [ModelInfo] {
+        let snap = client.snapshot, consent = EyeConsent.read()
+        return snap.models.filter { row in
+            guard case .cloud(let id, let model?, _) = row.ref, row.unusable == nil, row.tier == tier,
+                  broken["\(id)|\(model)"] == nil, let account = snap.accounts.first(where: { $0.id == id }),
+                  !account.isSchool else { return false }
+            return EyeConsent.covers(consent, id, any: tier != .small)
+        }
+    }
+
+    private func benchScore(_ row: ModelInfo) -> Double {
+        guard case .cloud(_, let model?, _) = row.ref else { return -.infinity }
+        return EyeBench.score(model, accurate: row.tier == .medium) ?? -.infinity
+    }
+
     func brainPick() -> ModelPick {
         guard client.isConnected else {
             return .unavailable(L("AI Illuminati ModelHub에 연결되지 않았어요", "Not connected to AI Illuminati ModelHub"))
         }
         let snap = client.snapshot
-        let consent = EyeConsent.read()
         switch choice {
         case .localOnly, .fixed(.local):
             if let local = snap.models.first(where: { $0.kind == .local && $0.unusable == nil }) {
@@ -460,28 +480,12 @@ enum EyeConsent {
             }
             return .unavailable(pickedProblem ?? L("선택한 모델을 쓸 수 없어요", "Selected model is unavailable"))
         case .auto(let tier):
-            let any = tier != .small
-            let accurate = tier == .medium
-            let usableCloud = snap.models.filter { row in
-                // Only the tier Auto stands for (fast: Haiku, small ChatGPT; accurate: Sonnet, Terra, Sol), as the consent says.
-                guard case .cloud(let aid, let m?, _) = row.ref, row.unusable == nil, row.tier == tier else { return false }
-                guard broken["\(aid)|\(m)"] == nil else { return false }
-                guard let acc = snap.accounts.first(where: { $0.id == aid }), !acc.isSchool else { return false }
-                return EyeConsent.covers(consent, aid, any: any)
-            }.enumerated().sorted { a, b in
-                // As the in-app Eye did: a model the bench measured beats one it did not; ties keep the hub's order.
-                func score(_ row: ModelInfo) -> Double? {
-                    if case .cloud(_, let m?, _) = row.ref { return EyeBench.score(m, accurate: accurate) }
-                    return nil
-                }
-                switch (score(a.element), score(b.element)) {
-                case let (x?, y?) where x != y: return x > y
-                case (.some, nil): return true
-                case (nil, .some): return false
-                default: return a.offset < b.offset
-                }
-            }.map(\.element)
-            if let best = usableCloud.first { return .picked(best, note: nil) }
+            // A synchronous preview for the menu and warmup. The hub picks again before a paid step.
+            let rows = autoModels(tier)
+            if let cloud, cloud.account.id == previousCloudID, let current = rows.first(where: cloud.matches) {
+                return .picked(current, note: nil)
+            }
+            if let best = rows.max(by: { benchScore($0) < benchScore($1) }) { return .picked(best, note: nil) }
             if localReady, let local = snap.models.first(where: { $0.kind == .local && $0.unusable == nil }) {
                 return .picked(local, note: nil)
             }
@@ -699,13 +703,35 @@ enum EyeConsent {
         return switched ?? cloud.map { modelTitle($0) } ?? ModelRecord.shortTitle(currentScreenRepo())
     }
 
-    func selectCloud() -> String? {
+    private func stepPick() async -> CloudStep? {
+        guard case .auto(let tier) = choice else { return cloudPick() }
+        let rows = autoModels(tier)
+        guard !rows.isEmpty else { return nil }
+        var allowed = Set<String>(), scores: [String: Double] = [:]
+        for row in rows {
+            guard case .cloud(let id, let model?, _) = row.ref else { continue }
+            allowed.insert(id)
+            let score = benchScore(row)
+            if score.isFinite { scores[model] = score }
+        }
+        let hub = client, previous = previousCloudID, skip = Array(broken.keys)
+        let result = await Task.detached { [allowed, scores] in
+            hub.pickModel(choice: .auto(tier), skip: skip, previous: previous, allowed: Array(allowed), scores: scores)
+        }.value
+        // Consent, the catalog or the active task may have changed while the socket was answering.
+        guard !Task.isCancelled, choice == .auto(tier), taskCloud == nil, hub.isConnected,
+              case .success(let found) = result, let step = cloud(of: found), allowed.contains(step.account.id),
+              autoModels(tier).contains(where: step.matches) else { return nil }
+        return step
+    }
+
+    func selectCloud() async -> String? {
         switched = nil
         if let task = taskCloud {
             guard benchCloudProblem(task.step, tier: task.tier, consent: EyeConsent.read()) == nil else { return nil }
             return title(task.step)
         }
-        guard let pick = cloudPick() else { return nil }
+        guard let pick = await stepPick() else { return nil }
         let before = cloud
         cloud = pick
         guard isAuto, let before, before != pick else { return title(pick) }
@@ -752,6 +778,7 @@ enum EyeConsent {
         guard let pick = activeCloud else { out.yield(.end(nil)); out.finish(); return events }
         let token = RunCancellation()
         cloudCancel = token
+        if isAuto && taskCloud == nil { previousCloudID = pick.account.id }
         let instr = EyeInstructions.promptSuffix(for: instructions), sink = out!
         let ref = pick.ref
         let cid = callerID(for: pick)

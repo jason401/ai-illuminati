@@ -107,9 +107,13 @@ public struct ModelAsk {
     public var allowed: (Account) -> Bool                          // Enterprise lock, consent, screen permission: feature's own rule
     public var score: ((ModelInfo) -> Double?)?                    // task-specific score (Eye bench); nil uses ModelHub's order
     public var skip: Set<String>                                   // models that failed in this run (e.g. credits)
+    public var previous: String?                                 // last cloud account id, if any
+    public var moment: PickMoment
 
     public init(need: Set<ModelAbility> = [], allowed: @escaping (Account) -> Bool = { _ in true },
-                score: ((ModelInfo) -> Double?)? = nil, skip: Set<String> = []) {
+                score: ((ModelInfo) -> Double?)? = nil, skip: Set<String> = [],
+                previous: String? = nil, moment: PickMoment = .continuing) {
+        self.previous = previous; self.moment = moment
         self.need = need; self.allowed = allowed; self.score = score; self.skip = skip
     }
 }

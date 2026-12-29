@@ -100,7 +100,7 @@ public struct EyeAnswer: Sendable {
     var modelTitle: String { get }
     /// Before each paid call: who answers (Auto picks again and names a change; a model the user picked is checked
     /// again). nil: none may now, and `cloudUnavailable` says what happens.
-    func selectCloud() -> String?
+    func selectCloud() async -> String?
     /// One paid call as it goes (7/9): Claude's lines while it writes on, then the end (EyeCloudEvent); the loop runs the
     /// first line at once and the others one by one (6/9). `cancelCloud` stops it.
     func decideCloud(png: Data, screen: CGSize, goal: String, note: String, stepID: UUID) -> AsyncStream<EyeCloudEvent>

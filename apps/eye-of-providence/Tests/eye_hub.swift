@@ -35,6 +35,13 @@ final class EyeTestHub: @unchecked Sendable {
     private var queue: [Step] = []
     private var made: [Call] = []
     private var cancels = 0
+    private var lastPick: [String: Any] = [:]
+    var pickParams: [String: Any] { lock.withLock { lastPick } }
+    var pickOverride: Result<[String: Any], ModelHubClientError>? {
+        get { lock.withLock { forced } }
+        set { lock.withLock { forced = newValue } }
+    }
+    private var forced: Result<[String: Any], ModelHubClientError>?
     // models.list / status
     var accounts: [[String: Any]] { get { lock.withLock { _accounts } } set { lock.withLock { _accounts = newValue } } }
     var models: [[String: Any]] { get { lock.withLock { _models } } set { lock.withLock { _models = newValue } } }
@@ -131,6 +138,21 @@ final class EyeTestHub: @unchecked Sendable {
         case "models.list":
             let (a, m, x) = lock.withLock { (_accounts, _models, _excluded) }
             reply(["type": "ok", "data": ["accounts": a, "models": m, "excluded": x]])
+        case "models.pick":
+            lock.withLock { lastPick = p }
+            let allowed = p["allowed"] as? [String] ?? []
+            let tier = (p["choice"] as? [String: Any])?["tier"] as? String
+            let override = pickOverride
+            if case .failure(let error) = override {
+                reply(["type": "error", "code": error.code, "message": error.message])
+                return true
+            }
+            let pick = (try? override?.get()) ?? models.first { row in
+                guard let ref = row["ref"] as? [String: Any], let id = ref["accountId"] as? String else { return false }
+                return allowed.contains(id) && row["tier"] as? String == tier && row["unusable"] == nil
+            }
+            if let pick { reply(["type": "ok", "data": ["status": "picked", "picked": pick]]) }
+            else { reply(["type": "ok", "data": ["status": "none"]]) }
         case "infer.run":
             run(p, reply, cancelled)
         case "screen.session.start":
@@ -210,6 +232,17 @@ final class EyeTestHub: @unchecked Sendable {
             reply(["type": "error", "code": ModelHubErrorCode.timeout, "message": "Model request timed out"])
         }
     }
+}
+
+@MainActor func eyeSelectCloud(_ eye: EyeController) -> String? {
+    var result: String?, finished = false
+    Task { @MainActor in
+        result = await eye.selectCloud()
+        finished = true
+    }
+    eyeSpin(5) { finished }
+    expect(finished, "cloud selection completed")
+    return result
 }
 
 /// Runs the main run loop (main-actor tasks, the client's published values) until `done` or `seconds` pass.

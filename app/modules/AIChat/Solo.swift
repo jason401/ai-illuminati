@@ -107,13 +107,9 @@ public enum AutoPick {
 
     static func pace(_ usage: AIUsage?, now: Date) -> Double { AccountRule.pace(usage, now: now) }
 
-    // Stay with the current account while it has enough left. Otherwise, among accounts with enough
-    // 5-hour usage left, the one ranked first by `rank` (Enterprise first when close). If none
-    // has enough, the one with the most left at all (still above 0).
-    // Illuminati has no usage limit, so it would always have the most left: it comes after every cloud account with enough
-    // left and before those without (when a model fits in memory now), and a chat it took goes back to the cloud once one
-    // has enough again. `moment` matters only for `.resetPace`: a new user message may move from the current account
-    // (AccountRule's twice-the-pace rule); `.continuing` (the default) always keeps it while it has enough.
+    // Chat delegates .resetPace to AccountRule, shared with ModelHub Auto. Only a new message can switch
+    // from a previous account above both limits for more than twice the pace. Reviewers and meetings
+    // still use .weeklyLeft here. Both paths prefer a ready local model to cloud accounts below the floor.
     static func choose(_ accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?, current: String?,
                        excluded: Set<String> = [], rank: Rank = .weeklyLeft, moment: PickMoment = .continuing, now: Date = Date()) -> Account? {
         if rank == .resetPace { return paced(accounts, usage: usage, lock: lock, current: current, excluded: excluded, moment: moment, now: now)?.account }

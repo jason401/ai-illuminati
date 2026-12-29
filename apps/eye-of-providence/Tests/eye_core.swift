@@ -1035,7 +1035,7 @@ func eyeKeepChoice() -> () -> Void {
         eye.endBenchModel()
         expect(!eye.usingCloud, "endBenchModel clears override")
 
-        expect(eye.beginBenchModel("sonnet") == nil && eye.selectCloud()?.lowercased().contains("sonnet") == true
+        expect(eye.beginBenchModel("sonnet") == nil && eyeSelectCloud(eye)?.lowercased().contains("sonnet") == true
                && eye.modelTitle.lowercased().contains("sonnet"), "sonnet resolves and selectCloud uses it")
         eye.endBenchModel()
 
@@ -1155,7 +1155,7 @@ func eyeKeepChoice() -> () -> Void {
     expect(eye.unusable(account(claude), "sonnet") == "Sign in again", "sign in again")
     catalog()
     eye.setChoice(.fixed(.cloud(accountID: claude, model: "fable", effort: "low")))
-    _ = eye.selectCloud()
+    _ = eyeSelectCloud(eye)
     let movedOn = eye.cloudFailed("Fable 5.1 requires usage credits. Switch to another model")
     expect(!movedOn && eye.unusable(account(claude), "fable") == L("usage credits가 필요해요", "Needs usage credits")
            && eye.unusable(account(codex), "gpt-9") != nil && eye.unusable(account(codex), "gpt-image-2") != nil,
@@ -1214,7 +1214,7 @@ func eyeKeepChoice() -> () -> Void {
     expect(eye.choice == sonnet && UserDefaults.app.string(forKey: EyeController.choiceKey) == sonnet.saved, "off: the pick is saved at once")
     expect(eye.cloudPick()?.model == "sonnet" && eye.cloudPick()?.account.id == claude, "the picked account and model")
     catalog(claudeWhy: "No usage left")
-    expect(eye.cloudPick() == nil && eye.selectCloud() == nil && eye.pickedProblem != nil, "out of usage: no pick at all, never ChatGPT")
+    expect(eye.cloudPick() == nil && eyeSelectCloud(eye) == nil && eye.pickedProblem != nil, "out of usage: no pick at all, never ChatGPT")
     let said = eye.cloudUnavailable("x")
     expect(eye.cloud == nil && eye.isFixedCloud && said.contains(eye.pickedProblem ?? "?"), "it stops with why and stays picked: \(said)")
     expect(eye.menuRows().contains { if case .recheck = $0.kind { return true }; return false }, "the menu offers Check Again")
@@ -1223,10 +1223,25 @@ func eyeKeepChoice() -> () -> Void {
     eyeConsent([claude: "small", codex: "small"])
     catalog()
     eye.setChoice(.auto(.small))
-    expect(eye.selectCloud() != nil && eye.cloud?.model == "haiku", "Auto · fast: Haiku")
+    expect(eyeSelectCloud(eye) != nil && eye.cloud?.model == "haiku", "Auto · fast: Haiku")
     catalog(claudeWhy: "No usage left")
-    let movedTo = eye.selectCloud()
+    let movedTo = eyeSelectCloud(eye)
     expect(eye.cloud?.account.id == codex && movedTo?.contains(" → ") == true && eye.modelTitle.contains(" → "), "Haiku out: ChatGPT, with a note: \(movedTo ?? "")")
+    // The hub can choose a different account than the preview. Recheck consent even on an older hub.
+    catalog()
+    hub.pickOverride = .failure(ModelHubClientError(ModelHubErrorCode.failed, "pick failed"))
+    expect(eye.cloudPick() != nil && eyeSelectCloud(eye) == nil, "a failed hub pick never authorizes a preview")
+    hub.pickOverride = .success(hub.models.last!)
+    expect(eyeSelectCloud(eye) != nil && eye.cloud?.account.id == codex, "paid step follows models.pick over the menu preview")
+    expect((hub.pickParams["scores"] as? [String: Double])?["haiku"] == EyeBench.score("haiku", accurate: false)
+           && hub.pickParams["previous"] == nil, "send bench measurements, never a preview as previous")
+    hub.scenario([#"{"action":"wait"}"#])
+    _ = eyeCloudDecide(eye, png: eyeNoisePNG(), screen: CGSize(width: 800, height: 600), goal: "wait", note: "")
+    eyeConsent([claude: "small"])
+    expect(eyeSelectCloud(eye) == nil && hub.pickParams["previous"] as? String == codex
+           && hub.pickParams["allowed"] as? [String] == [claude], "send previous and reject a now unconsented hub pick")
+    hub.pickOverride = nil
+    eyeConsent([claude: "small", codex: "small"])
     // Accurate needs the wider agreement: small ones are not enough, so nothing is picked without asking.
     expect(EyeConsent.covers(EyeConsent.read(), codex, any: true) == false, "small consent does not cover accurate")
     // No consent yet (a new install: the in-app Eye's is never copied): Auto · fast says consent is missing, never
@@ -1239,12 +1254,20 @@ func eyeKeepChoice() -> () -> Void {
     expect(eye.choice == .auto(.small) && eye.needsConsent && eye.cloudPick() == nil
            && eye.brainLine.contains(L("클라우드 동의 필요", "cloud consent needed")) && eye.cloudMissing.contains(L("동의하지 않았", "not agreed")),
            "no consent: the panel asks for consent instead of saying no account exists: \(eye.brainLine)")
-    eye.turnOn()
-    expect(asked == 1 && EyeConsent.read().isEmpty && eye.cloud == nil && eye.state != .off, "turning on asks once; a no sends nothing")
+    // A locked test Mac stops before consent. Exercise the same selection directly, as for acceptance below.
+    if eye.run.locked {
+        eye.turnOn()
+        expect(asked == 0 && eye.state == .off, "a locked Mac cannot start or ask for consent")
+        expect(eye.pickForTurnOn() == eye.cloudMissing, "declining leaves no cloud model to start")
+    } else {
+        eye.turnOn()
+        expect(eye.state != .off, "turning on reports the missing consent")
+    }
+    expect(asked == 1 && EyeConsent.read().isEmpty && eye.cloud == nil, "turning on asks once and a no sends nothing")
     eye.turnOff()
     // Consent for Claude only, and its Haiku failed (needs credits): ChatGPT still has none, so it asks again.
     eyeConsent([claude: "small"])
-    expect(eye.selectCloud() != nil && eye.cloud?.model == "haiku" && !eye.needsConsent, "Claude agreed: Haiku, nothing to ask")
+    expect(eyeSelectCloud(eye) != nil && eye.cloud?.model == "haiku" && !eye.needsConsent, "Claude agreed: Haiku, nothing to ask")
     expect(!eye.cloudFailed("Haiku requires usage credits") && eye.cloudPick() == nil && eye.needsConsent,
            "the agreed account's only fast model failed and ChatGPT is not agreed: consent is needed, not \"no account\"")
     eye.turnOff()
@@ -1303,7 +1326,7 @@ func eyeKeepChoice() -> () -> Void {
     eye.setChoice(fixed)
     catalog(claudeWhy: "No usage left")
     if case .unavailable = eye.brainPick() {} else { expect(false, "a picked model out of usage is unavailable") }
-    expect(eye.cloudPick() == nil && eye.selectCloud() == nil && !eye.cloudFailed("Fable 5.1 requires usage credits"), "nothing else is called")
+    expect(eye.cloudPick() == nil && eyeSelectCloud(eye) == nil && !eye.cloudFailed("Fable 5.1 requires usage credits"), "nothing else is called")
     // Enterprise (listed by the hub or not): Auto never picks it; picked, it stops.
     catalog(enterprise: true)
     let workSonnet = ModelChoice.fixed(.cloud(accountID: work, model: "sonnet", effort: "low"))

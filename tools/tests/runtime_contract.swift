@@ -1901,6 +1901,29 @@ do {
            && !modelsChat.contains(where: { $0.objectValue?["ref"]?.objectValue?["accountId"]?.stringValue == "mh-school" }),
            "models.list(chat) also excludes school account")
 
+    let second = Account(id: "mh-second", provider: .claude, name: "Other", dir: AccountStore.accountsDir + "/mh-second")
+    ModelHub.update(accounts: [schoolClaude, personalClaude, second], usage: [:])
+    func pickedID(_ previous: String? = nil, allowed: [String]? = nil) -> String? {
+        var params: [String: ModelHubJSON] = ["purpose": .string("chat"), "choice": try! ModelHubJSON.from(ModelHubChoiceDTO(.auto(.small)))]
+        if let previous { params["previous"] = .string(previous) }
+        if let allowed { params["allowed"] = .array(allowed.map(ModelHubJSON.string)) }
+        sendJSON(c1, ModelHubRequest(id: "pick-" + UUID().uuidString, op: "models.pick", params: params))
+        let picked = readMsg(c1)?.data?.objectValue?["picked"]
+        return picked?.objectValue?["ref"]?.objectValue?["accountId"]?.stringValue
+    }
+    expect(pickedID() == personalClaude.id, "models.pick without previous keeps the first eligible personal account")
+    expect(pickedID(second.id) == second.id, "socket Auto keeps a previous account")
+    expect(pickedID(schoolClaude.id) == personalClaude.id, "previous cannot reintroduce a school account")
+    expect(pickedID(personalClaude.id, allowed: [schoolClaude.id, second.id]) == second.id, "client consent only narrows access")
+    let malformed: [String: ModelHubJSON] = ["previous": .int(1), "allowed": .null, "scores": .object(["haiku": .string("bad")])]
+    for (field, value) in malformed {
+        sendJSON(c1, ModelHubRequest(id: "invalid-" + field, op: "models.pick", params: [
+            "choice": try! ModelHubJSON.from(ModelHubChoiceDTO(.auto(.small))), field: value
+        ]))
+        expect(readMsg(c1)?.code == ModelHubErrorCode.invalidRequest, "models.pick rejects malformed " + field)
+    }
+    ModelHub.update(accounts: [personalClaude, schoolClaude], usage: [:])
+
     // 3d. School account MUST be forbidden for BOTH screen AND text infer.run!
     let schoolRef = try! ModelHubJSON.from(ModelRefDTO(.cloud(accountID: "mh-school", model: "claude-haiku", effort: nil)))
     sendJSON(c1, ModelHubRequest(id: "inf-school", op: "infer.run", params: [
@@ -1911,7 +1934,7 @@ do {
     expect(schoolRes?.type == "error" && schoolRes?.code == ModelHubErrorCode.forbidden, "school account blocked on infer.run(screen)")
 
     sendJSON(c1, ModelHubRequest(id: "inf-school-text", op: "infer.run", params: [
-        "ref": schoolRef, "prompt": .string("hello"), "purpose": .string("text")
+        "ref": schoolRef, "previous": .string(personalClaude.id), "prompt": .string("hello"), "purpose": .string("text")
     ]))
     let schoolTextRes = readMsg(c1)
     expect(schoolTextRes?.type == "error" && schoolTextRes?.code == ModelHubErrorCode.forbidden, "school account blocked on infer.run(text)")
@@ -1923,7 +1946,7 @@ do {
     expect(callerLock.withLock { createdCallers.count == 1 && createdCallers[0].warmed == 1 }, "warm() called once")
 
     sendJSON(c1, ModelHubRequest(id: "r1", op: "infer.run", params: [
-        "callerId": .string("slot-1"), "ref": personalRef, "prompt": .string("what is on screen?"),
+        "callerId": .string("slot-1"), "ref": personalRef, "previous": .string(schoolClaude.id), "prompt": .string("what is on screen?"),
         "purpose": .string("screen"), "ephemeral": .bool(true), "stream": .bool(true),
         "images": try! ModelHubJSON.from([ModelHubImageInput(path: imgFile.path)])
     ]))

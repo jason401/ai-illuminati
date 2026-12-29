@@ -503,7 +503,9 @@ extension EyeRun {
             }
             // Offline now, or the account ran out: the local model takes over (rule steps never needed either).
             // A model the user picked stops here instead (cloudUnavailable): nothing else is called.
-            guard let title = host.selectCloud() else { return .end(.failed(host.cloudUnavailable(L("클라우드 모델을 쓸 수 없어", "No cloud model now")))) }
+            let selected = await host.selectCloud()
+            guard live(g) else { return gone }
+            guard let title = selected else { return .end(.failed(host.cloudUnavailable(L("클라우드 모델을 쓸 수 없어", "No cloud model now")))) }
             let judge = host.modelTitle
             if judge.contains(" → ") { g.switched = judge }   // Auto moved on: the result line keeps saying so
             turns.judged(g.scope, g.switched ?? judge)

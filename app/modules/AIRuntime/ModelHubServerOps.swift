@@ -22,6 +22,12 @@ extension ModelHubServer {
             conn.closeNow()
             return
         }
+        // A previous id is only a hint for models.pick. Inference always runs the explicit, authorized ref.
+        if req.op == "models.pick" || req.op == "infer.run",
+           let previous = req.params?["previous"], previous != .null, previous.stringValue == nil {
+            _ = conn.send(.error(id: req.id, code: ModelHubErrorCode.invalidRequest, message: "previous must be an account id"))
+            return
+        }
         switch req.op {
         case "status": handleStatus(req, on: conn)
         case "models.list": handleModelsList(req, on: conn)
@@ -94,18 +100,25 @@ extension ModelHubServer {
 
     // MARK: - Models
 
-    private func parseModelAsk(_ p: [String: ModelHubJSON]) -> (role: ModelRole, ask: ModelAsk, screenPurpose: Bool) {
+    private func parseModelAsk(_ p: [String: ModelHubJSON], allowed: Set<String>? = nil,
+                               scores: [String: Double]? = nil) -> (role: ModelRole, ask: ModelAsk, screenPurpose: Bool) {
         let purpose = p["purpose"]?.stringValue ?? "screen"
         let screenPurpose = purpose == "screen"
         let role: ModelRole = screenPurpose ? .eyeStep : .chatJudge
         let needRaw = p["need"]?.arrayValue?.compactMap(\.stringValue) ?? []
         let need = Set(needRaw.compactMap(ModelInfoDTO.parseAbility))
         let skip = Set(p["skip"]?.arrayValue?.compactMap(\.stringValue) ?? [])
-        let ask = ModelAsk(need: need, allowed: { [authorizer] account in
+        var ask = ModelAsk(need: need, allowed: { [authorizer] account in
             if account.isLocal { return true }
-            if account.isSchool { return false }
+            if account.isSchool || allowed?.contains(account.id) == false { return false }
             return screenPurpose ? authorizer.allowedForScreen(account) : true
-        }, skip: skip)
+        }, skip: skip, previous: p["previous"]?.stringValue)
+        if let scores {
+            ask.score = { row in
+                guard case .cloud(_, let model?, _) = row.ref else { return nil }
+                return scores[model]
+            }
+        }
         return (role, ask, screenPurpose)
     }
 
@@ -168,7 +181,15 @@ extension ModelHubServer {
             _ = conn.send(.error(id: req.id, code: ModelHubErrorCode.invalidRequest, message: "Invalid or missing choice"))
             return
         }
-        let (role, ask, _) = parseModelAsk(p)
+        let allowed: Set<String>?, scores: [String: Double]?
+        do {
+            allowed = try p["allowed"]?.decode(Set<String>.self)
+            scores = try p["scores"]?.decode([String: Double].self)
+        } catch {
+            _ = conn.send(.error(id: req.id, code: ModelHubErrorCode.invalidRequest, message: "Invalid allowed or scores"))
+            return
+        }
+        let (role, ask, _) = parseModelAsk(p, allowed: allowed, scores: scores)
         let probe = p["probe"]?.boolValue ?? false
         let snap = ModelHub.snapshot()
         if case .fixed(.cloud(let accountID, _, _)) = choice,

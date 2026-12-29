@@ -3,8 +3,8 @@ import Network
 import AIAccounts
 
 // The cheapest connected cloud model for a small, frequent job, shared by the chat's message judge (AIChat's RouteJudge)
-// and screen requests: of each kind in the caller's order, the account with the most usage left
-// that is signed in and allowed, with Claude's Haiku or the smallest model its catalog lists, at low effort.
+// and screen requests. CloudResolver tries providers in order with AccountRule first, then falls back to
+// positive remaining usage. Each CLI supplies its quick model and effort.
 // Who is allowed (a chat's company lock, screen permission and no Enterprise account) stays with the caller.
 public enum CloudPick {
     public struct Pick: Equatable {

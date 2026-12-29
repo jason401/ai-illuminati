@@ -4,7 +4,7 @@ import AIAccounts
 import AIModels
 @testable import AIRuntime
 
-// Keep the pre-A8 results as literals too: both compatibility wrappers now call the same resolver.
+// Check both the compatibility wrapper and the role picks against explicit expected models.
 func testModelHub() {
     let roles: [ModelRole] = [.chatJudge, .eyeStep, .eyePointer]
     let old = ModelStore.choices
@@ -57,7 +57,8 @@ func testModelHub() {
     ModelHub.set(.chatJudge, .auto(.small))
     let luna = cloud(x, "gpt-luna"), terra = cloud(x, "gpt-terra")
     let rows: [([Account], [String: AIUsage], ModelRef?, ModelRef?)] = [
-        ([g, x, c], [c.id: reading(1)], cloud(c, "haiku"), cloud(c, "sonnet")),
+        ([g, x, c], [c.id: reading(1)], luna, terra),
+        ([g, x, c], [c.id: reading(10)], cloud(c, "haiku"), cloud(c, "sonnet")),
         ([c, d], [d.id: reading(90)], cloud(d, "haiku"), cloud(d, "sonnet")),
         ([d, c], [:], cloud(d, "haiku"), cloud(d, "sonnet")),
         ([c, x], [c.id: reading(0)], luna, terra),
@@ -81,6 +82,32 @@ func testModelHub() {
     expect(ref(pick(.chatJudge, [g], google: false)) == nil, "no browser login when Google is unreachable")
     expect(ref(pick(.chatJudge, [work, x])) == cloud(work, "haiku"), "an unlocked judge includes Enterprise")
     expect(ref(pick(.eyeStep, [work, x])) == terra, "Eye still excludes Enterprise")
+    func limits(_ five: Double, _ weekly: Double, days: Double = 1) -> AIUsage {
+        var u = reading(weekly)
+        u.weekly?.resetsAt = Date().addingTimeInterval(days * 86400)
+        u.fiveHour = UsageWindow(usedPercent: 100 - five, resetsAt: nil)
+        return u
+    }
+    let haiku = cloud(c, "haiku"), other = cloud(d, "haiku")
+    let low = [c.id: limits(5, 80), d.id: limits(60, 30)]
+    expect(ref(pick(.chatJudge, [c, d], low, ask: ModelAsk(previous: c.id))) == other, "five-hour floor beats previous and pace")
+    let below = [work.id: limits(5, 90), c.id: limits(80, 8), x.id: limits(9, 90)]
+    expect(ref(pick(.chatJudge, [work, c, x], below, ask: ModelAsk(previous: work.id))) == haiku,
+           "below both providers' floors, positive minimum left wins within the first provider, no school bonus")
+    let pace = [c.id: limits(10, 30, days: 0.25), d.id: limits(90, 80, days: 3)]
+    expect(ref(pick(.chatJudge, [c, d], pace)) == haiku, "10% is enough and the earlier weekly reset wins")
+    expect(ref(pick(.chatJudge, [c, d], pace, ask: ModelAsk(previous: d.id))) == other, "continuing keeps previous despite >2x")
+    expect(ref(pick(.chatJudge, [c, d], pace, ask: ModelAsk(previous: d.id, moment: .newMessage))) == haiku, "new message switches above 2x")
+    expect(ref(pick(.chatJudge, [c, x], ask: ModelAsk(previous: x.id))) == haiku, "provider order precedes previous")
+    let school = [work.id: limits(100, 100), c.id: limits(100, 57.5, days: 0.5)]
+    expect(ref(pick(.chatJudge, [c, work], school)) == cloud(work, "haiku"), "school pace 90 is close to 95")
+    let measured = ModelAsk(score: { $0.ref == other ? -1 : nil }, previous: c.id)
+    expect(ref(pick(.chatJudge, [c, d], pace, ask: measured)) == other, "even a negative measured score beats unmeasured")
+    expect(ref(pick(.chatJudge, [c, d], pace, ask: ModelAsk(score: { _ in 1 }))) == haiku, "equal scores use reset pace")
+    expect(ref(pick(.eyeStep, [c, x], [c.id: reading(9)], ask: ModelAsk(score: { $0.ref == terra ? 1 : 2 }))) == terra,
+           "an eligible provider beats a higher score below the floor")
+    expect(ref(pick(.eyeStep, [c, x], [c.id: reading(9)], ask: ModelAsk(skip: [CloudResolver.key(x, "gpt-terra")]))) == cloud(c, "sonnet"),
+           "a skipped model cannot suppress the below-floor fallback")
     let scored = ModelAsk(score: { $0.ref == terra ? 20 : 10 })
     expect(ref(pick(.eyeStep, [c, x], ask: scored)) == terra, "score first")
     expect(ref(pick(.eyeStep, [c, x], ask: ModelAsk(skip: [CloudResolver.key(c, "sonnet")]))) == terra, "skip failed model")

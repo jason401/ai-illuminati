@@ -35,8 +35,10 @@ ModelAbility.youtube | case youtube
 ModelAsk | struct ModelAsk
 ModelAsk.allowed | var allowed: (Account) -> Bool
 ModelAsk.answerer | var answerer: Account?
-ModelAsk.init(need:allowed:score:skip:) | init(need: Set<ModelAbility> = [], allowed: @escaping (Account) -> Bool = { _ in true }, score: ((ModelInfo) -> Double?)? = nil, skip: Set<String> = [])
+ModelAsk.init(need:allowed:score:skip:previous:moment:) | init(need: Set<ModelAbility> = [], allowed: @escaping (Account) -> Bool = { _ in true }, score: ((ModelInfo) -> Double?)? = nil, skip: Set<String> = [], previous: String? = nil, moment: PickMoment = .continuing)
+ModelAsk.moment | var moment: PickMoment
 ModelAsk.need | var need: Set<ModelAbility>
+ModelAsk.previous | var previous: String?
 ModelAsk.score | var score: ((ModelInfo) -> Double?)?
 ModelAsk.skip | var skip: Set<String>
 ModelChoice | enum ModelChoice

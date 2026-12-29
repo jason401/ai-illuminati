@@ -3627,6 +3627,75 @@ func testChatGoal() {
     print("PASS: chat goal (checklist rules, sent back while open, another AI then blocked, usage reset, Stop pauses, failure waits, restart goes on)")
 }
 
+// Auto account 3/5: before a goal's next item the account Auto picked is checked against 10% of both limits (AccountRule,
+// .continuing). Under it, the next account starts the item (no failed try first) with one log line; at 40% it stays even when
+// the other has over twice its pace; an account the user named with @ goes on at 8% too. Made-up accounts and readings.
+func testGoalAutoNext() {
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("goal-auto-" + UUID().uuidString)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    _ = git(["init", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    _ = git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! "Baseline\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "README.md"]); _ = git(["commit", "-m", "Initial"])
+    var made = 0
+    func commit() -> String {
+        made += 1
+        try! "Change \(made)\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        _ = git(["commit", "-am", "Change \(made)"]); return String(git(["rev-parse", "HEAD"]).prefix(9))
+    }
+    func reading(five: Double, week: Double) -> AIUsage {
+        var u = AIUsage(name: "u")
+        u.fiveHour = UsageWindow(usedPercent: 100 - five, resetsAt: nil); u.weekly = UsageWindow(usedPercent: 100 - week, resetsAt: nil); return u
+    }
+    let a = Account(id: "auto-next-a", provider: .claude, name: "A"), b = Account(id: "auto-next-b", provider: .codex, name: "B")
+    func tool(_ name: String, _ args: [String: Any], _ context: ToolContext) -> Bool { GoalLink.shared.call(name, args, context: context)["isError"] as? Bool == false }
+    // One goal of two items: A starts (it answered last, B's pace is not twice its own), item 1 is done, then `after` sets the
+    // readings the next pick sees. Returns who answered, in order, the turn's log and the line a move shows.
+    func run(_ label: String, user: Bool, after: [String: AIUsage]) -> (calls: [String], log: [String], line: String) {
+        let model = AppModel()
+        model.accounts = [a, b]
+        model.latestUsage = [a.id: reading(five: 100, week: 50), b.id: reading(five: 100, week: 60)]
+        let chat = Discussion(model: model)
+        chat.configure { $0.mode = 0; $0.lastSoloAccountID = a.id }
+        chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
+        let room = chat.currentID
+        let lock = NSLock()
+        var calls: [String] = []
+        chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
+            if prompt.hasPrefix("[REVIEW]") { return .success("No issues.") }
+            lock.lock(); calls.append(account.id); let n = calls.count; lock.unlock()
+            let context = ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account)
+            if n == 1 {
+                _ = tool("goal_set", ["title": label, "items": [["text": "one"], ["text": "two"]]], context)
+                _ = tool("goal_update", ["updates": [["id": 1, "state": "done", "evidence": "commit " + commit()]]], context)
+                DispatchQueue.main.sync { model.latestUsage = after }
+                return .success("One done.")
+            }
+            _ = tool("goal_update", ["updates": [["id": 2, "state": "done", "evidence": "commit " + commit()]]], context)
+            return .success("Two done.")
+        }
+        chat.draft = (user ? "@\(chat.label(a)) " : "") + "둘 다 해놔"; chat.send()
+        let end = Date().addingTimeInterval(30)
+        while Date() < end && (chat.anyRunning || chat.current.turns.last.map { $0.final == nil && $0.error == nil } ?? true) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        expect(chat.current.goal?.finishedAt != nil, "\(label): the goal finished: \(chat.current.turns.last?.error ?? "-")")
+        chat.dropGoal(room)
+        let pct = Int(AutoPick.threshold), was = chat.label(a), now = chat.label(b)
+        lock.lock(); defer { lock.unlock() }
+        return (calls, chat.current.turns.last?.projectLog ?? [], L("\(was) 잔량 \(pct)% 미만 → \(now)가 이어서", "\(was) under \(pct)% left → \(now) takes over"))
+    }
+    let low = run("Low", user: false, after: [a.id: reading(five: 8, week: 50), b.id: reading(five: 100, week: 60)])
+    expect(low.calls == [a.id, b.id] && low.log.contains(low.line), "A at 8% 5-hour: B starts item 2, A never tries it: \(low.calls) \(low.log)")
+    let kept = run("Kept", user: false, after: [a.id: reading(five: 40, week: 20), b.id: reading(five: 100, week: 100)])
+    expect(kept.calls == [a.id, a.id] && !kept.log.contains(kept.line), "A at 40% stays, B's pace over twice its own does not move a goal: \(kept.calls)")
+    let named = run("Named", user: true, after: [a.id: reading(five: 8, week: 50), b.id: reading(five: 100, week: 60)])
+    expect(named.calls == [a.id, a.id] && !named.log.contains(named.line), "@A: the user's account goes on at 8%: \(named.calls)")
+    print("PASS: goal's next item checks Auto's account against 10% (moves before a failure, keeps at 40%, @ named stays)")
+}
+
 // TODO Goal 2/4: a TODO's run works through the app's checklist from its detail with the chat goal's engine. task_done waits
 // while an item is todo or doing, the work loop sends the AI back in the same turn, the next attempt keeps the checklist, the
 // user's change request adds an item, and the goal never starts a turn in a TODO's chat (the scheduler does).

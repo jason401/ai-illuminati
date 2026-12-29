@@ -450,6 +450,9 @@ extension Discussion {
         var turn = turn
         guard let selected = binding.project else { finish(turn, id, index, error: "No project selected."); return }
         var preferred = mentions.first ?? config.soloAccountID
+        // Named by the user (@ or one account checked): that one goes on as it is. The account Auto picked goes on to a goal's
+        // next step only while it keeps AutoPick.threshold% (10%) of both limits (AccountRule, .continuing), not until it fails.
+        var preferredByUser = preferred != nil
         let pickedLocal = model.accounts.first { $0.id == preferred && $0.isLocal }
         let workers = TodoStore.shared.current.workers(room: id)
         if let pickedLocal {
@@ -687,13 +690,19 @@ extension Discussion {
         var previous = config.lastSoloAccountID
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
             let eligible = model.accounts.filter { $0.isCloud && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
-            let picked = pickedLocal ?? preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
+            let picked = pickedLocal ?? (preferredByUser ? preferred : nil).flatMap { wanted in eligible.first { $0.id == wanted } }
             let paced = picked != nil ? nil
                 : AutoPick.paced(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock,
-                                 current: previous, moment: newMessage ? .newMessage : .continuing)
+                                 current: preferred ?? previous, moment: newMessage ? .newMessage : .continuing)
             let account = picked ?? paced?.account
             newMessage = false
             if let paced, paced.why == .doubled { run.note(AutoPick.switchNote(label(paced.account))) }
+            // Auto's account under 10% before the goal's next step: the next one takes over before a failed try.
+            else if let paced, !preferredByUser, let was = preferred, was != paced.account.id, !AutoPick.enough(model.latestUsage[was], purpose: .chat),
+                    let old = model.accounts.first(where: { $0.id == was }) {
+                let pct = Int(AutoPick.threshold)
+                run.note(L("\(label(old)) 잔량 \(pct)% 미만 → \(label(paced.account))가 이어서", "\(label(old)) under \(pct)% left → \(label(paced.account)) takes over"))
+            }
             guard let account else {
                 // Every AI out of usage with the goal open: the next turn starts by itself at the first reset (GoalRun).
                 if goalOn, lastError == nil, GoalLink.shared.goal(run: run.id)?.active == true,
@@ -803,6 +812,7 @@ extension Discussion {
                     conversation.configuration = saved
                 }
                 previous = account.id
+                lastError = nil   // handed over and answered: a later pick with nobody left waits for the reset, not on that error
                 if splitThisTurn { end(); return }
                 // The goal (ChatGoal.swift): an answer with items still open is not the end. The same AI goes on; when nothing
                 // moved since the last check (the checklist, HEAD) another AI takes over; when that did not move it either, the
@@ -826,7 +836,7 @@ extension Discussion {
                         goalLast = GoalLink.shared.goal(run: run.id)?.fingerprint(head: head())
                         run.note(L("Goal #\(first.id) 진전 없음 → blocked, 나머지 계속", "Goal #\(first.id) made no progress → blocked, the rest goes on"))
                         why = "Item #\(first.id) made no progress, also after another AI took over, and now waits as blocked. Continue with the other open items."
-                        preferred = account.id
+                        preferred = account.id; preferredByUser = picked != nil
                     } else if stale == 1 {
                         // Another AI takes over when one can; with nobody else the same one gets one more go.
                         let others = eligible.filter { $0.id != account.id }
@@ -835,12 +845,12 @@ extension Discussion {
                             why = "\(speaker) ended its answer with the goal open and nothing moved (no item changed, no commit). Take over the open items."
                             run.note(L("Goal 진전 없음 → 다른 AI로 교체", "Goal made no progress → another AI takes over"))
                         } else {
-                            preferred = account.id
+                            preferred = account.id; preferredByUser = picked != nil
                             why = "Your last answer ended with the goal open and nothing moved (no item changed, no commit). Work on the open items now."
                         }
                         GoalLink.shared.change(run: run.id) { $0.stale = 1 }
                     } else {
-                        preferred = account.id
+                        preferred = account.id; preferredByUser = picked != nil
                         if goal.stale != 0 { GoalLink.shared.change(run: run.id) { $0.stale = 0 } }
                     }
                     if let left = GoalLink.shared.goal(run: run.id), left.active {

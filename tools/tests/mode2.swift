@@ -1817,7 +1817,7 @@ do {
     chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         lock.lock(); asked.append((account.id, prompt, binding)); lock.unlock()
         if limitHit.contains(account.id) { return .failure(.failed("You've hit your usage limit (429)")) }
-        try? "draft".write(to: Discussion.chatFolder(chat.currentID).appendingPathComponent("methods.md"), atomically: true, encoding: .utf8)
+        try? "draft".write(to: ChatFolders.folder(chat.currentID).appendingPathComponent("methods.md"), atomically: true, encoding: .utf8)
         return .success("Saved methods.md")
     }
     var geminiPrompts: [String] = []
@@ -1838,7 +1838,7 @@ do {
     expect(chat.configuration.lastSoloAccountID == "solo-p-claude", "who answered last is remembered")
     expect(turn.workspaceChanges?.map { ($0.path as NSString).lastPathComponent } == ["methods.md"] && turn.workspaceChanges?[0].kind == "created", "files written in the chat folder are listed")
     let binding = asked[0].2
-    expect(binding.roots.first?.writable == true && binding.roots.first?.path == Discussion.chatFolder(chat.currentID).path, "the chat folder comes first and is writable")
+    expect(binding.roots.first?.writable == true && binding.roots.first?.path == ChatFolders.folder(chat.currentID).path, "the chat folder comes first and is writable")
     expect(binding.roots.contains { $0.path == shared.path && $0.writable != true } && binding.level == .view, "shared folders are read only")
     m.pausedSharedFolders = [shared.path]
     expect(!chat.soloBinding(chat.currentID).roots.contains { $0.path == shared.path } && m.sharedFolders == [shared.path], "a shared folder turned off stays listed but is not given to the AI")
@@ -1848,7 +1848,7 @@ do {
     m.writableSharedFolders = [shared.path]
     let writableBinding = chat.soloBinding(chat.currentID)
     expect(writableBinding.roots.contains { $0.path == shared.path && $0.writable == true }, "a writable shared folder is given as writable")
-    expect(Discussion.soloFolders(writableBinding, shared: m.activeSharedFolders).contains(shared.path + " (shared folder — you may read, edit"), "the AI is told it may change it")
+    expect(ChatFolders.listing(writableBinding, shared: m.activeSharedFolders).contains(shared.path + " (shared folder — you may read, edit"), "the AI is told it may change it")
     let writableArgs = try! WorkspaceInvocation(binding: writableBinding, room: chat.currentID).arguments(provider: .claude, original: ["-p", "--tools", "", "--allowedTools", "x"], directory: URL(fileURLWithPath: AccountStore.home).appendingPathComponent("shared-args"), web: false, tools: ToolHub.workspaceLink)
     expect(writableArgs[writableArgs.lastIndex(of: "--allowedTools")! + 1].contains("Edit(/" + shared.path + "/**)"), "Claude may edit it")
     m.sharedFolders = []
@@ -1927,7 +1927,7 @@ do {
     expect(fullBinding.fullAccess == true && fullArgs.contains("bypassPermissions") && fullArgs.contains { $0.contains("Bash(git push:*)") }, "linked folder: full access by default")
     chat.change(chat.currentID) { $0.workspace?.fullAuto = false }
     // Turned off: tool settings as before, only the chat folder and the linked folder may change.
-    let own = Discussion.chatFolder(chat.currentID).path
+    let own = ChatFolders.folder(chat.currentID).path
     let invocation = WorkspaceInvocation(binding: chat.soloBinding(chat.currentID), room: chat.currentID)
     expect(invocation.binding.fullAccess == nil, "full access off restores the limited mode")
     let claudeArgs = try! invocation.arguments(provider: .claude, original: ["-p", "--tools", "", "--allowedTools", "x", "--safe-mode", "--mcp-config", "{}"], directory: dir, web: true, tools: ToolHub.workspaceLink)
@@ -2363,8 +2363,8 @@ do {
     if case .activity(let a) = seen[0] { expect(a == StreamParser.activity(tool: "read_document"), "Codex tool call activity") } else { expect(false, "Codex activity first") }
     if case .text(let t) = seen[1] { expect(t == "Done.", "Codex finished message") } else { expect(false, "Codex text second") }
 
-    expect(Discussion.extractState("Hi\n<chat-state>Goal: x</chat-state>") == ("Hi", "Goal: x"), "state block taken out of the reply")
-    expect(Discussion.extractState("Hi there\n<chat-st").reply == "Hi there" && Discussion.extractState("Hi\n<chat-state>Goal").reply == "Hi", "a state block still arriving is hidden")
+    expect(ChatStateFiles.extract("Hi\n<chat-state>Goal: x</chat-state>") == ("Hi", "Goal: x"), "state block taken out of the reply")
+    expect(ChatStateFiles.extract("Hi there\n<chat-st").reply == "Hi there" && ChatStateFiles.extract("Hi\n<chat-state>Goal").reply == "Hi", "a state block still arriving is hidden")
 
     let m = AppModel()
     m.accounts = [Account(id: "st-claude", provider: .claude, name: "Claude", dir: nil, school: false),
@@ -2390,8 +2390,8 @@ do {
     chat.send(); waitFor(chat)
     expect(prompts.last?.1.contains("[Chat state]") == true, "a long chat asks the AI to keep the chat state")
     expect(chat.current.turns[0].final == "Answer 1" && chat.current.turns[0].partial == nil, "the state block is not shown")
-    expect(Discussion.loadState(chat.currentID).hasPrefix("Goal: summarise lenses 1"), "the chat state is saved")
-    expect(!Discussion.stamps(Discussion.chatFolder(chat.currentID)).keys.contains { $0.contains(".illuminati") }, "the state file is not listed as a written file")
+    expect(ChatStateFiles.load(chat.currentID).hasPrefix("Goal: summarise lenses 1"), "the chat state is saved")
+    expect(!Discussion.stamps(ChatFolders.folder(chat.currentID)).keys.contains { $0.contains(".illuminati") }, "the state file is not listed as a written file")
     chat.draft = "SECOND " + long
     chat.send(); waitFor(chat)
     chat.draft = "THIRD question"
@@ -2399,7 +2399,7 @@ do {
     let third = prompts.last!.1
     expect(third.contains("[Chat state — a summary") && third.contains("Goal: summarise lenses 2"), "a new session gets the chat state")
     expect(third.contains("[Recent turns]") && third.contains("THIRD question"), "recent turns and the new message are included")
-    let history = (try? String(contentsOf: Discussion.historyFile(chat.currentID), encoding: .utf8)) ?? ""
+    let history = (try? String(contentsOf: ChatStateFiles.historyFile(chat.currentID), encoding: .utf8)) ?? ""
     expect(history.contains("FIRST-QUESTION"), "every earlier turn is saved for the AI to open")
 
     // Cut off by the limit while writing: the next account continues from what was written.
@@ -2514,7 +2514,7 @@ do {
     expect(chat.mentionCandidates().isEmpty, "nothing matches: no list")
     chat.navigation.mentionQuery = nil
     let labels = Dictionary(uniqueKeysWithValues: m.accounts.map { ($0.id, chat.label($0)) })
-    expect(Discussion.mentions(in: "@\(labels["at-gemini"]!) hi", picked: ["at-codex", "at-gemini"], accounts: m.accounts, label: chat.label) == ["at-gemini"],
+    expect(Mentions.picked(in: "@\(labels["at-gemini"]!) hi", picked: ["at-codex", "at-gemini"], accounts: m.accounts, label: chat.label) == ["at-gemini"],
            "a picked name deleted from the text is not called")
 
     let lock = NSLock()
@@ -2554,7 +2554,7 @@ do {
     // Typed without the list: names, Korean names and initials; unclear words stay text.
     let schoolLock = Enterprise.organizations(m.accounts)[0]
     func typed(_ text: String, lock: EnterpriseLock? = nil) -> [String] {
-        Discussion.typedMentions(in: text, accounts: m.accounts, label: chat.label, lock: lock, usage: m.latestUsage, localEnabled: true).map(\.id)
+        Mentions.typed(in: text, accounts: m.accounts, label: chat.label, lock: lock, usage: m.latestUsage, localEnabled: true).map(\.id)
     }
     expect(typed("@ㅋㄹㄷ @지피 너네는?") == ["at-claude", "at-codex"], "initials and Korean nicknames call the AI")
     expect(typed("@클로드야, @gpt 어때?") == ["at-claude", "at-codex"], "a short ending and punctuation are fine")
@@ -9123,7 +9123,7 @@ runTest("testShownTurns", testShownTurns)
 func testChatNotes() {
     let room = UUID()
     let file = ChatNotes.file(room)
-    let chatFolder = Discussion.chatFolder(room).path + "/"
+    let chatFolder = ChatFolders.folder(room).path + "/"
     expect(!file.path.hasPrefix(chatFolder), "the notes are kept outside the chat folder the AI may write in")
     expect(ChatNotes.rule("  \n ").isEmpty, "empty notes add nothing to the instructions")
     let notes = ChatNotes()
@@ -9207,7 +9207,7 @@ func instructionSizes(files: Int = 400) -> (plain: Int, project: Int) {
     defer { [chat, shared, repo].forEach { try? FileManager.default.removeItem(atPath: $0) } }
     let picture = Pictures.rule(for: .claude, delegate: true)
     let names = ["ChatGPT (개인)", "Gemini", "Claude (개인)"]
-    let plainFolders = Discussion.soloFolders(WorkspaceBinding(roots: [WorkspaceRoot(path: chat, directory: true, writable: true),
+    let plainFolders = ChatFolders.listing(WorkspaceBinding(roots: [WorkspaceRoot(path: chat, directory: true, writable: true),
                                                                        WorkspaceRoot(path: shared, directory: true)]), shared: [shared])
     let question = "파이썬에서 리스트를 정렬하는 방법 알려줘"
     let needs = InstructionNeeds(question: question)
@@ -9215,7 +9215,7 @@ func instructionSizes(files: Int = 400) -> (plain: Int, project: Int) {
                                               picture: picture, helper: "", project: nil,
                                               peer: needs.peer ? Peer.rule(peers: names, meeting: names) : Peer.briefRule(peers: names, meeting: true),
                                               needs: needs)
-    let projectFolders = Discussion.soloFolders(WorkspaceBinding(roots: [WorkspaceRoot(path: chat, directory: true, writable: true),
+    let projectFolders = ChatFolders.listing(WorkspaceBinding(roots: [WorkspaceRoot(path: chat, directory: true, writable: true),
                                                                          WorkspaceRoot(path: shared, directory: true),
                                                                          WorkspaceRoot(path: repo, directory: true, writable: true)]), shared: [shared], project: repo)
     let project = Discussion.composeInstruction(name: "Claude (학교)", provider: .claude, folders: projectFolders, fullAccess: false,
@@ -9267,7 +9267,7 @@ func testInstructionLayers() {
     expect(fixed(plain) == fixed(compose("그중 최신 것 열어서 요약해줘")) && fixed(plain) == fixed(compose("고양이 그림 그려줘")) && fixed(plain) == fixed(compose("어느 쪽이 나아?")),
            "per-message rules never change the fixed part (the session goes on)")
     // Chat state (summary): added by the caller for long chats, whatever the message (InstructionNeeds has no say in it).
-    expect(Discussion.stateRule(current: "").contains("<chat-state>"), "the chat state rule is unchanged")
+    expect(ChatStateFiles.rule(current: "").contains("<chat-state>"), "the chat state rule is unchanged")
     // Everything is in when nothing is decided (.all).
     let all = Discussion.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
                                             picture: picture, helper: "", project: nil, peer: full)
@@ -9285,11 +9285,11 @@ func testInstructionLayers() {
     let chat = make("chat", "dropped.pdf"), shared = make("shared", "shared-file.txt"), repo = make("repo", "main.swift"), linked = make("linked", "notes.md")
     let roots = [WorkspaceRoot(path: chat, directory: true, writable: true), WorkspaceRoot(path: shared, directory: true),
                  WorkspaceRoot(path: linked, directory: true, writable: true), WorkspaceRoot(path: repo, directory: true, writable: true)]
-    let projectList = Discussion.soloFolders(WorkspaceBinding(roots: roots), shared: [shared], project: repo)
+    let projectList = ChatFolders.listing(WorkspaceBinding(roots: roots), shared: [shared], project: repo)
     expect(projectList.contains("main.swift") && projectList.contains("dropped.pdf") && !projectList.contains("shared-file.txt") && !projectList.contains("notes.md")
            && projectList.contains("- \(shared) (shared folder — read only)") && projectList.contains("- \(linked) ("),
            "project work lists the project's and the chat folder's files; other folders by name only")
-    let plainList = Discussion.soloFolders(WorkspaceBinding(roots: Array(roots.prefix(3))), shared: [shared])
+    let plainList = ChatFolders.listing(WorkspaceBinding(roots: Array(roots.prefix(3))), shared: [shared])
     expect(plainList.contains("dropped.pdf") && plainList.contains("notes.md") && !plainList.contains("shared-file.txt") && plainList.contains("- \(shared) (shared folder"),
            "a plain chat lists its own folders' files; shared folders by name only")
     print("PASS: instruction layers (always / when needed: pictures, ask_ai and meetings / file list), web, notes, memory and chat state kept")

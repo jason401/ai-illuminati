@@ -464,7 +464,7 @@ func testFullAuto() {
     let note = Discussion.fullAutoNote
     expect(!note.contains("will not answer") && !note.contains("Do not publish stable") && note.contains("git_publish_stable") && note.contains("card"),
            "full auto lets a requested stable publish reach its card")
-    let folders = Discussion.soloFolders(WorkspaceBinding(roots: [WorkspaceRoot(path: "/chat", directory: true, writable: true),
+    let folders = ChatFolders.listing(WorkspaceBinding(roots: [WorkspaceRoot(path: "/chat", directory: true, writable: true),
                                                                   WorkspaceRoot(path: "/shared", directory: true),
                                                                   WorkspaceRoot(path: "/repo", directory: true, writable: true)]),
                                          shared: ["/shared"], project: "/repo")
@@ -511,11 +511,11 @@ func testPeerReview() {
     expect(oldConfig != nil && oldConfig?.memberIDs == nil && oldConfig?.leadID == nil, "older chat settings still load (no members)")
     // A chat that had review on: its worker and its reviewer become the two members.
     var reviewed = ChatConfiguration(); reviewed.soloAccountID = claude.id; reviewed.peerReview = true
-    expect(Discussion.migratedMembers(reviewed, accounts: [claude, claude2, codex], lock: nil) == [claude.id, codex.id], "review on: the other kind of AI joins as a member")
+    expect(ChatMembers.migrated(reviewed, accounts: [claude, claude2, codex], lock: nil) == [claude.id, codex.id], "review on: the other kind of AI joins as a member")
     reviewed.peerAccountID = claude2.id
-    expect(Discussion.migratedMembers(reviewed, accounts: [claude, claude2, codex], lock: nil) == [claude.id, claude2.id], "the reviewer picked by hand joins")
+    expect(ChatMembers.migrated(reviewed, accounts: [claude, claude2, codex], lock: nil) == [claude.id, claude2.id], "the reviewer picked by hand joins")
     reviewed.memberIDs = [codex.id]
-    expect(Discussion.migratedMembers(reviewed, accounts: [claude, codex], lock: nil) == [codex.id], "members saved since then win")
+    expect(ChatMembers.migrated(reviewed, accounts: [claude, codex], lock: nil) == [codex.id], "members saved since then win")
     var turn = ChatTurn(question: "q"); turn.peerNotes = [.init(round: 1, speaker: "G", text: "ok", failed: false)]
     let again = try? JSONDecoder().decode(ChatTurn.self, from: JSONEncoder().encode(turn))
     expect(again?.peerNotes?.first?.text == "ok", "review notes are saved with the turn")
@@ -811,9 +811,9 @@ func testPeerReview() {
            && git(["rev-parse", "HEAD"]) == aloneHead, "@ one, busy project: the plan and the card too")
     ProjectWork.release(aloneLocks)
     // No members checked: like a TODO, the app picks the reviewer (another kind than the AI that worked); a question is not reviewed.
-    expect(Discussion.autoReviewers([claude, codex], usage: [:], picks: [codex.id: false]) { _ in true } == [claude.id]
-           && Discussion.autoReviewers([claude, codex], usage: [codex.id: { var u = AIUsage(name: "x"); u.needsLogin = true; return u }()], picks: [:]) { _ in true } == [claude.id]
-           && Discussion.autoReviewers([claude, codex], usage: [:], picks: [:], except: claude.id) { _ in true } == [codex.id],
+    expect(ChatMembers.autoReviewers([claude, codex], usage: [:], picks: [codex.id: false]) { _ in true } == [claude.id]
+           && ChatMembers.autoReviewers([claude, codex], usage: [codex.id: { var u = AIUsage(name: "x"); u.needsLogin = true; return u }()], picks: [:]) { _ in true } == [claude.id]
+           && ChatMembers.autoReviewers([claude, codex], usage: [:], picks: [:], except: claude.id) { _ in true } == [codex.id],
            "automatic reviewers: switched off, signed out or the AI picked with @ are left out")
     chat.toggleMember(claude.id)
     expect(chat.memberIDs.isEmpty, "members automatic again")
@@ -1558,9 +1558,9 @@ func testStartTurn() {
     chat.toggleMember(qwen.id)
     expect(chat.memberIDs == ["start-claude"] && chat.configuration.soloAccountID == "start-claude", "unchecking it leaves the cloud AI alone")
     var older = ChatConfiguration(); older.memberIDs = [gemma.id, "start-codex", qwen.id]
-    expect(Discussion.migratedMembers(older, accounts: model.accounts, lock: nil) == [gemma.id, "start-codex"], "an older chat with two local models keeps the first")
+    expect(ChatMembers.migrated(older, accounts: model.accounts, lock: nil) == [gemma.id, "start-codex"], "an older chat with two local models keeps the first")
     older.leadID = qwen.id
-    expect(Discussion.migratedMembers(older, accounts: model.accounts, lock: nil) == ["start-codex", qwen.id], "or its lead, when that is a local one")
+    expect(ChatMembers.migrated(older, accounts: model.accounts, lock: nil) == ["start-codex", qwen.id], "or its lead, when that is a local one")
     let asked = chat.current.turns.count
     expect(chat.startTurn(room: chat.currentID, question: "both", mentioned: [gemma.id, qwen.id]) != nil && chat.current.turns.count == asked,
            "@ two local models in one message is refused")
@@ -1822,7 +1822,7 @@ func testPickedRoute() {
            && Set(meetingPrompts.map(\.0)) == [claude.id, codex.id, gemini.id]
            && views[askedBefore...].allSatisfy { $0.project == nil && $0.roots.allSatisfy { $0.writable != true || $0.path.contains(meetingID!.uuidString) } },
            "meeting: everyone knows the chat, the folders read only except the meeting's own")
-    let source = try? String(contentsOf: Discussion.chatFolder(meetingID!).appendingPathComponent(MeetingRun.source), encoding: .utf8)
+    let source = try? String(contentsOf: ChatFolders.folder(meetingID!).appendingPathComponent(MeetingRun.source), encoding: .utf8)
     expect(source?.contains("README 뭐라고 써 있어?") == true && source?.contains("README를 나눌까?") == true, "meeting: the chat so far is saved for it")
     let after = Discussion.transcript(chat.current.turns)
     expect(after.contains("결론: README는 그대로 두자.") && !after.contains("PM thinks so."), "later prompts carry the result only")
@@ -2202,7 +2202,7 @@ func testDocumentsProject() {
            "removing the last folder preserves project identity")
     let emptyRoom = chat.addProjectChat(empty, title: "Folderless", open: true)
     expect(chat.current.workspace?.roots.isEmpty == true, "a new folderless chat starts with no linked roots")
-    let artifact = Discussion.chatFolder(emptyRoom).appendingPathComponent("result.md")
+    let artifact = ChatFolders.folder(emptyRoom).appendingPathComponent("result.md")
     prompts = []; reviews = []
     chat.fakeModels.onWorkspace = { account, prompt, view, _, _ in
         expect(!view.roots.contains { $0.path == empty.root }, "internal workspace is not an allowed root")
@@ -2942,16 +2942,16 @@ func testSubTrees() {
 func testLocalLeadPicked() {
     let local = Account(id: "ll-qwen", provider: .ollama, name: "Qwen"), claude = Account(id: "ll-claude", provider: .claude, name: "LC")
     let codex = Account(id: "ll-codex", provider: .codex, name: "LG")
-    expect(Discussion.handPickedLocal(mentioned: [], members: [local.id], accounts: [local, claude]) == local.id
-           && Discussion.handPickedLocal(mentioned: [local.id], members: [claude.id], accounts: [local, claude]) == local.id
-           && Discussion.handPickedLocal(mentioned: [], members: [local.id, claude.id], accounts: [local, claude]) == nil
-           && Discussion.handPickedLocal(mentioned: [claude.id], members: [local.id], accounts: [local, claude]) == nil,
+    expect(ChatMembers.handPickedLocal(mentioned: [], members: [local.id], accounts: [local, claude]) == local.id
+           && ChatMembers.handPickedLocal(mentioned: [local.id], members: [claude.id], accounts: [local, claude]) == local.id
+           && ChatMembers.handPickedLocal(mentioned: [], members: [local.id, claude.id], accounts: [local, claude]) == nil
+           && ChatMembers.handPickedLocal(mentioned: [claude.id], members: [local.id], accounts: [local, claude]) == nil,
            "picked by hand: the only one checked, or @ it alone; checked with a cloud AI it is the crew's choice")
     var signedOut = AIUsage(name: "x"); signedOut.needsLogin = true
-    expect(Discussion.localReviewer(members: [local.id, codex.id], accounts: [local, claude, codex], usage: [:], lock: nil, off: [])?.id == codex.id
-           && Discussion.localReviewer(members: [local.id], accounts: [local, claude, codex], usage: [:], lock: nil, off: [codex.id])?.id == claude.id
-           && Discussion.localReviewer(members: [local.id], accounts: [local, claude, codex], usage: [:], lock: nil, off: [claude.id, codex.id]) == nil
-           && Discussion.localReviewer(members: [codex.id], accounts: [local, claude, codex], usage: [codex.id: signedOut], lock: nil, off: [])?.id == claude.id,
+    expect(ChatMembers.localReviewer(members: [local.id, codex.id], accounts: [local, claude, codex], usage: [:], lock: nil, off: [])?.id == codex.id
+           && ChatMembers.localReviewer(members: [local.id], accounts: [local, claude, codex], usage: [:], lock: nil, off: [codex.id])?.id == claude.id
+           && ChatMembers.localReviewer(members: [local.id], accounts: [local, claude, codex], usage: [:], lock: nil, off: [claude.id, codex.id]) == nil
+           && ChatMembers.localReviewer(members: [codex.id], accounts: [local, claude, codex], usage: [codex.id: signedOut], lock: nil, off: [])?.id == claude.id,
            "the reviewer: a checked cloud AI first, else one picked automatically; signed out or switched off ones never")
 
     let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("local-lead-" + UUID().uuidString)
@@ -3338,7 +3338,7 @@ func testTodoGoalItems() {
        - 마지막 "[stances]" 줄 이후를 블록으로 본다(대소문자 무시, 앞뒤 공백 허용).
        - 받은 줄이 하나도 없으면 stances = nil. 블록이 없으면 text 그대로, stances nil.
     3. ChatTurn에 public var digestStances: [String: String]? 추가. Codable 기본 동작으로 옛 기록은 nil.
-    4. digestOpinions: extractState 뒤의 text에 splitStances를 적용하고, t.digest에는 블록을 뺀 text를 저장한다.
+    4. digestOpinions: ChatStateFiles.extract 뒤의 text에 splitStances를 적용하고, t.digest에는 블록을 뺀 text를 저장한다.
     5. 키 이름 일치 확인: digestPrompt에 넘기는 이름과 DigestedAnswers가 받는 order가 같은 문자열인지 코드에서 확인한다.
     6. 테스트 추가(project_work.swift의 기존 opinion digest 테스트 옆): 정상 블록, 블록 없음, 모르는 이름 섞임.
     7. 테스트: zsh tools/tests/run_mode2.sh --affected <바꾼 파일들>, 통과 후 commit·push.

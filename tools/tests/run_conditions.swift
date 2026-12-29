@@ -539,7 +539,7 @@ private func testCapabilityLaunches() {
         expect(RunConditions.app(account).screenTools == nil && RunConditions.app(account, invocation).screenTools == nil,
                "\(provider): background calls have no screen access even when the account enables it")
         let chat = Discussion(model: AppModel())
-        let own = WorkspaceRoot(path: Discussion.chatFolder(chat.currentID).path, directory: true, writable: true)
+        let own = WorkspaceRoot(path: ChatFolders.folder(chat.currentID).path, directory: true, writable: true)
         let spaces = WorkspaceRoot(path: SpaceStore.root.path, directory: true, writable: true)
         let builtIn = WorkspaceBinding(roots: [own, spaces], face: true)
         var keptBuiltIn = false

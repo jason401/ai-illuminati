@@ -34,7 +34,7 @@ struct MeetingRun: ChatRun {
                          "Meeting… (\(names.joined(separator: ", "))) · see \"Show the meeting\" below")
         }
         let (meeting, folder) = Self.values(turn, room: room, binding: host.soloBinding(id))
-        let brief = Self.brief(state: Discussion.loadState(id), history: history,
+        let brief = Self.brief(state: ChatStateFiles.load(id), history: history,
                                source: folder.appendingPathComponent(Self.source).path)
         let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
         let result = DebateRun(team: team, leader: leader, perAI: Self.turnsPerAI, id: room, index: 0, meeting: brief)
@@ -64,7 +64,7 @@ struct MeetingRun: ChatRun {
     // What every speech starts with instead of the whole chat: the chat's state, its last turns and where the rest is.
     // `caller`: an answering AI convened it (convene_meeting) with `brief`; the result goes back to that AI.
     static func brief(state: String, history: [ChatTurn], source: String, caller: String? = nil, brief: String = "") -> String {
-        let recent = Discussion.transcript(Array(history.suffix(Discussion.recentTurns)))
+        let recent = Discussion.transcript(Array(history.suffix(ChatStateFiles.recentTurns)))
         let opening = caller.map { caller in
             "[Meeting] \(caller), an AI answering the user in another chat, called the AIs below to a short meeting about the agenda"
             + " below and will continue its answer with the result. Read its brief and that chat's context first."
@@ -84,7 +84,7 @@ struct MeetingRun: ChatRun {
     // folders of `binding` read only and the meeting's folder for notes, no tools (no tool session; depth 1).
     // Returns those values and the meeting's folder.
     static func values(_ base: TurnContext, room: UUID, binding: WorkspaceBinding) -> (TurnContext, URL) {
-        let folder = Discussion.chatFolder(room)
+        let folder = ChatFolders.folder(room)
         let view = binding.meeting(folder: folder.path)
         var turn = base
         turn.sessionRoom = room

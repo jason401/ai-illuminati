@@ -185,7 +185,7 @@ struct MeetingRunner {
         } else {
             source = "[App — meeting agenda]\n" + agenda + "\n"
         }
-        Discussion.saveText(source, to: Discussion.chatFolder(room.id).appendingPathComponent(MeetingRun.source))
+        ChatStateFiles.save(source, to: ChatFolders.folder(room.id).appendingPathComponent(MeetingRun.source))
         chat.conversations.append(room)
         ChatStore.save(room)
         if let id { chat.navigation.childrenClosed.remove(id) }
@@ -235,7 +235,7 @@ struct MeetingRunner {
 
     // Read-only meeting folder binding for an app-called background meeting (no project or user folders).
     private static func backgroundTurn(_ base: TurnContext, room: UUID) -> TurnContext {
-        let folder = Discussion.chatFolder(room)
+        let folder = ChatFolders.folder(room)
         var view = WorkspaceBinding(roots: []).meeting(folder: folder.path)
         view.roots = [WorkspaceRoot(path: folder.path, directory: true)]
         var turn = base

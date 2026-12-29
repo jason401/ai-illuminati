@@ -23,8 +23,8 @@ func testSpace() {
     expect(SpaceBuilder.split("답 <space-build><space-html><b>").reply == "답" && SpaceBuilder.split("답 <space-build><space-html>").body == nil, "an unclosed block is hidden and has no body")
     expect(SpaceBuilder.split("a < b").reply == "a < b" && !SpaceBuilder.split("plain").found, "other text stays as it is")
     expect(SpaceBuilder.split("예전 답\n<space-patch base=1>{\"ops\":[]}</space-patch>").reply == "예전 답", "old <space-patch> blocks stay hidden")
-    expect(Discussion.extractState(block(page) + "\n<chat-state>s</chat-state>").reply == "답이에요.", "the chat state cut also hides the build")
-    expect(Discussion.extractState("답 <space-build><space-html><div>").reply == "답", "streamed replies hide a build being written")
+    expect(ChatStateFiles.extract(block(page) + "\n<chat-state>s</chat-state>").reply == "답이에요.", "the chat state cut also hides the build")
+    expect(ChatStateFiles.extract("답 <space-build><space-html><div>").reply == "답", "streamed replies hide a build being written")
 
     // Parsing: manifest, first data; refused with a reason otherwise.
     func parse(_ reply: String, new: Bool = true) -> Result<SpaceBuild, SpaceBad> { SpaceBuilder.parse(SpaceBuilder.split(reply).body, new: new) }
@@ -482,7 +482,7 @@ func testSpaceLibrary() {
     expect(rule.contains("[Spaces folder] " + SpaceStore.root.path) && rule.contains("새 노트 — \(made.id)") && !rule.contains("[Current app.html]")
            && rule.contains("from=\"assets/name.png\""), "the folder rule")
     let binding = WorkspaceBinding(roots: [WorkspaceRoot(path: "/chat", directory: true, writable: true), WorkspaceRoot(path: SpaceStore.root.path, directory: true, writable: true)])
-    let folders = Discussion.soloFolders(binding, shared: [])
+    let folders = ChatFolders.listing(binding, shared: [])
     expect(folders.contains(SpaceStore.root.path + " (Spaces folder") && folders.contains("- 새 노트 — " + folder.path) && !folders.contains("/versions/"), "the folder list names Spaces, not their files")
     if case .success(let asked) = SpacePictures.requests(in: "<space-picture n=\"1\" from=\"assets/cat.png\">밤으로</space-picture>") {
         expect(asked.first?.file == "cat.png" && asked.first?.from == nil, "a redraw named by file")

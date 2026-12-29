@@ -42,8 +42,8 @@ func testDeviceSync() {
     var writing = ChatTurn(question: "SECOND question")
     writing.partial = "half"; writing.partialBy = "Claude"
     chat.turns = [done, writing]
-    Discussion.saveText("Goal: lenses", to: Discussion.stateFile(chat.id))
-    Discussion.saveText(done.id.uuidString, to: Discussion.stateTurnFile(chat.id))
+    ChatStateFiles.save("Goal: lenses", to: ChatStateFiles.stateFile(chat.id))
+    ChatStateFiles.save(done.id.uuidString, to: Discussion.stateTurnFile(chat.id))
     let file = a.myChats.appendingPathComponent(chat.id.uuidString + ".json")
 
     expect(!a.publish(chat) && !fm.fileExists(atPath: file.path), "with ‘chosen chats’, an unchosen chat is not copied")
@@ -167,7 +167,7 @@ func testDeviceSync() {
     expect(copy.turns.map(\.question) == ["FIRST question", "SECOND question"] && copy.workspace == nil, "the new chat has the turns and no linked folders")
     expect(here.configuration.mode == 0, "a plain chat stays a plain chat")
     expect(!copy.isEnterprise && copy.origin?.device == "mac-a" && copy.origin?.chat == chat.id, "an open chat stays open and keeps where it came from")
-    expect(Discussion.loadState(id) == "Goal: lenses" && Discussion.loadStateTurn(id) == done.id, "the chat state comes along")
+    expect(ChatStateFiles.load(id) == "Goal: lenses" && Discussion.loadStateTurn(id) == done.id, "the chat state comes along")
     expect(here.continued(from: remote).map(\.id) == [id], "a second ‘continue’ finds the chat already continued")
     expect(fm.fileExists(atPath: file.path), "the other Mac's copy is never changed")
     here.openRemote(remote); here.open(id)
@@ -184,7 +184,7 @@ func testDeviceSync() {
     // The first message: a new session that knows the chat came from another Mac and reads every turn after the state.
     var legacy = ChatConfiguration(); legacy.mode = 0
     expect(DeviceSync.mode(legacy) == 1 && DeviceSync.mode(nil) == 0, "a copy carries the mode the chat really runs in")
-    expect(Discussion.recentCount(Array(repeating: ChatTurn(question: ""), count: 2), stateTurn: nil) == Discussion.recentTurns, "without a state turn, the usual recent turns")
+    expect(Discussion.recentCount(Array(repeating: ChatTurn(question: ""), count: 2), stateTurn: nil) == ChatStateFiles.recentTurns, "without a state turn, the usual recent turns")
     var long = Conversation(); long.title = "Long"
     long.configuration = ChatConfiguration(); long.configuration?.mode = 0; long.configuration?.modeVersion = 2
     let words = ["ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE"]
@@ -202,7 +202,7 @@ func testDeviceSync() {
     let first = prompts.last ?? ""
     expect(first.contains("[Continued from another Mac]") && first.contains("Mac mini") && first.contains("do not carry them out again"), "the AI is told the chat came from another Mac")
     expect(first.contains("Goal: long lenses") && first.contains("QUESTION-TWO") && first.contains("QUESTION-FIVE"), "the new session starts from the state and the turns after it")
-    expect(!first.contains("QUESTION-ONE") && first.contains(Discussion.historyFile(longID).path), "earlier turns stay in the history file")
+    expect(!first.contains("QUESTION-ONE") && first.contains(ChatStateFiles.historyFile(longID).path), "earlier turns stay in the history file")
     expect(here.current.turns.last?.final == "Next answer", "the continued chat answers here")
     testMacConnection(folder: folder)
     print("PASS: chats from other Macs: own folder only, chosen chats, no paths or pictures, Enterprise kept off, broken/newer/downloading copies, continue as a new chat with state")

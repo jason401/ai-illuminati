@@ -18,7 +18,7 @@ assert hooked == [], hooked
 import glob, re
 expected = {'AgentRooms': 'a', 'Attachments': 'aaa', 'ChatFind': 'a', 'ChatGoal': 'a', 'ChatSearch': 'a', 'ChatTools': 'a', 'Delegate': 'b',
             'DeviceSync': 'a', 'Enterprise': 'ab', 'Peer': 'b', 'ProjectChat': 'b', 'ProjectCreate': 'b',
-            'RoomDocuments': 'a', 'Route': 'a', 'SidebarProjects': 'a', 'Solo': 'aa', 'SpaceView': 'b', 'SubRoomViews': 'a', 'TodoChatsApp': 'a'}
+            'RoomDocuments': 'a', 'Route': 'a', 'SidebarProjects': 'a', 'Solo': 'a', 'SpaceView': 'b', 'SubRoomViews': 'a', 'TodoChatsApp': 'a'}
 def blocks(text):
     lines, out, i = text.split('\n'), [], 0
     while i < len(lines):
@@ -41,8 +41,8 @@ for f in swift_files('app/modules/AIChat'):
         found[key] = b
 assert {k: len(v) for k, v in found.items()} == {k: len(v) for k, v in expected.items()}, ({k: len(v) for k, v in found.items()}, 'classify new extension Discussion blocks in docs/MODULES.md')
 # Meeting's two (b, a) are gone (E5b: MeetingRun, HeldMeetingRun and Discussion.swift's own body), Debate's and Vote's
-# (a, a) too (E5c1: DebateRun, VoteRun), and Collaboration's (a) (E5c2: CollaborationRun).
-assert sum(len(v) for v in found.values()) == 23, 'the C0 table has 28 rows, Meeting\'s, Debate\'s, Vote\'s and Collaboration\'s five gone'
+# (a, a) too (E5c1: DebateRun, VoteRun), Collaboration's (a) (E5c2: CollaborationRun), and Solo's second (a) (E5e1: into SpaceView's).
+assert sum(len(v) for v in found.values()) == 22, 'the C0 table has 28 rows, Meeting\'s, Debate\'s, Vote\'s, Collaboration\'s and Solo\'s second six gone'
 # The chat side calls none of these by name: the app connects them (ChatLinksApp.swift) or the module reads them.
 direct = re.compile(r'PlanLink|DeviceSync\b(?!\.swift)|NativeSessions\.purgeRoom|WorkspaceBackup\.purgeRoom|RoomDocuments\.directory')
 chat = Path('app/modules/AIChat/Discussion.swift').read_text()

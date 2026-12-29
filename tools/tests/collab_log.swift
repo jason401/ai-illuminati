@@ -25,8 +25,8 @@ func testCollabLog() {
     expect(tagged.text == "Answer." && tagged.calls == [1: "yes", 2: "partly", 3: "no"], "the tag is read per call and taken out")
     expect(Peer.taken("Answer.\n<ai-tak").text == "Answer." && Peer.taken("Answer.\n<ai-taken>1=y").text == "Answer.", "a tag still arriving is not shown")
     expect(Peer.taken("a < b").text == "a < b" && Peer.taken("No tag.").calls.isEmpty, "other text stays")
-    expect(Discussion.extractState("Reply.\n<ai-taken>1=yes</ai-taken>\n<chat-state>s</chat-state>").reply == "Reply."
-           && Discussion.extractState("Reply.\n<chat-state>s</chat-state>\n<ai-taken>1=yes</ai-taken>").state == "s", "hidden before or after the chat state")
+    expect(ChatStateFiles.extract("Reply.\n<ai-taken>1=yes</ai-taken>\n<chat-state>s</chat-state>").reply == "Reply."
+           && ChatStateFiles.extract("Reply.\n<chat-state>s</chat-state>\n<ai-taken>1=yes</ai-taken>").state == "s", "hidden before or after the chat state")
 
     // The log: lines in the app's data folder (a throwaway home in tests), several writers at once, trimmed by size.
     let chatID = UUID()

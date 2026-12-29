@@ -13,7 +13,7 @@ extension ChatView {
                 let conversation = discussion.current
                 let busy = discussion.running || discussion.importingMaterials
                 let accountLabels = Dictionary(discussion.model.accounts.map { ($0.id, discussion.label($0)) }, uniquingKeysWith: { first, _ in first })
-                let chatFolder = Discussion.chatFolder(discussion.currentID).path
+                let chatFolder = ChatFolders.folder(discussion.currentID).path
                 let found = discussion.navigation.findOpen ? Set(ChatFind.hits(conversation, discussion.navigation.findText).map(\.turn)) : []
                 if conversation.turns.isEmpty {
                     Text(L("자료를 연결하고 협업 참여 계정을 선택하세요. 보기에서는 읽기만, 작성에서는 자동 백업 후 파일을 고치고 결과물을 만듭니다.", "Link materials and select collaboration accounts. View only reads; Write backs up linked files before editing and creating deliverables."))

@@ -2331,7 +2331,7 @@ $('text').addEventListener('compositionend', () => { composing = false; });
 $('send').addEventListener('mousedown', e => { if (!composing) e.preventDefault(); });
 
 // The Mac message box's @ and "/" lists (RemoteChats.picks). @ (at the start or after a space, at most 24 letters back,
-// on this line) lists the accounts this chat may call, narrowed as the Mac narrows (mentionMatches); a first "/" lists
+// on this line) lists the accounts this chat may call, narrowed as the Mac narrows (Mentions.matches); a first "/" lists
 // the chat's ways, like Route.slashMenu. A tap puts "@name " or "/work " in; a picked account goes with the message
 // (mentions), so alike names cannot be mixed up. Unlike the Mac, a space typed after a name no account starts with
 // closes the @ list, so it does not cover the chat while the message goes on. Esc, or leaving the box, closes it.

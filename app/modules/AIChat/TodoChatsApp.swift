@@ -22,7 +22,7 @@ extension Discussion: TodoChats {
     public func crew(lock: EnterpriseLock?, allowed: [String], local: Bool) -> (lead: Account, reviewer: Account?)? {
         if onlyLocal(allowed) {
             guard model.localEnabled,
-                  let reviewer = Self.localReviewer(members: [], accounts: model.accounts, usage: model.latestUsage, lock: lock, off: autoOff, purpose: .todo),
+                  let reviewer = ChatMembers.localReviewer(members: [], accounts: model.accounts, usage: model.latestUsage, lock: lock, off: autoOff, purpose: .todo),
                   let hands = model.accounts.first(where: { allowed.contains($0.id) && ModelHub.localTools($0) && Enterprise.permits($0, lock: lock) }) else { return nil }
             return (hands, reviewer)
         }
@@ -60,7 +60,7 @@ extension Discussion: TodoChats {
             c.mode = 0; c.memberIDs = members; c.leadID = lead; c.soloAccountID = members.count == 1 ? lead : nil
         }
     }
-    public func folder(_ room: UUID) -> URL { Self.chatFolder(room) }
+    public func folder(_ room: UUID) -> URL { ChatFolders.folder(room) }
     public func sentPhotos(_ room: UUID) -> Set<UUID> { Set(conversation(room).turns.flatMap { $0.images ?? [] }.map(\.id)) }
     public func start(room: UUID, question: String, photos: [TodoPhoto], review: Bool, extra: String) -> String? {
         let images = photos.compactMap { try? ImageStore.importImage(Data(contentsOf: $0.file), name: $0.name, conversationID: room, id: $0.id) }

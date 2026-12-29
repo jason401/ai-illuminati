@@ -385,7 +385,7 @@ func testPhoneServer() {
            && markdown.contains("function picRetry(i, again)") && markdown.contains("picRetry(img, true)") && markdown.contains("big.dataset.full = full")
            && markdown.contains("querySelector('img').dataset.full"), "phone page: small pictures in the chat, retry, originals in the big view")
     if let at = chat.conversations.firstIndex(where: { $0.id == room }) {
-        let folder = Discussion.chatFolder(room)
+        let folder = ChatFolders.folder(room)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         chat.conversations[at].turns[0].final = "Preview:\n\n![p](<\(folder.path)/later.png> \"no such file\")"
         let turnID = chat.conversations[at].turns[0].id

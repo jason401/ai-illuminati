@@ -657,6 +657,14 @@ struct GitBranchGlyph: View {
 
 // The chat also shows what each local model needs in memory and whether it fits now.
 final class ChatModelChoices: ObservableObject {
+    // A picture model picked as Illuminati's model (ChatModelChoices: "picture:<repo>"): the chat's messages are drawn as
+    // written, like "/draw" (startTurn). nil for a text model or Auto.
+    static let picturePrefix = "picture:"
+    static func pictureModel(_ model: String?) -> String? {
+        guard let model, model.hasPrefix(picturePrefix) else { return nil }
+        return String(model.dropFirst(picturePrefix.count))
+    }
+
     static let shared = ChatModelChoices()
     @Published private(set) var memory: ModelMemoryText.Reading?
     private var catalogObserver: NSObjectProtocol?
@@ -692,7 +700,7 @@ final class ChatModelChoices: ObservableObject {
         }
     }
     static func pictures() -> [Choice] {
-        ModelHub.pictureModels.map { Choice(id: Discussion.picturePrefix + $0.repo, title: "🖼 " + $0.title) }
+        ModelHub.pictureModels.map { Choice(id: ChatModelChoices.picturePrefix + $0.repo, title: "🖼 " + $0.title) }
     }
 }
 

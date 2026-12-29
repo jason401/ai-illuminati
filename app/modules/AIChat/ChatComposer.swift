@@ -713,7 +713,7 @@ struct ChatComposer<Model: ChatSettings>: View {
             }
             Button((picked == nil ? "✓ " : "") + L("자동 (Settings의 AI별 설정)", "Automatic (Settings by AI)")) { discussion.pickModel(nil, room: discussion.currentID) }
             if !choices.isEmpty { Divider() }
-            let text = choices.filter { Discussion.pictureModel($0.id) == nil }, pictures = choices.filter { Discussion.pictureModel($0.id) != nil }
+            let text = choices.filter { ChatModelChoices.pictureModel($0.id) == nil }, pictures = choices.filter { ChatModelChoices.pictureModel($0.id) != nil }
             ForEach(text, id: \.id) { choice in
                 Button((picked == choice.id ? "✓ " : "") + (local.map { ModelMemoryText.line(choice, $0) } ?? choice.title)) { discussion.pickModel(choice.id, room: discussion.currentID) }
             }
@@ -727,7 +727,7 @@ struct ChatComposer<Model: ChatSettings>: View {
                 Divider()
                 Text(L("그림 모델: 고르면 이 방 메시지를 그대로 그려요", "Picture models: picked, this chat's messages are drawn as written"))
                 ForEach(pictures, id: \.id) { choice in
-                    Button((picked == choice.id ? "✓ " : "") + choice.title + (ModelHub.pictureModel(.imageDraw).map { Discussion.picturePrefix + $0.repo == choice.id } == true ? L(" · 기본", " · default") : "")) {
+                    Button((picked == choice.id ? "✓ " : "") + choice.title + (ModelHub.pictureModel(.imageDraw).map { ChatModelChoices.picturePrefix + $0.repo == choice.id } == true ? L(" · 기본", " · default") : "")) {
                         discussion.pickModel(choice.id, room: discussion.currentID)
                     }
                 }

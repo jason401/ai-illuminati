@@ -9,7 +9,7 @@ import AIRuntime
 enum PickSource {
     case user, app
 
-    // A crew's lead: the app's unless the user set it (leadID) or it is a local model picked by hand (handPickedLocal).
+    // A crew's lead: the app's unless the user set it (leadID) or it is a local model picked by hand (ChatMembers.handPickedLocal).
     static func lead(_ lead: String?, set leadID: String?, local: String?) -> PickSource {
         lead != nil && lead != leadID && local == nil ? .app : .user
     }

@@ -559,7 +559,7 @@ extension Discussion {
         changeTurn(id, index, save: true) { $0.route = RouteChoice.one.route; $0.routeOne = true; $0.routeNote = shown }
         var turn = turn
         let binding = turn.workspace ?? soloBinding(id)
-        turn.workspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
+        turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
         let peer = beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
         runSolo(turn, question: question, history: history, rules: rules, config: config, mentions: answering, cancellation: cancellation,
                 id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder))
@@ -781,7 +781,7 @@ extension Discussion {
         let failed = L("정리하던 AI 오류", "the summarizing AI failed")
         if case .failure(.timedOut) = result { return skipped(L("시간 초과", "timed out")) }
         guard case .success(let raw) = result else { return skipped(failed) }
-        let split = Self.splitStances(Self.extractState(raw).reply, names: names)
+        let split = Self.splitStances(ChatStateFiles.extract(raw).reply, names: names)
         let text = split.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return skipped(failed) }
         let model = ran.name

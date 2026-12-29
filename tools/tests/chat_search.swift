@@ -54,7 +54,7 @@ func testEnterpriseMarks() {
     expect(AutoPick.choose(m.accounts, usage: m.latestUsage, lock: nil, current: nil)?.id == personal.id, "an open chat picks from everyone")
     expect(AutoPick.choose(m.accounts, usage: m.latestUsage, lock: schoolLock, current: nil)?.id == school.id, "a locked chat picks only its organization")
     expect(Peer.choose(asker: school, picked: nil, accounts: m.accounts, usage: m.latestUsage, lock: schoolLock)?.id == schoolCodex.id, "its reviewer too")
-    expect(Discussion.typedMentions(in: "@클로드 @지피", accounts: m.accounts + [local], label: chat.label, lock: schoolLock, usage: m.latestUsage, localEnabled: true).map(\.id)
+    expect(Mentions.typed(in: "@클로드 @지피", accounts: m.accounts + [local], label: chat.label, lock: schoolLock, usage: m.latestUsage, localEnabled: true).map(\.id)
            == [school.id, schoolCodex.id], "@ calls only accounts allowed in the locked chat")
 
     // Only the user locks a chat: answering with an Enterprise account does not.
@@ -90,7 +90,7 @@ func testEnterpriseMarks() {
     expect(!chat.permits(personal, room: UUID()) && chat.permits(local, room: UUID()), "a chat that cannot be found sends only to models on this Mac")
     chat.navigation.mentionQuery = ""
     expect(Set(chat.mentionCandidates().map(\.id)) == [school.id, schoolCodex.id], "the @ list in a locked chat has only allowed accounts")
-    expect(Discussion.mentions(in: "@" + chat.label(personal) + " hi", picked: [personal.id],
+    expect(Mentions.picked(in: "@" + chat.label(personal) + " hi", picked: [personal.id],
                                accounts: m.accounts.filter { Enterprise.permits($0, lock: schoolLock) }, label: chat.label).isEmpty,
            "a personal account picked before cannot be called")
     chat.navigation.mentionQuery = nil

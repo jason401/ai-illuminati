@@ -105,7 +105,7 @@ func testProjectInfo() {
     expect(!binding.roots.contains { $0.path == notesPath }, "a missing project file is not given to the AI")
     expect(binding.roots.filter { $0.path == mine.path }.count == 1 && binding.roots.first { $0.path == mine.path }?.writable == true, "the chat's own link keeps its access, once")
     expect(!d.soloBinding(other.id).roots.contains { $0.path == docsPath }, "a chat outside the project does not get them")
-    let told = Discussion.soloFolders(binding, shared: [], project: repo.root)
+    let told = ChatFolders.listing(binding, shared: [], project: repo.root)
     expect(told.contains(docsPath + " (project folder, shared by every chat of this project — read only)"), "the AI is told what the folder is: \(told)")
     expect(told.contains("[Project links") && told.contains("- Spec: https://example.com/spec"), "and the project's links")
 
@@ -298,7 +298,7 @@ func testProjectFolderAccess() {
     expect(binding.roots.first { $0.path == plain.path }?.writable == true, "an edited folder is writable in the project's answers: \(binding.roots)")
     expect(binding.roots.first { $0.path == holder.path }?.writable != true && !binding.roots.contains { $0.path == notes.path }, "read only, or not given when off")
     expect(d.soloBinding(sub.id).roots.first { $0.path == plain.path }.map { $0.writable != true } == true, "a sub-room reads it only")
-    let told = Discussion.soloFolders(binding, shared: [], project: work.path)
+    let told = ChatFolders.listing(binding, shared: [], project: work.path)
     expect(told.contains(plain.path + " (project folder, shared by every chat of this project — you may read, edit"), "the AI is told it may edit: \(told)")
     expect(store.editableFolders(key, workRoot: work.path) == [plain.path] && store.editableFolders(key, workRoot: base.path).isEmpty, "the run's list follows the work folder")
 

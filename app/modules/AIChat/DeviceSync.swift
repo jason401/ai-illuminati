@@ -341,7 +341,7 @@ public final class DeviceSync: ObservableObject {
         guard copy.shared else { removeFile(file); return .removed }
         let id = copy.conversation.id
         let snap = snapshot(copy.conversation, school: copy.school, busy: copy.busy,
-                            state: Discussion.loadState(id), stateTurn: Discussion.loadStateTurn(id))
+                            state: ChatStateFiles.load(id), stateTurn: Discussion.loadStateTurn(id))
         guard !snap.turns.isEmpty, let data = try? encoder().encode(snap) else { return .nothing }
         if (try? Data(contentsOf: file)) == data { return .saved }
         do {
@@ -522,24 +522,24 @@ public struct RemoteViewing: Equatable {
 }
 
 extension Discussion {
-    static func stateTurnFile(_ room: UUID) -> URL { stateFolder(room).appendingPathComponent("state-turn") }
+    static func stateTurnFile(_ room: UUID) -> URL { ChatStateFiles.folder(room).appendingPathComponent("state-turn") }
     static func loadStateTurn(_ room: UUID) -> UUID? {
         (try? String(contentsOf: stateTurnFile(room), encoding: .utf8)).flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
     // Saves the chat state and which turn it covers (so a new session knows which later turns to read in full).
     func saveState(_ state: String, room: UUID, index: Int) {
-        Self.saveText(state, to: Self.stateFile(room))
+        ChatStateFiles.save(state, to: ChatStateFiles.stateFile(room))
         // Read on the main thread (the host's list), where the turn's ID is current.
         change(room) { chat in
-            if chat.turns.indices.contains(index) { Self.saveText(chat.turns[index].id.uuidString, to: Self.stateTurnFile(room)) }
+            if chat.turns.indices.contains(index) { ChatStateFiles.save(chat.turns[index].id.uuidString, to: Self.stateTurnFile(room)) }
         }
     }
 
     // How many turns at the end a new session reads word for word: the usual few, or every turn after the
     // one the chat state last covered (at most 12).
     static func recentCount(_ history: [ChatTurn], stateTurn: UUID?) -> Int {
-        guard let stateTurn, let i = history.firstIndex(where: { $0.id == stateTurn }) else { return recentTurns }
-        return min(12, max(recentTurns, history.count - 1 - i))
+        guard let stateTurn, let i = history.firstIndex(where: { $0.id == stateTurn }) else { return ChatStateFiles.recentTurns }
+        return min(12, max(ChatStateFiles.recentTurns, history.count - 1 - i))
     }
 
     // What a chat continued from another Mac tells the AI before its copied turns.
@@ -589,8 +589,8 @@ extension Discussion {
         chat.origin = SyncOrigin(device: device, deviceName: deviceName, chat: snap.id, lastTurn: snap.turns.last?.id,
                                  contentAt: snap.updatedAt, importedAt: Date())
         if let state = snap.state {
-            Self.saveText(state, to: Self.stateFile(chat.id))
-            if let turn = snap.stateTurn { Self.saveText(turn.uuidString, to: Self.stateTurnFile(chat.id)) }
+            ChatStateFiles.save(state, to: ChatStateFiles.stateFile(chat.id))
+            if let turn = snap.stateTurn { ChatStateFiles.save(turn.uuidString, to: Self.stateTurnFile(chat.id)) }
         }
         ChatStore.save(chat)
         dropBlanks(except: nil)

@@ -177,535 +177,6 @@ extension ChatTurn {
 }
 
 extension Discussion {
-    // The chat's own folder, where its AI saves what it writes. Deleted with the chat (ChatStore.delete).
-    static func chatFolder(_ room: UUID) -> URL {
-        URL(fileURLWithPath: ChatStore.dir).appendingPathComponent("\(room.uuidString).work/files")
-    }
-
-    func openChatFolder(_ room: UUID? = nil) {
-        let folder = Self.chatFolder(room ?? currentID)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        NSWorkspace.shared.activateFileViewerSelecting([folder])
-    }
-
-    // Who answers the next message if it were sent now (shown under the message box). In an Enterprise chat
-    // only accounts of its organization (Enterprise.swift).
-    var soloNext: Account? { soloNext(room: currentID) }
-    func soloNext(room: UUID) -> Account? {
-        let config = configuration(of: room), lock = conversation(room).enterpriseLock
-        if let id = config.soloAccountID, let chosen = model.accounts.first(where: { $0.id == id }), Enterprise.permits(chosen, lock: lock) { return chosen }
-        // Every cloud AI switched off in Settings: Gemma on this Mac, as when they are all out of usage. A new message's pick,
-        // so it is the account the answer loop takes first.
-        return AutoPick.choose(model.accounts, usage: model.latestUsage, lock: lock, current: config.lastSoloAccountID, excluded: autoOff,
-                               rank: .resetPace, moment: .newMessage)
-            ?? (autoOff.isEmpty ? nil : lastResort(usage: model.latestUsage, excluded: []))
-    }
-
-    // The chat's members, in order: memberIDs, else what an older chat picked (see migratedMembers).
-    var memberIDs: [String] { memberIDs(room: currentID) }
-    func memberIDs(room: UUID) -> [String] {
-        Self.migratedMembers(configuration(of: room), accounts: model.accounts, lock: conversation(room).enterpriseLock)
-    }
-
-    // Older chats: the one account picked by hand, and with review on, the reviewer as a second member (the one
-    // picked, else the first account of the other kind). Accounts no longer here, or not allowed in an Enterprise chat, drop out.
-    static func migratedMembers(_ config: ChatConfiguration, accounts: [Account], lock: EnterpriseLock?) -> [String] {
-        let accounts = accounts.filter { Enterprise.permits($0, lock: lock) }
-        var ids = config.memberIDs ?? config.soloAccountID.map { [$0] } ?? []
-        if config.memberIDs == nil && config.peerReview == true {
-            let worker = accounts.first { $0.id == (config.soloAccountID ?? config.lastSoloAccountID) }
-                ?? AutoPick.candidates(accounts, usage: [:], lock: nil).first
-            let peer = config.peerAccountID.flatMap { id in accounts.first { $0.id == id && $0.id != worker?.id } }
-                ?? accounts.first { $0.isCloud && $0.provider != worker?.provider }
-            ids = [worker?.id, peer?.id].compactMap { $0 }
-        }
-        var seen = Set<String>()
-        return oneLocal(ids.filter { id in accounts.contains { $0.id == id } && seen.insert(id).inserted }, accounts: accounts, prefer: config.leadID)
-    }
-
-    // At most one model on this Mac per chat: only one fits in memory, and two would load in turn for every message.
-    // Keeps `prefer` if it is a local one among them (an older chat's local lead), else the first local; cloud AIs stay.
-    static func oneLocal(_ ids: [String], accounts: [Account], prefer: String? = nil) -> [String] {
-        let local = Set(accounts.filter { $0.isLocal }.map(\.id))
-        let kept = prefer.flatMap { local.contains($0) && ids.contains($0) ? $0 : nil } ?? ids.first { local.contains($0) }
-        return ids.filter { !local.contains($0) || $0 == kept }
-    }
-
-    // Saves the members worked out from an older chat's settings, so they no longer change with the account list.
-    func settleMembers(room: UUID) {
-        let config = configuration(of: room)
-        guard config.memberIDs == nil, config.peerReview == true else { return }
-        let ids = memberIDs(room: room)
-        configure(room: room) { c in
-            c.memberIDs = ids.isEmpty ? nil : ids; c.soloAccountID = ids.count == 1 ? ids[0] : nil
-            c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil; c.nextReviewAt = nil; c.lastReviewSHA = nil; c.lastReviewAt = nil
-        }
-    }
-
-    // Accounts the app may not pick by itself (Settings by AI, "Picked automatically"); picking one by hand still works.
-    var autoOff: Set<String> { Set(model.accounts.filter { !Self.autoPicked($0, picks: model.autoTeamPicks) }.map(\.id)) }
-
-    // Members who take part in the next message: only when two or more are checked, skipping accounts that need
-    // sign-in or have no usage left (if fewer than two remain, the usual single answer runs).
-    func standingMembers() -> [String] { standingMembers(room: currentID) }
-    func standingMembers(room: UUID) -> [String] {
-        let ids = memberIDs(room: room)
-        guard ids.count >= 2 else { return [] }
-        let ready = ids.filter { id in
-            guard let account = model.accounts.first(where: { $0.id == id }) else { return false }
-            let usage = model.latestUsage[id]
-            return (account.isCloud || model.localEnabled) && usage?.needsLogin != true && (usage?.leftNow ?? 50) > 0
-        }
-        return ready.count >= 2 ? ready : []
-    }
-
-    // Who does the work among the members taking part, and who reviews. The lead is the one picked by hand, else the app
-    // picks it like Auto (AccountRule: the one who worked last while it keeps 10%, else the best pace; PickSource.app).
-    // nil: fewer than two members take part (or no lead in a project).
-    func crew(project: Bool) -> (lead: String, others: [String])? { crew(project: project, room: currentID) }
-    // `fresh`: the user's own new message (AccountRule may move for twice the pace); a goal's resume or a TODO's run keeps the lead.
-    func crew(project: Bool, room: UUID, fresh: Bool = true) -> (lead: String, others: [String])? {
-        let ready = standingMembers(room: room)
-        let config = configuration(of: room)
-        // In a project Illuminati works with hands like the others (it leads by the same ranking, AutoPick.choose) and reviews;
-        // a cloud member commits after it (it has no Git tools), so it leads only beside one.
-        let able = ready.compactMap { id in model.accounts.first { $0.id == id } }
-            .filter { !project || $0.isCloud || (ModelHub.isLocalAI($0) || $0.id == config.leadID) && ModelHub.localTools($0) }
-        guard let lead = able.first(where: { $0.id == config.leadID })
-                ?? AutoPick.choose(able, usage: model.latestUsage, lock: nil, current: config.lastSoloAccountID, rank: .resetPace, moment: fresh ? .newMessage : .continuing)
-                ?? able.first else { return nil }
-        let others = (project ? able.map(\.id) : ready).filter { $0 != lead.id }
-        if project && (others.isEmpty || lead.isLocal && !able.contains { $0.isCloud }) { return nil }
-        return (lead.id, others)
-    }
-
-    // Checked cloud accounts take priority. A TODO uses its own usage thresholds when its crew is formed.
-    static func localReviewer(members: [String], accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?,
-                              off: Set<String>, automatic: Bool = true, purpose: AutoPick.Purpose = .chat) -> Account? {
-        let cloud = accounts.filter { $0.isCloud }
-        func pick(_ pool: [Account]) -> Account? {
-            if purpose == .todo { return AutoPick.todoCrew(pool, usage: usage, lock: lock, allowed: [])?.lead }
-            return AutoPick.choose(pool, usage: usage, lock: lock, current: nil)
-        }
-        return pick(cloud.filter { members.contains($0.id) })
-            ?? (automatic ? pick(cloud.filter { !off.contains($0.id) }) : nil)
-    }
-    // Members left automatic in a project chat: the app picks the reviewer as it does for a TODO (AutoPick.todoCrew), from
-    // the AIs picked for automatic teams, allowed here, signed in and with a chat's share left. When the answer changed the
-    // project, Peer.choose takes one of another kind than the AI that worked (the worker is not known before it runs).
-    static func autoReviewers(_ accounts: [Account], usage: [String: AIUsage], picks: [String: Bool], except: String? = nil,
-                              allowed: (Account) -> Bool) -> [String] {
-        accounts.filter { $0.isCloud && $0.id != except && autoPicked($0, picks: picks) && allowed($0)
-            && usage[$0.id]?.needsLogin != true && AutoPick.enough(usage[$0.id], purpose: .chat) }.map(\.id)
-    }
-    // A single @ overrides the room's picks. With no @, use the only member or the assigned lead.
-    static func handPickedLocal(mentioned: [String], members: [String], leadID: String? = nil, accounts: [Account]) -> String? {
-        let picks = mentioned.isEmpty ? members : mentioned
-        let picked = picks.count == 1 ? picks.first : mentioned.isEmpty ? leadID.flatMap { picks.contains($0) ? $0 : nil } : nil
-        return accounts.first { $0.id == picked && $0.isLocal }?.id
-    }
-
-    // The chat's own model and thinking for a call by `account` in this chat (the message box, mode 0): the model only
-    // for the account it was picked for. Calls the chat makes for others (meetings, ask_ai) do not ask.
-    func chatPicks(_ account: Account, room: UUID) -> (model: String?, effort: String?) {
-        let config = configuration(of: room)
-        guard Self.modernModes, config.mode == 0 else { return (nil, nil) }
-        return (config.soloAccountID == account.id && Self.pictureModel(config.model) == nil ? config.model : nil, config.effort)
-    }
-
-    // A picture model picked as Illuminati's model (ChatModelChoices: "picture:<repo>"): the chat's messages are drawn as
-    // written, like "/draw" (startTurn). nil for a text model or Auto.
-    static let picturePrefix = "picture:"
-    static func pictureModel(_ model: String?) -> String? {
-        guard let model, model.hasPrefix(picturePrefix) else { return nil }
-        return String(model.dropFirst(picturePrefix.count))
-    }
-    // The picture model this chat's messages go to: Illuminati alone, a picture model picked, mode 0.
-    func picturePick(_ room: UUID) -> String? {
-        let config = configuration(of: room)
-        guard Self.modernModes, config.mode == 0, let id = config.soloAccountID,
-              model.accounts.contains(where: { $0.id == id && ModelHub.isLocalAI($0) }) else { return nil }
-        return Self.pictureModel(config.model)
-    }
-
-    // Who answers goes back to automatic, and with it the model (a model belongs to the account it was picked for).
-    // Each pick names its chat: the Mac's chips pass the open one, the phone the chat it shows (RemoteChats.configure).
-    func pickAccountAuto() { pickAccountAuto(room: currentID) }
-    func pickAccountAuto(room: UUID) {
-        configure(room: room) { c in
-            c.soloAccountID = nil; c.memberIDs = nil; c.leadID = nil; c.model = nil
-            c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil
-        }
-    }
-
-    // Checks or unchecks a member. One member answers alone (as picked by hand); none is automatic. Any change of
-    // who answers sets the model back to Auto. Checking a local model takes the place of the chat's other one (oneLocal).
-    func toggleMember(_ id: String) { toggleMember(id, room: currentID) }
-    func toggleMember(_ id: String, room: UUID) {
-        settleMembers(room: room)
-        let lock = conversation(room).enterpriseLock
-        configure(room: room) { config in
-            config.model = nil
-            var ids = Self.migratedMembers(config, accounts: self.model.accounts, lock: lock)
-            if let at = ids.firstIndex(of: id) { ids.remove(at: at) } else {
-                if self.model.accounts.first(where: { $0.id == id })?.isLocal == true {
-                    ids.removeAll { other in self.model.accounts.contains { $0.id == other && $0.isLocal } }
-                }
-                ids.append(id)
-            }
-            config.memberIDs = ids.isEmpty ? nil : ids
-            config.soloAccountID = ids.count == 1 ? ids[0] : nil
-            if let lead = config.leadID, !ids.contains(lead) { config.leadID = nil }
-        }
-    }
-
-    // Only this account answers (the phone's account list, one tap). The model goes back to Auto unless it already
-    // answered alone.
-    func pickAccount(_ id: String, room: UUID) {
-        settleMembers(room: room)
-        let same = memberIDs(room: room) == [id]
-        configure(room: room) { c in
-            if !same { c.model = nil }
-            c.memberIDs = [id]; c.soloAccountID = id; c.leadID = nil
-            c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil
-        }
-    }
-
-    func pickModel(_ model: String?, room: UUID) { configure(room: room) { $0.model = model } }
-    func pickEffort(_ level: String?, room: UUID) { configure(room: room) { $0.effort = level } }
-
-    // Folders this chat's AI sees: its own folder and the chat's linked folders (it may read, edit and
-    // delete there; linked folders are backed up before each answer), and the shared folders (read only).
-    func soloBinding(_ room: UUID) -> WorkspaceBinding {
-        let own = Self.chatFolder(room)
-        try? FileManager.default.createDirectory(at: own, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        var roots = [WorkspaceRoot(path: own.path, directory: true, writable: true)]
-        let linked = conversations.first(where: { $0.id == room })?.workspace
-        // The Spaces folder: the AI changes and adds Spaces there directly; the app checks and versions what it wrote
-        // afterwards (SpaceLibrary.sync), so it needs no backup. Not in project work, which has its own folders.
-        if linked?.project == nil, (try? FileManager.default.createDirectory(at: SpaceStore.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil {
-            roots.append(WorkspaceRoot(path: SpaceStore.root.path, directory: true, writable: true))
-        }
-        // A sub-room (Delegate.swift) writes only its own work tree: shared folders and the main repository stay read only.
-        let sub = conversations.first(where: { $0.id == room })?.subOf != nil
-        for path in model.activeSharedFolders where FileManager.default.fileExists(atPath: path) {
-            roots.append(WorkspaceRoot(path: path, directory: true, writable: !sub && model.writableSharedFolders.contains(path) ? true : nil))
-        }
-        for root in conversations.first(where: { $0.id == room })?.workspace?.roots ?? [] where !roots.contains(where: { $0.path == root.path }) {
-            roots.append(WorkspaceRoot(path: root.path, directory: root.directory, writable: root.directory && (!sub || root.writable == true) ? true : nil))
-        }
-        // The project's own folders and files (Project info tab), read at every answer; the plain folders turned to
-        // editing may change (backed up), never in a sub-room. A path the chat already has keeps the chat's access.
-        if let project = linked?.project {
-            let key = SidebarProjects.key(project)
-            let editable = sub ? [] : ProjectInfoStore.shared.editableFolders(key, workRoot: project.isFolderless ? nil : project.root)
-            for folder in ProjectInfoStore.shared.activeFolders(key) {
-                if let i = roots.firstIndex(where: { $0.path == folder.path }) {
-                    if editable.contains(folder.path) { roots[i].writable = true }
-                } else {
-                    roots.append(WorkspaceRoot(path: folder.path, directory: folder.directory, writable: editable.contains(folder.path) ? true : nil))
-                }
-            }
-        }
-        // Project work keeps the chat's full auto switch (off = approval cards, the restricted CLI, no AutoGuard run).
-        var binding = WorkspaceBinding(roots: roots, level: .view, project: linked?.project, fullAuto: linked?.project == nil ? nil : linked?.fullAuto, face: true)
-        // A folder linked to this chat (not Git project work) gets full access too, unless turned off.
-        if linked?.project == nil, linked?.isFullAuto == true { binding.fullAccess = true }
-        return binding
-    }
-
-    static func soloFolders(_ binding: WorkspaceBinding, shared: [String], project: String? = nil) -> String {
-        var lines = ["[Folders]"]
-        let info = binding.project.map { ProjectInfoStore.shared.info(SidebarProjects.key($0)) } ?? ProjectInfo()
-        let projectPaths = Set(info.folders.map(\.path))
-        for root in binding.roots {
-            let kind = root.path == SpaceStore.root.path && root.writable == true ? "Spaces folder — the user's Spaces (small apps of this app): change or add them here when asked"
-                : root.path == project ? (binding.project?.isDocuments == true ? "linked documents project (no Git) — edit files here; backed up before this answer"
-                                                                                    : "linked Git project — edit files here; use the git_* tools for Git")
-                : projectPaths.contains(root.path) && root.writable != true ? (root.directory ? "project folder, shared by every chat of this project — read only" : "project file — read only")
-                : projectPaths.contains(root.path) && binding.project != nil ? "project folder, shared by every chat of this project — you may read, edit, create and delete files here (backed up before this answer; outside Git, so not committed)"
-                : shared.contains(root.path)
-                ? (root.writable == true ? "shared folder — you may read, edit, create and delete files here (backed up before this answer)" : "shared folder — read only")
-                : root.writable != true ? (root.directory ? "linked folder — read only" : "linked file — read only")
-                : root.path == binding.roots.first?.path ? "chat folder — you may create, edit and delete files here"
-                : "folder linked to this chat — you may read, edit, create and delete files here (backed up before this answer)"
-            lines.append("- \(root.path) (\(kind))")
-        }
-        // The Spaces folder's files (versions, pictures) are not listed: its Spaces are, by name. Shared folders and the
-        // project's read-only folders are named only (the AI searches them when it needs to); project work lists only
-        // the project and the chat folder (dropped files).
-        let spaces = SpaceStore.root.path + "/", resolved = SpaceStore.root.resolvingSymlinksInPath().path + "/"
-        var listed = binding
-        listed.roots = binding.roots.enumerated().filter { i, root in
-            if let project { return root.path == project || i == 0 && root.writable == true && !shared.contains(root.path) }
-            return !shared.contains(root.path) && !(projectPaths.contains(root.path) && root.writable != true) && root.path != SpaceStore.root.path
-        }.map(\.element)
-        let files = listed.inventory().filter { line in
-            let path = line.replacingOccurrences(of: #"^root \d+: "#, with: "", options: .regularExpression)
-            return !path.hasPrefix(spaces) && !URL(fileURLWithPath: path).resolvingSymlinksInPath().path.hasPrefix(resolved)
-        }
-        if binding.roots.contains(where: { $0.path == SpaceStore.root.path && $0.writable == true }) {
-            let all = SpaceLibrary.all()
-            if !all.isEmpty { lines.append("[Spaces: name — folder]"); lines += all.prefix(40).map { "- \($0.name) — \(spaces)\($0.id)" } }
-        }
-        lines.append("[Some files, contents not read]")
-        lines += files.prefix(150).map { $0.replacingOccurrences(of: #"^root \d+: "#, with: "", options: .regularExpression) }
-        if files.count > 150 { lines.append("… \(files.count - 150) more: list or search the folders for the rest.") }
-        let links = ProjectInfoStore.linksRule(info)
-        if !links.isEmpty { lines.append(links) }
-        return lines.joined(separator: "\n")
-    }
-
-    // Handing a long chat to another AI: instead of every earlier turn, it gets the chat state (a summary the
-    // answering AI keeps up to date, like Claude Code's compaction summary), the last few turns word for word,
-    // and the path of a file with every earlier turn. The app's saved chat stays the full record.
-    static let stateFrom = 12_000      // characters of chat after which each answer also updates the state
-    static let compactFrom = 24_000    // characters of chat after which a new session gets the short version
-    static let recentTurns = 3
-
-    static func stateFolder(_ room: UUID) -> URL { chatFolder(room).appendingPathComponent(".illuminati") }
-    static func stateFile(_ room: UUID) -> URL { stateFolder(room).appendingPathComponent("state.md") }
-    static func historyFile(_ room: UUID) -> URL { stateFolder(room).appendingPathComponent("history.md") }
-    static func loadState(_ room: UUID) -> String {
-        ((try? String(contentsOf: stateFile(room), encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    static func saveText(_ text: String, to url: URL) {
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try? text.write(to: url, atomically: true, encoding: .utf8)
-    }
-
-    // An answer's <space-build>: checked, saved as a draft and shown as a card under the answer (the first one only).
-    // for="id": a change to that Space; from="id": a new one made from it, its picture files copied to the draft.
-    // Its <space-picture> requests are drawn first (drawSpacePictures), so this waits for them.
-    func deliverSpaceBuild(_ turn: TurnContext, _ reply: String, room: UUID, turn index: Int, cancellation: DebateCancellation? = nil) {
-        let split = SpaceBuilder.split(reply)
-        guard split.found else { return }
-        let target = split.target.flatMap { SpaceStore.manifest(at: SpaceStore.folder($0)) }
-        let source = target ?? split.base.flatMap { SpaceStore.manifest(at: SpaceStore.folder($0)) }
-        let sourceFolder = source.map { SpaceStore.folder($0.id) }
-        let kept = sourceFolder.map { SpacePictures.hide(SpaceStore.html($0)).kept } ?? []
-        var note: SpaceDraftNote
-        if split.target != nil && target == nil {
-            note = SpaceDraftNote(name: "Space", reason: L("고칠 Space를 찾지 못했어요", "The Space to change is gone"))
-        } else if let locked = source.flatMap(spaceLock), locked.organization != lock(of: room)?.organization {
-            note = SpaceDraftNote(name: source?.name ?? "Space", reason: locked.isPersonal
-                                  ? L("개인 잠금 Space라 이 채팅에서는 고치거나 복사할 수 없어요", "This is a personal-locked Space, so this chat cannot change or copy it")
-                                  : L("Enterprise Space라 이 채팅에서는 고치거나 복사할 수 없어요", "This is an Enterprise Space, so this chat cannot change or copy it"))
-        } else {
-            switch SpaceBuilder.parse(split.body, new: target == nil).flatMap({ build in
-                SpacePictures.requests(in: split.body ?? "").flatMap { found -> Result<String, SpaceBad> in
-                    // The page keeps its assets/ references (the preview loads them from the files); a redraw of one
-                    // named by file (from="assets/…") works from that picture.
-                    var kept = kept, requests = found
-                    for k in requests.indices {
-                        guard let file = requests[k].file else { continue }
-                        guard let folder = sourceFolder, let url = SpaceAssets.dataURL(file, folder: folder) else {
-                            return .failure(SpaceBad(reason: L("고칠 그림 assets/\(file)이 없어요", "No picture assets/\(file) to change")))
-                        }
-                        if let at = kept.firstIndex(of: url) { requests[k].from = at + 1 } else { kept.append(url); requests[k].from = kept.count }
-                    }
-                    let page = build.html
-                    return drawSpacePictures(turn, requests, page: page, kept: kept, room: room, turn: index, cancellation: cancellation)
-                        .flatMap { made in SpacePictures.embed(page, made: made, kept: kept) }
-                }
-                .map { page in var build = build; build.html = page; return build }
-            }) {
-            case .failure(let bad): note = SpaceDraftNote(name: target?.name ?? "Space", reason: bad.reason)
-            case .success(let build):
-                do { note = SpaceDraftNote(draft: try SpaceStore.saveDraft(build, over: target, assets: target == nil ? sourceFolder : nil), name: target?.name ?? build.name ?? "Space") }
-                catch { note = SpaceDraftNote(name: build.name ?? "Space", reason: error.localizedDescription) }
-            }
-            note.target = target?.id; note.baseVersion = target?.version
-        }
-        let made = note
-        changeTurn(room, index, save: true) { turn in
-            if turn.spaceDraft == nil { turn.spaceDraft = made } else if let draft = made.draft { SpaceStore.discardDraft(draft) }
-        }
-    }
-
-    // The Spaces folder checked after an answer that could write in it (SpaceLibrary.sync); what changed shows under it.
-    func syncSpaces(room: UUID, turn index: Int) {
-        let run = { () -> [SpaceSyncNote] in
-            guard !SpaceLibrary.busy else { return [] }   // another answer is still writing there: the last one to end checks
-            return SpaceStore.shared.syncLibrary()
-        }
-        let notes = Thread.isMainThread ? run() : DispatchQueue.main.sync(execute: run)
-        guard !notes.isEmpty else { return }
-        changeTurn(room, index, save: true) { $0.spaceEdits = ($0.spaceEdits ?? []) + notes }
-    }
-
-    // The accounts that paint a chat's Space pictures, best first: the picture makers with an image tool (ChatGPT, Gemini;
-    // Settings by AI), else any ChatGPT account; those whose usage is not known yet last. In an Enterprise chat only those
-    // of its organization.
-    func spaceDrawers(chat id: UUID, excluded: Set<String> = []) -> [Account] {
-        let painters = model.pictureMakers.filter { ModelHub.info($0).abilities.contains(.pictures) }
-        let makers = painters.isEmpty ? model.accounts.filter { ModelHub.paintsByDefault($0.provider) } : painters
-        let chatLock = lock(of: id)
-        var left = makers.filter { !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) }, ordered: [Account] = []
-        while let best = AutoPick.choose(left, usage: model.latestUsage, lock: nil, current: nil) {
-            ordered.append(best); left.removeAll { $0.id == best.id }
-        }
-        return ordered + left.filter { model.latestUsage[$0.id] == nil }
-    }
-
-    // A chat's Space picture requests drawn in order: the data: URLs for space-image:1, 2, … A redraw (from=K) gets
-    // space-kept:K attached. A drawer that fails hands the picture to the next; one the page does not use is skipped.
-    func drawSpacePictures(_ turn: TurnContext, _ requests: [SpacePictures.Request], page: String, kept: [String], room id: UUID, turn index: Int,
-                           cancellation: DebateCancellation?) -> Result<[String], SpaceBad> {
-        let token = cancellation ?? DebateCancellation()
-        var made: [String] = []
-        for request in requests {
-            guard page.range(of: #"space-image:\#(request.n)(?!\d)"#, options: .regularExpression) != nil else { made.append(""); continue }
-            var reference: URL?
-            if let from = request.from {
-                guard from >= 1 && from <= kept.count, let file = SpacePictures.referenceFile(kept[from - 1]) else {
-                    return .failure(SpaceBad(reason: L("고칠 그림 space-kept:\(from)이 없어요", "No picture space-kept:\(from) to change")))
-                }
-                reference = file
-            }
-            defer { if let reference { try? FileManager.default.removeItem(at: reference) } }
-            let prompt = SpacePictures.drawPrompt(request)
-            var excluded: Set<String> = [], picture: String?
-            while picture == nil, !token.isCancelled, let drawer = spaceDrawers(chat: id, excluded: excluded).first {
-                excluded.insert(drawer.id)
-                guard permits(drawer, room: id) else { continue }
-                changeTurn(id, index) { $0.status = L("\(self.label(drawer))가 Space 그림 \(request.n) 그리는 중…", "\(self.label(drawer)) is drawing Space picture \(request.n)…") }
-                let started = Date()
-                let answer = reference.map { file in
-                    turn.models.ask(drawer, ChatCall(kind: .pictures, prompt: prompt, images: [file], timeout: 600, run: { .app(drawer).tagged("picture") }),
-                                    cancel: token, progress: nil)
-                } ?? turn.models.answer(drawer, prompt: prompt, timeout: 600, cancel: token, web: false)
-                if case .success = answer { picture = Pictures.newImages(drawer, since: started).first.flatMap { Pictures.spaceDataURL($0) } }
-            }
-            guard let picture else {
-                return .failure(SpaceBad(reason: token.isCancelled ? L("취소했어요", "Cancelled")
-                    : L("Space 그림 \(request.n)을 그리지 못했어요 (그릴 수 있는 ChatGPT·Gemini가 없거나 실패했어요)",
-                        "Could not draw Space picture \(request.n) (no ChatGPT or Gemini could draw it)")))
-            }
-            made.append(picture)
-        }
-        return .success(made)
-    }
-
-    // The reply without its trailing <chat-state> block (also while it is still being written), and the block.
-    // A Space's <space-build> (SpaceView.swift) and old <space-patch> blocks are hidden too.
-    static func extractState(_ text: String) -> (reply: String, state: String?) {
-        let text = Peer.taken(text).text   // the <ai-taken> tag after an answer that asked other AIs (Peer.swift)
-        guard let open = text.range(of: "<chat-state>", options: .backwards) else {
-            // A tag still arriving at the end of a streamed reply ("<chat-st…") is not shown either.
-            if let partial = text.range(of: "<chat", options: .backwards), "<chat-state>".hasPrefix(String(text[partial.lowerBound...])) {
-                return (SpaceBuilder.split(String(text[..<partial.lowerBound])).reply.trimmingCharacters(in: .whitespacesAndNewlines), nil)
-            }
-            return (SpaceBuilder.split(text).reply, nil)
-        }
-        let reply = SpaceBuilder.split(String(text[..<open.lowerBound])).reply.trimmingCharacters(in: .whitespacesAndNewlines)
-        var body = String(text[open.upperBound...])
-        if let close = body.range(of: "</chat-state>") { body = String(body[..<close.lowerBound]) } else { return (reply, nil) }
-        let state = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (reply, state.isEmpty ? nil : state)
-    }
-
-    static func stateRule(current: String) -> String {
-        """
-        [Chat state]
-        After your reply, add a block the user does not see, updating the chat state below for whichever AI continues
-        this chat: <chat-state> … </chat-state>. Sections, in the language of the user: Goal (what the user wants and
-        why); User instructions (their requests and decisions, in their own words where it matters); Sources and files
-        (what was read, what was written, with paths); Current work (what this reply did); Next steps (only what the
-        user asked for). At most 1800 characters; keep what still matters from the current state.
-        Current state:
-        \(current.isEmpty ? "(none yet)" : current)
-        """
-    }
-
-    // The accounts named with @ in the draft, in the order they were picked (deleted ones are left out).
-    static func mentions(in draft: String, picked: [String], accounts: [Account], label: (Account) -> String) -> [String] {
-        var seen: Set<String> = []
-        return picked.filter { id in
-            guard !seen.contains(id), let account = accounts.first(where: { $0.id == id }), draft.contains("@" + label(account)) else { return false }
-            seen.insert(id); return true
-        }
-    }
-
-    // Korean initial consonants: "클로드" → "ㅋㄹㄷ", so "@ㅋㄹㄷ" can call Claude.
-    static func initials(_ word: String) -> String {
-        let table = Array("ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ")
-        return String(word.unicodeScalars.map { scalar -> Character in
-            let v = Int(scalar.value)
-            return (0xAC00...0xD7A3).contains(v) ? table[(v - 0xAC00) / 588] : Character(scalar)
-        })
-    }
-
-    // "@지피 @ㅋㄹㄷ" typed without picking from the list: each word after @ that names one kind of AI (an
-    // account name, an AI name in English or Korean, or its initials, with up to 2 letters after it such as
-    // "@클로드야") calls one account of that kind. When the kind has several accounts: one signed in, then
-    // Settings order. In an Enterprise chat (`lock`) only accounts of its organization are called.
-    // A word that fits no kind or several is left as text. Returns (account, the "@word").
-    static func typedMentions(in draft: String, accounts: [Account], label: (Account) -> String, lock: EnterpriseLock?,
-                              usage: [String: AIUsage], localEnabled: Bool) -> [(id: String, token: String)] {
-        let usable = accounts.filter { ($0.isCloud || localEnabled) && Enterprise.permits($0, lock: lock) }
-        var result: [(id: String, token: String)] = []
-        let words = draft.split(whereSeparator: \.isWhitespace).map(String.init)
-        for (n, word) in words.enumerated() where word.hasPrefix("@") && word.count > 1 {
-            let token = word.trimmingCharacters(in: CharacterSet(charactersIn: ",.?!:;~"))
-            let name = String(token.dropFirst()).lowercased()
-            guard !name.isEmpty else { continue }
-            // An account named exactly ("@ChatGPT(학교)", spaces left out; a name two accounts share is not enough).
-            let squeezed = { (text: String) in text.lowercased().replacingOccurrences(of: " ", with: "") }
-            // "@ChatGPT (학교)" typed with its space: the next word is the side in brackets.
-            if n + 1 < words.count, words[n + 1].hasPrefix("("),
-               let exact = usable.first(where: { squeezed(label($0)) == name + squeezed(words[n + 1]) }) {
-                if !result.contains(where: { $0.id == exact.id }) { result.append((exact.id, token + " " + words[n + 1])) }
-                continue
-            }
-            let named = usable.filter { squeezed(label($0)) == name || squeezed($0.name) == name }
-            if named.count == 1, let exact = named.first {
-                if !result.contains(where: { $0.id == exact.id }) { result.append((exact.id, token)) }
-                continue
-            }
-            // An exact name wins over one with letters after it ("@ㅈㅁㄴㅇ" is Gemini, not "ㅈㅁ" (젬마) + 2).
-            func matching(_ fits: (String) -> Bool) -> Set<Account.Provider> {
-                Set(usable.map(\.provider)).filter { kind in (aiNames[kind] ?? []).contains { fits($0) || fits(initials($0)) } }
-            }
-            let exactKinds = matching { name == $0 }
-            let kinds = exactKinds.isEmpty ? matching { $0.count >= 2 && name.hasPrefix($0) && name.count - $0.count <= 2 } : exactKinds
-            guard kinds.count == 1, let kind = kinds.first else { continue }
-            let candidates = usable.filter { $0.provider == kind }
-            func rank(_ account: Account) -> Int { usage[account.id]?.needsLogin == true ? 1 : 0 }
-            guard let chosen = candidates.enumerated().min(by: { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) })?.element,
-                  !result.contains(where: { $0.id == chosen.id }) else { continue }
-            result.append((chosen.id, token))
-        }
-        return result
-    }
-
-    // Illuminati when every cloud account is out, even when no model fits now (it answers with its smallest).
-    // An entry of the old kind (one model) still answers: the one in memory, else the first. A two-Mac MLX model starts only
-    // when it is asked by name, never on its own (ModelHub.localFallback).
-    func lastResort(usage: [String: AIUsage], excluded: Set<String>) -> Account? {
-        ModelHub.localFallback(model.accounts.filter { $0.isLocal && model.localEnabled && !excluded.contains($0.id)
-            && usage[$0.id]?.needsLogin != true })
-    }
-
-    // The @ list: every account (Gemini too: it only never answers automatically), matching what was typed
-    // after @ by name or by the AI's name in English or Korean. At most 9, numbered 1–9.
-    func mentionCandidates() -> [Account] {
-        guard let query = navigation.mentionQuery?.lowercased() else { return [] }
-        let list = Self.mentionable(model.accounts, lock: current.enterpriseLock, localEnabled: model.localEnabled)
-            .filter { Self.mentionMatches($0, query: query, label: label($0)) }
-        return Array(list.prefix(9))
-    }
-    // Who the @ list may offer (the iPhone page's too, RemoteChats.picks): Gemma only while it is on, and in an
-    // Enterprise chat only the accounts that may take part.
-    static func mentionable(_ accounts: [Account], lock: EnterpriseLock?, localEnabled: Bool) -> [Account] {
-        accounts.filter { ($0.isCloud || localEnabled) && Enterprise.permits($0, lock: lock) }
-    }
-    // `query` lowercased. The page narrows its list the same way (RemotePage mentionMatches).
-    static func mentionMatches(_ account: Account, query: String, label: String) -> Bool {
-        query.isEmpty || label.lowercased().contains(query) || account.name.lowercased().contains(query)
-            || (aiNames[account.provider] ?? []).contains { $0.hasPrefix(query) || query.hasPrefix($0) }
-    }
-
     // YouTube questions: Gemini searches YouTube first (it reads video pages and search results, not the video).
     static func asksAboutYouTube(_ text: String) -> Bool {
         let lower = text.lowercased()
@@ -820,10 +291,10 @@ extension Discussion {
         let previous = Self.soloPrevious(origin: origin, history: history)
         let asked = Self.soloAsked(previous: previous, question: question)
         let context = Self.soloContext(rules: rules, transcript: asked)
-        let state = Self.loadState(id)
+        let state = ChatStateFiles.load(id)
         var freshTranscript: String?
-        if previous.count > Self.compactFrom, !state.isEmpty {
-            Self.saveText(previous, to: Self.historyFile(id))
+        if previous.count > ChatStateFiles.compactFrom, !state.isEmpty {
+            ChatStateFiles.save(previous, to: ChatStateFiles.historyFile(id))
             let linked = conversations.first { $0.id == id }?.workspace?.project != nil
             // Every turn after the one the state last covered, so nothing between them is lost.
             let recent = Self.transcript(Array(history.suffix(Self.recentCount(history, stateTurn: Self.loadStateTurn(id)))))
@@ -831,7 +302,7 @@ extension Discussion {
                 [Chat state — a summary of the earlier turns, kept by the AIs of this chat]
                 \(state)
 
-                \(Self.historyNote(Self.historyFile(id).path, project: linked))
+                \(Self.historyNote(ChatStateFiles.historyFile(id).path, project: linked))
 
                 [Recent turns]
                 \(recent)
@@ -841,7 +312,7 @@ extension Discussion {
                 """
         }
         let fresh = freshTranscript.map { Self.soloContext(rules: rules, transcript: $0) }
-        let keepState = previous.count + question.count > Self.stateFrom
+        let keepState = previous.count + question.count > ChatStateFiles.stateFrom
         var turn = turn
         var binding = turn.workspace ?? soloBinding(id)
         if binding.project != nil { return runProjectSolo(turn, question: question, history: history, rules: rules, config: config, mentions: mentions, pickedBy: pickedBy, reviewers: reviewers, cancellation: cancellation, id: id, index: index, binding: binding, fresh: freshTranscript, keepState: keepState, note: extra) }
@@ -855,7 +326,7 @@ extension Discussion {
             changeTurn(id, index, save: true) { $0.orderNote = note }; return endSolo(turn, id, index)
         }
         let mentions = mentions.filter { id in !spent.contains { $0.account.id == id } }
-        let own = Self.chatFolder(id)
+        let own = ChatFolders.folder(id)
         let awake = binding.fullAccess == true ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "AI Illuminati full-access chat") : nil
         defer { if let awake { ProcessInfo.processInfo.endActivity(awake) } }
         let before = Self.stamps(own)
@@ -947,7 +418,7 @@ extension Discussion {
                     // get the folders read only.
                     if k > 0 { instruction += " \(label(called[0])) handles any file changes: your folders are read only, so read files if useful but do not try to create, edit or delete any." }
                 }
-                if keepState && k == 0 { instruction += "\n" + Self.stateRule(current: Self.loadState(id)) }
+                if keepState && k == 0 { instruction += "\n" + ChatStateFiles.rule(current: ChatStateFiles.load(id)) }
                 // Several at once: every reply as it is written, each in its own column. One: as before.
                 let accountID = account.id
                 let progress: (AnswerProgress) -> Void = { update in
@@ -955,7 +426,7 @@ extension Discussion {
                     guard !finished() else { return }
                     switch update {
                     case .text(let text):
-                        let shown = ChatInputRequest.extract(Self.extractState(text).reply).reply
+                        let shown = ChatInputRequest.extract(ChatStateFiles.extract(text).reply).reply
                         self.changeWriting(id, index) { t in
                             // Checked again here: text that arrives after the reply is done must not bring it back.
                             guard !finished() else { return }
@@ -985,7 +456,7 @@ extension Discussion {
                     let request: String?
                     switch result {
                     case .success(let raw):
-                        let (body, newState) = Self.extractState(raw)
+                        let (body, newState) = ChatStateFiles.extract(raw)
                         let (text, input) = ChatInputRequest.extract(body)
                         request = input
                         self.notePeerOutcome(callTurn, account, reply: raw)
@@ -1098,7 +569,7 @@ extension Discussion {
                     """ + (failed == nil ? "\nDo not mention the interruption." : "")
             }
             if let failed { instruction += "\n" + Self.errorTriage(by: failed.by, error: failed.error, todo: false) }
-            if keepState { instruction += "\n" + Self.stateRule(current: Self.loadState(id)) }
+            if keepState { instruction += "\n" + ChatStateFiles.rule(current: ChatStateFiles.load(id)) }
             let brief = self.briefPrompt(account, chat: id, history: history, question: question)
             let prompt = brief ?? context + "\n[SOLO TURN]\n" + instruction
             // The reply appears as it is written; what the AI is doing shows next to the spinner.
@@ -1109,7 +580,7 @@ extension Discussion {
                 switch update {
                 case .text(let text):
                     partialLock.lock(); partialText = text; partialLock.unlock()
-                    let shown = ChatInputRequest.extract(Self.extractState(text).reply).reply
+                    let shown = ChatInputRequest.extract(ChatStateFiles.extract(text).reply).reply
                     self.changeWriting(id, index) { $0.partial = shown; $0.partialBy = speaker }
                 case .activity(let what):
                     self.changeTurn(id, index) { $0.activity = what }
@@ -1125,7 +596,7 @@ extension Discussion {
             if cancellation.isCancelled { break }
             switch result {
             case .success(let raw):
-                let (body, newState) = Self.extractState(raw)
+                let (body, newState) = ChatStateFiles.extract(raw)
                 let (text, request) = ChatInputRequest.extract(body)
                 notePeerOutcome(turn, account, reply: raw)
                 if let newState { self.saveState(newState, room: id, index: index) }
@@ -1157,7 +628,7 @@ extension Discussion {
                 if limit { lastError = nil; failed = nil } else {
                     errorHandoffs += 1; lastError = label(account) + ": " + Self.describe(failure); failed = (speaker, Self.describe(failure))
                 }
-                partialLock.lock(); let cut = ChatInputRequest.extract(Self.extractState(partialText).reply).reply; partialLock.unlock()
+                partialLock.lock(); let cut = ChatInputRequest.extract(ChatStateFiles.extract(partialText).reply).reply; partialLock.unlock()
                 if !cut.isEmpty { unfinished = (speaker, cut) }
                 changeTurn(id, index) { $0.partial = nil; $0.partialBy = nil; $0.activity = nil }
                 excluded.insert(account.id)
@@ -1209,7 +680,7 @@ extension Discussion {
         let question = lastQuestion(id), linked = linkedProject(id)
         let small = smallLocal(account, chat: id)
         let skills = small ? "" : id.map { SkillLink.shared.rule(account, room: $0, binding: toolsBinding ?? binding, question: question) } ?? ""
-        let folders = Self.soloFolders(binding, shared: model.activeSharedFolders, project: project?.root)
+        let folders = ChatFolders.listing(binding, shared: model.activeSharedFolders, project: project?.root)
         turn.pictures.lock.lock(); let images = !turn.pictures.images.isEmpty || turn.pictures.number > 0; turn.pictures.lock.unlock()
         let needs = InstructionNeeds(question: question, images: images, project: project != nil && project?.folderless != true,
                                      documents: project?.documents == true || (project == nil && linked?.isDocuments == true))
@@ -1237,13 +708,6 @@ extension Discussion {
         guard account.isLocal else { return false }
         return ModelHub.localModel(account, room: id, picked: id.flatMap { chatPicks(account, room: $0).model }, hands: id != nil,
                                    probe: !Thread.isMainThread, unknown: .medium).tier == .small
-    }
-
-    // The project this chat is linked to, also while an opinion runs without it.
-    func linkedProject(_ id: UUID?) -> ProjectBinding? {
-        guard let id else { return nil }
-        let read = { ((self.host ?? self).conversations.first { $0.id == id } ?? self.conversations.first { $0.id == id })?.workspace?.project }
-        return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
     }
 
     // A message asking for a Space, or naming existing ones to change or reuse, gets the Space rule (and those Spaces).
@@ -1456,43 +920,5 @@ extension SpaceStore {
         result.reshaped.forEach(dataChanged)
         reload()
         return result.notes
-    }
-}
-
-// An Enterprise Space: who may change it (the Space window's menu and refineSpace in SpaceView.swift).
-extension Discussion {
-    // The Enterprise lock a Space keeps: its own (saved when it was made), else the lock of the chat that made it
-    // while that chat is still here (Spaces from before the lock was saved; fillSpaceLocks writes it down).
-    // Any thread (chat answers ask from the background).
-    func spaceLock(_ manifest: SpaceManifest) -> EnterpriseLock? {
-        if let lock = manifest.lock { return lock }
-        guard let origin = manifest.originChat.flatMap(UUID.init(uuidString:)) else { return nil }
-        let read = { ((self.host ?? self).conversations.first { $0.id == origin } ?? self.conversations.first { $0.id == origin })?.enterpriseLock }
-        return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
-    }
-
-    // Spaces made before the lock was saved get their chat's lock, while that chat is still here (launch).
-    public func fillSpaceLocks() {
-        for manifest in SpaceStore.shared.spaces where manifest.lock == nil {
-            guard let lock = spaceLock(manifest) else { continue }
-            SpaceStore.shared.update(manifest.id) { $0.lock = lock }
-        }
-    }
-
-    // Who may be picked to change a Space (beside its change box): accounts its lock lets in, a model on this Mac
-    // only while Ollama is on.
-    func spaceWorkers(for manifest: SpaceManifest) -> [Account] {
-        let lock = spaceLock(manifest)
-        return model.accounts.filter { ($0.isCloud || model.localEnabled) && Enterprise.permits($0, lock: lock) }
-    }
-
-    // Who changes a Space: the account picked for it, else whoever answered last in the chat that made it, else the
-    // account with most usage left. Every way picks only among spaceWorkers.
-    func refineAccount(_ manifest: SpaceManifest) -> Account? {
-        let workers = spaceWorkers(for: manifest)
-        if let id = manifest.worker, let chosen = workers.first(where: { $0.id == id }) { return chosen }
-        if let origin = manifest.originChat.flatMap(UUID.init(uuidString:)), conversations.contains(where: { $0.id == origin }),
-           let account = soloNext(room: origin), workers.contains(where: { $0.id == account.id }) { return account }
-        return AutoPick.choose(workers.filter { $0.isCloud }, usage: model.latestUsage, lock: spaceLock(manifest), current: nil)
     }
 }

@@ -1600,7 +1600,7 @@ func testTodoAttachments() {
     let room = chat.addProjectChat(project, title: "files", open: false)
     let current = store.current.item(item.id)!
     let first = try! scheduler.deliver(current, room: room)
-    expect(first.paths.count == 2 && first.paths.allSatisfy { $0.hasPrefix(Discussion.chatFolder(room).path + "/") && FileManager.default.fileExists(atPath: $0) },
+    expect(first.paths.count == 2 && first.paths.allSatisfy { $0.hasPrefix(ChatFolders.folder(room).path + "/") && FileManager.default.fileExists(atPath: $0) },
            "attachments go into the TODO chat's folder: \(first.paths)")
     expect(first.photos.map(\.id) == [current.attachments.first { $0.image }!.id], "the photo goes with the message, under its attachment's ID")
     let question = TodoScheduler.question(current, files: first.paths)

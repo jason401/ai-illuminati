@@ -276,7 +276,7 @@ public struct ChatConfiguration: Codable {
     public var voteSkippedIDs: [String]?  // mode 4: accounts turned off; every other account votes
     public var soloAccountID: String?      // mode 0: the account picked by hand (nil = automatic)
     public var lastSoloAccountID: String?  // mode 0: who answered last; it keeps going while it has usage left
-    // mode 0: the chat's members (Solo.swift). Two or more: in a plain chat they all answer every message at the
+    // mode 0: the chat's members (Discussion.memberIDs, ChatMembers). Two or more: in a plain chat they all answer every message at the
     // same time; in a project chat the lead works and the others review (Peer.swift). One member is the same as
     // soloAccountID; nil or empty = automatic. Not synced: account IDs differ per Mac.
     public var memberIDs: [String]?
@@ -287,7 +287,7 @@ public struct ChatConfiguration: Codable {
     public var model: String?
     public var effort: String?
     public var school: Bool?               // older: the side the first answer picked (no longer used; Enterprise.swift)
-    // Older review settings, read once to make the reviewer a member (Discussion.migratedMembers).
+    // Older review settings, read once to make the reviewer a member (ChatMembers.migrated).
     public var peerReview: Bool?
     public var peerAccountID: String?
     public var lastReviewSHA: String?

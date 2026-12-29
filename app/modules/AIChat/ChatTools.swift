@@ -82,7 +82,7 @@ public final class ChatLink: ToolProvider {
             let id = UUID(uuidString: (arguments["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines))
             // The same answer for a chat that does not exist and one this account may not read.
             guard let id, let chat = visible.first(where: { $0.id == id }) else { return toolFailure("No chat with that id is available to you. Use search_chats first.") }
-            return text(Self.reading(chat, query: arguments["query"] as? String ?? "", state: Discussion.loadState(chat.id)))
+            return text(Self.reading(chat, query: arguments["query"] as? String ?? "", state: ChatStateFiles.load(chat.id)))
         default:
             return toolFailure("Unknown tool: " + name)
         }

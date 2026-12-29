@@ -526,7 +526,7 @@ public enum RemoteChats {
         guard !d.runningRooms.contains(room), !d.importingMaterials else { return L("답하는 중에는 바꿀 수 없어요.", "Cannot change it while answering.") }
         if let id = body["account"] as? String {
             if id.isEmpty { d.pickAccountAuto(room: room); return nil }
-            guard Discussion.mentionable(d.model.accounts, lock: chat.enterpriseLock, localEnabled: d.model.localEnabled).contains(where: { $0.id == id }) else {
+            guard Mentions.offered(d.model.accounts, lock: chat.enterpriseLock, localEnabled: d.model.localEnabled).contains(where: { $0.id == id }) else {
                 return L("이 대화에서 부를 수 없는 계정이에요.", "This chat cannot call that account.")
             }
             d.pickAccount(id, room: room)
@@ -646,12 +646,12 @@ public enum RemoteChats {
     }
 
     // What the page's message box lists while @ or a first "/" is typed, as the Mac's does: "mentions" the accounts this
-    // chat may call (Discussion.mentionable, narrowed on the page by `keys` and `names` as mentionMatches does) with their
+    // chat may call (Mentions.offered, narrowed on the page by `keys` and `names` as mentionMatches does) with their
     // colors and usage, "routes" the ways it offers (RouteChoice.offered) with the words that pick them. Empty in a
     // meeting record and the team modes, where the Mac shows neither.
     static func picks(_ d: Discussion, plain: Bool, project: Bool, lock: EnterpriseLock?) -> [String: Any] {
         guard plain else { return ["mentions": [Any](), "routes": [Any]()] }
-        let mentions = Discussion.mentionable(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).map { account -> [String: Any] in
+        let mentions = Mentions.offered(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).map { account -> [String: Any] in
             let label = d.label(account)
             var row: [String: Any] = ["id": account.id, "label": label, "keys": [label.lowercased(), account.name.lowercased()],
                                       "names": Discussion.aiNames[account.provider] ?? [], "usage": AutoPick.describe(d.model.latestUsage[account.id])]
@@ -708,7 +708,7 @@ public enum RemoteChats {
         let lock = group.flatMap { SidebarProjects.lock(of: $0, todo: TodoStore.shared.snapshot) }
         var out = picks(d, plain: Discussion.modernModes, project: group != nil, lock: lock)
         guard Discussion.modernModes else { return out }
-        let chosen = Discussion.mentionable(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).first { $0.id == account }
+        let chosen = Mentions.offered(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).first { $0.id == account }
         if let chosen, let refreshModels { ModelHub.refreshModels(chosen, force: refreshModels) }
         let picked = chosen == nil ? nil : model.flatMap { ModelHub.isModelName($0) ? $0 : nil }
         let levels = ModelHub.efforts(chosen, model: picked)

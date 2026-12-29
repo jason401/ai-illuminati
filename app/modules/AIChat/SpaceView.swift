@@ -181,7 +181,7 @@ extension Discussion {
             } else if let todo = target["todo"] {
                 self.navigation.viewingSpace = nil; self.openSpaceTodo(todo)
             } else if let name = target["file"], let origin = origin.flatMap(UUID.init(uuidString:)) {
-                let folder = Self.chatFolder(origin).resolvingSymlinksInPath().standardizedFileURL
+                let folder = ChatFolders.folder(origin).resolvingSymlinksInPath().standardizedFileURL
                 let file = folder.appendingPathComponent(name).resolvingSymlinksInPath().standardizedFileURL
                 guard file.pathComponents.starts(with: folder.pathComponents), file.pathComponents.count > folder.pathComponents.count,
                       FileManager.default.fileExists(atPath: file.path) else { SpaceRefiner.shared.notes[id] = L("파일을 찾지 못했어요: ", "File not found: ") + name; return }
@@ -196,8 +196,6 @@ extension Discussion {
             }
         }, notify: { text in SpaceRefiner.shared.notes[id] = text })
     }
-
-    // spaceLock, spaceWorkers, refineAccount: Solo.swift (the tests reach them there).
 
     // A change asked in a Space's box: the AI sees the code and the data's shape (never its values) and sends a new
     // page; a refused one is sent back once with the reason. The result waits as a preview (migrate run first).
@@ -226,7 +224,7 @@ extension Discussion {
             }, made: {
                 // Pictures ChatGPT made in this answer and those already in the page go in for their markers.
                 draws ? Pictures.newImages(account, since: started).prefix(SpacePictures.perAnswer).compactMap { Pictures.spaceDataURL($0) } : []
-            }, said: { Self.extractState($0).reply })
+            }, said: { ChatStateFiles.extract($0).reply })
             DispatchQueue.main.async {
                 guard refiner.cancels[id] === cancel else { return }
                 refiner.cancels[id] = nil
@@ -253,6 +251,156 @@ extension Discussion {
                 }
             }
         }
+    }
+
+    // An answer's Space: its <space-build> and pictures, the Spaces folder checked after it, and an Enterprise Space's lock
+    // (who may change it: the Space window's menu and refineSpace above).
+    // An answer's <space-build>: checked, saved as a draft and shown as a card under the answer (the first one only).
+    // for="id": a change to that Space; from="id": a new one made from it, its picture files copied to the draft.
+    // Its <space-picture> requests are drawn first (drawSpacePictures), so this waits for them.
+    func deliverSpaceBuild(_ turn: TurnContext, _ reply: String, room: UUID, turn index: Int, cancellation: DebateCancellation? = nil) {
+        let split = SpaceBuilder.split(reply)
+        guard split.found else { return }
+        let target = split.target.flatMap { SpaceStore.manifest(at: SpaceStore.folder($0)) }
+        let source = target ?? split.base.flatMap { SpaceStore.manifest(at: SpaceStore.folder($0)) }
+        let sourceFolder = source.map { SpaceStore.folder($0.id) }
+        let kept = sourceFolder.map { SpacePictures.hide(SpaceStore.html($0)).kept } ?? []
+        var note: SpaceDraftNote
+        if split.target != nil && target == nil {
+            note = SpaceDraftNote(name: "Space", reason: L("고칠 Space를 찾지 못했어요", "The Space to change is gone"))
+        } else if let locked = source.flatMap(spaceLock), locked.organization != lock(of: room)?.organization {
+            note = SpaceDraftNote(name: source?.name ?? "Space", reason: locked.isPersonal
+                                  ? L("개인 잠금 Space라 이 채팅에서는 고치거나 복사할 수 없어요", "This is a personal-locked Space, so this chat cannot change or copy it")
+                                  : L("Enterprise Space라 이 채팅에서는 고치거나 복사할 수 없어요", "This is an Enterprise Space, so this chat cannot change or copy it"))
+        } else {
+            switch SpaceBuilder.parse(split.body, new: target == nil).flatMap({ build in
+                SpacePictures.requests(in: split.body ?? "").flatMap { found -> Result<String, SpaceBad> in
+                    // The page keeps its assets/ references (the preview loads them from the files); a redraw of one
+                    // named by file (from="assets/…") works from that picture.
+                    var kept = kept, requests = found
+                    for k in requests.indices {
+                        guard let file = requests[k].file else { continue }
+                        guard let folder = sourceFolder, let url = SpaceAssets.dataURL(file, folder: folder) else {
+                            return .failure(SpaceBad(reason: L("고칠 그림 assets/\(file)이 없어요", "No picture assets/\(file) to change")))
+                        }
+                        if let at = kept.firstIndex(of: url) { requests[k].from = at + 1 } else { kept.append(url); requests[k].from = kept.count }
+                    }
+                    let page = build.html
+                    return drawSpacePictures(turn, requests, page: page, kept: kept, room: room, turn: index, cancellation: cancellation)
+                        .flatMap { made in SpacePictures.embed(page, made: made, kept: kept) }
+                }
+                .map { page in var build = build; build.html = page; return build }
+            }) {
+            case .failure(let bad): note = SpaceDraftNote(name: target?.name ?? "Space", reason: bad.reason)
+            case .success(let build):
+                do { note = SpaceDraftNote(draft: try SpaceStore.saveDraft(build, over: target, assets: target == nil ? sourceFolder : nil), name: target?.name ?? build.name ?? "Space") }
+                catch { note = SpaceDraftNote(name: build.name ?? "Space", reason: error.localizedDescription) }
+            }
+            note.target = target?.id; note.baseVersion = target?.version
+        }
+        let made = note
+        changeTurn(room, index, save: true) { turn in
+            if turn.spaceDraft == nil { turn.spaceDraft = made } else if let draft = made.draft { SpaceStore.discardDraft(draft) }
+        }
+    }
+
+    // The Spaces folder checked after an answer that could write in it (SpaceLibrary.sync); what changed shows under it.
+    func syncSpaces(room: UUID, turn index: Int) {
+        let run = { () -> [SpaceSyncNote] in
+            guard !SpaceLibrary.busy else { return [] }   // another answer is still writing there: the last one to end checks
+            return SpaceStore.shared.syncLibrary()
+        }
+        let notes = Thread.isMainThread ? run() : DispatchQueue.main.sync(execute: run)
+        guard !notes.isEmpty else { return }
+        changeTurn(room, index, save: true) { $0.spaceEdits = ($0.spaceEdits ?? []) + notes }
+    }
+
+    // The accounts that paint a chat's Space pictures, best first: the picture makers with an image tool (ChatGPT, Gemini;
+    // Settings by AI), else any ChatGPT account; those whose usage is not known yet last. In an Enterprise chat only those
+    // of its organization.
+    func spaceDrawers(chat id: UUID, excluded: Set<String> = []) -> [Account] {
+        let painters = model.pictureMakers.filter { ModelHub.info($0).abilities.contains(.pictures) }
+        let makers = painters.isEmpty ? model.accounts.filter { ModelHub.paintsByDefault($0.provider) } : painters
+        let chatLock = lock(of: id)
+        var left = makers.filter { !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) }, ordered: [Account] = []
+        while let best = AutoPick.choose(left, usage: model.latestUsage, lock: nil, current: nil) {
+            ordered.append(best); left.removeAll { $0.id == best.id }
+        }
+        return ordered + left.filter { model.latestUsage[$0.id] == nil }
+    }
+
+    // A chat's Space picture requests drawn in order: the data: URLs for space-image:1, 2, … A redraw (from=K) gets
+    // space-kept:K attached. A drawer that fails hands the picture to the next; one the page does not use is skipped.
+    func drawSpacePictures(_ turn: TurnContext, _ requests: [SpacePictures.Request], page: String, kept: [String], room id: UUID, turn index: Int,
+                           cancellation: DebateCancellation?) -> Result<[String], SpaceBad> {
+        let token = cancellation ?? DebateCancellation()
+        var made: [String] = []
+        for request in requests {
+            guard page.range(of: #"space-image:\#(request.n)(?!\d)"#, options: .regularExpression) != nil else { made.append(""); continue }
+            var reference: URL?
+            if let from = request.from {
+                guard from >= 1 && from <= kept.count, let file = SpacePictures.referenceFile(kept[from - 1]) else {
+                    return .failure(SpaceBad(reason: L("고칠 그림 space-kept:\(from)이 없어요", "No picture space-kept:\(from) to change")))
+                }
+                reference = file
+            }
+            defer { if let reference { try? FileManager.default.removeItem(at: reference) } }
+            let prompt = SpacePictures.drawPrompt(request)
+            var excluded: Set<String> = [], picture: String?
+            while picture == nil, !token.isCancelled, let drawer = spaceDrawers(chat: id, excluded: excluded).first {
+                excluded.insert(drawer.id)
+                guard permits(drawer, room: id) else { continue }
+                changeTurn(id, index) { $0.status = L("\(self.label(drawer))가 Space 그림 \(request.n) 그리는 중…", "\(self.label(drawer)) is drawing Space picture \(request.n)…") }
+                let started = Date()
+                let answer = reference.map { file in
+                    turn.models.ask(drawer, ChatCall(kind: .pictures, prompt: prompt, images: [file], timeout: 600, run: { .app(drawer).tagged("picture") }),
+                                    cancel: token, progress: nil)
+                } ?? turn.models.answer(drawer, prompt: prompt, timeout: 600, cancel: token, web: false)
+                if case .success = answer { picture = Pictures.newImages(drawer, since: started).first.flatMap { Pictures.spaceDataURL($0) } }
+            }
+            guard let picture else {
+                return .failure(SpaceBad(reason: token.isCancelled ? L("취소했어요", "Cancelled")
+                    : L("Space 그림 \(request.n)을 그리지 못했어요 (그릴 수 있는 ChatGPT·Gemini가 없거나 실패했어요)",
+                        "Could not draw Space picture \(request.n) (no ChatGPT or Gemini could draw it)")))
+            }
+            made.append(picture)
+        }
+        return .success(made)
+    }
+
+    // The Enterprise lock a Space keeps: its own (saved when it was made), else the lock of the chat that made it
+    // while that chat is still here (Spaces from before the lock was saved; fillSpaceLocks writes it down).
+    // Any thread (chat answers ask from the background).
+    func spaceLock(_ manifest: SpaceManifest) -> EnterpriseLock? {
+        if let lock = manifest.lock { return lock }
+        guard let origin = manifest.originChat.flatMap(UUID.init(uuidString:)) else { return nil }
+        let read = { ((self.host ?? self).conversations.first { $0.id == origin } ?? self.conversations.first { $0.id == origin })?.enterpriseLock }
+        return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
+    }
+
+    // Spaces made before the lock was saved get their chat's lock, while that chat is still here (launch).
+    public func fillSpaceLocks() {
+        for manifest in SpaceStore.shared.spaces where manifest.lock == nil {
+            guard let lock = spaceLock(manifest) else { continue }
+            SpaceStore.shared.update(manifest.id) { $0.lock = lock }
+        }
+    }
+
+    // Who may be picked to change a Space (beside its change box): accounts its lock lets in, a model on this Mac
+    // only while Ollama is on.
+    func spaceWorkers(for manifest: SpaceManifest) -> [Account] {
+        let lock = spaceLock(manifest)
+        return model.accounts.filter { ($0.isCloud || model.localEnabled) && Enterprise.permits($0, lock: lock) }
+    }
+
+    // Who changes a Space: the account picked for it, else whoever answered last in the chat that made it, else the
+    // account with most usage left. Every way picks only among spaceWorkers.
+    func refineAccount(_ manifest: SpaceManifest) -> Account? {
+        let workers = spaceWorkers(for: manifest)
+        if let id = manifest.worker, let chosen = workers.first(where: { $0.id == id }) { return chosen }
+        if let origin = manifest.originChat.flatMap(UUID.init(uuidString:)), conversations.contains(where: { $0.id == origin }),
+           let account = soloNext(room: origin), workers.contains(where: { $0.id == account.id }) { return account }
+        return AutoPick.choose(workers.filter { $0.isCloud }, usage: model.latestUsage, lock: spaceLock(manifest), current: nil)
     }
 }
 

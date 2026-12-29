@@ -682,7 +682,7 @@ extension Discussion {
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
             let eligible = model.accounts.filter { $0.isCloud && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
             let account = pickedLocal ?? preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
-                ?? AutoPick.choose(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock, current: config.lastSoloAccountID)
+                ?? AutoPick.choose(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock, current: config.lastSoloAccountID, rank: .resetPace)
             guard let account else {
                 // Every AI out of usage with the goal open: the next turn starts by itself at the first reset (GoalRun).
                 if goalOn, lastError == nil, GoalLink.shared.goal(run: run.id)?.active == true,
@@ -817,7 +817,7 @@ extension Discussion {
                     } else if stale == 1 {
                         // Another AI takes over when one can; with nobody else the same one gets one more go.
                         let others = eligible.filter { $0.id != account.id }
-                        if AutoPick.choose(workers == nil ? others.filter { !autoOff.contains($0.id) } : others, usage: model.latestUsage, lock: chatLock, current: nil) != nil {
+                        if AutoPick.choose(workers == nil ? others.filter { !autoOff.contains($0.id) } : others, usage: model.latestUsage, lock: chatLock, current: nil, rank: .resetPace) != nil {
                             excluded.insert(account.id); goalSetAside.insert(account.id); preferred = nil
                             why = "\(speaker) ended its answer with the goal open and nothing moved (no item changed, no commit). Take over the open items."
                             run.note(L("Goal 진전 없음 → 다른 AI로 교체", "Goal made no progress → another AI takes over"))

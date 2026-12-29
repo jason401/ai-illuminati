@@ -100,24 +100,52 @@ public enum AutoPick {
     // it counts this many points more.
     static let enterpriseBonus = 10.0
 
+    // How a new account is ranked among those with enough left. `.weeklyLeft` (reviewers, TODO crew, meetings): the most
+    // weekly left. `.resetPace` (plain and project chats): the most weekly left per day to its reset, so the account
+    // whose limit resets soon spends what it would otherwise throw away first.
+    enum Rank { case weeklyLeft, resetPace }
+
+    // %p of the weekly limit above `threshold` per day to its reset. A plan known to have no weekly limit (a reading with
+    // a 5-hour window but none weekly, e.g. Claude Enterprise) counts 100% for one day (90). No reset time, a reset
+    // already past (left() is 100% again) or a reading older than `staleAfter`: 7 days; under 6 hours counts as 6 hours
+    // so the last minutes before a reset do not jump ahead of everyone.
+    static func pace(_ usage: AIUsage?, now: Date) -> Double {
+        if let usage, usage.weekly == nil, usage.fiveHour != nil { return 100 - threshold }
+        var days = 7.0
+        if let reset = usage?.weekly?.resetsAt, reset > now,
+           usage?.checkedAt.map({ now.timeIntervalSince($0) < staleAfter }) ?? true {
+            days = max(reset.timeIntervalSince(now) / 86400, 0.25)
+        }
+        return (weekly(usage, now: now) - threshold) / days
+    }
+
     // Stay with the current account while it has enough left. Otherwise, among accounts with enough
-    // 5-hour usage left, the one with the most weekly usage left (Enterprise first when close). If none
+    // 5-hour usage left, the one ranked first by `rank` (Enterprise first when close). If none
     // has enough, the one with the most left at all (still above 0).
     // Illuminati has no usage limit, so it would always have the most left: it comes after every cloud account with enough
     // left and before those without (when a model fits in memory now), and a chat it took goes back to the cloud once one
     // has enough again.
     static func choose(_ accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?, current: String?,
-                       excluded: Set<String> = []) -> Account? {
+                       excluded: Set<String> = [], rank: Rank = .weeklyLeft, now: Date = Date()) -> Account? {
         let all = candidates(accounts, usage: usage, lock: lock, excluded: excluded)
         let local = all.first(where: ModelHub.isLocalAI), list = all.filter { !ModelHub.isLocalAI($0) }
-        if let current, let keep = list.first(where: { $0.id == current }), enough(usage[keep.id], purpose: .chat) { return keep }
+        if let current, let keep = list.first(where: { $0.id == current }), enough(usage[keep.id], purpose: .chat, now: now) { return keep }
         func bonus(_ account: Account) -> Double { account.isSchool ? enterpriseBonus : 0 }
-        let ready = list.filter { enough(usage[$0.id], purpose: .chat) }
-        if let best = ready.max(by: { (weekly(usage[$0.id]) + bonus($0), fiveHour(usage[$0.id])) < (weekly(usage[$1.id]) + bonus($1), fiveHour(usage[$1.id])) }) {
-            return best
+        let ready = list.filter { enough(usage[$0.id], purpose: .chat, now: now) }
+        switch rank {
+        case .weeklyLeft:
+            func score(_ a: Account) -> (Double, Double) { (weekly(usage[a.id], now: now) + bonus(a), fiveHour(usage[a.id], now: now)) }
+            if let best = ready.max(by: { score($0) < score($1) }) { return best }
+        case .resetPace:
+            // Enterprise first when its pace is within 90% of the best one; ties go to the most 5-hour left.
+            func score(_ a: Account) -> (Double, Double) { (pace(usage[a.id], now: now), fiveHour(usage[a.id], now: now)) }
+            if let top = ready.map({ score($0).0 }).max() {
+                let school = ready.filter { $0.isSchool && score($0).0 + 1e-9 >= top * 0.9 }
+                if let best = (school.isEmpty ? ready : school).max(by: { score($0) < score($1) }) { return best }
+            }
         }
         if let local, ModelHub.localReady(local) { return local }
-        func least(_ account: Account) -> Double { min(fiveHour(usage[account.id]), weekly(usage[account.id])) }
+        func least(_ account: Account) -> Double { min(fiveHour(usage[account.id], now: now), weekly(usage[account.id], now: now)) }
         return list.filter { least($0) > 0 }.max { least($0) + bonus($0) < least($1) + bonus($1) }
     }
 
@@ -180,7 +208,7 @@ extension Discussion {
         let config = configuration(of: room), lock = conversation(room).enterpriseLock
         if let id = config.soloAccountID, let chosen = model.accounts.first(where: { $0.id == id }), Enterprise.permits(chosen, lock: lock) { return chosen }
         // Every cloud AI switched off in Settings: Gemma on this Mac, as when they are all out of usage.
-        return AutoPick.choose(model.accounts, usage: model.latestUsage, lock: lock, current: config.lastSoloAccountID, excluded: autoOff)
+        return AutoPick.choose(model.accounts, usage: model.latestUsage, lock: lock, current: config.lastSoloAccountID, excluded: autoOff, rank: .resetPace)
             ?? (autoOff.isEmpty ? nil : lastResort(usage: model.latestUsage, excluded: []))
     }
 
@@ -1018,7 +1046,7 @@ extension Discussion {
             let account: Account
             if let id = manual, let chosen = model.accounts.first(where: { $0.id == id }), !excluded.contains(id), Enterprise.permits(chosen, lock: chatLock) {
                 account = chosen
-            } else if let chosen = AutoPick.choose(model.accounts, usage: usage, lock: chatLock, current: last, excluded: excluded.union(autoOff)) {
+            } else if let chosen = AutoPick.choose(model.accounts, usage: usage, lock: chatLock, current: last, excluded: excluded.union(autoOff), rank: .resetPace) {
                 account = chosen
             } else if lastError == nil, let local = lastResort(usage: usage, excluded: excluded) {
                 // Every cloud account is out: Gemma on this Mac answers (its data never leaves the Mac,

@@ -1850,6 +1850,102 @@ func testTodoUsageBar() {
     print("PASS: TODO usage bar near a reset (need, surplus order, chats unchanged, waiting text)")
 }
 
+// Chat Auto by reset pace (AutoPick.choose rank: .resetPace): the weekly left above 10% per day to its reset, so an account
+// that resets soon spends its limit first; no weekly limit (school Claude) counts 90; Enterprise within 90% of the best;
+// current kept at 10%; fallback, Peer.choose and todoCrew unchanged. Fixed `now`, made-up readings only.
+func testChatResetPace() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let day: TimeInterval = 86400
+    func window(_ left: Double, in seconds: TimeInterval?) -> UsageWindow { UsageWindow(usedPercent: 100 - left, resetsAt: seconds.map { now.addingTimeInterval($0) }) }
+    func usage(five: Double = 50, week: Double?, resetIn: TimeInterval?, checked: TimeInterval? = nil) -> AIUsage {
+        var u = AIUsage(name: "u"); u.fiveHour = window(five, in: 3 * 3600); u.weekly = week.map { window($0, in: resetIn) }
+        u.checkedAt = checked.map { now.addingTimeInterval(-$0) }; return u
+    }
+    func pick(_ accounts: [Account], _ levels: [String: AIUsage], current: String? = nil) -> String? {
+        AutoPick.choose(accounts, usage: levels, lock: nil, current: current, rank: .resetPace, now: now)?.id
+    }
+    func near(_ x: Double, _ y: Double) -> Bool { abs(x - y) < 1e-6 }
+    let a = Account(id: "pace-a", provider: .claude, name: "Claude A", dir: nil, school: false)
+    let b = Account(id: "pace-b", provider: .codex, name: "Codex B", dir: nil, school: false)
+    let school = Account(id: "pace-s", provider: .claude, name: "Claude (학교)", dir: nil)
+    let schoolCodex = Account(id: "pace-sc", provider: .codex, name: "ChatGPT (학교)", dir: nil, school: true)
+    expect(school.isSchool && schoolCodex.isSchool && !a.isSchool && !b.isSchool, "school accounts by name or setting")
+
+    // 1. New chat: A resets in a day (pace 40) beats B with more left but six days to go (11.7); the old rank still picks B.
+    var levels = ["pace-a": usage(week: 50, resetIn: day), "pace-b": usage(week: 80, resetIn: 6 * day)]
+    expect(near(AutoPick.pace(levels["pace-a"], now: now), 40) && near(AutoPick.pace(levels["pace-b"], now: now), 70.0 / 6), "pace 40 and 11.7")
+    expect(pick([b, a], levels) == "pace-a", "new chat: the account that resets soon goes first")
+    expect(AutoPick.choose([b, a], usage: levels, lock: nil, current: nil, now: now)?.id == "pace-b", "the default rank (reviewers, meetings) still takes the most weekly left")
+
+    // 2. The current account stays while both limits keep 10% (exactly 10 passes), and is chosen again under it.
+    levels["pace-b"] = usage(five: 10, week: 80, resetIn: 6 * day)
+    expect(pick([a, b], levels, current: "pace-b") == "pace-b", "current kept at exactly 10% of the 5-hour limit")
+    levels["pace-b"] = usage(five: 80, week: 10, resetIn: 6 * day)
+    expect(pick([a, b], levels, current: "pace-b") == "pace-b", "current kept at exactly 10% of the weekly limit")
+    levels["pace-b"] = usage(five: 9.9, week: 80, resetIn: 6 * day)
+    expect(pick([a, b], levels, current: "pace-b") == "pace-a", "under 10%: chosen again (A)")
+
+    // 3. Under 6 hours counts as 6 hours; a reset already past is 100% left over 7 days, not a jump ahead of everyone.
+    expect(near(AutoPick.pace(usage(week: 30, resetIn: 600), now: now), 80), "10 minutes to the reset counts as 0.25 day (80)")
+    let past = usage(week: 30, resetIn: -60)
+    expect(AutoPick.weekly(past, now: now) == 100 && near(AutoPick.pace(past, now: now), 90.0 / 7), "a reset already past: 100% left, 7 days")
+    expect(pick([b, a], ["pace-a": usage(week: 50, resetIn: day), "pace-b": past]) == "pace-a", "a freshly reset account does not jump ahead")
+
+    // 4. School Claude (no weekly limit) counts 90: first while its 5-hour has 10%, out at 9.9%, first again once back.
+    let noWeekly = { (five: Double) in usage(five: five, week: nil, resetIn: nil) }
+    levels = ["pace-a": usage(week: 50, resetIn: day), "pace-s": noWeekly(10)]
+    expect(AutoPick.pace(levels["pace-s"], now: now) == 90 && pick([a, school], levels) == "pace-s", "school 90 before personal 40")
+    levels["pace-s"] = noWeekly(9.9)
+    expect(pick([a, school], levels, current: "pace-s") == "pace-a", "school under 10% of its 5-hour: personal takes over")
+    levels["pace-s"] = noWeekly(60)
+    expect(pick([a, school], levels) == "pace-s" && pick([a, school], levels, current: "pace-a") == "pace-a",
+           "5-hour back: a new choice takes school again; a current account with enough stays")
+
+    // 5. School 90 against personal 100 (60% in 12 h): school (within 90%); against 120 (70% in 12 h): personal.
+    levels["pace-a"] = usage(week: 60, resetIn: day / 2)
+    expect(near(AutoPick.pace(levels["pace-a"], now: now), 100) && pick([a, school], levels) == "pace-s", "school 90 vs personal 100: school")
+    levels["pace-a"] = usage(week: 70, resetIn: day / 2)
+    expect(near(AutoPick.pace(levels["pace-a"], now: now), 120) && pick([a, school], levels) == "pace-a", "school 90 vs personal 120: personal")
+
+    // 6. Not the no-weekly rule: no reading (50%), a failed reading, a weekly limit used up before its reset.
+    var failed = AIUsage(name: "u"); failed.note = "Unrecognized usage format"
+    expect(near(AutoPick.pace(nil, now: now), 40.0 / 7) && near(AutoPick.pace(failed, now: now), 40.0 / 7), "unknown: 50% over 7 days, not 90")
+    let spent = usage(five: 90, week: 0, resetIn: 2 * day)
+    expect(AutoPick.pace(spent, now: now) < 0 && !AutoPick.enough(spent, purpose: .chat, now: now), "weekly used up: not 90 and not a candidate")
+    expect(pick([a, school], ["pace-a": usage(week: 50, resetIn: day), "pace-s": spent]) == "pace-a", "a used-up account is not chosen")
+
+    // 7. A weekly limit without a reset time, or a reading 30 minutes old: 7 days.
+    expect(near(AutoPick.pace(usage(week: 80, resetIn: nil), now: now), 10), "no reset time: 7 days")
+    expect(near(AutoPick.pace(usage(week: 50, resetIn: day, checked: 1800), now: now), 40.0 / 7)
+           && near(AutoPick.pace(usage(week: 50, resetIn: day, checked: 1700), now: now), 40), "a reading 30 minutes old: 7 days; 28 minutes: the reset counts")
+
+    // 8. Enterprise within 90% of the best: 36 of 40 takes it, 35 does not.
+    levels = ["pace-b": usage(week: 50, resetIn: day), "pace-sc": usage(week: 46, resetIn: day)]
+    expect(pick([b, schoolCodex], levels) == "pace-sc", "Enterprise 36 vs personal 40: Enterprise")
+    levels["pace-sc"] = usage(week: 45, resetIn: day)
+    expect(pick([b, schoolCodex], levels) == "pace-b", "Enterprise 35 vs personal 40: personal")
+
+    // 9. Same pace: the most 5-hour left.
+    levels = ["pace-a": usage(five: 30, week: 50, resetIn: day), "pace-b": usage(five: 60, week: 50, resetIn: day)]
+    expect(pick([a, b], levels) == "pace-b" && pick([b, a], levels) == "pace-b", "same pace: the most 5-hour left")
+
+    // 10. Nobody with enough: the old fallback (most left of the two limits, above 0) under either rank.
+    levels = ["pace-a": usage(five: 5, week: 90, resetIn: day), "pace-b": usage(five: 8, week: 20, resetIn: 6 * day)]
+    expect(pick([a, b], levels) == "pace-b" && AutoPick.choose([a, b], usage: levels, lock: nil, current: nil, now: now)?.id == "pace-b",
+           "nobody has 10%: the most left answers as before")
+    levels = ["pace-a": usage(five: 0, week: 90, resetIn: day), "pace-b": usage(five: 50, week: 0, resetIn: 6 * day)]
+    expect(pick([a, b], levels) == nil, "nothing left anywhere: nobody")
+
+    // 11. Reviewers and the TODO crew keep their rules: the most weekly left / the most surplus, not the pace.
+    let asker = Account(id: "pace-asker", provider: .gemini, name: "Gemini", dir: nil)
+    // Peer.choose reads the clock itself: readings without a reset time so the fixed `now` does not matter.
+    levels = ["pace-a": usage(week: 50, resetIn: nil), "pace-b": usage(week: 80, resetIn: nil)]
+    expect(Peer.choose(asker: asker, picked: nil, accounts: [asker, a, b], usage: levels, lock: nil)?.id == "pace-b", "Peer.choose: the most weekly left")
+    levels = ["pace-a": usage(week: 50, resetIn: day), "pace-b": usage(week: 80, resetIn: 6 * day)]
+    expect(AutoPick.todoCrew([a, b], usage: levels, lock: nil, allowed: [], now: now)?.lead.id == "pace-b", "todoCrew: same surplus, the most weekly left")
+    print("PASS: chat Auto by reset pace (soon-reset first, 6 h floor, 7 days when unknown, school 90, Enterprise 90%, others unchanged)")
+}
+
 // Time per TODO: work (running, all attempts), waiting for the user, since the first start; the app's off time is not work.
 func testTodoTime() {
     let a = ProjectBinding(root: "/tmp/todo-time", common: "", remote: "", remoteURL: "")

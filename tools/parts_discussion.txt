@@ -9,6 +9,7 @@
 # - Count > allowed_count -> failure (cannot increase Discussion coupling).
 # - Count < allowed_count -> failure (ratchet: lower allowed_count here; counts only go down).
 # - Listed file missing -> failure (remove its line).
+# - `import SwiftUI` in code (any form: `@preconcurrency import`, `import struct SwiftUI.X`; comments and strings ignored) -> failure (ChatParts.swift rule (d): parts in layers 1-3 must not import SwiftUI).
 # This file is guarded in `tools/module_guard.sha256` (G7).
 app/modules/AIChat/Parts/ChatParts.swift	0	part wiring and rules
 app/modules/AIChat/Parts/RoomDrafts.swift	0	local unsent message boxes

@@ -64,7 +64,7 @@ public final class Discussion: ObservableObject {
     public var hasWorkSlot: Bool { host == nil && !importingMaterials && runningRooms.count + subWaiting.count < Self.maxRunning }
     @Published public var runningRooms: Set<UUID> = []
     @Published public var stoppingRooms: Set<UUID> = []
-    // Chats whose answer ended while you were elsewhere, not opened since (UnreadChats.swift): room → when it ended.
+    // Chats whose answer ended unseen: room → end time. State in Parts/UnreadRooms.swift, list built by UnreadChats.swift.
     var unreadRooms: [UUID: Date] {
         get { parts.unread.unreadRooms }
         set { parts.unread.unreadRooms = newValue }

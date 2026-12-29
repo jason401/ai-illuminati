@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Falsify the G9 AIChat Parts Discussion-reference ratchet (tools/parts_discussion.txt) in disposable trees."""
+"""Falsify the G9 AIChat Parts Discussion-reference ratchet (tools/parts_discussion.txt) and no-SwiftUI rule in disposable trees."""
 import importlib.util
 import tempfile
 import unittest
@@ -114,6 +114,39 @@ class PartsDiscussionRatchet(unittest.TestCase):
         (self.root / "tools/parts_discussion.txt").unlink()
         failed = guards.parts_discussion_problems(self.root)
         self.assertEqual(failed, ["G9 tools/parts_discussion.txt: missing"])
+
+    def test_swiftui_import_fails(self):
+        # ChatParts.swift rule (d): parts in layers 1-3 must not import SwiftUI, in any import form.
+        for source in [
+            "import SwiftUI\n",
+            "import Foundation\n@preconcurrency import SwiftUI\n",
+            "import struct SwiftUI.Color\n",
+            "internal import `SwiftUI`\n",
+        ]:
+            with self.subTest(source=source):
+                self.write("app/modules/AIChat/Parts/Sub/View.swift", source)
+                self.write_list("app/modules/AIChat/Parts/Sub/View.swift\t0\tpart\n")
+                failed = guards.parts_discussion_problems(self.root)
+                self.assertEqual(failed, ["G9 app/modules/AIChat/Parts/Sub/View.swift: imports SwiftUI; "
+                                          "parts in layers 1-3 must not (ChatParts.swift rule (d))"])
+
+    def test_swiftui_in_comments_strings_other_imports_and_non_parts_passes(self):
+        self.write(
+            "app/modules/AIChat/Parts/Clean.swift",
+            "import Foundation\n"
+            "import AppKit\n"
+            "// import SwiftUI\n"
+            "/* import SwiftUI */\n"
+            'let note = "import SwiftUI"\n'
+            "import SwiftUIExtras\n"
+            "struct SwiftUIFree {}\n",
+        )
+        self.write("app/modules/AIChat/Parts/Plain.swift", "import Foundation\n")
+        # Screens live outside Parts/ and may import SwiftUI.
+        self.write("app/modules/AIChat/Screen.swift", "import SwiftUI\n")
+        self.write_list("app/modules/AIChat/Parts/Clean.swift\t0\tpart\n"
+                        "app/modules/AIChat/Parts/Plain.swift\t0\tpart\n")
+        self.assertEqual(guards.parts_discussion_problems(self.root), [])
 
     def test_g9_reports_failure_not_warning(self):
         self.write("app/modules/AIChat/Parts/Extra.swift", "let d: Discussion? = nil\n")

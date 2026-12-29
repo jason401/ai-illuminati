@@ -253,10 +253,13 @@ def g8_model_access():
 PARTS_LIST = "tools/parts_discussion.txt"
 PARTS_DIR = "app/modules/AIChat/Parts"
 DISCUSSION_WORD = re.compile(r"\bDiscussion\b")
+# ChatParts.swift rule (d): any import form, e.g. `@preconcurrency import SwiftUI`, `import struct SwiftUI.Color`.
+PARTS_SWIFTUI = re.compile(r"\bimport\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\s+)?`?SwiftUI`?(?!\w)")
 
 
 def parts_discussion_problems(root):
-    """Ratchet for `Discussion` word counts in AIChat part files (tools/parts_discussion.txt). Every violation fails."""
+    """Ratchet for `Discussion` word counts in AIChat part files (tools/parts_discussion.txt) and no SwiftUI import
+    there. Every violation fails."""
     list_path = root / PARTS_LIST
     if not list_path.is_file():
         return [f"G9 {PARTS_LIST}: missing"]
@@ -284,7 +287,10 @@ def parts_discussion_problems(root):
     for path in module_swift_files(parts_dir):
         rel = str(path.relative_to(root))
         found.add(rel)
-        count = len(DISCUSSION_WORD.findall(code_only(path.read_text())))
+        code = code_only(path.read_text())
+        if PARTS_SWIFTUI.search(code):
+            failed.append(f"G9 {rel}: imports SwiftUI; parts in layers 1-3 must not (ChatParts.swift rule (d))")
+        count = len(DISCUSSION_WORD.findall(code))
         if rel not in expected:
             failed.append(f"G9 {rel}: unlisted part file ({count} Discussion); add it to {PARTS_LIST}")
         elif count > expected[rel]:
@@ -303,7 +309,7 @@ def parts_discussion_problems(root):
 
 
 def g9_parts_discussion():
-    """Ratchet for Discussion references inside app/modules/AIChat/Parts/ (tools/parts_discussion.txt)."""
+    """Ratchet for Discussion references inside app/modules/AIChat/Parts/ (tools/parts_discussion.txt); no SwiftUI."""
     failures.extend(parts_discussion_problems(ROOT))
 
 

@@ -17,7 +17,7 @@ import AIWorkspace
 // in the hidden chat `room` and puts the result on turn `index` of chat `id`. The speeches take the answer's values as a
 // meeting's (values).
 struct MeetingRun: ChatRun {
-    let team: [Account], room: UUID, cancellation: DebateCancellation, id: UUID, index: Int
+    let team: [Account], room: UUID, id: UUID, index: Int
     var by: String?
 
     static let turnsPerAI = 2
@@ -37,9 +37,8 @@ struct MeetingRun: ChatRun {
         let brief = Self.brief(state: Discussion.loadState(id), history: history,
                                source: folder.appendingPathComponent(Self.source).path)
         let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
-        let result = host.runDebate(meeting, question: question, history: [], rules: rules, team: team, leader: leader,
-                                    perAI: Self.turnsPerAI, cancellation: cancellation, id: room, index: 0,
-                                    meeting: brief, cleanup: false, resultPrompt: nil, minSpeakers: nil)
+        let result = DebateRun(team: team, leader: leader, perAI: Self.turnsPerAI, id: room, index: 0, meeting: brief)
+            .discuss(meeting, question: question, history: [], rules: rules, host: host)
         host.changeTurn(room, 0, save: true) { $0.answeredAt = Date() }
         host.changeTurn(id, index, save: true) { t in
             t.status = ""
@@ -47,7 +46,7 @@ struct MeetingRun: ChatRun {
                 t.final = result.text
                 t.finalBy = L("회의 · ", "Meeting · ") + names.joined(separator: ", ")
                 t.finalImages = result.images.isEmpty ? nil : result.images
-            } else if cancellation.isCancelled {
+            } else if turn.cancellation?.isCancelled == true {
                 t.endReason = L("회의를 중지했어요. 지금까지의 발언은 \"회의 과정 보기\"에 있어요.", "Meeting stopped. What was said so far is under \"Show the meeting\".")
             } else {
                 t.error = L("회의 결론을 정리하지 못했어요. 발언은 \"회의 과정 보기\"에 있어요.", "The meeting's result could not be written. What was said is under \"Show the meeting\".")
@@ -116,14 +115,13 @@ struct MeetingRun: ChatRun {
 // the AI keeps working. `question` is the agenda; the result goes to `held` (meeting_result), not to the user, and the card
 // `card` on turn `index` of chat `id` shows how it ended. No running slot of its own, so no finish.
 struct HeldMeetingRun: ChatRun {
-    let team: [Account], room: UUID, token: DebateCancellation, id: UUID, index: Int, brief: String, card: UUID, headline: String
+    let team: [Account], room: UUID, id: UUID, index: Int, brief: String, card: UUID, headline: String
     weak var held: HeldMeeting?   // weak: the meeting's start and abandon hold this run
 
     func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {
         let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
-        let result = host.runDebate(turn, question: question, history: history, rules: rules, team: team, leader: leader,
-                                    perAI: MeetingRun.turnsPerAI, cancellation: token, id: room, index: 0,
-                                    meeting: brief, cleanup: false, resultPrompt: nil, minSpeakers: nil)
+        let result = DebateRun(team: team, leader: leader, perAI: MeetingRun.turnsPerAI, id: room, index: 0, meeting: brief)
+            .discuss(turn, question: question, history: history, rules: rules, host: host)
         close(result.map { .done($0.text) } ?? .failed("The meeting's result could not be written. What was said is in the meeting chat."), host: host)
     }
 

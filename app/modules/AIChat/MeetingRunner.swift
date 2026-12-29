@@ -253,9 +253,9 @@ struct MeetingRunner {
                       minSpeakers: Int? = nil) -> (text: String, images: [ChatImage], attendees: [String])? {
         let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
         let perAI = team.count == 1 ? 1 : MeetingRun.turnsPerAI
-        return host.runDebate(turn, question: topic, history: [], rules: rules, team: team, leader: leader, perAI: perAI,
-                              cancellation: token, id: room, index: 0, meeting: brief, cleanup: true,
-                              resultPrompt: resultPrompt, minSpeakers: minSpeakers)
+        return DebateRun(team: team, leader: leader, perAI: perAI, id: room, index: 0, meeting: brief, cleanup: true,
+                         resultPrompt: resultPrompt, minSpeakers: minSpeakers)
+            .discuss(turn, question: topic, history: [], rules: rules, host: host)
     }
 
     // A speaker's name as the result's attendees list it.

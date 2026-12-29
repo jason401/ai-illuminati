@@ -83,10 +83,15 @@ enum VoteCount {
     }
 }
 
-extension Discussion {
-    func runVote(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, team: [Account],
-                 leader moderator: Account, cancellation: DebateCancellation, id: UUID, index: Int) {
-        let previous = Self.transcript(history)
+// The vote of one answer: `leader` drafts the choices when the user listed none; the app counts. It stops only through the
+// answer's token (TurnContext.cancellation).
+struct VoteRun: ChatRun {
+    let team: [Account], leader: Account, id: UUID, index: Int
+
+    func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {
+        let moderator = leader
+        let cancellation = turn.cancellation ?? DebateCancellation()   // none: nothing can stop this answer
+        let previous = Discussion.transcript(history)
         let prefix = previous.isEmpty ? "" : previous + "\n\n"
         var transcript = prefix + "[User]\n" + question
         let language = "Write in the language of the latest user message unless they request another language."
@@ -94,9 +99,9 @@ extension Discussion {
         // 1. The choices: as the user listed them, else the moderator proposes them.
         var options = VoteCount.options(in: question)
         if options.isEmpty {
-            changeTurn(id, index) { $0.status = L("\(self.label(moderator))가 선택지를 정리하는 중…", "\(self.label(moderator)) is drafting the choices…") }
-            let result = requestDebate(turn, moderator, """
-                \(Self.debateContext(rules: rules, transcript: transcript))
+            host.changeTurn(id, index) { $0.status = L("\(host.label(moderator))가 선택지를 정리하는 중…", "\(host.label(moderator)) is drafting the choices…") }
+            let result = host.requestDebate(turn, moderator, """
+                \(DebateRun.debateContext(rules: rules, transcript: transcript))
                 [MODE4 OPTIONS]
                 The user wants the AIs to vote on the latest user message. Turn it into 2–\(VoteCount.maxOptions) clear, mutually exclusive
                 choices to vote on. Use the choices the user named, in their order and wording; add choices only if the user named
@@ -105,32 +110,32 @@ extension Discussion {
                 Return ONLY JSON: {"options":["…","…"]}
                 Do not use tools, change files, or run commands.
                 """, 180, cancellation, hard: true)
-            if cancellation.isCancelled { return endVote(turn, id, index, stopped: true) }
+            if cancellation.isCancelled { return endVote(turn, host: host, stopped: true) }
             if case .success(let text) = result { options = VoteCount.parseOptions(text) }
             guard !options.isEmpty else {
-                changeTurn(id, index, save: true) {
+                host.changeTurn(id, index, save: true) {
                     $0.error = L("선택지를 만들지 못했어요. 선택지를 한 줄에 하나씩(1. … 2. …) 적어 다시 보내 주세요.",
                                  "Could not make the choices. List them one per line (1. … 2. …) and send again.")
                 }
-                return endVote(turn, id, index)
+                return endVote(turn, host: host)
             }
         }
         let list = options
-        changeTurn(id, index, save: true) { $0.voteOptions = list }
+        host.changeTurn(id, index, save: true) { $0.voteOptions = list }
         transcript += "\n\n[Vote options]\n" + VoteCount.numbered(list)
 
         // 2. Everyone votes at once, without seeing the others.
-        let names = team.map(label).joined(separator: ", ")
-        changeTurn(id, index) { $0.status = L("모두 투표하는 중… (\(names))", "Everyone is voting… (\(names))") }
+        let names = team.map(host.label).joined(separator: ", ")
+        host.changeTurn(id, index) { $0.status = L("모두 투표하는 중… (\(names))", "Everyone is voting… (\(names))") }
         let context = transcript
         let lock = NSLock()
         var ballots: [String: (VoteBallot, String)] = [:]   // account id -> ballot, transcript text
         let group = DispatchGroup()
         for account in team {
             let prompt = """
-                \(Self.debateContext(rules: rules, transcript: context))
+                \(DebateRun.debateContext(rules: rules, transcript: context))
                 [MODE4 VOTE]
-                You are \(label(account)). Vote on the latest user message by choosing exactly one of the [Vote options].
+                You are \(host.label(account)). Vote on the latest user message by choosing exactly one of the [Vote options].
                 Vote on your own judgment; you cannot see the other AIs' votes. If facts matter, search the web first and cite
                 what you found as [source: URL]; never invent a source.
                 Give your reason: \(SpeechLength.rule(turn.speechLength)). If none of the options is good, still choose the
@@ -141,11 +146,11 @@ extension Discussion {
             group.enter()
             DispatchQueue.global().async {
                 let ran = AnswerModel()
-                let result = self.requestDebate(turn, account, prompt, 300, cancellation, hard: true, web: true, progress: ran.watch())
+                let result = host.requestDebate(turn, account, prompt, 300, cancellation, hard: true, web: true, progress: ran.watch())
                 defer { group.leave() }
                 guard !cancellation.isCancelled else { return }
                 var entry: ChatTurn.Entry
-                var ballot = VoteBallot(speaker: self.label(account), choice: nil, reason: "")
+                var ballot = VoteBallot(speaker: host.label(account), choice: nil, reason: "")
                 switch result {
                 case .success(let text):
                     if let vote = VoteCount.parseBallot(text, options: list.count) {
@@ -160,14 +165,14 @@ extension Discussion {
                                       text: L("투표 형식을 읽지 못해 무효로 셌어요.", "Unreadable vote, counted as invalid.") + "\n\n" + text, failed: true)
                     }
                 case .failure(let failure):
-                    entry = .init(round: 1, speaker: ballot.speaker, text: Self.describe(failure), failed: true)
+                    entry = .init(round: 1, speaker: ballot.speaker, text: Discussion.describe(failure), failed: true)
                 }
                 lock.lock(); ballots[account.id] = (ballot, entry.text); lock.unlock()
-                self.changeTurn(id, index, save: true) { $0.entries.append(entry) }
+                host.changeTurn(id, index, save: true) { $0.entries.append(entry) }
             }
         }
         group.wait()
-        if cancellation.isCancelled { return endVote(turn, id, index, stopped: true) }
+        if cancellation.isCancelled { return endVote(turn, host: host, stopped: true) }
 
         // 3. The app counts, in the team's order.
         let ordered = team.compactMap { ballots[$0.id] }
@@ -175,20 +180,20 @@ extension Discussion {
         let final = VoteCount.summary(options: list, ballots: ordered.map(\.0))
         let raw = String(transcript.dropFirst(prefix.count))
         let sessions = turn.sessionRoom != nil
-        changeTurn(id, index, save: true) { t in
+        host.changeTurn(id, index, save: true) { t in
             t.votes = ordered.map(\.0)
             t.final = final
             t.finalBy = L("앱이 집계", "Counted by the app")
             if sessions { t.sessionTranscript = raw }
         }
-        endVote(turn, id, index)
+        endVote(turn, host: host)
     }
 
-    private func endVote(_ turn: TurnContext, _ id: UUID, _ index: Int, stopped: Bool = false) {
-        changeTurn(id, index, save: true) { t in
+    private func endVote(_ turn: TurnContext, host: RunHost, stopped: Bool = false) {
+        host.changeTurn(id, index, save: true) { t in
             t.status = ""
             if stopped { t.endReason = L("사용자가 중지했습니다.", "Stopped by you.") }
         }
-        finish(turn, id, index)
+        host.finish(turn, id, index)
     }
 }

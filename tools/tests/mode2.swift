@@ -487,9 +487,9 @@ let token = DebateCancellation(); token.attach(process); token.attach(second); t
 let killDeadline = Date().addingTimeInterval(2)
 while (process.isRunning || second.isRunning) && Date() < killDeadline { Thread.sleep(forTimeInterval: 0.01) }
 expect(!process.isRunning && !second.isRunning, "cancel must terminate every running process")
-let named = Discussion.namedFirst("야, 재미나이한테 반론의 기회라도 주는게 어때", team: model.accounts).map(\.provider)
+let named = DebateRun.namedFirst("야, 재미나이한테 반론의 기회라도 주는게 어때", team: model.accounts).map(\.provider)
 expect(named.first == .gemini && named.count == model.accounts.count, "named AI must open the first lap")
-expect(Discussion.namedFirst("부처님이랑 예수님", team: model.accounts).map(\.provider) == model.accounts.map(\.provider), "order unchanged without names")
+expect(DebateRun.namedFirst("부처님이랑 예수님", team: model.accounts).map(\.provider) == model.accounts.map(\.provider), "order unchanged without names")
 expect(debateCalls.contains { $0.contains("Speak only as yourself") }, "speakers must be told not to speak for others")
 print("PASS: mode3 parallel opening, moderator tasks and board, early finish, moderator completion, per-AI cap, invalid decision, named first speaker, stop prevents calls, actual process cancellation")
 

@@ -452,6 +452,17 @@ protocol RunHost: AnyObject {
   `openMeeting`·`meetings(of:)`·`meetingRunning`·`childrenShown`·`childWorking`·`toggleChildren`·`removeMeetings`·`heldTeam`)와 public `meets`·`autoPicked`는
   Discussion.swift 본체("MARK: Meetings")로. Meeting.swift `extension Discussion` 2 → 0, 단어 `Discussion` 11 → 8, E2 `own` 줄 23 → 22.
 - **E5c1 Debate·Vote**: 같은 토론 틀(발언 순서, 발언 길이, adversarial)을 나눠 쓴다. **E5c2 Collaboration·Sequential·옛 mode 1**.
+  **E5c1 끝(2026-12-29)**: `struct DebateRun`(Debate.swift: `run` = `discuss`, 회의는 결과를 돌려받는 `discuss`를 직접)과 `struct VoteRun`
+  (Vote.swift, `endVote`는 그 private 메서드). 둘 다 `TurnContext`와 `RunHost`만 쓰고 멈춤은 `turn.cancellation`만 본다(따로 받던 `cancellation` 인자
+  삭제; startTurn·MeetingRun·HeldMeetingRun·MeetingRunner 모두 같은 토큰을 이미 turn에 둠. 리뷰: 같은 이유로 `MeetingRun.cancellation`·
+  `HeldMeetingRun.token`도 삭제, MeetingRun의 멈춤 표시는 `turn.cancellation`). 토론 틀 계산은 `DebateRun` static(`namedFirst`·
+  `speakerKeys`·`leastSpoken`·`debateContext`·`searchRule`·`localSearchRule`·`searchNote`, VoteRun도 `debateContext`), 발언 prompt
+  (`speechPrompt`·`localSpeech`)는 DebateRun 메서드. 토론만의 것이 아닌 `isOutOfUsage`·`errorHandoffs`·`errorTriage`(Solo·ProjectChat)·`aiNames`
+  (Solo·RemoteChats)와 채팅의 멈춤 버튼 `stopDebate`는 Discussion.swift 본체로(이름 그대로). startTurn 가지는 순서 그대로 `VoteRun(…).run`·
+  `DebateRun(…).run(…, host: worker)`. **RunHost 11 → 13**: 임시 `runDebate` 줄 삭제, `requestDebate`(채팅의 모델 호출: Enterprise·picks·세션)·
+  `sharePictures`(앞 발언자 그림을 뒤 발언자에게)·`pictureRule`(채팅의 그림 담당) 추가 — 셋 다 E5c2 Collaboration도 쓴다. 기본값은 RunHost extension.
+  Debate·Vote `extension Discussion` 1+1 → 0, 단어 `Discussion` 5→9·1→2(static 참조 `Discussion.describe`·`transcript`·`headlineRule`·
+  `isOutOfUsage`·`aiNames`가 늘어난 것; 인스턴스 접근은 0), E2 `own` 줄 22 → 20.
 - **E5d 위임 → `SplitScheduler`**: `openSubRoom`·`queueSub`·`drainSubs`·`checkJoin`·`splitTurnEnded`·`stopSplits`와 `splitRecords`·`splitPlans`.
   카드·사이드바 화면(SubRoomViews, AgentRooms)은 `discussion`을 받는 View로 바꾸거나, 길면 E2 목록에 남기고 7.1에 적는다.
 - **E5e1 Solo의 실행 아닌 helper 빼기**: Solo.swift의 화면·설정 함수와 `spaceLock` 등(약 25개, 실행이 아님)을 그 주인 파일·타입으로. 실행을 옮기기 전에

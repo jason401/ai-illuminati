@@ -29,7 +29,6 @@ own	app/modules/AIChat/ChatGoal.swift	Discussion	goal continuation, pause/resume
 own	app/modules/AIChat/ChatSearch.swift	Discussion	sidebar search navigation and opening results (E2 ratchet)
 own	app/modules/AIChat/ChatTools.swift	Discussion	wiring search_chats/read_chat tool callbacks (E2 ratchet)
 own	app/modules/AIChat/Collaboration.swift	Discussion	collaboration run mode and artifact opening (E2 ratchet)
-own	app/modules/AIChat/Debate.swift	Discussion	debate run mode and participant ordering (E2 ratchet)
 own	app/modules/AIChat/Delegate.swift	Discussion	sub-room delegation, queuing and join checks (E2 ratchet)
 own	app/modules/AIChat/DeviceSync.swift	Discussion	cross-Mac chat sync hooks on Discussion (E2 ratchet)
 own	app/modules/AIChat/Enterprise.swift	Discussion	Enterprise lock checks and restricted actions (E2 ratchet)
@@ -43,4 +42,3 @@ own	app/modules/AIChat/Solo.swift	Discussion	solo run mode, chat folders and Spa
 own	app/modules/AIChat/SpaceView.swift	Discussion	Space viewing and refinement actions (E2 ratchet)
 own	app/modules/AIChat/SubRoomViews.swift	Discussion	sub-room split watching and view state (E2 ratchet)
 own	app/modules/AIChat/TodoChatsApp.swift	Discussion	TodoChats protocol conformance for TodoScheduler (E2 ratchet)
-own	app/modules/AIChat/Vote.swift	Discussion	vote run mode (E2 ratchet)

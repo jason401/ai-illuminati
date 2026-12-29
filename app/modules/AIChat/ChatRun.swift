@@ -28,14 +28,23 @@ protocol RunHost: AnyObject {
     func collectPictures(_ turn: TurnContext, _ text: String, account: Account, since: Date, id: UUID, index: Int?,
                          cancellation: DebateCancellation?, ran: AnswerModel?) -> Pictures.Harvest
     func finish(_ turn: TurnContext, _ id: UUID, _ index: Int, error: String?)
-    // Until E5c1 makes it DebateRun: meetings and the app's background meetings hold their discussion with it.
-    func runDebate(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, team: [Account],
-                   leader: Account.Provider, perAI: Int, cancellation: DebateCancellation, id: UUID, index: Int,
-                   meeting: String?, cleanup: Bool, resultPrompt: String?, minSpeakers: Int?) -> (text: String, images: [ChatImage], attendees: [String])?
+    // DebateRun and VoteRun (meetings through DebateRun), later Collaboration too: one model call of the chat with its
+    // Enterprise check, model picks and sessions (Attachments.swift); the pictures a speaker made, shown to every later
+    // speaker of the answer; how an AI makes pictures in this chat (its picture makers and this Mac's picture model).
+    func requestDebate(_ turn: TurnContext, _ account: Account, _ prompt: String, _ timeout: TimeInterval, _ token: DebateCancellation,
+                       hard: Bool, web: Bool, fresh: String?, workspace: WorkspaceBinding?, screen: ChatApp.ScreenAnswer?,
+                       steering: SteerChannel?, progress: ((AnswerProgress) -> Void)?) -> Result<String, ModelFailure>
+    func sharePictures(_ turn: TurnContext, _ images: [ChatImage], by speaker: String)
+    func pictureRule(_ account: Account, chat id: UUID?) -> String
 }
 
 // The defaults Discussion's own functions have (a protocol requirement cannot have them).
 extension RunHost {
     func changeTurn(_ id: UUID, _ index: Int, _ edit: @escaping (inout ChatTurn) -> Void) { changeTurn(id, index, save: false, edit) }
     func finish(_ turn: TurnContext, _ id: UUID, _ index: Int) { finish(turn, id, index, error: nil) }
+    func requestDebate(_ turn: TurnContext, _ account: Account, _ prompt: String, _ timeout: TimeInterval, _ token: DebateCancellation,
+                       hard: Bool = false, web: Bool = false, progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, ModelFailure> {
+        requestDebate(turn, account, prompt, timeout, token, hard: hard, web: web, fresh: nil, workspace: nil, screen: nil, steering: nil, progress: progress)
+    }
+    func pictureRule(_ account: Account) -> String { pictureRule(account, chat: nil) }
 }

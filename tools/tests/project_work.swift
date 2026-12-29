@@ -1897,13 +1897,13 @@ func testAutoMeeting() {
     var signedOut = AIUsage(name: "X1"); signedOut.needsLogin = true
     expect(MeetingRun.autoTeam([c1, x1], usage: [x1.id: signedOut], picks: [c1.id: false]) { _ in true }.isEmpty,
            "auto team: the picked AI signed out, nobody else is called")
-    let keys = Discussion.speakerKeys([c1, x1, c2])
+    let keys = DebateRun.speakerKeys([c1, x1, c2])
     expect(keys == [c1.id: "claude1", x1.id: "codex", c2.id: "claude2"], "speaker keys: numbered when two of a kind meet: \(keys)")
     expect(DebateDecision.parse(#"{"action":"speak","speaker":"Claude2","focus":"x"}"#, team: [c1, x1, c2])?.speaker == "claude2"
            && DebateDecision.parse(#"{"action":"speak","speaker":"claude","focus":"x"}"#, team: [c1, x1, c2]) == nil,
            "two of a kind: the moderator names one by its key")
-    expect(Discussion.leastSpoken([c1], spoken: [:], last: c1.id).id == c1.id
-           && Discussion.leastSpoken([c1, c2], spoken: [c1.id: 1, c2.id: 1], last: c1.id).id == c2.id, "least spoken: by account, never none")
+    expect(DebateRun.leastSpoken([c1], spoken: [:], last: c1.id).id == c1.id
+           && DebateRun.leastSpoken([c1, c2], spoken: [c1.id: 1, c2.id: 1], last: c1.id).id == c2.id, "least spoken: by account, never none")
 
     let model = AppModel()
     model.accounts = all
@@ -2014,7 +2014,7 @@ func testAutoMeeting() {
            "a local model checked by hand meets though switched off for automatic picks: \(localAsked.keys)")
     expect(localAsked[local.id]?.contains("You cannot search the web") == true && localAsked[local.id]?.contains("and search the web") == false
            && localAsked[c1.id]?.contains("You can search the web") == true, "a local model is told it has no web search, the others keep it")
-    expect(Discussion.searchNote([]).contains("can search the web, so") && Discussion.searchNote(["gemma"]).contains("except gemma (no web search)"),
+    expect(DebateRun.searchNote([]).contains("can search the web, so") && DebateRun.searchNote(["gemma"]).contains("except gemma (no web search)"),
            "the moderator knows which AI cannot search")
     localAsked = [:]
     let called = localChat()

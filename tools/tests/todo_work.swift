@@ -2070,6 +2070,21 @@ func testAccountRule() {
             compared += 1
         }
     }
+
+    // 9. spent (an account picked by hand): 0% of a limit with a fresh reading and a reset ahead; the later reset when both are out.
+    func stamped(_ u: AIUsage, ago: TimeInterval?) -> AIUsage { var u = u; u.checkedAt = ago.map { now.addingTimeInterval(-$0) }; return u }
+    let weekOut = usage(five: 60, week: 0, resetIn: 2 * day)
+    expect(AccountRule.spent(stamped(weekOut, ago: 60), now: now).map { $0.weekly && $0.resets == now.addingTimeInterval(2 * day) } == true,
+           "weekly 0%: its reset, weekly")
+    expect(AccountRule.spent(usage(five: 0, week: 40, resetIn: day), now: now).map { !$0.weekly && $0.resets == now.addingTimeInterval(3 * 3600) } == true,
+           "5-hour 0% (no checkedAt counts as fresh): the 5-hour reset")
+    expect(AccountRule.spent(usage(five: 0, week: 0, resetIn: day), now: now).map { $0.weekly && $0.resets == now.addingTimeInterval(day) } == true,
+           "both 0%: the later reset (weekly)")
+    expect(AccountRule.spent(usage(five: 3, week: 3, resetIn: day), now: now) == nil, "3% left: not spent (no 10% floor)")
+    expect(AccountRule.spent(nil, now: now) == nil, "no reading: tried")
+    expect(AccountRule.spent(stamped(weekOut, ago: 2 * 3600), now: now) == nil, "a 2-hour-old reading: tried")
+    expect(AccountRule.spent(usage(five: 60, week: 0, resetIn: -60), now: now) == nil, "the reset already passed: tried")
+    expect(AccountRule.spent(usage(five: 60, week: 0, resetIn: nil), now: now) == nil, "no reset time known: tried")
     print("PASS: AccountRule (school 90 first, kept, doubled over 2× only on a new message, 6 h floor, fallback, \(compared) AutoPick matches)")
 }
 

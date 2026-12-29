@@ -3539,11 +3539,15 @@ func testChatGoal() {
 
     // Every AI out of usage: the next turn starts by itself at the first reset.
     chat.dropGoal(room)
-    var limited = AIUsage(name: "u"); limited.fiveHour = UsageWindow(usedPercent: 100, resetsAt: Date().addingTimeInterval(1.5)); limited.weekly = UsageWindow(usedPercent: 10, resetsAt: nil)
-    model.latestUsage = [claude.id: limited]
+    // The reading shows the limit only after the picked account's run failed on it: read before, it would not run at all (testChosenSpent).
     calls = []; n = 0
     handler = { _, prompt, context, _ in
-        if n == 1 { _ = tool("goal_set", ["title": "Quota", "items": [["text": "only"]]], context); return .failure(.failed("usage limit reached (429)")) }
+        if n == 1 {
+            _ = tool("goal_set", ["title": "Quota", "items": [["text": "only"]]], context)
+            var limited = AIUsage(name: "u"); limited.fiveHour = UsageWindow(usedPercent: 100, resetsAt: Date().addingTimeInterval(1.5)); limited.weekly = UsageWindow(usedPercent: 10, resetsAt: nil)
+            DispatchQueue.main.sync { model.latestUsage = [claude.id: limited] }
+            return .failure(.failed("usage limit reached (429)"))
+        }
         if n == 2 { return .failure(.failed("usage limit reached (429)")) }
         expect(prompt.contains("[Goal resumed by the app]") && prompt.contains("#1 [todo] only"), "the resumed turn knows why it started")
         _ = tool("goal_update", ["updates": [["id": 1, "state": "done", "evidence": "commit " + commit()]]], context)
@@ -3694,6 +3698,95 @@ func testGoalAutoNext() {
     let named = run("Named", user: true, after: [a.id: reading(five: 8, week: 50), b.id: reading(five: 100, week: 60)])
     expect(named.calls == [a.id, a.id] && !named.log.contains(named.line), "@A: the user's account goes on at 8%: \(named.calls)")
     print("PASS: goal's next item checks Auto's account against 10% (moves before a failure, keeps at 40%, @ named stays)")
+}
+
+// Auto 4/5: an account picked by hand has no 10% floor, but one with a limit at 0% (fresh reading, reset ahead) does not run and
+// nobody stands in: the turn ends with a note saying when it resets, not a failure (no Try again, not in the Inbox's failed list).
+// A goal with the user's account out waits for that account's reset (resumeAt).
+func testChosenSpent() {
+    let a = Account(id: "spent-a", provider: .claude, name: "SA"), b = Account(id: "spent-b", provider: .codex, name: "SB")
+    let reset = Date().addingTimeInterval(2 * 86400)
+    func reading(week: Double, checked: TimeInterval? = 60) -> AIUsage {
+        var u = AIUsage(name: "u"); u.fiveHour = UsageWindow(usedPercent: 10, resetsAt: Date().addingTimeInterval(3600))
+        u.weekly = UsageWindow(usedPercent: 100 - week, resetsAt: reset); u.checkedAt = checked.map { Date().addingTimeInterval(-$0) }; return u
+    }
+    func send(_ label: String, a usageA: AIUsage?) -> (calls: [String], turn: ChatTurn?, chat: Conversation) {
+        let model = AppModel()
+        model.accounts = [a, b]
+        model.latestUsage = [b.id: reading(week: 90)]
+        if let usageA { model.latestUsage[a.id] = usageA }
+        let chat = Discussion(model: model)
+        chat.configure { $0.mode = 0; $0.soloAccountID = a.id; $0.memberIDs = [a.id] }
+        let lock = NSLock()
+        var calls: [String] = []
+        let answer: (Account) -> Result<String, ModelFailure> = { account in lock.lock(); calls.append(account.id); lock.unlock(); return .success("Answer from \(account.id).") }
+        chat.fakeModels.onWorkspace = { account, _, _, _, _ in answer(account) }
+        chat.fakeModels.onAnswer = { account, _, _, _, _ in answer(account) }
+        chat.draft = "안녕 " + label; chat.send()
+        let end = Date().addingTimeInterval(30)
+        while Date() < end && (chat.anyRunning || chat.current.turns.last.map { $0.final == nil && $0.error == nil && $0.orderNote == nil } ?? true) {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        lock.lock(); defer { lock.unlock() }
+        return (calls, chat.current.turns.last, chat.current)
+    }
+    let low = send("3%", a: reading(week: 3))
+    expect(low.calls == [a.id] && low.turn?.final == "Answer from \(a.id).", "weekly 3% left: the picked account still answers (no 10% floor): \(low.calls)")
+    let out = send("0%", a: reading(week: 0))
+    let note = ChosenSpent.note(Discussion(model: AppModel()).label(a), resets: reset, weekly: true)
+    expect(out.calls.isEmpty, "weekly 0%: nothing runs, nobody stands in: \(out.calls)")
+    expect(out.turn?.orderNote == note && out.turn?.error == nil && out.turn?.final == nil && out.turn?.status == "",
+           "weekly 0%: one note with the reset time, not a failure: \(out.turn?.orderNote ?? out.turn?.error ?? "nothing")")
+    expect(Inbox.failure(out.chat, unread: [out.chat.id: Date()]) == nil, "weekly 0%: not in the Inbox's failed list")
+    let unread = send("none", a: nil)
+    expect(unread.calls == [a.id], "no reading: the picked account is tried: \(unread.calls)")
+    let stale = send("stale", a: reading(week: 0, checked: 2 * 3600))
+    expect(stale.calls == [a.id], "a 2-hour-old 0% reading: the picked account is tried: \(stale.calls)")
+
+    // A goal with the user's @ account: item 1 done, then its weekly limit reads 0%: item 2 does not start, the turn says when it
+    // resets (no error) and the goal goes on by itself at that reset.
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("chosen-spent-" + UUID().uuidString)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    _ = git(["init", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    _ = git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! "Baseline\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "README.md"]); _ = git(["commit", "-m", "Initial"])
+    let model = AppModel()
+    model.accounts = [a, b]
+    model.latestUsage = [a.id: reading(week: 50), b.id: reading(week: 90)]
+    let chat = Discussion(model: model)
+    chat.configure { $0.mode = 0; $0.lastSoloAccountID = a.id }
+    chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
+    let room = chat.currentID
+    let lock = NSLock()
+    var calls: [String] = []
+    chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
+        if prompt.hasPrefix("[REVIEW]") { return .success("No issues.") }
+        lock.lock(); calls.append(account.id); lock.unlock()
+        let context = ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account)
+        _ = GoalLink.shared.call("goal_set", ["title": "Spent", "items": [["text": "one"], ["text": "two"]]], context: context)
+        try! "Change 1\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        _ = git(["commit", "-am", "Change 1"])
+        _ = GoalLink.shared.call("goal_update", ["updates": [["id": 1, "state": "done", "evidence": "commit " + String(git(["rev-parse", "HEAD"]).prefix(9))]]], context: context)
+        DispatchQueue.main.sync { model.latestUsage[a.id] = reading(week: 0) }
+        return .success("One done.")
+    }
+    chat.draft = "@\(chat.label(a)) 둘 다 해놔"; chat.send()
+    let end = Date().addingTimeInterval(30)
+    while Date() < end && (chat.anyRunning || chat.current.turns.last.map { $0.final == nil && $0.error == nil && $0.orderNote == nil } ?? true) {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    let turn = chat.current.turns.last
+    lock.lock(); let made = calls; lock.unlock()
+    expect(made == [a.id], "goal: item 2 does not start on the spent @ account, nobody else takes it: \(made)")
+    expect(turn?.error == nil && turn?.orderNote?.hasPrefix(ChosenSpent.note(chat.label(a), resets: reset, weekly: true)) == true,
+           "goal: the turn says when it resets, not a failure: \(turn?.orderNote ?? turn?.error ?? "nothing")")
+    expect(chat.current.goal?.resumeAt == reset && chat.current.goal?.active == true, "goal: goes on by itself at the account's reset: \(String(describing: chat.current.goal?.resumeAt))")
+    chat.dropGoal(room)
+    print("PASS: a picked account at 0% answers with its reset time (3% runs, no reading and a stale reading run, a goal waits for the reset)")
 }
 
 // TODO Goal 2/4: a TODO's run works through the app's checklist from its detail with the chat goal's engine. task_done waits

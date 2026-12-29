@@ -847,6 +847,11 @@ extension Discussion {
         var turn = turn
         var binding = turn.workspace ?? soloBinding(id)
         if binding.project != nil { return runProjectSolo(turn, question: question, history: history, rules: rules, config: config, mentions: mentions, reviewers: reviewers, cancellation: cancellation, id: id, index: index, binding: binding, fresh: freshTranscript, keepState: keepState, note: extra) }
+        // The one account picked by hand is out (a limit at 0%): nothing runs, nobody stands in; a note says when it resets (ChosenSpent.swift).
+        if mentions.isEmpty, let out = ChosenSpent.check(config.soloAccountID, accounts: model.accounts, usage: model.latestUsage, lock: conversation(id).enterpriseLock) {
+            let note = ChosenSpent.note(label(out.account), resets: out.resets, weekly: out.weekly)
+            changeTurn(id, index, save: true) { $0.orderNote = note }; return endSolo(turn, id, index)
+        }
         let own = Self.chatFolder(id)
         let awake = binding.fullAccess == true ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "AI Illuminati full-access chat") : nil
         defer { if let awake { ProcessInfo.processInfo.endActivity(awake) } }

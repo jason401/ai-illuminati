@@ -924,7 +924,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   (10% kept, school 90%, 6 h floor, 7 days when unknown or stale, local, most left) plus one change: a new message moves
   from a previous account with enough left only when the best pace is more than twice its own. `Why` is for logs and
   tests; `localReady` defaults to `ModelHub.localReady` and lets tests stand in for this Mac. Tested in todo_work
-  `testAccountRule` (with `continuing` it matches `AutoPick.choose(rank: .resetPace)`).
+  `testAccountRule` (with `continuing` it matches `AutoPick.choose(rank: .resetPace)`). `spent(_:now:)` (4/5) is public
+  so a chat with an account picked by hand stops before running one whose 5-hour or weekly limit is at 0% (fresh reading,
+  known reset ahead) and says when it resets; that account has no 10% floor. Tested in `testAccountRule` and project_work
+  `testChosenSpent`.
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from

@@ -691,6 +691,20 @@ extension Discussion {
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
             let eligible = model.accounts.filter { $0.isCloud && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
             let picked = pickedLocal ?? (preferredByUser ? preferred : nil).flatMap { wanted in eligible.first { $0.id == wanted } }
+            // Named by the user and out (a limit at 0%): it does not run and nobody stands in; the turn says when it resets, as a
+            // note, and a goal's next turn starts by itself then (resumeAt, GoalRun). A TODO's attempt or a sub-room's part fails as before,
+            // for the board or the main room that reads it.
+            if pickedLocal == nil, let picked, let spent = ChosenSpent.check(picked.id, accounts: model.accounts, usage: model.latestUsage, lock: chatLock) {
+                let note = ChosenSpent.note(label(picked), resets: spent.resets, weekly: spent.weekly)
+                if todo != nil || sub != nil { end(note); return }
+                var shown = note
+                if goalOn, GoalLink.shared.goal(run: run.id)?.active == true {
+                    GoalLink.shared.change(run: run.id) { $0.resumeAt = spent.resets }
+                    shown += L(" Goal은 그때 자동으로 이어서 해요.", " The goal goes on by itself then.")
+                }
+                changeTurn(id, index, save: true) { $0.orderNote = shown }
+                end(); return
+            }
             let paced = picked != nil ? nil
                 : AutoPick.paced(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock,
                                  current: preferred ?? previous, moment: newMessage ? .newMessage : .continuing)

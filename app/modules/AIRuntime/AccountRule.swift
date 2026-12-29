@@ -37,6 +37,18 @@ public enum AccountRule {
         min(fiveHour(usage, now: now), weekly(usage, now: now)) >= threshold
     }
 
+    // An account the user picked by hand has no 10% floor, only this: a limit at 0% stops it before it runs. Returns when
+    // the used-up window resets (both at 0: the later one, which is when it can answer again). No reading, a reading older
+    // than `staleAfter`, a reset already past or not known: nil, so the account is tried.
+    public static func spent(_ usage: AIUsage?, now: Date = Date()) -> (resets: Date, weekly: Bool)? {
+        guard let usage, usage.checkedAt.map({ now.timeIntervalSince($0) < staleAfter }) ?? true else { return nil }
+        let out = [(usage.fiveHour, false), (usage.weekly, true)].compactMap { window, weekly -> (resets: Date, weekly: Bool)? in
+            guard let window, window.left(now: now) <= 0, let reset = window.resetsAt, reset > now else { return nil }
+            return (reset, weekly)
+        }
+        return out.max { $0.resets < $1.resets }
+    }
+
     // %p of the weekly limit above `threshold` per day to its reset, so the account that resets soon spends what it would
     // otherwise throw away first. A 5-hour window but no weekly one (e.g. Claude Enterprise): 100% for one day (90). No
     // reset time, a reset already past (left() is 100% again) or a reading older than `staleAfter`: 7 days.

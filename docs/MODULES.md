@@ -496,7 +496,8 @@ ModelHub values (`ModelHubValues.swift`, 2026-12-25, A7): `ModelKind` (`cloud`/`
 `cloud(accountID:model:effort:)`), `ModelInfo` (one row of the model list and capability summary), `ModelChoice` (`auto`/`fixed`/
 `localOnly` plus `saved`/`init?(saved:)` for `models.json` `roles`), `ModelAsk` (per-call pick criteria), `ModelPick`
 (`picked`/`unavailable`/`none`), and `ModelTurn` (role+text turn value for local prompt encoding without AIChat types).
-`ModelAsk.answerer` (A8) lets chat identify the resolved local account answering this turn so the judge reuses only that model.
+`PickMoment` (2026-12-29, `newMessage`/`continuing`): what `AccountRule.pick` is told about the moment, so the chat need not
+know the rule. `ModelAsk.answerer` (A8) lets chat identify the resolved local account answering this turn so the judge reuses only that model.
 `LocalLoad` (A9, with `Memory`, `Pressure` and an init): the local model in memory and the Mac's memory as plain values, so
 the chat's local chip can read ModelHub's summary without AIRuntime's LocalWatch/LocalGauge types in its signatures.
 A10 run values (2026-12-25), so ModelHub's run calls name no engine type (ImageEngine, EyeEngine move to AILocal in D2):
@@ -914,6 +915,15 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   personal account eligibility and screen permission. The CLI adapter declares which models accept screen images.
   The screen role retains the existing storage key `eye.step` for compatibility. External clients supply their own choice.
   Test coverage includes testRouteJudged, testModelHub and testModelHubList.
+- `AccountRule` (2026-12-29, `AccountRule.swift`: `pick(_:usage:previous:moment:now:localReady:)`, `Why` (`kept`/`doubled`/
+  `best`/`local`/`last`)) is the one Auto account rule, so chat and Eye stop choosing by two different rules (1/5: not
+  called by the app yet; chat moves from AIChat's `AutoPick.choose(rank: .resetPace)` and Eye from `CloudResolver.best` in
+  the next steps). Callers pass only state: accounts already filtered (Enterprise lock, Auto off, login needed, failed),
+  readings, the previous account and AIModels' `PickMoment` (`newMessage`/`continuing`). The rule is AutoPick's reset pace
+  (10% kept, school 90%, 6 h floor, 7 days when unknown or stale, local, most left) plus one change: a new message moves
+  from a previous account with enough left only when the best pace is more than twice its own. `Why` is for logs and
+  tests; `localReady` defaults to `ModelHub.localReady` and lets tests stand in for this Mac. Tested in todo_work
+  `testAccountRule` (with `continuing` it matches `AutoPick.choose(rank: .resetPace)`).
 - `LocalStorage` (2026-12-05, `LocalStorage.swift`: `Kind`, `State`, `Entry`, `Backup`, `Status`, `Progress`, `MoveResult`,
   `status`, `ollamaMissingReason`, `hasOllamaManifests`, `ollamaOnDisk`, `usesVolume`, `restartOllamaIfNeeded`, `move`, `returnToInternal`,
   `deleteBackups`, `formatBytes`; `ollamaOnDisk` 2026-12-15: Settings → Accounts' installed list reads Ollama's models and sizes from

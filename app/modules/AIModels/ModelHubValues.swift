@@ -114,6 +114,10 @@ public struct ModelAsk {
     }
 }
 
+/// When Auto picks an account (AccountRule.pick): a new user message may move to a much better account; the same work going
+/// on (a Goal's next item, a retry within the turn) stays with the previous one while it has enough left.
+public enum PickMoment { case newMessage, continuing }
+
 /// Outcome of picking a model for a role: separates an Auto fallback from an unavailable fixed pick and no candidate.
 public enum ModelPick: Equatable {
     case picked(ModelInfo, note: String?)                          // note: when Auto switched ("Haiku unavailable (quota) → Terra")

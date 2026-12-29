@@ -9,6 +9,14 @@ AIUsage.name | let name: String
 AIUsage.needsLogin | var needsLogin: Bool
 AIUsage.note | var note: String?
 AIUsage.weekly | var weekly: UsageWindow?
+AccountRule | enum AccountRule
+AccountRule.Why | enum Why
+AccountRule.Why.best | case best
+AccountRule.Why.doubled | case doubled
+AccountRule.Why.kept | case kept
+AccountRule.Why.last | case last
+AccountRule.Why.local | case local
+AccountRule.pick(_:usage:previous:moment:now:localReady:) | static func pick(_ candidates: [Account], usage: [String : AIUsage], previous: String?, moment: PickMoment, now: Date = Date(), localReady: (Account) -> Bool = ModelHub.localReady) -> (account: Account, why: AccountRule.Why)?
 AgentProgress | struct AgentProgress
 AgentProgress.Kind | enum Kind
 AgentProgress.Kind.finished | case finished

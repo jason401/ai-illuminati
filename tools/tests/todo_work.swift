@@ -4,6 +4,7 @@ import Cocoa
 import AIAccounts
 import AIChatRecords
 import AILocalization
+import AIModels
 @testable import AIRuntime
 import AIWorkspace
 @testable import AIProjects
@@ -1944,6 +1945,100 @@ func testChatResetPace() {
     levels = ["pace-a": usage(week: 50, resetIn: day), "pace-b": usage(week: 80, resetIn: 6 * day)]
     expect(AutoPick.todoCrew([a, b], usage: levels, lock: nil, allowed: [], now: now)?.lead.id == "pace-b", "todoCrew: same surplus, the most weekly left")
     print("PASS: chat Auto by reset pace (soon-reset first, 6 h floor, 7 days when unknown, school 90, Enterprise 90%, others unchanged)")
+}
+
+// The one Auto account rule (AIRuntime AccountRule.pick, 1/5: not used by the app yet): the reset-pace rule moved from
+// AutoPick.choose, plus a new message moving to an account whose pace is more than twice the previous one's. Fixed `now`,
+// made-up readings, this Mac's model ready only through the injected check.
+func testAccountRule() {
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let day: TimeInterval = 86400
+    func window(_ left: Double, in seconds: TimeInterval?) -> UsageWindow { UsageWindow(usedPercent: 100 - left, resetsAt: seconds.map { now.addingTimeInterval($0) }) }
+    func usage(five: Double = 50, week: Double?, resetIn: TimeInterval?) -> AIUsage {
+        var u = AIUsage(name: "u"); u.fiveHour = window(five, in: 3 * 3600); u.weekly = week.map { window($0, in: resetIn) }; return u
+    }
+    func pick(_ accounts: [Account], _ levels: [String: AIUsage], previous: String? = nil, _ moment: PickMoment = .newMessage,
+              local: Bool = false) -> String? {
+        AccountRule.pick(accounts, usage: levels, previous: previous, moment: moment, now: now, localReady: { _ in local }).map { "\($0.account.id) \($0.why)" }
+    }
+    func near(_ x: Double, _ y: Double) -> Bool { abs(x - y) < 1e-6 }
+    let a = Account(id: "rule-a", provider: .claude, name: "Claude A", dir: nil, school: false)
+    let b = Account(id: "rule-b", provider: .codex, name: "Codex B", dir: nil, school: false)
+    let c = Account(id: "rule-c", provider: .gemini, name: "Gemini C", dir: nil, school: false)
+    let school = Account(id: "rule-s", provider: .claude, name: "Claude (학교)", dir: nil)
+    let all = [a, b, c, school]
+    let noWeekly = { (five: Double) in usage(five: five, week: nil, resetIn: nil) }
+
+    // 1. New chat: school without a weekly limit (90) against 15, 10 and 13.
+    var levels = ["rule-a": usage(week: 25, resetIn: day), "rule-b": usage(week: 20, resetIn: day), "rule-c": usage(week: 23, resetIn: day), "rule-s": noWeekly(60)]
+    expect(near(AccountRule.pace(levels["rule-a"], now: now), 15) && near(AccountRule.pace(levels["rule-b"], now: now), 10)
+           && near(AccountRule.pace(levels["rule-c"], now: now), 13) && AccountRule.pace(levels["rule-s"], now: now) == 90, "paces 15, 10, 13, 90")
+    expect(pick(all, levels) == "rule-s best", "new chat: school")
+
+    // 2. Previous school with 25% of its 5-hour limit: kept either way.
+    levels["rule-s"] = noWeekly(25)
+    expect(pick(all, levels, previous: "rule-s") == "rule-s kept"
+           && pick(all, levels, previous: "rule-s", .continuing) == "rule-s kept", "previous school at 25%: kept")
+
+    // 3. Previous at 15 while the best is 90: a new message moves (more than twice), the same work stays.
+    expect(pick(all, levels, previous: "rule-a") == "rule-s doubled", "new message, 90 > 2 × 15: moved")
+    expect(pick(all, levels, previous: "rule-a", .continuing) == "rule-a kept", "continuing: kept at 15")
+
+    // 4. Previous under 10% of its 5-hour limit: the best of the rest, even when continuing.
+    levels["rule-a"] = usage(five: 8, week: 25, resetIn: day)
+    expect(pick(all, levels, previous: "rule-a", .continuing) == "rule-s best", "previous at 8%: the best of the rest")
+
+    // 5. 40% weekly six hours before its reset (120) beats school 90 in a new chat; previous school stays (120 < 180).
+    levels = ["rule-a": usage(week: 40, resetIn: day / 4), "rule-s": noWeekly(60)]
+    expect(near(AccountRule.pace(levels["rule-a"], now: now), 120), "40% in 6 h: 120")
+    expect(pick([a, school], levels) == "rule-a best", "new chat: 120 beats school 90 (not within 90%)")
+    expect(pick([a, school], levels, previous: "rule-s") == "rule-s kept", "previous school 90: 120 is not over 180, kept")
+
+    // 6. Exactly twice is not more than twice: kept. Just over: moved.
+    levels = ["rule-a": usage(week: 55, resetIn: day), "rule-s": noWeekly(60)]
+    expect(AccountRule.pace(levels["rule-a"], now: now) == 45 && pick([a, school], levels, previous: "rule-a") == "rule-a kept",
+           "best 90 = 2 × 45: kept")
+    levels["rule-a"] = usage(week: 54.9, resetIn: day)
+    expect(pick([a, school], levels, previous: "rule-a") == "rule-s doubled", "best 90 > 2 × 44.9: moved")
+
+    // 7. Nobody with 10%: this Mac's model when ready, else the most left above 0, else nobody. Local is never kept.
+    let local = Illuminati.account
+    levels = ["rule-a": usage(five: 5, week: 90, resetIn: day), "rule-b": usage(five: 8, week: 20, resetIn: 6 * day)]
+    expect(pick([a, b, local], levels, local: true) == "\(Illuminati.id) local", "nobody has 10%: local when ready")
+    expect(pick([a, b, local], levels) == "rule-b last", "local not ready: the most left above 0")
+    expect(pick([a, b], levels, local: true) == "rule-b last", "local not offered: the most left above 0")
+    levels = ["rule-a": usage(five: 0, week: 90, resetIn: day), "rule-b": usage(five: 50, week: 0, resetIn: 6 * day)]
+    expect(pick([a, b], levels) == nil, "nothing left anywhere: nobody")
+    levels = ["rule-a": usage(five: 9, week: 90, resetIn: day), "rule-s": noWeekly(5)]
+    expect(pick([a, school], levels) == "rule-s last", "nobody has 10%: school 5 + 10 beats personal 9")
+    levels = ["rule-a": usage(week: 50, resetIn: day)]
+    expect(pick([a, local], levels, previous: Illuminati.id, .continuing, local: true) == "rule-a best",
+           "a chat local took goes back to the cloud once one has enough")
+
+    // 8. Continuing gives AutoPick.choose(rank: .resetPace)'s answer for the same accounts and readings.
+    let schoolCodex = Account(id: "rule-sc", provider: .codex, name: "ChatGPT (학교)", dir: nil, school: true)
+    let accounts = [a, b, c, school, schoolCodex]
+    let cases: [[String: AIUsage]] = [
+        ["rule-a": usage(week: 50, resetIn: day), "rule-b": usage(week: 80, resetIn: 6 * day)],
+        ["rule-a": usage(week: 60, resetIn: day / 2), "rule-s": noWeekly(60), "rule-c": usage(week: 30, resetIn: 600)],
+        ["rule-a": usage(week: 70, resetIn: day / 2), "rule-s": noWeekly(9.9), "rule-b": usage(five: 9.9, week: 80, resetIn: 6 * day)],
+        ["rule-b": usage(week: 50, resetIn: day), "rule-sc": usage(week: 46, resetIn: day), "rule-s": noWeekly(5)],
+        ["rule-b": usage(week: 50, resetIn: day), "rule-sc": usage(week: 45, resetIn: day), "rule-c": usage(week: 30, resetIn: -60)],
+        ["rule-a": usage(five: 30, week: 50, resetIn: day), "rule-b": usage(five: 60, week: 50, resetIn: day)],
+        ["rule-a": usage(five: 5, week: 90, resetIn: day), "rule-b": usage(five: 8, week: 20, resetIn: 6 * day), "rule-c": usage(five: 0, week: 0, resetIn: nil), "rule-s": noWeekly(5), "rule-sc": usage(five: 3, week: 50, resetIn: day)],
+        ["rule-a": usage(five: 0, week: 90, resetIn: day), "rule-b": usage(five: 50, week: 0, resetIn: 6 * day), "rule-c": usage(five: 0, week: 50, resetIn: nil), "rule-s": noWeekly(0), "rule-sc": usage(five: 0, week: 0, resetIn: day)],
+    ]
+    var compared = 0
+    for (k, levels) in cases.enumerated() {
+        for previous in [nil] + accounts.map(\.id) {
+            let old = AutoPick.choose(accounts, usage: levels, lock: nil, current: previous, rank: .resetPace, now: now)?.id
+            let offered = AutoPick.candidates(accounts, usage: levels, lock: nil)
+            let new = AccountRule.pick(offered, usage: levels, previous: previous, moment: .continuing, now: now)?.account.id
+            expect(old == new, "case \(k), previous \(previous ?? "none"): AutoPick \(old ?? "nil"), AccountRule \(new ?? "nil")")
+            compared += 1
+        }
+    }
+    print("PASS: AccountRule (school 90 first, kept, doubled over 2× only on a new message, 6 h floor, fallback, \(compared) AutoPick matches)")
 }
 
 // Time per TODO: work (running, all attempts), waiting for the user, since the first start; the app's off time is not work.

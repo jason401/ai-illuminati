@@ -187,6 +187,9 @@ ModelTurn.init(from:) | init(from decoder: any Decoder) throws
 ModelTurn.init(role:text:) | init(role: String, text: String)
 ModelTurn.role | let role: String
 ModelTurn.text | let text: String
+PickMoment | enum PickMoment
+PickMoment.continuing | case continuing
+PickMoment.newMessage | case newMessage
 PictureMade | struct PictureMade
 PictureMade.again | var again: String { get }
 PictureMade.command | var command: String { get }

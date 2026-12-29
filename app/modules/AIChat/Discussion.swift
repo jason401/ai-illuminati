@@ -1689,7 +1689,7 @@ public final class Discussion: ObservableObject {
                 } else {
                     let peer = worker.beginPeer(worker.turn, id: id, index: index, question: question, reviewers: checkers, binding: binding, cancellation: cancellation)
                     worker.runSolo(worker.turn, question: question, history: history, rules: rules, config: config, mentions: doers,
-                                   reviewers: checkers, cancellation: cancellation, id: id, index: index,
+                                   pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: checkers, cancellation: cancellation, id: id, index: index,
                                    extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra)
                     worker.endPeer(worker.turn, peer)
                 }
@@ -1711,7 +1711,7 @@ public final class Discussion: ObservableObject {
                 if let localNote { worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.work.route; $0.routeNote = localNote } }
                 let peer = worker.beginPeer(worker.turn, id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
                 worker.runSolo(worker.turn, question: question, history: history, rules: rules, config: config, mentions: called,
-                             reviewers: reviewers, cancellation: cancellation, id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra)
+                             pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: reviewers, cancellation: cancellation, id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra)
                 worker.endPeer(worker.turn, peer)
             } else if !lock() {
                 return

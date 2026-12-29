@@ -259,8 +259,8 @@ extension Discussion {
         return ready.count >= 2 ? ready : []
     }
 
-    // Who does the work among the members taking part, and who reviews. The lead is the one picked by hand, else the
-    // one who worked last while it has usage left, else the member with the most usage left.
+    // Who does the work among the members taking part, and who reviews. The lead is the one picked by hand, else the app
+    // picks it like Auto (AccountRule: the one who worked last while it keeps 10%, else the best pace; PickSource.app).
     // nil: fewer than two members take part (or no lead in a project).
     func crew(project: Bool) -> (lead: String, others: [String])? { crew(project: project, room: currentID) }
     func crew(project: Bool, room: UUID) -> (lead: String, others: [String])? {
@@ -271,7 +271,7 @@ extension Discussion {
         let able = ready.compactMap { id in model.accounts.first { $0.id == id } }
             .filter { !project || $0.isCloud || (ModelHub.isLocalAI($0) || $0.id == config.leadID) && ModelHub.localTools($0) }
         guard let lead = able.first(where: { $0.id == config.leadID })
-                ?? AutoPick.choose(able, usage: model.latestUsage, lock: nil, current: config.lastSoloAccountID)
+                ?? AutoPick.choose(able, usage: model.latestUsage, lock: nil, current: config.lastSoloAccountID, rank: .resetPace, moment: .newMessage)
                 ?? able.first else { return nil }
         let others = (project ? able.map(\.id) : ready).filter { $0 != lead.id }
         if project && (others.isEmpty || lead.isLocal && !able.contains { $0.isCloud }) { return nil }
@@ -810,9 +810,10 @@ extension Discussion {
     }
 
     // mentions: accounts called with @. They answer at the same time without seeing each other's replies;
-    // nobody is picked automatically and the next message is automatic again.
+    // nobody is picked automatically and the next message is automatic again. `pickedBy`: who put the first of them there
+    // (project work only: a lead the app picked goes on like Auto's account, PickSource).
     func runSolo(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, config: ChatConfiguration, mentions: [String] = [],
-                 reviewers: [String] = [], cancellation: DebateCancellation, id: UUID, index: Int, extra: String = "") {
+                 pickedBy: PickSource = .user, reviewers: [String] = [], cancellation: DebateCancellation, id: UUID, index: Int, extra: String = "") {
         let origin = conversations.first { $0.id == id }?.origin
         let offersRequest = canRequestInput(id)
         let previous = Self.soloPrevious(origin: origin, history: history)
@@ -842,7 +843,7 @@ extension Discussion {
         let keepState = previous.count + question.count > Self.stateFrom
         var turn = turn
         var binding = turn.workspace ?? soloBinding(id)
-        if binding.project != nil { return runProjectSolo(turn, question: question, history: history, rules: rules, config: config, mentions: mentions, reviewers: reviewers, cancellation: cancellation, id: id, index: index, binding: binding, fresh: freshTranscript, keepState: keepState, note: extra) }
+        if binding.project != nil { return runProjectSolo(turn, question: question, history: history, rules: rules, config: config, mentions: mentions, pickedBy: pickedBy, reviewers: reviewers, cancellation: cancellation, id: id, index: index, binding: binding, fresh: freshTranscript, keepState: keepState, note: extra) }
         // Accounts picked by hand (one checked, @, the members) that are out (a limit at 0%): they do not run and nobody stands in;
         // a note says when each resets (ChosenSpent.swift). The others called still answer; with none left the turn ends on the notes.
         let picks = mentions.isEmpty ? config.soloAccountID.map { [$0] } ?? [] : mentions

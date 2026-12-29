@@ -3653,15 +3653,17 @@ func testGoalAutoNext() {
         u.fiveHour = UsageWindow(usedPercent: 100 - five, resetsAt: nil); u.weekly = UsageWindow(usedPercent: 100 - week, resetsAt: nil); return u
     }
     let a = Account(id: "auto-next-a", provider: .claude, name: "A"), b = Account(id: "auto-next-b", provider: .codex, name: "B")
+    let c = Account(id: "auto-next-c", provider: .gemini, name: "C")
     func tool(_ name: String, _ args: [String: Any], _ context: ToolContext) -> Bool { GoalLink.shared.call(name, args, context: context)["isError"] as? Bool == false }
     // One goal of two items: A starts (it answered last, B's pace is not twice its own), item 1 is done, then `after` sets the
     // readings the next pick sees. Returns who answered, in order, the turn's log and the line a move shows.
-    func run(_ label: String, user: Bool, after: [String: AIUsage]) -> (calls: [String], log: [String], line: String) {
+    // `members`: checked in the chat (A works, B reviews), with C outside them and the most left; `lead`: the lead set by hand.
+    func run(_ label: String, user: Bool, after: [String: AIUsage], members: Bool = false, lead: String? = nil) -> (calls: [String], log: [String], line: String) {
         let model = AppModel()
-        model.accounts = [a, b]
-        model.latestUsage = [a.id: reading(five: 100, week: 50), b.id: reading(five: 100, week: 60)]
+        model.accounts = members ? [a, b, c] : [a, b]
+        model.latestUsage = [a.id: reading(five: 100, week: 50), b.id: reading(five: 100, week: 60), c.id: reading(five: 100, week: 100)]
         let chat = Discussion(model: model)
-        chat.configure { $0.mode = 0; $0.lastSoloAccountID = a.id }
+        chat.configure { $0.mode = 0; $0.lastSoloAccountID = a.id; if members { $0.memberIDs = [a.id, b.id]; $0.leadID = lead } }
         chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
         let room = chat.currentID
         let lock = NSLock()
@@ -3697,7 +3699,13 @@ func testGoalAutoNext() {
     expect(kept.calls == [a.id, a.id] && !kept.log.contains(kept.line), "A at 40% stays, B's pace over twice its own does not move a goal: \(kept.calls)")
     let named = run("Named", user: true, after: [a.id: reading(five: 8, week: 50), b.id: reading(five: 100, week: 60)])
     expect(named.calls == [a.id, a.id] && !named.log.contains(named.line), "@A: the user's account goes on at 8%: \(named.calls)")
-    print("PASS: goal's next item checks Auto's account against 10% (moves before a failure, keeps at 40%, @ named stays)")
+    // Two members checked and the lead left to the app (PickSource.app): the same 10% check, but only the other member takes
+    // over (never C, though it has the most left); a lead set by hand goes on at 8% like an @.
+    let crew = run("Crew", user: false, after: [a.id: reading(five: 8, week: 50), b.id: reading(five: 100, week: 60), c.id: reading(five: 100, week: 100)], members: true)
+    expect(crew.calls == [a.id, b.id] && crew.log.contains(crew.line), "members, A at 8%: B starts item 2, not C: \(crew.calls) \(crew.log)")
+    let set = run("Set lead", user: false, after: [a.id: reading(five: 8, week: 50), b.id: reading(five: 100, week: 60), c.id: reading(five: 100, week: 100)], members: true, lead: a.id)
+    expect(set.calls == [a.id, a.id] && !set.log.contains(set.line), "members, lead A set by hand: it goes on at 8%: \(set.calls)")
+    print("PASS: goal's next item checks Auto's account against 10% (moves before a failure, keeps at 40%, @ named stays, an app-picked lead moves within the members)")
 }
 
 // Auto 4/5: an account picked by hand has no 10% floor, but one with a limit at 0% (fresh reading, reset ahead) does not run and

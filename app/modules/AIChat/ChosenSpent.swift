@@ -3,7 +3,19 @@ import AIAccounts
 import AILocalization
 import AIRuntime
 
-// Auto 4/5: an account the user picked by hand (one checked, or @ in a project chat) has no 10% floor, only this: with a limit
+// Who named the account a turn runs on. `.user`: @, one checked, the lead set by hand: it goes on as it is and only a limit at
+// 0% stops it (ChosenSpent). `.app`: the lead the app picked among the checked members: like Auto (AccountRule), it hands over
+// before a goal's next step under 10% and when it is out, but only to another of those members.
+enum PickSource {
+    case user, app
+
+    // A crew's lead: the app's unless the user set it (leadID) or it is a local model picked by hand (handPickedLocal).
+    static func lead(_ lead: String?, set leadID: String?, local: String?) -> PickSource {
+        lead != nil && lead != leadID && local == nil ? .app : .user
+    }
+}
+
+// Auto 4/5: an account the user picked by hand (one checked, @, a lead set by hand) has no 10% floor, only this: with a limit
 // at 0% (AccountRule.spent) it does not run and no other account stands in, since the user chose that one. The turn ends with
 // a note saying when it resets, not a failure (no Try again, not in the Inbox's failed list).
 enum ChosenSpent {

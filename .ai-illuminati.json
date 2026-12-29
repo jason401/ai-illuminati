@@ -3,6 +3,7 @@
   "commands": {
     "test": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh"]},
     "test-only-hub-auto": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testAccountRule,testChatResetPace,testModelHub,testModelHubList,testModelHubRun,testModelHubAPI,testModelHubLocal,testModelHubChat,testRouteJudged", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "test-only-model-pick": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testChosenSpent,testGoalAutoNext,testClaudeAgentStream,testPeerReview,testDocumentsProject,testChatResetPace,testAccountRule,testProjectWork,testProjectHandoff,testRouteJudged,testChatGoal", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-chosen-spent": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testChosenSpent,testAccountRule,testGoalAutoNext,testChatResetPace,testChatGoal,testInbox,testFailureRecovery", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-goal-auto": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testGoalAutoNext,testChatGoal,testTodoGoal,testChatResetPace,testAccountRule,testProjectWork,testProjectHandoff,testFullAuto", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-accountrule": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testChatResetPace,testAccountRule,testEnterpriseMarks,testTodoUsageBar,testTodoCrew,testProjectWork,testProjectHandoff,testTodoGoal,testChatGoal,testFullAuto", "/bin/zsh", "tools/tests/run_mode2.sh"]},

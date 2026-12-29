@@ -445,14 +445,16 @@ extension Discussion {
     }
 
     func runProjectSolo(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, config: ChatConfiguration,
-                        mentions: [String], reviewers: [String] = [], cancellation: DebateCancellation, id: UUID, index: Int,
+                        mentions: [String], pickedBy: PickSource = .user, reviewers: [String] = [], cancellation: DebateCancellation, id: UUID, index: Int,
                         binding: WorkspaceBinding, fresh: String? = nil, keepState: Bool = false, note: String = "") {
         var turn = turn
         guard let selected = binding.project else { finish(turn, id, index, error: "No project selected."); return }
         var preferred = mentions.first ?? config.soloAccountID
         // Named by the user (@ or one account checked): that one goes on as it is. The account Auto picked goes on to a goal's
         // next step only while it keeps AutoPick.threshold% (10%) of both limits (AccountRule, .continuing), not until it fails.
-        var preferredByUser = preferred != nil
+        // So does a lead the app picked among the checked members (PickSource.app), handing over only to those members.
+        var preferredByUser = preferred != nil && pickedBy == .user
+        let crew = pickedBy == .app ? Set(mentions + reviewers) : nil
         let pickedLocal = model.accounts.first { $0.id == preferred && $0.isLocal }
         let workers = TodoStore.shared.current.workers(room: id)
         if let pickedLocal {
@@ -689,7 +691,8 @@ extension Discussion {
         // Who answered last, also within this turn (a goal's next pick after a move must not go back to the turn's first one).
         var previous = config.lastSoloAccountID
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
-            let eligible = model.accounts.filter { $0.isCloud && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
+            let eligible = model.accounts.filter { $0.isCloud && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true)
+                && (crew?.contains($0.id) ?? true) }
             let picked = pickedLocal ?? (preferredByUser ? preferred : nil).flatMap { wanted in eligible.first { $0.id == wanted } }
             // Named by the user and out (a limit at 0%): it does not run and nobody stands in; the turn says when it resets, as a
             // note, and a goal's next turn starts by itself then (resumeAt, GoalRun). A TODO's attempt or a sub-room's part fails as before,
@@ -706,7 +709,7 @@ extension Discussion {
                 end(); return
             }
             let paced = picked != nil ? nil
-                : AutoPick.paced(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock,
+                : AutoPick.paced(workers == nil && crew == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock,
                                  current: preferred ?? previous, moment: newMessage ? .newMessage : .continuing)
             let account = picked ?? paced?.account
             newMessage = false
@@ -721,7 +724,8 @@ extension Discussion {
                 // Every AI out of usage with the goal open: the next turn starts by itself at the first reset (GoalRun).
                 if goalOn, lastError == nil, GoalLink.shared.goal(run: run.id)?.active == true,
                    let soon = Self.usableAgain(model.accounts.filter { $0.isCloud && Enterprise.permits($0, lock: chatLock)
-                                                && (workers?.contains($0.id) ?? true) && (workers != nil || !autoOff.contains($0.id)) }, usage: model.latestUsage) {
+                                                && (workers?.contains($0.id) ?? true) && (crew?.contains($0.id) ?? true)
+                                                && (workers != nil || crew != nil || !autoOff.contains($0.id)) }, usage: model.latestUsage) {
                     GoalLink.shared.change(run: run.id) { $0.resumeAt = soon }
                     end(L("모든 AI의 사용량이 떨어졌어요. Goal은 \(ChatTime.stamp(soon))에 자동으로 이어서 해요. 파일 변경은 보존했어요.",
                           "Every AI is out of usage. The goal goes on by itself at \(ChatTime.stamp(soon)). Changes are preserved.")); return
@@ -854,7 +858,7 @@ extension Discussion {
                     } else if stale == 1 {
                         // Another AI takes over when one can; with nobody else the same one gets one more go.
                         let others = eligible.filter { $0.id != account.id }
-                        if AutoPick.choose(workers == nil ? others.filter { !autoOff.contains($0.id) } : others, usage: model.latestUsage, lock: chatLock, current: nil, rank: .resetPace) != nil {
+                        if AutoPick.choose(workers == nil && crew == nil ? others.filter { !autoOff.contains($0.id) } : others, usage: model.latestUsage, lock: chatLock, current: nil, rank: .resetPace) != nil {
                             excluded.insert(account.id); goalSetAside.insert(account.id); preferred = nil
                             why = "\(speaker) ended its answer with the goal open and nothing moved (no item changed, no commit). Take over the open items."
                             run.note(L("Goal 진전 없음 → 다른 AI로 교체", "Goal made no progress → another AI takes over"))

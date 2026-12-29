@@ -487,7 +487,7 @@ extension Discussion {
     // An answer's <space-build>: checked, saved as a draft and shown as a card under the answer (the first one only).
     // for="id": a change to that Space; from="id": a new one made from it, its picture files copied to the draft.
     // Its <space-picture> requests are drawn first (drawSpacePictures), so this waits for them.
-    func deliverSpaceBuild(_ reply: String, room: UUID, turn index: Int, cancellation: DebateCancellation? = nil) {
+    func deliverSpaceBuild(_ turn: TurnContext, _ reply: String, room: UUID, turn index: Int, cancellation: DebateCancellation? = nil) {
         let split = SpaceBuilder.split(reply)
         guard split.found else { return }
         let target = split.target.flatMap { SpaceStore.manifest(at: SpaceStore.folder($0)) }
@@ -515,7 +515,7 @@ extension Discussion {
                         if let at = kept.firstIndex(of: url) { requests[k].from = at + 1 } else { kept.append(url); requests[k].from = kept.count }
                     }
                     let page = build.html
-                    return drawSpacePictures(requests, page: page, kept: kept, room: room, turn: index, cancellation: cancellation)
+                    return drawSpacePictures(turn, requests, page: page, kept: kept, room: room, turn: index, cancellation: cancellation)
                         .flatMap { made in SpacePictures.embed(page, made: made, kept: kept) }
                 }
                 .map { page in var build = build; build.html = page; return build }
@@ -560,7 +560,7 @@ extension Discussion {
 
     // A chat's Space picture requests drawn in order: the data: URLs for space-image:1, 2, … A redraw (from=K) gets
     // space-kept:K attached. A drawer that fails hands the picture to the next; one the page does not use is skipped.
-    func drawSpacePictures(_ requests: [SpacePictures.Request], page: String, kept: [String], room id: UUID, turn index: Int,
+    func drawSpacePictures(_ turn: TurnContext, _ requests: [SpacePictures.Request], page: String, kept: [String], room id: UUID, turn index: Int,
                            cancellation: DebateCancellation?) -> Result<[String], SpaceBad> {
         let token = cancellation ?? DebateCancellation()
         var made: [String] = []
@@ -582,9 +582,9 @@ extension Discussion {
                 changeTurn(id, index) { $0.status = L("\(self.label(drawer))가 Space 그림 \(request.n) 그리는 중…", "\(self.label(drawer)) is drawing Space picture \(request.n)…") }
                 let started = Date()
                 let answer = reference.map { file in
-                    models.ask(drawer, ChatCall(kind: .pictures, prompt: prompt, images: [file], timeout: 600, run: { .app(drawer).tagged("picture") }),
-                               cancel: token, progress: nil)
-                } ?? models.answer(drawer, prompt: prompt, timeout: 600, cancel: token, web: false)
+                    turn.models.ask(drawer, ChatCall(kind: .pictures, prompt: prompt, images: [file], timeout: 600, run: { .app(drawer).tagged("picture") }),
+                                    cancel: token, progress: nil)
+                } ?? turn.models.answer(drawer, prompt: prompt, timeout: 600, cancel: token, web: false)
                 if case .success = answer { picture = Pictures.newImages(drawer, since: started).first.flatMap { Pictures.spaceDataURL($0) } }
             }
             guard let picture else {
@@ -822,7 +822,7 @@ extension Discussion {
 
     // mentions: accounts called with @. They answer at the same time without seeing each other's replies;
     // nobody is picked automatically and the next message is automatic again.
-    func runSolo(question: String, history: [ChatTurn], rules: String, config: ChatConfiguration, mentions: [String] = [],
+    func runSolo(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, config: ChatConfiguration, mentions: [String] = [],
                  reviewers: [String] = [], cancellation: DebateCancellation, id: UUID, index: Int, extra: String = "") {
         let origin = conversations.first { $0.id == id }?.origin
         let offersRequest = canRequestInput(id)
@@ -851,8 +851,9 @@ extension Discussion {
         }
         let fresh = freshTranscript.map { Self.soloContext(rules: rules, transcript: $0) }
         let keepState = previous.count + question.count > Self.stateFrom
-        var binding = activeWorkspace ?? soloBinding(id)
-        if binding.project != nil { return runProjectSolo(question: question, history: history, rules: rules, config: config, mentions: mentions, reviewers: reviewers, cancellation: cancellation, id: id, index: index, binding: binding, fresh: freshTranscript, keepState: keepState, note: extra) }
+        var turn = turn
+        var binding = turn.workspace ?? soloBinding(id)
+        if binding.project != nil { return runProjectSolo(turn, question: question, history: history, rules: rules, config: config, mentions: mentions, reviewers: reviewers, cancellation: cancellation, id: id, index: index, binding: binding, fresh: freshTranscript, keepState: keepState, note: extra) }
         let own = Self.chatFolder(id)
         let awake = binding.fullAccess == true ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "AI Illuminati full-access chat") : nil
         defer { if let awake { ProcessInfo.processInfo.endActivity(awake) } }
@@ -880,7 +881,7 @@ extension Discussion {
                     linked.contains(root) ? WorkspaceRoot(path: root.path, directory: root.directory) : root
                 }
                 binding.fullAccess = nil   // full access would still run unsandboxed and write them
-                activeWorkspace = binding
+                turn.workspace = binding
                 notes.append(L("연결 폴더를 백업하지 못해 이번 답은 읽기만 해요: ", "Could not back up the linked folders, so this answer only reads them: ")
                              + error.localizedDescription)
             }
@@ -896,7 +897,7 @@ extension Discussion {
            model.latestUsage[gemini.id]?.needsLogin != true, permits(gemini, room: id),
            AICapabilities.rule(gemini, .web) != .off {
             changeTurn(id, index) { $0.status = L("Gemini가 유튜브를 찾는 중…", "Gemini is searching YouTube…") }
-            let result = models.answer(gemini, prompt: """
+            let result = turn.models.answer(gemini, prompt: """
                 \(GeminiLinks.toolNote)Find YouTube videos for the user's request below. For each useful one give the title, channel, link,
                 and what its page, description or transcript found by search says. Say plainly that you read pages and search
                 results, not the video itself. Write in the language of the request.
@@ -931,10 +932,11 @@ extension Discussion {
             let doneLock = NSLock()
             var done: Set<String> = []
             var answered: [(k: Int, account: Account, text: String)] = []   // good replies, for the digest
+            let callTurn = turn
             for (k, account) in called.enumerated() {
                 let speaker = label(account)
                 let toolsBinding = k > 0 && called.count > 1 ? Self.sideView(binding) : binding
-                var instruction = soloInstruction(account, binding: binding, helper: helper, chat: id, spaceRule: k == 0, toolsBinding: toolsBinding)
+                var instruction = soloInstruction(callTurn, account, binding: binding, helper: helper, chat: id, spaceRule: k == 0, toolsBinding: toolsBinding)
                 // Every AI called may be blocked on the user: each one's request reaches the inbox (merged by name below).
                 if offersRequest { instruction += ChatInputRequest.rule }
                 if !extra.isEmpty { instruction += "\n" + extra }
@@ -971,11 +973,11 @@ extension Discussion {
                     defer { group.leave() }
                     let started = Date()
                     let brief = self.briefPrompt(account, chat: id, history: history, question: question)
-                    let result = self.requestDebate(self.turn, account, brief ?? Self.soloContext(rules: rules, transcript: asked) + "\n[SOLO TURN]\n" + instruction,
+                    let result = self.requestDebate(callTurn, account, brief ?? Self.soloContext(rules: rules, transcript: asked) + "\n[SOLO TURN]\n" + instruction,
                                                     binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, hard: called.count > 1, web: true,
                                                     fresh: brief == nil ? freshTranscript.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil,
                                                     workspace: toolsBinding,
-                                                    screen: self.screenAnswer(account, room: id, index: index), steering: called.count == 1 ? self.steer : nil, progress: ran.watch(progress))
+                                                    screen: self.screenAnswer(account, room: id, index: index), steering: called.count == 1 ? callTurn.steer : nil, progress: ran.watch(progress))
                     doneLock.lock(); done.insert(accountID); doneLock.unlock()
                     if cancellation.isCancelled { return }
                     var entry: ChatTurn.Entry
@@ -985,10 +987,10 @@ extension Discussion {
                         let (body, newState) = Self.extractState(raw)
                         let (text, input) = ChatInputRequest.extract(body)
                         request = input
-                        self.notePeerOutcome(account, reply: raw)
+                        self.notePeerOutcome(callTurn, account, reply: raw)
                         if let newState, k == 0 { self.saveState(newState, room: id, index: index) }
-                        if k == 0 { self.deliverSpaceBuild(raw, room: id, turn: index, cancellation: cancellation) }
-                        let harvest = self.collectPictures(self.turn, text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
+                        if k == 0 { self.deliverSpaceBuild(callTurn, raw, room: id, turn: index, cancellation: cancellation) }
+                        let harvest = self.collectPictures(callTurn, text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                         entry = .init(round: 1, speaker: speaker, text: harvest.text, failed: false, model: ran.name)
                         entry.stats = ran.stats
                         entry.images = harvest.images.isEmpty ? nil : harvest.images
@@ -1026,8 +1028,8 @@ extension Discussion {
             if var made = backup, (try? made.finish()) != nil { changes += made.changes.filter { $0.kind != "directory" } }
             let found = changes
             changeTurn(id, index, save: true) { $0.workspaceChanges = found.isEmpty ? nil : found }
-            if digestViews && together {
-                digestOpinions(question: question, answers: answered.sorted { $0.k < $1.k }.map { ($0.account, $0.text) }, rules: rules,
+            if turn.digestViews && together {
+                digestOpinions(turn, question: question, answers: answered.sorted { $0.k < $1.k }.map { ($0.account, $0.text) }, rules: rules,
                                binding: binding, cancellation: cancellation, id: id, index: index)
             }
             return endSolo(id, index, stopped: cancellation.isCancelled)
@@ -1076,7 +1078,7 @@ extension Discussion {
                 t.orderNote = note.isEmpty ? nil : note
             }
             let started = Date()
-            var instruction = soloInstruction(account, binding: binding, helper: helper, chat: id)
+            var instruction = soloInstruction(turn, account, binding: binding, helper: helper, chat: id)
             if offersRequest { instruction += ChatInputRequest.rule }
             if let unfinished {
                 instruction += """
@@ -1109,21 +1111,21 @@ extension Discussion {
             }
             let ran = AnswerModel()
             // Full access works on its own for long (tests, builds): the same 8 hours as a called AI, not 15 minutes.
-            let result = requestDebate(self.turn, account, prompt, binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, web: true,
+            let result = requestDebate(turn, account, prompt, binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, web: true,
                                        fresh: brief == nil ? fresh.map { $0 + "\n[SOLO TURN]\n" + instruction } : nil, workspace: binding,
-                                       screen: screenAnswer(account, room: id, index: index), steering: steer, progress: ran.watch(progress))
+                                       screen: screenAnswer(account, room: id, index: index), steering: turn.steer, progress: ran.watch(progress))
             if cancellation.isCancelled { break }
             switch result {
             case .success(let raw):
                 let (body, newState) = Self.extractState(raw)
                 let (text, request) = ChatInputRequest.extract(body)
-                notePeerOutcome(account, reply: raw)
+                notePeerOutcome(turn, account, reply: raw)
                 if let newState { self.saveState(newState, room: id, index: index) }
-                deliverSpaceBuild(raw, room: id, turn: index, cancellation: cancellation)
-                let harvest = collectPictures(self.turn, text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
+                deliverSpaceBuild(turn, raw, room: id, turn: index, cancellation: cancellation)
+                let harvest = collectPictures(turn, text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 var changes = Self.changes(own, since: before)
                 if var made = backup, (try? made.finish()) != nil { changes += made.changes.filter { $0.kind != "directory" } }
-                let sessions = activeSessionRoom != nil
+                let sessions = turn.sessionRoom != nil
                 change(id, save: true) { c in
                     var saved = c.configuration ?? config
                     saved.lastSoloAccountID = account.id
@@ -1194,13 +1196,13 @@ extension Discussion {
     // One instruction for every plain chat. A linked Git project only adds its own part and drops the lines that
     // contradict it, so whatever is added here (folders, web, pictures) reaches project work too.
     // spaceRule: this answer may make a Space when the message asks for one (only one AI per message does).
-    func soloInstruction(_ account: Account, binding: WorkspaceBinding, helper: String, project: ProjectPart? = nil, chat id: UUID? = nil,
+    func soloInstruction(_ turn: TurnContext, _ account: Account, binding: WorkspaceBinding, helper: String, project: ProjectPart? = nil, chat id: UUID? = nil,
                          spaceRule: Bool = true, toolsBinding: WorkspaceBinding? = nil) -> String {
         let question = lastQuestion(id), linked = linkedProject(id)
         let small = smallLocal(account, chat: id)
         let skills = small ? "" : id.map { SkillLink.shared.rule(account, room: $0, binding: toolsBinding ?? binding, question: question) } ?? ""
         let folders = Self.soloFolders(binding, shared: model.activeSharedFolders, project: project?.root)
-        pictureLock.lock(); let images = !activeImages.isEmpty || imageNumber > 0; pictureLock.unlock()
+        turn.pictures.lock.lock(); let images = !turn.pictures.images.isEmpty || turn.pictures.number > 0; turn.pictures.lock.unlock()
         let needs = InstructionNeeds(question: question, images: images, project: project != nil && project?.folderless != true,
                                      documents: project?.documents == true || (project == nil && linked?.isDocuments == true))
         return Self.composeInstruction(name: label(account), provider: account.provider, folders: folders,
@@ -1213,7 +1215,7 @@ extension Discussion {
                                                      folder: account.isCloud && project == nil
                                                          && binding.roots.contains { $0.path == SpaceStore.root.path && $0.writable == true },
                                                      allowed: { Enterprise.permits(account, lock: self.spaceLock($0)) }) : "",
-                                peer: peerInstruction(account, room: id, brief: !needs.peer),
+                                peer: peerInstruction(turn, account, room: id, brief: !needs.peer),
                                 memory: [memoryRule(account, chat: id), projectMemoryRule(account, chat: id), skills]
                                     .filter { !$0.isEmpty }.joined(separator: "\n"),
                                 linked: project == nil ? linked : nil, needs: needs, copyBlocks: !small)

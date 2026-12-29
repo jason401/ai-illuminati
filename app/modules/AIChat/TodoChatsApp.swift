@@ -102,9 +102,10 @@ extension Discussion: TodoChats {
         \(brief)
         Reply in the language of the TODO.
         """
+        let turn = TurnContext(room: room, cancellation: token, models: models)
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
-            let result = self.peerAnswer(peer, prompt: prompt, view: view, room: room, timeout: Peer.askTimeout, token: token)
+            let result = self.peerAnswer(turn, peer, prompt: prompt, view: view, room: room, timeout: Peer.askTimeout, token: token)
             DispatchQueue.main.async {
                 switch result {
                 case .success(let text): done(TodoStandInReply(by: name, text: text))

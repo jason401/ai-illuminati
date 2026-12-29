@@ -285,6 +285,15 @@ final class TurnShared { … }           // lock으로 지키는 상자. 어느 
   이 값을 쓰므로, 그 `requestDebate`가 지금처럼 host의 models(테스트의 가짜)로 부른다. 답 밖에서 chat에 직접 부르는 테스트는 `answerTurn(chat)`
   (run_conditions.swift: chat의 값 + chat.models)을 넘긴다. `reloadPictures`·`startDirectPicture`는 그대로(목록 (1): host 상자 / 번호는 지역 값).
 - **E3d2 Solo 쪽**: `runSolo`와 그 아래(Solo, Peer의 `beginPeer`, ProjectChat의 Solo 경로). `activeWorkspace` 40곳 중 남은 것 전부.
+  **끝(2026-12-29)**: `runSolo`·`soloInstruction`·`deliverSpaceBuild`·`drawSpacePictures`(Solo), `peerAnswer`·`beginPeer`·`notePeerOutcome`·`endPeer`·
+  `peerInstruction`·`reviewChanges`·`requestedReview`·`markReview`(Peer), `runProjectSolo`(ProjectChat), `digestOpinions`(Route)가 `_ turn: TurnContext`를
+  받는다. `models.` → `turn.models.`, `activePeerSession`·`activeWorkspaceBackupPath` → `turn.shared.*`, `activeImages`·`pictureLock`·`imageNumber` →
+  `turn.pictures.*`, `digestViews`·`activeSessionRoom`·`steer` → `turn.*`. `startTurn`의 Solo·의견 분기와 `lock()`은 `worker.turn`의 지역 `var` 복사로
+  넘기고, `answerBusy`의 `self.turn = turn` 다리를 지웠다. `TodoChatsApp.standIn`은 답 밖 호출이라 `TurnContext(room:cancellation:models:)`를 넘긴다.
+  Solo·Peer·ProjectChat·Route에 `active*` 0(Discussion.swift에는 forwarding 선언·host `startTurn` 준비·`finish`만 남음).
+  escaping closure(`DispatchQueue.global().async`, `PeerLink.Session`, `offerReview`, `ChatCall.run`)는 `turn` 복사본을 잡고, 답 중간에 바뀌는
+  `peerSession`·`workspaceBackupPath`는 `turn.shared`로 읽는다(`ChatTurn.backupPath`는 `WorkspaceBackup.begin` 직후 턴에 저장, Undo는 저장된 턴에서 읽고
+  CLI 실행 시 `WorkspaceInvocation`은 `turn.shared.workspaceBackupPath`를 읽음). 답 밖 테스트는 `answerTurn(chat)`.
 - **E3e forwarding 지우기**: `active*`·그림 변수 계산 속성을 지운다. 컴파일 오류가 나는 곳이 남은 호출부다. I3 확인. 남는 곳으로 이미 아는 것:
   `finish(_:_:error:)`(2165행~)가 `endPeer(activePeerSession)`와 `runCancellation?.isCancelled`를 읽음 → `finish`가 `turn`을 받는다(E5의 `RunHost.finish`도).
   host의 `runFinished`·`cancelAll`·`runToken`(662·899~903행)과 `startDirectPicture`(328행, TurnContext 없이 worker를 만듦)는 `worker.runCancellation`을 읽는다 →

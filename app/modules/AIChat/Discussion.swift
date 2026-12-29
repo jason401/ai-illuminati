@@ -1612,7 +1612,7 @@ public final class Discussion: ObservableObject {
             var projectLocks: [String] = []
             defer { ProjectWork.release(projectLocks) }
             func lock() -> Bool {
-                do { projectLocks = try ProjectWork.acquire(worker.activeWorkspace); return true }
+                do { projectLocks = try ProjectWork.acquire(worker.turn.workspace); return true }
                 catch { worker.finish(id, index, error: error.localizedDescription); return false }
             }
             if meeting {
@@ -1623,14 +1623,14 @@ public final class Discussion: ObservableObject {
                 let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
                 let note = Self.routeNote(.all, by: nil, names: mentioned.map(name), forced: true)
                 worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.all.route; $0.routeNote = note }
-                worker.digestViews = true
-                let binding = worker.activeWorkspace ?? worker.soloBinding(id)
-                worker.activeWorkspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
-                let peer = worker.beginPeer(id: id, index: index, question: question, binding: worker.activeWorkspace ?? binding, cancellation: cancellation)
-                worker.runSolo(question: question, history: history, rules: rules, config: config, mentions: mentioned,
+                var turn = worker.turn; turn.digestViews = true
+                let binding = turn.workspace ?? worker.soloBinding(id)
+                turn.workspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
+                let peer = worker.beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
+                worker.runSolo(turn, question: question, history: history, rules: rules, config: config, mentions: mentioned,
                                cancellation: cancellation, id: id, index: index,
                                extra: Route.opinionNote(project: binding.project?.root ?? "", alone: false))
-                worker.endPeer(peer)
+                worker.endPeer(turn, peer)
             } else if solo && sorting {
                 var route = forced ?? (autoViews ? .all : .one), by: String? = autoViews ? L("규칙", "rule") : nil, waited = false
                 var judgedBy: String?
@@ -1688,21 +1688,21 @@ public final class Discussion: ObservableObject {
                                                   reviewers: autoReview && !checkers.isEmpty ? [L("자동으로 고른 AI가", "an AI the app picks")] : checkers.map(name), forced: forced != nil)
                     : Self.routeNote(route, by: by, names: answering.map(name), forced: forced != nil)
                 worker.changeTurn(id, index, save: true) { $0.route = route.route; $0.routeOne = route == .one ? true : nil; $0.routeNote = note; $0.routeJudged = judgedBy != nil ? true : nil }
-                let binding = worker.activeWorkspace ?? worker.soloBinding(id)
+                let binding = worker.turn.workspace ?? worker.soloBinding(id)
                 if route != .work {
-                    worker.activeWorkspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
-                    worker.digestViews = route == .all
-                    let peer = worker.beginPeer(id: id, index: index, question: question, binding: worker.activeWorkspace ?? binding, cancellation: cancellation)
-                    worker.runSolo(question: question, history: history, rules: rules, config: config, mentions: answering,
+                    var turn = worker.turn; turn.digestViews = route == .all
+                    turn.workspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
+                    let peer = worker.beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
+                    worker.runSolo(turn, question: question, history: history, rules: rules, config: config, mentions: answering,
                                    cancellation: cancellation, id: id, index: index,
                                    extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1))
-                    worker.endPeer(peer)
+                    worker.endPeer(turn, peer)
                 } else {
-                    let peer = worker.beginPeer(id: id, index: index, question: question, reviewers: checkers, binding: binding, cancellation: cancellation)
-                    worker.runSolo(question: question, history: history, rules: rules, config: config, mentions: doers,
+                    let peer = worker.beginPeer(worker.turn, id: id, index: index, question: question, reviewers: checkers, binding: binding, cancellation: cancellation)
+                    worker.runSolo(worker.turn, question: question, history: history, rules: rules, config: config, mentions: doers,
                                    reviewers: checkers, cancellation: cancellation, id: id, index: index,
                                    extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra)
-                    worker.endPeer(peer)
+                    worker.endPeer(worker.turn, peer)
                 }
             } else if solo {
                 var waited = false
@@ -1718,12 +1718,12 @@ public final class Discussion: ObservableObject {
                 } catch { return worker.finish(id, index, error: error.localizedDescription) }
                 // ask_ai during the answer (Peer.swift); with reviewers (a project chat with two or more members, or none checked) also
                 // a review of what changed, and the lead fixes what is right.
-                let binding = worker.activeWorkspace ?? worker.soloBinding(id)
+                let binding = worker.turn.workspace ?? worker.soloBinding(id)
                 if let localNote { worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.work.route; $0.routeNote = localNote } }
-                let peer = worker.beginPeer(id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
-                worker.runSolo(question: question, history: history, rules: rules, config: config, mentions: called,
+                let peer = worker.beginPeer(worker.turn, id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
+                worker.runSolo(worker.turn, question: question, history: history, rules: rules, config: config, mentions: called,
                              reviewers: reviewers, cancellation: cancellation, id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra)
-                worker.endPeer(peer)
+                worker.endPeer(worker.turn, peer)
             } else if !lock() {
                 return
             } else if Self.modernModes && config.mode == 4 {
@@ -2141,7 +2141,7 @@ public final class Discussion: ObservableObject {
     func finish(_ id: UUID, _ index: Int, error: String? = nil) {
         // The message's ask_ai and meeting tools close before the chat shows it ended (the caller's endPeer after this
         // finds nothing left): closed after, an AI could still convene for an answer that looked done.
-        endPeer(activePeerSession)
+        endPeer(turn, activePeerSession)
         let cancelled = runCancellation?.isCancelled == true
         changeTurn(id, index, save: true) { t in
             if let error {

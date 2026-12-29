@@ -560,11 +560,10 @@ extension Discussion {
         var turn = turn
         let binding = turn.workspace ?? soloBinding(id)
         turn.workspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
-        self.turn = turn   // runSolo reads the worker's values until it takes them as an argument (E3d2)
-        let peer = beginPeer(id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
-        runSolo(question: question, history: history, rules: rules, config: config, mentions: answering, cancellation: cancellation,
+        let peer = beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
+        runSolo(turn, question: question, history: history, rules: rules, config: config, mentions: answering, cancellation: cancellation,
                 id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder))
-        endPeer(peer)
+        endPeer(turn, peer)
         guard !cancellation.isCancelled else { return }
         // The AI wrote the TODOs the user asked for (todo_add/todo_edit): the card would add the whole answer once more.
         let turns = conversation(id).turns
@@ -758,7 +757,7 @@ extension Discussion {
     }
 
     // On the worker's queue after every answer is in; `answers` are the good ones in the order they were called.
-    func digestOpinions(question: String, answers: [(Account, String)], rules: String, binding: WorkspaceBinding,
+    func digestOpinions(_ turn: TurnContext, question: String, answers: [(Account, String)], rules: String, binding: WorkspaceBinding,
                         cancellation: DebateCancellation, id: UUID, index: Int) {
         guard model.opinionDigest, !answers.isEmpty, !cancellation.isCancelled else { return }
         func skipped(_ reason: String) {
@@ -776,7 +775,7 @@ extension Discussion {
         let names = answers.map { label($0.0) }
         let prompt = Self.digestPrompt(question: question, answers: zip(names, answers).map { ($0, $1.1) }, rules: rules)
         let ran = AnswerModel()
-        let result = peerAnswer(writer, prompt: prompt, view: Self.sideView(binding), room: id, timeout: Self.digestTimeout,
+        let result = peerAnswer(turn, writer, prompt: prompt, view: Self.sideView(binding), room: id, timeout: Self.digestTimeout,
                                 token: cancellation, ran: ran)
         guard !cancellation.isCancelled else { return }
         let failed = L("정리하던 AI 오류", "the summarizing AI failed")

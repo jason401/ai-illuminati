@@ -80,11 +80,11 @@ func testEnterpriseMarks() {
     expect(answeredBy == [school.id] && chat.current.turns.last?.final == "ok", "a locked chat is answered by its organization")
     let view = WorkspaceBinding(roots: [])
     lock.lock(); asked = []; lock.unlock()
-    if case .success = chat.peerAnswer(personal, prompt: "review", view: view, room: lockedID, timeout: 5, token: DebateCancellation()) {
+    if case .success = chat.peerAnswer(answerTurn(chat), personal, prompt: "review", view: view, room: lockedID, timeout: 5, token: DebateCancellation()) {
         expect(false, "a personal reviewer must not be asked in a locked chat")
     }
-    _ = chat.peerAnswer(work, prompt: "review", view: view, room: lockedID, timeout: 5, token: DebateCancellation())
-    _ = chat.peerAnswer(personal, prompt: "review", view: view, room: openID, timeout: 5, token: DebateCancellation())
+    _ = chat.peerAnswer(answerTurn(chat), work, prompt: "review", view: view, room: lockedID, timeout: 5, token: DebateCancellation())
+    _ = chat.peerAnswer(answerTurn(chat), personal, prompt: "review", view: view, room: openID, timeout: 5, token: DebateCancellation())
     lock.lock(); let reviewed = asked; lock.unlock()
     expect(reviewed == [personal.id], "the gate stops personal and other-organization accounts, not open chats")
     expect(!chat.permits(personal, room: UUID()) && chat.permits(local, room: UUID()), "a chat that cannot be found sends only to models on this Mac")
@@ -682,8 +682,8 @@ func testMemory() {
     // instruction with every fact.
     var large = raon; large.model = "mlx-community/Qwen3-30B-A3B-4bit"
     let short = chat.briefPrompt(raon, chat: open.id, history: [], question: "너 이름 뭐야")
-    expect(chat.soloInstruction(gemma, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford 초음파")
-           && chat.soloInstruction(raon, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford 초음파")
+    expect(chat.soloInstruction(answerTurn(chat), gemma, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford 초음파")
+           && chat.soloInstruction(answerTurn(chat), raon, binding: WorkspaceBinding(roots: []), helper: "", chat: open.id).contains("Stanford 초음파")
            && chat.briefPrompt(large, chat: open.id, history: [], question: "너 이름 뭐야") == nil
            && short.map { LocalChat.isEncoded($0) && $0.contains("Stanford 초음파") && !$0.contains("COMSOL") } == true,
            "a model on this Mac by size: a small one the profile and matching facts, a large one the full instruction")

@@ -512,7 +512,7 @@ func testSkillRead() {
     let plain = room(), linked = room(own), schoolRoom = room(own, schoolLocked: true)
     discussion.conversations = [plain, linked, schoolRoom]
     func prompt(_ account: Account, _ chat: Conversation, binding: WorkspaceBinding? = nil) -> String {
-        discussion.soloInstruction(account, binding: binding ?? WorkspaceBinding(roots: [], project: chat.workspace?.project, face: true),
+        discussion.soloInstruction(answerTurn(discussion), account, binding: binding ?? WorkspaceBinding(roots: [], project: chat.workspace?.project, face: true),
                                    helper: "", chat: chat.id)
     }
     let empty = prompt(accounts[0], plain)
@@ -920,7 +920,7 @@ func testSkillSave() {
 
     discussion.conversations[1].turns.append(turn("Save this as a project skill."))
     let invocation = WorkspaceInvocation(binding: linked.workspace!, room: linked.id)
-    let instruction = discussion.soloInstruction(local, binding: linked.workspace!, helper: "", chat: linked.id)
+    let instruction = discussion.soloInstruction(answerTurn(discussion), local, binding: linked.workspace!, helper: "", chat: linked.id)
     let run = RunConditions.app(local, invocation)
     var prompts: [String] = []
     Answerer.replyForTests = { text in

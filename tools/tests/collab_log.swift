@@ -87,8 +87,8 @@ func testCollabLog() {
     offChat.fakeModels.onWorkspace = { account, _, _, _, _ in offAsked.append(account.id); return .success("ok") }
     var work = WorkspaceBinding(roots: [])
     work.project = ProjectBinding(root: "/tmp/collab-none", common: "", remote: "", remoteURL: "")
-    expect(offChat.beginPeer(id: offChat.currentID, index: 0, question: "q", binding: work, cancellation: DebateCancellation()) == nil, "off without reviewers: no session")
-    let offSession = offChat.beginPeer(id: offChat.currentID, index: 0, question: "q", reviewers: [codex.id], binding: work, cancellation: DebateCancellation())
+    expect(offChat.beginPeer(answerTurn(offChat), id: offChat.currentID, index: 0, question: "q", binding: work, cancellation: DebateCancellation()) == nil, "off without reviewers: no session")
+    let offSession = offChat.beginPeer(answerTurn(offChat), id: offChat.currentID, index: 0, question: "q", reviewers: [codex.id], binding: work, cancellation: DebateCancellation())
     let offContext = ToolContext(room: offChat.currentID, roots: [], asker: claude, turn: offSession?.turn)
     // Tools run on the tool server's thread in the app; the answers check the chat on the main thread, so it must stay free.
     func call(_ tool: String, _ message: String, _ context: ToolContext) -> String {
@@ -105,12 +105,12 @@ func testCollabLog() {
     offModel.latestUsage[codex.id] = signedOut
     let none = call("ask_peer", "again", offContext)
     expect(none.contains("No other AI") && offAsked == [codex.id], "off: the reviewer signed out, nobody else is asked")
-    offChat.endPeer(offSession)
+    offChat.endPeer(answerTurn(offChat), offSession)
     // An answer that ends without saying what it took (failed or stopped): its calls are logged as unknown.
     offModel.collaboration = .notify; offModel.latestUsage = [:]
-    let open = offChat.beginPeer(id: offChat.currentID, index: 0, question: "q", binding: WorkspaceBinding(roots: []), cancellation: DebateCancellation())
+    let open = offChat.beginPeer(answerTurn(offChat), id: offChat.currentID, index: 0, question: "q", binding: WorkspaceBinding(roots: []), cancellation: DebateCancellation())
     _ = call("ask_ai", "x", ToolContext(room: offChat.currentID, roots: [], asker: claude, turn: open?.turn))
-    offChat.endPeer(open)
+    offChat.endPeer(answerTurn(offChat), open)
     let ended = CollabLog.events().filter { $0.chat == offChat.currentID }
     expect(ended.filter { $0.kind == .outcome }.map(\.outcome) == ["unknown"] && ended.first { $0.kind == .outcome }?.from == claude.id
            && ended.first { $0.kind == .ask && $0.purpose == "ask_peer" }?.to == [codex.id], "unreported calls end as unknown; ask_peer is logged")

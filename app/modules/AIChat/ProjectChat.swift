@@ -444,9 +444,10 @@ extension Discussion {
         return (!chat.isEnterprise || lock != nil) && allowed(lock)
     }
 
-    func runProjectSolo(question: String, history: [ChatTurn], rules: String, config: ChatConfiguration,
+    func runProjectSolo(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, config: ChatConfiguration,
                         mentions: [String], reviewers: [String] = [], cancellation: DebateCancellation, id: UUID, index: Int,
                         binding: WorkspaceBinding, fresh: String? = nil, keepState: Bool = false, note: String = "") {
+        var turn = turn
         guard let selected = binding.project else { finish(id, index, error: "No project selected."); return }
         var preferred = mentions.first ?? config.soloAccountID
         let pickedLocal = model.accounts.first { $0.id == preferred && $0.isLocal }
@@ -549,7 +550,7 @@ extension Discussion {
             // Only back up writable directories; native/MCP write roots are limited to these same roots.
             let backed = WorkspaceBinding(roots: workspace.roots.filter { $0.writable == true }, level: .write)
             let saved = try WorkspaceBackup.begin(backed, room: id, runID: run.id)
-            backup = saved; activeWorkspaceBackupPath = saved.directory
+            backup = saved; turn.shared.workspaceBackupPath = saved.directory
             changeTurn(id, index, save: true) { $0.backupPath = saved.directory }
         } catch { end(error.localizedDescription); return }
         // A paper project (paper plan ⑥): PAPER.md's status, current stage and next steps with the rules, so a new chat starts where the paper is.
@@ -668,11 +669,11 @@ extension Discussion {
         // the call the review below runs after the answer, as before. Not for a local model's work: the cloud AI that
         // checks and commits it is its review.
         let requested = ReviewRequest()
-        if let start, pickedLocal == nil, let session = activePeerSession, session.review {
-            let snapshot = start
+        if let start, pickedLocal == nil, let session = turn.shared.peerSession, session.review {
+            let snapshot = start, reviewTurn = turn, reviewBinding = workspace
             PeerLink.shared.offerReview(session) { [weak self] asker, summary in
                 guard let self, let asker, asker.isCloud else { return "No review runs for this AI. Go on." }
-                return self.requestedReview(requested, id: id, index: index, worker: asker, reviewers: reviewers, binding: workspace, root: reviewRoot,
+                return self.requestedReview(reviewTurn, requested, id: id, index: index, worker: asker, reviewers: reviewers, binding: reviewBinding, root: reviewRoot,
                                             start: snapshot, question: question + goalChecklist(), summary: summary, token: cancellation) { text, status in
                     run.setAppStep(0, text, status)
                 }
@@ -707,7 +708,7 @@ extension Discussion {
             if Thread.isMainThread ? logWorker() : DispatchQueue.main.sync(execute: logWorker) {
                 run.memoryWorkers.append(account.name)
             }
-            run.nextAttempt(); workspace.projectGeneration = run.generation; activeWorkspace = workspace
+            run.nextAttempt(); workspace.projectGeneration = run.generation; turn.workspace = workspace
             let speaker = label(account)
             let working = handedFrom.map { $0.limit ? L("\($0.name) 한도 → \(speaker)가 이어받아 작업 중", "\($0.name) hit its limit → \(speaker) took over")
                                                      : L("\($0.name) 오류 → \(speaker)가 이어받아 작업 중", "\($0.name) failed → \(speaker) took over") }
@@ -718,7 +719,7 @@ extension Discussion {
             func attempt(_ extra: String, transcript: String, fresh: String?, ran: AnswerModel = AnswerModel(), as worker: Account? = nil) -> Result<String, ModelFailure> {
                 let account = worker ?? lead
                 let speaker = label(account)
-                var instruction = soloInstruction(account, binding: workspace, helper: "",
+                var instruction = soloInstruction(turn, account, binding: workspace, helper: "",
                                                   project: ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments), chat: id)
                 if offersRequest { instruction += ChatInputRequest.rule }
                 if !extraNote.isEmpty { instruction += "\n" + extraNote }
@@ -744,16 +745,17 @@ extension Discussion {
                 }
                 guard permits(account, room: id) else { return .failure(Enterprise.blocked(account)) }
                 let picks = chatPicks(account, room: id)
-                let conditions = { [steer] in
-                    let invocation = WorkspaceInvocation(binding: workspace, room: id, readOnly: false, backupPath: self.activeWorkspaceBackupPath)
+                let callTurn = turn, callWorkspace = workspace
+                let conditions = { [steer = callTurn.steer, shared = callTurn.shared] in
+                    let invocation = WorkspaceInvocation(binding: callWorkspace, room: id, readOnly: false, backupPath: shared.workspaceBackupPath)
                     return Discussion.steered(.app(account, invocation, screen: self.screenAnswer(account, room: id, index: index)), steer).thinkingHarder(run.bigWork)
                         .picking(model: picks.model, effort: picks.effort, room: id.uuidString)
                 }
                 let sessions = ChatCall.Sessions(room: id, speaker: speaker, fresh: freshPrompt,
                                                  note: { text in DispatchQueue.main.async { self.sessionNote = text } })
-                return models.ask(account, ChatCall(kind: .workspace(workspace), prompt: prompt, images: activeImages, timeout: 0, deadline: run.deadline,
-                                                    web: true, run: conditions, sessions: sessions, effort: (hard: true, harder: run.bigWork, picks: picks)),
-                                  cancel: run.attempt, progress: progress)
+                return callTurn.models.ask(account, ChatCall(kind: .workspace(workspace), prompt: prompt, images: callTurn.pictures.images, timeout: 0, deadline: run.deadline,
+                                                             web: true, run: conditions, sessions: sessions, effort: (hard: true, harder: run.bigWork, picks: picks)),
+                                           cancel: run.attempt, progress: progress)
             }
             let started = Date()
             let ran = AnswerModel()
@@ -767,17 +769,17 @@ extension Discussion {
             case .success(let raw):
                 let (body, newState) = Self.extractState(raw)
                 let (reply, request) = ChatInputRequest.extract(body)
-                notePeerOutcome(account, reply: raw)
+                notePeerOutcome(turn, account, reply: raw)
                 if let newState { self.saveState(newState, room: id, index: index) }
-                deliverSpaceBuild(raw, room: id, turn: index, cancellation: cancellation)
+                deliverSpaceBuild(turn, raw, room: id, turn: index, cancellation: cancellation)
                 // Findings from request_review: the reply ends with the lead's count, which goes to the review card.
                 var kept = reply
                 if let found = requested.findings {
                     let (shown, counts) = Peer.tally(reply, points: found.points)
                     kept = shown
-                    markReview(id: id, index: index, found, counts: counts)
+                    markReview(turn, id: id, index: index, found, counts: counts)
                 }
-                let harvest = collectPictures(self.turn, kept, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
+                let harvest = collectPictures(turn, kept, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 let text = harvest.text
                 let whole = goalShown.isEmpty ? text : goalShown + "\n\n---\n\n**" + L("Goal 이어서", "Goal continues") + " · " + speaker + "**\n\n" + text
                 changeTurn(id, index, save: true) {
@@ -854,7 +856,7 @@ extension Discussion {
                     let name = label(finisher)
                     run.endAttempt(); run.nextAttempt()
                     run.setAppStep(0, L("검수·commit: \(name)", "Check and commit: \(name)"), .doing)
-                    workspace.projectGeneration = run.generation; activeWorkspace = workspace
+                    workspace.projectGeneration = run.generation; turn.workspace = workspace
                     checkpoint = run.checkpoint("Local work done by " + speaker + "; " + name + " checks it and commits.")
                     changeTurn(id, index) { $0.status = name + L(" · 로컬 모델 작업 검수 중", " · checking the local model's work") }
                     let after = transcript + "\n[" + speaker + "]\n" + text
@@ -866,7 +868,7 @@ extension Discussion {
                     case .success(let raw):
                         let (body, newState) = Self.extractState(raw)
                         let (reply, request) = ChatInputRequest.extract(body)
-                        notePeerOutcome(finisher, reply: raw)
+                        notePeerOutcome(turn, finisher, reply: raw)
                         if let newState { self.saveState(newState, room: id, index: index) }
                         run.setAppStep(0, L("검수·commit: \(name)", "Check and commit: \(name)"), .done)
                         let combined = text + "\n\n---\n\n**" + L("검수", "Check") + " · " + name + "**\n\n" + reply
@@ -887,7 +889,7 @@ extension Discussion {
                     run.endAttempt()
                     run.nextAttempt()
                     var reviewer: String?, reviewOK = false
-                    let findings = reviewChanges(id: id, index: index, worker: account, reviewers: reviewers, binding: workspace,
+                    let findings = reviewChanges(turn, id: id, index: index, worker: account, reviewers: reviewers, binding: workspace,
                                                  root: reviewRoot, start: start, question: question + goalChecklist(), reply: text, token: run.attempt) { peer in
                         reviewer = self.label(peer); run.setAppStep(0, L("검토: \(self.label(peer))", "Review: \(self.label(peer))"), .doing)
                     } reviewed: { reviewOK = $0 }
@@ -899,7 +901,7 @@ extension Discussion {
                     }
                     if let findings, !cancellation.isCancelled {
                         run.setAppStep(1, L("검토 반영", "Apply the review"), .doing)
-                        workspace.projectGeneration = run.generation; activeWorkspace = workspace
+                        workspace.projectGeneration = run.generation; turn.workspace = workspace
                         checkpoint = run.checkpoint("Work done by " + speaker + "; review findings received. Fix what is right; do not redo finished steps.")
                         changeTurn(id, index) { $0.status = speaker + L(" · 검수 반영 중", " · fixing review findings") }
                         let after = transcript + "\n[" + speaker + "]\n" + text
@@ -911,11 +913,11 @@ extension Discussion {
                             case .success(let raw):
                                 let (body, newState) = Self.extractState(raw)
                                 let (reply, request) = ChatInputRequest.extract(body)
-                                notePeerOutcome(account, reply: raw)
+                                notePeerOutcome(turn, account, reply: raw)
                                 if let newState { self.saveState(newState, room: id, index: index) }
                                 run.setAppStep(1, L("검토 반영", "Apply the review"), .done)
                                 let (shown, counts) = Peer.tally(reply, points: findings.points)
-                                markReview(id: id, index: index, findings, counts: counts)
+                                markReview(turn, id: id, index: index, findings, counts: counts)
                                 let combined = whole + "\n\n---\n\n**" + L("검수 반영", "After the review") + "**\n\n" + shown
                                 changeTurn(id, index, save: true) {
                                     $0.final = combined; $0.partial = nil; $0.activity = nil; $0.status = ""
@@ -923,7 +925,7 @@ extension Discussion {
                                 }
                             case .failure(let failure):
                                 problem = L("검토 반영에 실패했어요.", "Could not apply the review."); run.setAppStep(1, L("검토 반영", "Apply the review"), .blocked)
-                                markReview(id: id, index: index, findings, counts: nil)
+                                markReview(turn, id: id, index: index, findings, counts: nil)
                                 let entry = ChatTurn.Entry(round: 1, speaker: speaker, text: L("검수 반영 실패: ", "Could not apply the review: ") + Self.describe(failure), failed: true)
                                 changeTurn(id, index, save: true) { $0.moreAnswers = ($0.moreAnswers ?? []) + [entry]; $0.partial = nil; $0.activity = nil }
                             }
@@ -940,9 +942,9 @@ extension Discussion {
                     let reviewPrompt = Self.soloContext(rules: rules, transcript: transcript + "\n[Writer result]\n" + text) + "\n[SOLO TURN]\nReview the linked project read-only. Do not edit the project or run Git writes.\n" + run.checkpoint("Read-only review")
                     let reviewed = AnswerModel()
                     let reviewResult = !permits(reviewer, room: id) ? .failure(Enterprise.blocked(reviewer))
-                        : models.ask(reviewer, ChatCall(kind: .workspace(view), prompt: reviewPrompt, timeout: min(900, run.deadline.timeIntervalSinceNow),
-                                                        run: { .app(reviewer, WorkspaceInvocation(binding: view, room: id)).thinkingHarder(run.bigWork) },
-                                                        effort: (hard: true, harder: run.bigWork, picks: (nil, nil))), cancel: run.attempt, progress: reviewed.watch())
+                        : turn.models.ask(reviewer, ChatCall(kind: .workspace(view), prompt: reviewPrompt, timeout: min(900, run.deadline.timeIntervalSinceNow),
+                                                             run: { .app(reviewer, WorkspaceInvocation(binding: view, room: id)).thinkingHarder(run.bigWork) },
+                                                             effort: (hard: true, harder: run.bigWork, picks: (nil, nil))), cancel: run.attempt, progress: reviewed.watch())
                     run.attempt.cancel()
                     let reviewText: String, failed: Bool
                     switch reviewResult {
@@ -962,7 +964,7 @@ extension Discussion {
                 if touchedPaper, var check = PaperProject.check(root: selected.root, token: cancellation) {
                     if check.errors > 0, account.isCloud {
                         run.endAttempt(); run.nextAttempt()
-                        workspace.projectGeneration = run.generation; activeWorkspace = workspace
+                        workspace.projectGeneration = run.generation; turn.workspace = workspace
                         checkpoint = run.checkpoint("Work done by " + speaker + "; paper_check found errors. Fix them; do not redo finished steps.")
                         changeTurn(id, index) { $0.status = speaker + L(" · paper_check 오류 고치는 중", " · fixing paper_check errors") }
                         let read = { () -> (String?, String?) in let turns = self.conversation(id).turns; return turns.indices.contains(index) ? (turns[index].final, turns[index].inputRequest) : (nil, nil) }

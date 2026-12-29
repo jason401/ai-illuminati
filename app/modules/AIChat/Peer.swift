@@ -477,18 +477,18 @@ extension Discussion {
     static func peerView(_ binding: WorkspaceBinding) -> WorkspaceBinding { binding.consulted }
     static func sideView(_ binding: WorkspaceBinding) -> WorkspaceBinding { binding.side }
 
-    func peerAnswer(_ peer: Account, prompt: String, view: WorkspaceBinding, room: UUID, timeout: TimeInterval,
+    func peerAnswer(_ turn: TurnContext, _ peer: Account, prompt: String, view: WorkspaceBinding, room: UUID, timeout: TimeInterval,
                     token: DebateCancellation, ran: AnswerModel = AnswerModel()) -> Result<String, ModelFailure> {
         guard permits(peer, room: room) else { return .failure(Enterprise.blocked(peer)) }
-        return models.ask(peer, ChatCall(kind: .workspace(view), prompt: prompt, timeout: timeout, web: true,
-                                         run: { .app(peer, WorkspaceInvocation(binding: view, room: room)).tagged("ask_ai").thinkingHard() },
-                                         effort: (hard: true, harder: false, picks: (nil, nil))), cancel: token, progress: ran.watch())
+        return turn.models.ask(peer, ChatCall(kind: .workspace(view), prompt: prompt, timeout: timeout, web: true,
+                                              run: { .app(peer, WorkspaceInvocation(binding: view, room: room)).tagged("ask_ai").thinkingHard() },
+                                              effort: (hard: true, harder: false, picks: (nil, nil))), cancel: token, progress: ran.watch())
     }
 
     // Starts ask_ai for one message in a mode-0 chat (every route: one, all, work, plain chat). Call `endPeer` when it is done.
     // `reviewers`: project work whose changes the other members review afterwards.
     // Collaboration off (Settings → Chat): only project work with reviewers gets a session, with ask_peer alone.
-    func beginPeer(id: UUID, index: Int, question: String, reviewers: [String] = [], binding: WorkspaceBinding,
+    func beginPeer(_ turn: TurnContext, id: UUID, index: Int, question: String, reviewers: [String] = [], binding: WorkspaceBinding,
                    cancellation: DebateCancellation) -> PeerLink.Session? {
         let mode = model.collaboration
         // A worker's own copy (made when the message was sent) already has this turn and the ones before it;
@@ -529,7 +529,7 @@ extension Discussion {
                                             question: question, message: request.message, purpose: request.purpose)
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let result = self.peerAnswer(peer, prompt: prompt, view: view, room: id, timeout: Peer.askTimeout, token: cancellation, ran: models[n])
+                    let result = self.peerAnswer(turn, peer, prompt: prompt, view: view, room: id, timeout: Peer.askTimeout, token: cancellation, ran: models[n])
                     resultLock.lock(); results[n] = result; resultLock.unlock()
                     group.leave()
                 }
@@ -577,14 +577,14 @@ extension Discussion {
             }
         }
         PeerLink.shared.open(session)
-        activePeerSession = session
+        turn.shared.peerSession = session
         return session
     }
 
     // After an answer is finished: what `account` says it took from each of its ask_ai calls (<ai-taken>), logged
     // once per call; a call it says nothing about is "unknown".
-    func notePeerOutcome(_ account: Account, reply: String) {
-        guard let session = activePeerSession, !session.legacy, let calls = PeerLink.shared.unreported(session, asker: account.id) else { return }
+    func notePeerOutcome(_ turn: TurnContext, _ account: Account, reply: String) {
+        guard let session = turn.shared.peerSession, !session.legacy, let calls = PeerLink.shared.unreported(session, asker: account.id) else { return }
         let said = Peer.taken(reply).calls
         for n in calls {
             CollabLog.add(CollabEvent(kind: .outcome, chat: session.room, turn: session.turn, mode: session.mode.rawValue, from: account.id,
@@ -593,7 +593,7 @@ extension Discussion {
     }
 
     // The answer ended (also failed or stopped): calls whose outcome nobody reported are logged as unknown.
-    func endPeer(_ session: PeerLink.Session?) {
+    func endPeer(_ turn: TurnContext, _ session: PeerLink.Session?) {
         if let session {
             PeerLink.shared.close(session)
             for (asker, calls) in PeerLink.shared.unreported(session) where !session.legacy {
@@ -604,7 +604,7 @@ extension Discussion {
                 }
             }
         }
-        activePeerSession = nil
+        turn.shared.peerSession = nil
     }
 
     static func firstLine(_ text: String) -> String {
@@ -616,8 +616,8 @@ extension Discussion {
     // What ask_ai adds to an answering AI's instruction: who it may ask (nothing when nobody else is available, or for
     // Gemma, which gets no tools), and who reviews its project changes.
     // `brief`: the one-line reminder (Peer.briefRule) instead of the full rule; ask_peer and reviews keep their full rule.
-    func peerInstruction(_ account: Account, room: UUID? = nil, brief: Bool = false) -> String {
-        guard let session = activePeerSession, account.isCloud else { return "" }
+    func peerInstruction(_ turn: TurnContext, _ account: Account, room: UUID? = nil, brief: Bool = false) -> String {
+        guard let session = turn.shared.peerSession, account.isCloud else { return "" }
         if session.legacy {
             return peerAccount(for: account, reviewers: session.members.filter { $0 != account.id }, room: session.room).map { Peer.legacyRule(peer: label($0)) } ?? ""
         }
@@ -634,11 +634,11 @@ extension Discussion {
     // member, not the AI that did the work) reads the changes. Returns the card shown under the answer and the
     // findings for the lead (nil when there is nothing to fix, no reviewer or the review failed).
     struct ReviewFindings { var note: String; var entry: UUID; var points: Int; var headline: String; var text: String }
-    func reviewChanges(id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
+    func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
                        start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool = false,
                        session: PeerLink.Session? = nil, started: (Account) -> Void = { _ in }, reviewed: (Bool) -> Void = { _ in }) -> ReviewFindings? {
         guard let work = start.changes(root: root), let peer = peerAccount(for: worker, reviewers: reviewers.filter { $0 != worker.id }, room: id) else { return nil }
-        let name = label(peer), begun = Date(), session = session ?? activePeerSession
+        let name = label(peer), begun = Date(), session = session ?? turn.shared.peerSession
         started(peer)
         var entry = ChatTurn.Entry(round: 1, speaker: name, text: L("검수 중…", "Reviewing…"), failed: false)
         entry.headline = L("변경 검수 · 검수 중…", "Review of the changes · reviewing…")
@@ -653,7 +653,7 @@ extension Discussion {
         let prompt = Peer.reviewPrompt(peer: name, worker: label(worker), project: root, roots: view.roots, question: question,
                                        work: String(reply.prefix(12_000)) + "\n" + work, documents: start.before != nil)
         let ran = AnswerModel()
-        let result = peerAnswer(peer, prompt: prompt, view: view, room: id, timeout: Peer.reviewTimeout, token: token, ran: ran)
+        let result = peerAnswer(turn, peer, prompt: prompt, view: view, room: id, timeout: Peer.reviewTimeout, token: token, ran: ran)
         var done = entry
         var findings: ReviewFindings?
         switch result {
@@ -688,20 +688,20 @@ extension Discussion {
     // request_review (PeerLink): the lead asks for the review during its answer, after its quick checks, so the full test
     // runs once, after the fixes. Waits at most Peer.reviewWait: a reviewer that fails gives way to the next member once,
     // within that time; a late one goes on and only updates its card. The review is advice: never a reason to stop.
-    func requestedReview(_ state: ReviewRequest, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding,
+    func requestedReview(_ turn: TurnContext, _ state: ReviewRequest, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding,
                          root: String, start: ProjectSnapshot, question: String, summary: String, token: DebateCancellation,
                          step: @escaping (String, WorkStep.Status) -> Void) -> String {
         if let earlier = state.outcome { return "The review was already requested in this answer (\(earlier)). Do not request it again; go on." }
         guard start.changes(root: root) != nil else { return "Nothing changed in the project yet, so there is nothing to review. Make the changes first." }
         guard state.begin() else { return "The review was already requested in this answer. Do not request it again; go on." }
         // The answer's session, taken now: a late review ends after it closed.
-        let begun = Date(), done = DispatchSemaphore(value: 0), session = activePeerSession
+        let begun = Date(), done = DispatchSemaphore(value: 0), session = turn.shared.peerSession
         let others = reviewers.filter { $0 != worker.id }
         DispatchQueue.global(qos: .userInitiated).async {
             var tried: [String] = []
             while true {
                 var peer: Account?, ok = false
-                let findings = self.reviewChanges(id: id, index: index, worker: worker, reviewers: others.filter { !tried.contains($0) }, binding: binding,
+                let findings = self.reviewChanges(turn, id: id, index: index, worker: worker, reviewers: others.filter { !tried.contains($0) }, binding: binding,
                                                   root: root, start: start, question: question, reply: summary, token: token, requested: true, session: session,
                                                   started: { peer = $0; tried.append($0.id); if state.waiting { step(L("검토: \(self.label($0))", "Review: \(self.label($0))"), .doing) } },
                                                   reviewed: { ok = $0 })
@@ -767,9 +767,9 @@ extension Discussion {
     }
 
     // After the lead's fix pass: the review card counts the points and what the lead says it took or left.
-    func markReview(id: UUID, index: Int, _ findings: ReviewFindings, counts: (taken: Int, left: Int)?) {
+    func markReview(_ turn: TurnContext, id: UUID, index: Int, _ findings: ReviewFindings, counts: (taken: Int, left: Int)?) {
         let line = Peer.tallyLine(points: findings.points, counts: counts)
-        let session = activePeerSession
+        let session = turn.shared.peerSession
         CollabLog.add(CollabEvent(kind: .reviewed, chat: id, turn: session?.turn, mode: (session?.mode ?? model.collaboration).rawValue,
                                   points: findings.points, taken: counts?.taken, left: counts?.left))
         changeTurn(id, index, save: true) { turn in

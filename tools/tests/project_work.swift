@@ -2469,7 +2469,7 @@ func testOpinionDigest() {
             room.turns.append(turn)
         }
         defer { chat.change(chat.currentID, save: true) { $0.turns.remove(at: index) } }
-        chat.digestOpinions(question: "A or B?", answers: answers, rules: "", binding: WorkspaceBinding(roots: []),
+        chat.digestOpinions(answerTurn(chat), question: "A or B?", answers: answers, rules: "", binding: WorkspaceBinding(roots: []),
                             cancellation: token, id: chat.currentID, index: index)
         return chat.current.turns.last?.routeNote
     }

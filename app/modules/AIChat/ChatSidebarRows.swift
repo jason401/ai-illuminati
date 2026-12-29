@@ -39,9 +39,9 @@ final class SidebarRowHover: ObservableObject {
     @Published var key: String?
     func set(_ key: String, _ inside: Bool) {
         if inside {
-            if self.key != key { self.key = key }
+            if self.key != key { self.key = key; SidebarCount.hovers += 1 }
         } else if self.key == key {
-            self.key = nil
+            self.key = nil; SidebarCount.hovers += 1
         }
     }
 }
@@ -49,6 +49,7 @@ final class SidebarRowHover: ObservableObject {
 // Holds SidebarRowHover under @StateObject without subscribing ChatSidebar's body to hover changes.
 final class SidebarRowHoverOwner: ObservableObject {
     let hover = SidebarRowHover()
+    init() { if SidebarCount.on { SidebarCount.rowHover = hover } }
 }
 
 // Leaf view observing SidebarRowHover so pointer moves redraw only the row's background.

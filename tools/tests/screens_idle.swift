@@ -183,4 +183,34 @@ import AIProjects
     settle()
     skillsWindow.contentView = nil
     print("PASS: the skills window opens a skill (clears new), saves it as the user's (locked), and deletes it with Undo")
+    // A streamed answer redraws the chat window on every piece but not its sidebar (ChatSidebar is Equatable; without it
+    // the sidebar's body ran once per piece, docs/aichat-split-measure.md "사이드바 다시 그리기").
+    let streamingModel = AppModel(persist: false)
+    let streaming = Discussion(model: streamingModel)
+    var answered = ChatTurn(question: "Earlier"); answered.final = "Answer"
+    streaming.conversations = [Conversation(title: "Streaming", turns: [answered])]
+    let room = streaming.conversations[0].id
+    streaming.currentID = room
+    SidebarPin.shared.peek = false; SidebarPin.shared.pinned = true
+    let chatWindow = ChatDragWindow(contentViewController: NSHostingController(rootView: ChatView(discussion: streaming, model: streamingModel)))
+    chatWindow.setContentSize(NSSize(width: 1040, height: 720))
+    func pump() { chatWindow.contentView?.layoutSubtreeIfNeeded(); chatWindow.displayIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    for _ in 0..<20 { pump() }
+    let views = SidebarCount.chatView, bodies = SidebarCount.body
+    streaming.change(room, save: true) { $0.turns.append(ChatTurn(question: "Long answer")) }
+    streaming.runningRooms.insert(room)
+    for _ in 0..<5 { pump() }
+    precondition(SidebarCount.body > bodies, "the sidebar did not redraw when the answer started")
+    for piece in 0..<40 {
+        streaming.changeWriting(room, 1) { $0.partial = String(repeating: "word ", count: piece + 1); $0.partialBy = "Claude (School)" }
+        pump()
+    }
+    let beforeEnd = SidebarCount.body
+    streaming.runningRooms.remove(room)
+    for _ in 0..<20 { pump() }
+    precondition(SidebarCount.body > beforeEnd, "the sidebar did not redraw when the answer ended")
+    precondition(SidebarCount.chatView - views >= 30, "the chat window redraws while the answer streams: \(SidebarCount.chatView - views)")
+    precondition(SidebarCount.body - bodies <= 5, "the sidebar redrew \(SidebarCount.body - bodies) times for 40 pieces")
+    chatWindow.contentView = nil
+    print("PASS: a streamed answer redraws the chat window, not its sidebar (\(SidebarCount.body - bodies) of \(SidebarCount.chatView - views))")
 }}

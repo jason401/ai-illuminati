@@ -11,7 +11,7 @@ final class SidebarFeed: ObservableObject {
     private var scheduled = false
 
     init(_ discussion: Discussion, summarize: @escaping (Discussion) -> SidebarState = SidebarState.init) {
-        state = summarize(discussion)
+        state = SidebarCount.summarized { summarize(discussion) }
         observation = discussion.objectWillChange.merge(with: ProjectCenter.shared.objectWillChange)
             .sink { [weak self, weak discussion] in
                 guard let self, !self.scheduled else { return }
@@ -19,11 +19,43 @@ final class SidebarFeed: ObservableObject {
                 DispatchQueue.main.async { [weak self, weak discussion] in
                     guard let self, let discussion else { return }
                     self.scheduled = false
-                    let next = summarize(discussion)
-                    if next != self.state { self.state = next }
+                    let next = SidebarCount.summarized { summarize(discussion) }
+                    if next != self.state { self.state = next; SidebarCount.changes += 1 }
                 }
             }
     }
+}
+
+// How often the sidebar redraws, for docs/aichat-split-measure.md (tools/tests/sidebar_redraws.sh). Always only integer
+// increments on main; timing and the totals printed at exit only in DEBUG or with AI_ILLUMINATI_SIDEBAR_COUNT=1.
+enum SidebarCount {
+    #if DEBUG
+    static let on = true
+    #else
+    static let on = ProcessInfo.processInfo.environment["AI_ILLUMINATI_SIDEBAR_COUNT"] == "1"
+    #endif
+    static var chatView = 0, body = 0, list = 0, summaries = 0, changes = 0, hovers = 0
+    static var listNanos: UInt64 = 0, summaryNanos: UInt64 = 0
+    static weak var rowHover: SidebarRowHover?   // the newest sidebar's, when on: the harness moves the pointer through it
+    static var report: String {
+        "sidebar-count chatView=\(chatView) body=\(body) list=\(list) listNanos=\(listNanos) summaries=\(summaries) summaryNanos=\(summaryNanos) changes=\(changes) hovers=\(hovers)"
+    }
+    // ChatSidebar's list, timed only when on: the view tree it builds, not the rows' own bodies, layout or drawing.
+    static func timed<V>(_ build: () -> V) -> V {
+        list += 1
+        return on ? measure(build, into: &listNanos) : build()
+    }
+    static func summarized(_ make: () -> SidebarState) -> SidebarState {
+        summaries += 1
+        return on ? measure(make, into: &summaryNanos) : make()
+    }
+    private static func measure<V>(_ run: () -> V, into nanos: inout UInt64) -> V {
+        if !printsAtExit { printsAtExit = true; atexit { FileHandle.standardError.write(Data((SidebarCount.report + "\n").utf8)) } }
+        let start = DispatchTime.now().uptimeNanoseconds
+        defer { nanos += DispatchTime.now().uptimeNanoseconds - start }
+        return run()
+    }
+    private static var printsAtExit = false
 }
 
 // Holds the feed under ChatView's @StateObject without subscribing ChatView to it (like SidebarRowHoverOwner).

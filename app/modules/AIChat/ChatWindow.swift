@@ -123,6 +123,7 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     var body: some View {
+        let _ = SidebarCount.chatView += 1   // redraw count (SidebarCount)
         let wide = layout.wide
         // ⌘F: find in the open chat (again: back to the words).
         let findKey = Button("") { discussion.findOpen = true; discussion.findFocus += 1 }
@@ -148,7 +149,7 @@ struct ChatView<Model: ChatSettings>: View {
                 findKey
                 HStack(spacing: 0) {
                     if inline {
-                        ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model)
+                        ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model).equatable()
                         Divider().opacity(0.5)
                     }
                     // Never wider than what is left: something too wide is cut on the right, the sidebar stays whole.
@@ -176,7 +177,7 @@ struct ChatView<Model: ChatSettings>: View {
                 }
                 if overSidebar {
                     // Under the right panels and the toolbar, whose sidebar button pins or hides from here.
-                    slidOver(ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model).onHover { pin.hover("panel", $0, holds: discussion.sidebarSearching) }, from: .leading)
+                    slidOver(ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model).equatable().onHover { pin.hover("panel", $0, holds: discussion.sidebarSearching) }, from: .leading)
                 }
                 if let todoProject, !todoInline { slidOver(ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)) }
                 if inboxShown && !notesInline { slidOver(InboxPanel(discussion: discussion) { discussion.inboxShown = false }) }

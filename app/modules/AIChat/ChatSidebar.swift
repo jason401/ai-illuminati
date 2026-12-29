@@ -12,7 +12,11 @@ import AIProjects
 // reads itself, so a TODO, fold or inbox change redraws the sidebar, not the whole window. Of the chat state it observes
 // only SidebarFeed, so streamed text, typing and scrolling do not redraw it; `discussion` is for actions and for the
 // conversations behind the summary (docs/AICHAT_INTERNAL_PLAN.md section 13).
-struct ChatSidebar<Model: ChatSettings>: View {
+// ChatView makes it again on every chat change; it is Equatable (ChatView adds .equatable()) so that keeps its body:
+// SwiftUI cannot compare the @StateObject and @AppStorage, and the body ran once per streamed piece before
+// (docs/aichat-split-measure.md "사이드바 다시 그리기").
+struct ChatSidebar<Model: ChatSettings>: View, Equatable {
+    static func == (a: Self, b: Self) -> Bool { a.discussion === b.discussion && a.feed === b.feed && a.model === b.model }
     let discussion: Discussion
     @ObservedObject var feed: SidebarFeed
     @ObservedObject var model: Model
@@ -32,11 +36,12 @@ struct ChatSidebar<Model: ChatSettings>: View {
 
     // Time passing publishes nothing: redraw at midnight (date tooltips) and when a closed split's Done expires.
     var body: some View {
+        SidebarCount.body += 1
         let expiries = feed.state.rows.compactMap { row -> Date? in
             guard row.splitBadge == .done, let split = discussion.splitRecords[row.id]?.last, split.closed else { return nil }
             return Discussion.doneEnds(split)
         }
-        return TimelineView(SidebarClock(expiries: expiries)) { _ in sidebar() }
+        return TimelineView(SidebarClock(expiries: expiries)) { _ in SidebarCount.timed { sidebar() } }
     }
 
     // Pinned, Working and Unread stay above the project and recent chat list.

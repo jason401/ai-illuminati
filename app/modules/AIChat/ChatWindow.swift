@@ -299,7 +299,7 @@ struct ChatView<Model: ChatSettings>: View {
                     VStack(spacing: 4) {
                         ChatApp.screens.cards(discussion.currentID, discussion)
                         if goalDockShown { GoalDock(discussion: discussion) }
-                        ChatComposer(discussion: discussion, model: model, focusRequest: discussion.focusRequest)
+                        ChatComposer(discussion: discussion, model: model)
                     }
                     Text(Self.greetingNote(discussion.configuration.mode))
                         .font(.system(size: 12)).foregroundColor(.secondary)
@@ -332,7 +332,7 @@ struct ChatView<Model: ChatSettings>: View {
                         .padding(.horizontal, 28)
                         .frame(maxWidth: .infinity)
                 }
-                ChatComposer(discussion: discussion, model: model, focusRequest: discussion.focusRequest)
+                ChatComposer(discussion: discussion, model: model)
                     .frame(maxWidth: 760)
                     .padding(.horizontal, 28).padding(.top, 4).padding(.bottom, 18)
                     .frame(maxWidth: .infinity)

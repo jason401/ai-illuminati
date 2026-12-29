@@ -10,11 +10,10 @@ import AIProjects
 
 // The message box under the chat (ChatView): the text, @ and / lists, the + menu, the waiting messages, the chips
 // for who answers and how, the team settings and send. It observes what it reads itself, so a model, usage or memory
-// change redraws the box, not the whole window. The focus request stays with ChatView and comes in as an argument.
+// change redraws the box, not the whole window. Focus requests live on Discussion and are read from there.
 struct ChatComposer<Model: ChatSettings>: View {
     @ObservedObject var discussion: Discussion
     @ObservedObject var model: Model   // discussion.model: accounts, usage and local models the chips list
-    let focusRequest: Int
 
     @ObservedObject private var modelChoices = ChatModelChoices.shared
     @AppStorage(AIColors.revisionKey, store: .app) private var aiColorsRevision = 0   // an AI's color changed: redraw
@@ -93,7 +92,7 @@ struct ChatComposer<Model: ChatSettings>: View {
                     MultilineInput(text: $discussion.draft, height: $discussion.inputHeight,
                                    onSend: { discussion.send() }, onPasteImages: { discussion.addPastedImages($0) },
                                    onKey: { event, editor in mentionKey(event, editor) },
-                                   onTextChange: { editor in mentionChanged(editor) }, focusRequest: focusRequest)
+                                   onTextChange: { editor in mentionChanged(editor) }, focusRequest: discussion.focusRequest)
                         .frame(height: discussion.inputHeight)
                         .accessibilityLabel(L("질문 입력", "Message"))
                 }
@@ -700,7 +699,7 @@ struct ChatComposer<Model: ChatSettings>: View {
 
     private func localModelChip(_ account: Account?) -> some View {
         let picked = account == nil ? nil : discussion.configuration.model
-        let choices = account.map { ChatModelChoices.shared.choices($0) } ?? []
+        let choices = account.map { modelChoices.choices($0) } ?? []
         let title = picked.map { p in choices.first { $0.id == p }?.title ?? p } ?? L("자동", "Auto")
         let local = account.map(ModelHub.isLocalAI) == true ? modelChoices.memory : nil
         return Menu {

@@ -487,12 +487,12 @@ public final class GoalLink: ToolProvider {
 extension Discussion {
     // Work waits while another chat or TODO holds the project (the chat says so) and starts when it is free. nil: stopped
     // while waiting. `wait` false (a TODO's own run): the busy error as before.
-    // `holder`: who holds the project, named in the status while it waits.
-    func acquireWaiting(_ id: UUID, _ index: Int, wait: Bool, holder: String = "", cancellation: DebateCancellation) throws -> (locks: [String], waited: Bool)? {
+    // `holder`: who holds the project, named in the status while it waits. `turn`: the answer's values (its folders).
+    func acquireWaiting(_ turn: TurnContext, _ id: UUID, _ index: Int, wait: Bool, holder: String = "", cancellation: DebateCancellation) throws -> (locks: [String], waited: Bool)? {
         var waited = false
         while true {
             if wait && cancellation.isCancelled { return nil }
-            do { return (try ProjectWork.acquire(activeWorkspace), waited) }
+            do { return (try ProjectWork.acquire(turn.workspace), waited) }
             catch let error where wait && ProjectWork.isBusy(error.localizedDescription) {
                 if cancellation.isCancelled { return nil }
                 if !waited {

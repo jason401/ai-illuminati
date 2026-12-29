@@ -99,7 +99,7 @@ func testRuntimeThroughApp() {
         mode("sleep")
         let token = DebateCancellation()
         let pressed = stop(token, after: ["pid", "child", "stray"])
-        expect(failure(chat.requestDebate(account, "Say hi.", 60, token, workspace: folder)) != nil, "\(name): Stop fails the answer (app)")
+        expect(failure(chat.requestDebate(answerTurn(chat), account, "Say hi.", 60, token, workspace: folder)) != nil, "\(name): Stop fails the answer (app)")
         expect(Date().timeIntervalSince(pressed()) < 4, "\(name): Stop ends the answer at once (app)")
         expect(gone("pid") && gone("child"), "\(name): Stop ends the tool and what it started (app)")
         expect(gone("stray"), "\(name): Stop ends a program the tool started in a group of its own (app)")
@@ -111,7 +111,7 @@ func testRuntimeThroughApp() {
         for _ in 0..<3 {
             mode("sleep")
             let started = Date()
-            if case .timedOut? = failure(chat.requestDebate(account, "Say hi.", 1.5, DebateCancellation(), workspace: folder)) {}
+            if case .timedOut? = failure(chat.requestDebate(answerTurn(chat), account, "Say hi.", 1.5, DebateCancellation(), workspace: folder)) {}
             else { expect(false, "\(name): a slow tool times out (app)") }
             expect(Date().timeIntervalSince(started) < 6, "\(name): the time limit is kept (app)")
             if !["pid", "child", "stray"].contains(where: { pid($0) == nil }) { break }
@@ -121,7 +121,7 @@ func testRuntimeThroughApp() {
 
         // F8: the tool's own error message reaches the app.
         mode("fail")
-        if case .failed(let why)? = failure(chat.requestDebate(account, "Say hi.", 30, DebateCancellation(), workspace: folder)) {
+        if case .failed(let why)? = failure(chat.requestDebate(answerTurn(chat), account, "Say hi.", 30, DebateCancellation(), workspace: folder)) {
             expect(why.contains("boom from the tool"), "\(name): a failed tool's message reaches the app: \(why)")
         } else { expect(false, "\(name): a tool that exits with an error is a failure (app)") }
 
@@ -129,7 +129,7 @@ func testRuntimeThroughApp() {
         // whole group when the answer ends. Two layers, each checked: the watchdog was there, the group is stopped.
         mode("group")
         var off = WorkspaceBinding(roots: folder.roots, level: .execute, projectRunID: UUID(), projectGeneration: 1); off.fullAuto = false
-        let answer = try? chat.requestDebate(account, "Say hi.", 30, DebateCancellation(), workspace: off).get()
+        let answer = try? chat.requestDebate(answerTurn(chat), account, "Say hi.", 30, DebateCancellation(), workspace: off).get()
         expect(account.provider == .codex || answer == "left one", "\(name): project work answers (app): \(answer ?? "failure")")
         expect(read("watchdog").split(separator: "\n").count == 1, "\(name): project work runs under project_process.py's watchdog (app)")
         expect(gone("child", within: 2), "\(name): project work's process group is stopped when the answer ends (app)")
@@ -141,19 +141,19 @@ func testRuntimeThroughApp() {
     sessions.activeSessionRoom = sessions.currentID   // a room the app does not know is locked (Enterprise)
     let prompt = "source\n[SOLO TURN]\nanswer"
     mode("session")
-    let firstAnswer = sessions.requestDebate(claude, prompt, 30, DebateCancellation())
+    let firstAnswer = sessions.requestDebate(answerTurn(sessions), claude, prompt, 30, DebateCancellation())
     expect((try? firstAnswer.get()) == "session answer", "a session answer (app): \(firstAnswer)")
     let first = read("args").split(separator: "\n").map(String.init)
     expect(first.contains("--session-id"), "the first message starts a session (app): \(first)")
     mode("session")
-    _ = sessions.requestDebate(claude, prompt, 30, DebateCancellation())
+    _ = sessions.requestDebate(answerTurn(sessions), claude, prompt, 30, DebateCancellation())
     expect(read("args").split(separator: "\n").contains("--resume"), "the next message resumes it (app)")
     mode("slow")
     let stopped = DebateCancellation()
     _ = stop(stopped, after: ["pid"])
-    expect(failure(sessions.requestDebate(claude, prompt, 60, stopped)) != nil && gone("pid"), "Stop ends a session answer (app)")
+    expect(failure(sessions.requestDebate(answerTurn(sessions), claude, prompt, 60, stopped)) != nil && gone("pid"), "Stop ends a session answer (app)")
     mode("session")
-    _ = sessions.requestDebate(claude, prompt, 30, DebateCancellation())
+    _ = sessions.requestDebate(answerTurn(sessions), claude, prompt, 30, DebateCancellation())
     let after = read("args").split(separator: "\n").map(String.init)
     expect(after.contains("--session-id") && !after.contains("--resume"), "after a stopped answer the next message starts a new session (app): \(after)")
     leftovers()

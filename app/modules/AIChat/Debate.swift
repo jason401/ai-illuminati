@@ -228,10 +228,10 @@ extension Discussion {
             DispatchQueue.global().async {
                 let started = Date()
                 let ran = AnswerModel()
-                var result = self.requestDebate(account, prompt, 300, cancellation, hard: true, web: !cleanup, progress: ran.watch())
+                var result = self.requestDebate(turn, account, prompt, 300, cancellation, hard: true, web: !cleanup, progress: ran.watch())
                 var pictures: [ChatImage] = []
                 if !cleanup, case .success(let text) = result {
-                    let harvest = self.collectPictures(text, account: account, since: started, id: id, cancellation: cancellation, ran: ran)
+                    let harvest = self.collectPictures(turn, text, account: account, since: started, id: id, cancellation: cancellation, ran: ran)
                     result = .success(harvest.text); pictures = harvest.images
                 }
                 lock.lock(); openings[account.id] = result; openingPictures[account.id] = pictures; lock.unlock()
@@ -255,7 +255,7 @@ extension Discussion {
                 case .success(let text):
                     successful.insert(account.id)
                     transcript += "\n\n[\(label(account))]\n" + ChatTurn.Entry.reply(round: 1, speaker: "", text: text).text
-                    sharePictures(openingPictures[account.id] ?? [], by: label(account))
+                    sharePictures(turn, openingPictures[account.id] ?? [], by: label(account))
                 case .failure(let failure) where Self.isOutOfUsage(failure):
                     used[account.id] = perAI  // out of usage: leave it out of the rest of the debate
                 default: break
@@ -299,7 +299,7 @@ extension Discussion {
             Write focus/reason/board in \(cleanup ? L("Korean", "English") : "the language of the latest user message unless it requests another language").
             Do not use tools, change files, or run commands.
             """
-            let result = requestDebate(moderator, prompt, 180, cancellation, hard: true)
+            let result = requestDebate(turn, moderator, prompt, 180, cancellation, hard: true)
             if cancellation.isCancelled { break }
             guard case .success(let text) = result, let decision = DebateDecision.parse(text, team: team) else {
                 reason = L("대표의 진행 판단을 받지 못해 토론을 종료했습니다.", "Moderator decision failed. Debate ended."); break
@@ -329,7 +329,7 @@ extension Discussion {
             }
             let started = Date()
             let ran = AnswerModel()
-            let speech = requestDebate(account, debateSpeech(turn, account, rules: rules, focus: focus, transcript: transcript, opening: false, cleanup: cleanup),
+            let speech = requestDebate(turn, account, debateSpeech(turn, account, rules: rules, focus: focus, transcript: transcript, opening: false, cleanup: cleanup),
                                        300, cancellation, hard: true, web: !cleanup, progress: ran.watch())
             if cancellation.isCancelled { break }
             count += 1 // Failed attempts count too, so the loop is always bounded.
@@ -339,11 +339,11 @@ extension Discussion {
             case .success(let text):
                 successful.insert(account.id)
                 let harvest = cleanup ? Pictures.Harvest(text: text, images: [])
-                    : collectPictures(text, account: account, since: started, id: id, cancellation: cancellation, ran: ran)
+                    : collectPictures(turn, text, account: account, since: started, id: id, cancellation: cancellation, ran: ran)
                 entry = .reply(round: 1, speaker: label(account), text: harvest.text)
                 entry.images = harvest.images.isEmpty ? nil : harvest.images
                 entry.model = ran.name
-                sharePictures(harvest.images, by: label(account))
+                sharePictures(turn, harvest.images, by: label(account))
                 if !board.isEmpty { transcript += "\n\n[Moderator board]\n" + board }
                 transcript += "\n\n[Moderator focus]\n" + focus
                 transcript += "\n\n[\(label(account))]\n" + entry.text
@@ -370,9 +370,9 @@ extension Discussion {
             let missing = team.filter { !successful.contains($0.id) }.map(label)
             // An app meeting other than the memory cleanup (KnowledgeReview) brings its own result format.
             let final = cleanup ? resultPrompt ?? ProjectMemoryCleanupLink.resultPrompt : Self.meetingFinal(missing: missing, caller: turn.heldBy)
-            let result = meeting != nil ? requestDebate(moderator, Self.debateContext(rules: rules, transcript: transcript) + "\n"
+            let result = meeting != nil ? requestDebate(turn, moderator, Self.debateContext(rules: rules, transcript: transcript) + "\n"
                 + (board.isEmpty ? "" : "Moderator board:\n" + board + "\n") + "End reason: \(ending)\n" + final
-                + "\n\(cleanup ? "" : pictureRule(moderator))\nDo not change files or execute commands.", 180, cancellation, hard: true, progress: ran.watch()) : requestDebate(moderator, """
+                + "\n\(cleanup ? "" : pictureRule(moderator))\nDo not change files or execute commands.", 180, cancellation, hard: true, progress: ran.watch()) : requestDebate(turn, moderator, """
                 \(Self.debateContext(rules: rules, transcript: transcript))
                 [MODE3 FINAL]
                 Write the final answer to the latest user question, using the best of what the team found.
@@ -391,7 +391,7 @@ extension Discussion {
                 switch result {
                 case .success(let text):
                     let harvest = cleanup ? Pictures.Harvest(text: text, images: [])
-                        : collectPictures(text, account: moderator, since: finalStarted, id: id, index: index, cancellation: cancellation, ran: ran)
+                        : collectPictures(turn, text, account: moderator, since: finalStarted, id: id, index: index, cancellation: cancellation, ran: ran)
                     changeTurn(id, index, save: true) {
                         $0.final = harvest.text; $0.finalBy = self.label(moderator); $0.finalModel = ran.name
                         $0.finalImages = harvest.images.isEmpty ? nil : harvest.images

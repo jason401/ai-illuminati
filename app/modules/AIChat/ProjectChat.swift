@@ -777,7 +777,7 @@ extension Discussion {
                     kept = shown
                     markReview(id: id, index: index, found, counts: counts)
                 }
-                let harvest = collectPictures(kept, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
+                let harvest = collectPictures(self.turn, kept, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 let text = harvest.text
                 let whole = goalShown.isEmpty ? text : goalShown + "\n\n---\n\n**" + L("Goal 이어서", "Goal continues") + " · " + speaker + "**\n\n" + text
                 changeTurn(id, index, save: true) {

@@ -6,6 +6,18 @@ import AIProjects
 import AISpaces
 @testable import AIChat
 
+// A chat's own values carrying the chat's models (tests set a fake), as a worker's answer carries the worker's
+// (TurnContext.forWorker): what a test hands requestDebate / collectPictures / sharePictures on a chat outside an answer.
+func answerTurn(_ chat: Discussion) -> TurnContext {
+    let own = chat.turn
+    var turn = TurnContext(room: own.room, cancellation: own.cancellation, steer: own.steer, models: chat.models, answer: own.answer,
+                           pictures: own.pictures, shared: own.shared)
+    turn.sessionRoom = own.sessionRoom; turn.documentText = own.documentText; turn.materials = own.materials; turn.workspace = own.workspace
+    turn.adversarial = own.adversarial; turn.meeting = own.meeting; turn.heldBy = own.heldBy; turn.speechLength = own.speechLength
+    turn.digestViews = own.digestViews
+    return turn
+}
+
 // What each AI's command line tool is started with (program, arguments, environment, folder, process group),
 // captured through the app's own way in (Discussion.requestDebate) and compared with run_conditions.golden.
 // Nothing is started: Answerer.launchForTests takes the launch. Kinds per provider:
@@ -95,7 +107,7 @@ func runConditionsCapture() -> String {
         for (kind, binding) in kinds where !(account.provider == .gemini && binding == nil) {
             var launches: [Answerer.Launch] = []
             Answerer.launchForTests = { launch in launches.append(launch); return .success("captured") }
-            let result = chat.requestDebate(account, "Say hi.", 60, DebateCancellation(), workspace: binding)
+            let result = chat.requestDebate(answerTurn(chat), account, "Say hi.", 60, DebateCancellation(), workspace: binding)
             out += "== \(account.provider.rawValue) \(kind)\n"
             switch result {
             case .success(let text): out += "result: \(text)\n"
@@ -109,8 +121,8 @@ func runConditionsCapture() -> String {
         for binding in [nil, WorkspaceBinding(roots: folder)] {
             var launches: [Answerer.Launch] = []
             Answerer.launchForTests = { launch in launches.append(launch); return .success("captured") }
-            _ = chat.requestDebate(account, "Say hi.", 60, DebateCancellation(), hard: true, workspace: binding)
-            _ = chat.requestDebate(account, "Say hi.", 60, DebateCancellation(), workspace: binding)
+            _ = chat.requestDebate(answerTurn(chat), account, "Say hi.", 60, DebateCancellation(), hard: true, workspace: binding)
+            _ = chat.requestDebate(answerTurn(chat), account, "Say hi.", 60, DebateCancellation(), workspace: binding)
             let levels = launches.map { launch in launch.arguments.firstIndex(of: "--effort").map { launch.arguments[$0 + 1] } ?? "none" }
             expect(levels == ["high", "medium"], "requestDebate hard: high, then medium again (\(binding == nil ? "plain" : "folder")): \(levels)")
         }
@@ -123,8 +135,8 @@ func runConditionsCapture() -> String {
         for binding in [nil, WorkspaceBinding(roots: folder)] {
             var launches: [Answerer.Launch] = []
             Answerer.launchForTests = { launch in launches.append(launch); return .success("captured") }
-            _ = chat.requestDebate(claude, "Say hi.", 60, DebateCancellation(), hard: true, workspace: binding)
-            _ = chat.requestDebate(other, "Say hi.", 60, DebateCancellation(), workspace: binding)
+            _ = chat.requestDebate(answerTurn(chat), claude, "Say hi.", 60, DebateCancellation(), hard: true, workspace: binding)
+            _ = chat.requestDebate(answerTurn(chat), other, "Say hi.", 60, DebateCancellation(), workspace: binding)
             let first = launches.first?.arguments ?? [], second = launches.dropFirst().first?.arguments ?? []
             func after(_ args: [String], _ flag: String) -> String? { args.firstIndex(of: flag).map { args[$0 + 1] } }
             expect(after(first, "--model") == "sonnet" && after(first, "--effort") == "low",
@@ -538,7 +550,7 @@ private func testCapabilityLaunches() {
             keptBuiltIn = Set(writable) == [own.path, spaces.path] && screenNames.isSubset(of: listed(manifest))
             return .success("captured")
         }
-        _ = chat.requestDebate(account, "Say hi.", 60, DebateCancellation(), workspace: builtIn, screen: chat.screenAnswer(account, room: chat.currentID, index: 0))
+        _ = chat.requestDebate(answerTurn(chat), account, "Say hi.", 60, DebateCancellation(), workspace: builtIn, screen: chat.screenAnswer(account, room: chat.currentID, index: 0))
         expect(keptBuiltIn, "\(provider): screen viewing keeps the chat and Spaces folders writable")
 
         let image = root.appendingPathComponent("screen-attachment.png")
@@ -555,7 +567,7 @@ private func testCapabilityLaunches() {
             attached = hasImage && listed(screenManifest(args)) == screenNames
             return .success("captured")
         }
-        _ = chat.requestDebate(account, "Look at the attachment.", 60, DebateCancellation(), screen: chat.screenAnswer(account, room: chat.currentID, index: 0))
+        _ = chat.requestDebate(answerTurn(chat), account, "Look at the attachment.", 60, DebateCancellation(), screen: chat.screenAnswer(account, room: chat.currentID, index: 0))
         Answerer.launchForTests = nil
         expect(attached, "\(provider): an attached picture can be sent with the screen-only bridge")
         AICapabilities.set(.off, for: account, .screen)

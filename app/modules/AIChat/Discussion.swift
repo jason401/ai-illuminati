@@ -194,7 +194,7 @@ public final class Discussion: ObservableObject {
     // the first drawer (pictureDrawers); one out of usage or failing hands it to the next, this Mac's picture model too.
     // A request that starts from a chat picture ("from:", "edit:") is drawn only here: a cloud maker cannot see it.
     // `ran`: the call's model notes, which also name the Codex thread / agy conversation its image tool saved into.
-    func collectPictures(_ text: String, account: Account, since: Date, id: UUID, index: Int? = nil,
+    func collectPictures(_ turn: TurnContext, _ text: String, account: Account, since: Date, id: UUID, index: Int? = nil,
                          cancellation: DebateCancellation? = nil, ran: AnswerModel? = nil) -> Pictures.Harvest {
         let requests = Pictures.requestBlocks(in: text)
         var drawn: [[Data]?] = []
@@ -215,7 +215,7 @@ public final class Discussion: ObservableObject {
                 while files == nil, !token.isCancelled, let next = pictureDrawers(for: account, chat: id, excluded: excluded.union(skipped)).first {
                     guard let maker = next else {
                         let part = requests.count > 1 ? " \(n + 1)/\(requests.count)" : ""
-                        switch drawHere(block.request, label: part, id: id, index: index, token: token) {
+                        switch drawHere(block.request, label: part, id: id, index: index, token: token, models: turn.models) {
                         case .success(let done):
                             files = [done.png]; picture = done.made; why = nil
                             // Last: the makers it stood in for, out of usage or failed (none when it drew first by choice).
@@ -231,7 +231,7 @@ public final class Discussion: ObservableObject {
                     guard permits(maker, room: id) else { excluded.insert(maker.id); continue }
                     if let index { changeTurn(id, index) { $0.status = L("\(self.label(maker))가 그림 그리는 중…", "\(self.label(maker)) is drawing…") } }
                     let started = Date()
-                    switch models.answer(maker, prompt: Pictures.makerPrompt(block.request, paints: ModelHub.info(maker).abilities.contains(.pictures)), timeout: 600, cancel: token, web: false) {
+                    switch turn.models.answer(maker, prompt: Pictures.makerPrompt(block.request, paints: ModelHub.info(maker).abilities.contains(.pictures)), timeout: 600, cancel: token, web: false) {
                     case .success(let reply):
                         let made = Pictures.made(by: maker, reply: reply, since: started)
                         if made.isEmpty { excluded.insert(maker.id); tried.append(label(maker)) } else { files = made }
@@ -253,12 +253,12 @@ public final class Discussion: ObservableObject {
             }
         }
         // Image files the reply shows with show_image or ![…](path): from the chat folder or the folders this answer could see.
-        let folders = Self.pictureFolders(id, roots: activeWorkspace?.roots ?? [])
+        let folders = Self.pictureFolders(id, roots: turn.workspace?.roots ?? [])
         let shown = PictureLink.shared.take(room: id, asker: account.id, since: since)
-        pictureLock.lock(); defer { pictureLock.unlock() }
-        let harvest = Pictures.harvest(text, account: account, since: since, conversationID: id, number: nextPicture, drawn: drawn,
+        let numbers = turn.pictures; numbers.lock.lock(); defer { numbers.lock.unlock() }
+        let harvest = Pictures.harvest(text, account: account, since: since, conversationID: id, number: numbers.next, drawn: drawn,
                                        paints: paints(account), folders: folders, shown: shown, sessions: ran?.sessions, failures: failures, made: made)
-        nextPicture += harvest.images.count
+        numbers.next += harvest.images.count
         guard !stoodIn.isEmpty else { return harvest }
         // Slower than the cloud makers and without their words: say why the picture looks different.
         var noted = harvest
@@ -270,7 +270,7 @@ public final class Discussion: ObservableObject {
 
     // One ```picture request drawn by this Mac's picture model, its steps in the turn's status line. A request written for
     // a cloud maker ("…the sign says \"OPEN\"…") goes to a model that writes words when one is here (Pictures.forMac).
-    private func drawHere(_ request: String, label: String, id: UUID, index: Int?, token: DebateCancellation) -> Result<ModelPicture, ModelFailure> {
+    private func drawHere(_ request: String, label: String, id: UUID, index: Int?, token: DebateCancellation, models: ChatModelAccess) -> Result<ModelPicture, ModelFailure> {
         if let index { changeTurn(id, index) { $0.status = L("이 Mac이 그림\(label) 그리는 중…", "This Mac is drawing picture\(label)…") } }
         let steps: (Int, Int) -> Void = { step, of in
             if let index { self.changeTurn(id, index) { $0.status = L("이 Mac이 그림\(label) 그리는 중 \(step)/\(of)", "This Mac is drawing picture\(label) \(step)/\(of)") } }
@@ -459,14 +459,14 @@ public final class Discussion: ObservableObject {
         }
     }
 
-    // Every AI that speaks after this sees these pictures.
-    func sharePictures(_ images: [ChatImage], by speaker: String) {
+    // Every AI that speaks after this in `turn`'s answer sees these pictures.
+    func sharePictures(_ turn: TurnContext, _ images: [ChatImage], by speaker: String) {
         guard !images.isEmpty else { return }
-        pictureLock.lock(); defer { pictureLock.unlock() }
+        let shared = turn.pictures; shared.lock.lock(); defer { shared.lock.unlock() }
         for image in images {
-            activeImages.append(image.url)
-            imageNumber += 1
-            imageContext += (imageContext.isEmpty ? "" : "\n") + "Image \(imageNumber): \(image.name.replacingOccurrences(of: ".png", with: "")) drawn by \(speaker)" + Self.madeNote(image)
+            shared.images.append(image.url)
+            shared.number += 1
+            shared.context += (shared.context.isEmpty ? "" : "\n") + "Image \(shared.number): \(image.name.replacingOccurrences(of: ".png", with: "")) drawn by \(speaker)" + Self.madeNote(image)
         }
     }
 
@@ -675,7 +675,7 @@ public final class Discussion: ObservableObject {
         currentID = room
         self.host = host
         _ = parts   // Bind while the weak host is alive.
-        answer = host.answer; models = host.models
+        answer = host.answer; models = host.models; turn = TurnContext(models: host.models)   // startTurn replaces it; hidden meetings keep it
         routeJudge = host.routeJudge
         useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
     }
@@ -1655,11 +1655,11 @@ public final class Discussion: ObservableObject {
                 // Work while another writer holds the project: no waiting (only a goal waits), the plan and the card instead.
                 if route == .work {
                     do {
-                        guard let got = try worker.acquireWaiting(id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(id, index, stopped: true) }
+                        guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(id, index, stopped: true) }
                         projectLocks = got.locks; waited = got.waited
                     } catch where ProjectWork.isBusy(error.localizedDescription) && !todoRun {
                         let lead = Array((handLocal.map { [$0] } ?? (opinionMembers.isEmpty ? team.map(\.id) : opinionMembers)).prefix(1))
-                        return worker.answerBusy(question: question, history: history, rules: rules, config: config, holder: holder,
+                        return worker.answerBusy(worker.turn, question: question, history: history, rules: rules, config: config, holder: holder,
                                                  note: Self.routeNote(.work, by: by, names: lead.map(name), forced: forced != nil),
                                                  planned: by == L("규칙", "rule") || (forced == .work && history.last?.question == question),
                                                  answering: lead, cancellation: cancellation, id: id, index: index)
@@ -1707,12 +1707,12 @@ public final class Discussion: ObservableObject {
             } else if solo {
                 var waited = false
                 do {
-                    guard let got = try worker.acquireWaiting(id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(id, index, stopped: true) }
+                    guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(id, index, stopped: true) }
                     projectLocks = got.locks; waited = got.waited
                 } catch where project && !todoRun && ProjectWork.isBusy(error.localizedDescription) {
                     // Work picked with @ while another job writes the project: the plan and the card, as above.
                     let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
-                    return worker.answerBusy(question: question, history: history, rules: rules, config: config, holder: holder,
+                    return worker.answerBusy(worker.turn, question: question, history: history, rules: rules, config: config, holder: holder,
                                              note: localNote ?? Self.routeNote(.work, by: nil, names: called.prefix(1).map(name), forced: true),
                                              planned: false, answering: Array(called.prefix(1)), cancellation: cancellation, id: id, index: index)
                 } catch { return worker.finish(id, index, error: error.localizedDescription) }

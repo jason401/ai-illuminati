@@ -78,45 +78,46 @@ extension Discussion {
     }
 
     // fresh: a shorter prompt (summary + recent turns) for an AI that starts without a session it can resume.
-    func requestDebate(_ account: Account, _ prompt: String, _ timeout: TimeInterval, _ token: DebateCancellation, hard: Bool = false, web: Bool = false,
+    // `turn`: the answer's values, read when the call is made (pictures under their lock, models the answer's).
+    func requestDebate(_ turn: TurnContext, _ account: Account, _ prompt: String, _ timeout: TimeInterval, _ token: DebateCancellation, hard: Bool = false, web: Bool = false,
                        fresh: String? = nil, workspace: WorkspaceBinding? = nil, screen: ChatApp.ScreenAnswer? = nil, steering: SteerChannel? = nil,
                        progress: ((AnswerProgress) -> Void)? = nil) -> Result<String, ModelFailure> {
         // `workspace` replaces the chat's folders for this one request (a read-only view for a second AI).
-        let activeWorkspace = workspace ?? self.activeWorkspace
-        guard permits(account, room: activeSessionRoom ?? currentID) else { return .failure(Enterprise.blocked(account)) }
-        let picks = chatPicks(account, room: activeSessionRoom ?? currentID)
+        let workspace = workspace ?? turn.workspace
+        guard permits(account, room: turn.sessionRoom ?? currentID) else { return .failure(Enterprise.blocked(account)) }
+        let picks = chatPicks(account, room: turn.sessionRoom ?? currentID)
         let progress = Discussion.notingEffort(progress, account, hard: hard, picks: picks)
         let selected: [MaterialContext.Part] = []
         let materialText = selected.isEmpty ? "" : "\n[Selected source excerpts; not an exhaustive review. Use Collaboration for full coverage.]\n" + MaterialContext.quote(selected)
-        pictureLock.lock(); let shared = activeImages, sharedContext = imageContext; pictureLock.unlock()
+        turn.pictures.lock.lock(); let shared = turn.pictures.images, sharedContext = turn.pictures.context; turn.pictures.lock.unlock()
         let pictures = shared + selected.flatMap(\.images)
-        func wrap(_ text: String) -> String { materialText + (activeDocumentText.isEmpty ? "" : activeDocumentText + "\n") + text + (sharedContext.isEmpty ? "" : "\n" + sharedContext) }
+        func wrap(_ text: String) -> String { materialText + (turn.documentText.isEmpty ? "" : turn.documentText + "\n") + text + (sharedContext.isEmpty ? "" : "\n" + sharedContext) }
         let full = wrap(prompt)
         let start = fresh.map(wrap) ?? full
         func conditions() -> RunConditions {
-            let room = activeSessionRoom ?? currentID
-            let invocation = activeWorkspace.map { WorkspaceInvocation(binding: $0, room: room) }
+            let room = turn.sessionRoom ?? currentID
+            let invocation = workspace.map { WorkspaceInvocation(binding: $0, room: room) }
             return Discussion.steered(.app(account, invocation, screen: screen), steering).thinkingHard(hard).picking(model: picks.model, effort: picks.effort, room: room.uuidString)
         }
         // What the call carries, the same with a session or without (what a fake answers by; until 2026-12-28 a session
         // call was always .chat, which no fake takes, so tests with a session reached the real CLI): the folders, else
         // Mac control's screen tools (.chat: no fake bypasses them), else pictures, else nothing (a plain answer).
         // Without folders the conditions are built here to know whether screen tools came (they start Mac control).
-        let early = activeWorkspace == nil && screen != nil ? conditions() : nil
-        let kind: ChatCall.Kind = activeWorkspace.map { .workspace($0) }
+        let early = workspace == nil && screen != nil ? conditions() : nil
+        let kind: ChatCall.Kind = workspace.map { .workspace($0) }
             ?? (early?.screenTools != nil ? .chat : pictures.isEmpty ? .plain : .pictures)
         let run: () -> RunConditions = { early ?? conditions() }
         // Only dedicated Claude / ChatGPT accounts keep sessions; others (Gemini) take the normal path.
-        if let room = activeSessionRoom, ModelHub.sessions(account) != nil {
+        if let room = turn.sessionRoom, ModelHub.sessions(account) != nil {
             let sessions = ChatCall.Sessions(room: room, speaker: label(account), fresh: fresh.map(wrap),
                                              note: { text in DispatchQueue.main.async { self.sessionNote = text } })
-            return models.ask(account, ChatCall(kind: kind, prompt: full, images: pictures, timeout: timeout, web: web, run: run, sessions: sessions),
-                              cancel: token, progress: progress)
+            return turn.models.ask(account, ChatCall(kind: kind, prompt: full, images: pictures, timeout: timeout, web: web, run: run, sessions: sessions),
+                                   cancel: token, progress: progress)
         }
         // Without folders too the chat's conditions go along: the stream and model name (progress), steering, and the
         // room a model on this Mac stays pinned to (until 2026-12-28 this path dropped them).
-        return models.ask(account, ChatCall(kind: kind, prompt: start, images: pictures, timeout: timeout, web: web, run: run),
-                          cancel: token, progress: progress)
+        return turn.models.ask(account, ChatCall(kind: kind, prompt: start, images: pictures, timeout: timeout, web: web, run: run),
+                               cancel: token, progress: progress)
     }
 }
 

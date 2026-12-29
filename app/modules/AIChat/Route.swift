@@ -537,7 +537,8 @@ extension Discussion {
     // Work asked while another job writes the project (on the worker's queue): nothing waits for it. With a plan already
     // answered (a "가자" after an offer, "Run as work" on an answer) only the card; else the same AI answers the plan read
     // only and the card goes under it. The card does nothing until the user picks (busyToTodo, busyLater, busyRunNow).
-    func answerBusy(question: String, history: [ChatTurn], rules: String, config: ChatConfiguration, holder: String, note: String,
+    // `turn`: the answer's values (the worker's); the plan is answered in their read-only view.
+    func answerBusy(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, config: ChatConfiguration, holder: String, note: String,
                     planned: Bool, answering: [String], cancellation: DebateCancellation, id: UUID, index: Int) {
         let shown = note + L(" · \(holder) 작업 중이라 계획만", " · \(holder) is working, so the plan only")
         if planned || answering.isEmpty {
@@ -556,9 +557,11 @@ extension Discussion {
             return endSolo(id, index, stopped: false)
         }
         changeTurn(id, index, save: true) { $0.route = RouteChoice.one.route; $0.routeOne = true; $0.routeNote = shown }
-        let binding = activeWorkspace ?? soloBinding(id)
-        activeWorkspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
-        let peer = beginPeer(id: id, index: index, question: question, binding: activeWorkspace ?? binding, cancellation: cancellation)
+        var turn = turn
+        let binding = turn.workspace ?? soloBinding(id)
+        turn.workspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
+        self.turn = turn   // runSolo reads the worker's values until it takes them as an argument (E3d2)
+        let peer = beginPeer(id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
         runSolo(question: question, history: history, rules: rules, config: config, mentions: answering, cancellation: cancellation,
                 id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder))
         endPeer(peer)

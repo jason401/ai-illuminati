@@ -154,7 +154,6 @@ extension Discussion {
                          "Meeting… (\(names.joined(separator: ", "))) · see \"Show the meeting\" below")
         }
         let (meeting, folder) = Self.meetingTurn(turn, room: room, binding: soloBinding(id))
-        self.turn = meeting   // requestDebate and the pictures read the worker's values until they take them as an argument (E3d1)
         let brief = Self.meetingBrief(state: Self.loadState(id), history: history, source: folder.appendingPathComponent(Self.meetingSource).path)
         let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
         let result = runDebate(meeting, question: question, history: [], rules: rules, team: team, leader: leader, perAI: Self.meetingTurnsPerAI,

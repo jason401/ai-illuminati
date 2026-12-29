@@ -276,6 +276,14 @@ final class TurnShared { … }           // lock으로 지키는 상자. 어느 
   ProjectMemoryCleanup)용으로 남아 자기 `turn`에 `meetingTurn`을 적용한다. `holdMeeting`은 `TurnContext(room:cancellation: child, models: worker.models)`+`heldBy`.
 - **E3c2 토론 실행이 인자로**: `runDebate`·`runVote`·`runCollaboration`·`runSequential`·옛 mode 1 `run(question:summary:…)`(Debate·Vote·Collaboration·Discussion).
 - **E3d1 자료·판정 쪽**: Attachments(자료·그림 묻기), Route(`opinionView` 경로), ChatGoal의 1곳.
+  **끝(2026-12-29)**: `requestDebate(_ turn:…)`(turn.workspace·sessionRoom·documentText·pictures, `turn.models.ask`), `collectPictures(_ turn:…)`
+  (turn.workspace의 폴더, `turn.pictures.next`, 그림 그리는 AI·이 Mac도 `turn.models`), `sharePictures(_ turn:…)`(`turn.pictures`), `answerBusy(_ turn:…)`,
+  `acquireWaiting(_ turn:…)`. Debate·Vote는 자기 `turn`, Solo·ProjectChat은 E3d2까지 `self.turn`을 넘긴다(부르는 시점에 읽던 것과 같은 값).
+  `runMeeting`의 `self.turn = meeting` 다리는 지웠고, `answerBusy`는 읽기 전용 view를 넣은 값을 `self.turn`에 다리로 둔다(`runSolo`가 E3d2까지 읽음).
+  `ChatCall.run`의 조건 closure는 sessionRoom을 CLI가 시작할 때 읽던 것을 값으로 읽는다: 답 중간에 안 바뀌는 필드라 같음(목록 (2)).
+  worker의 기본 `turn`은 `TurnContext(models: host.models)`(`init(workerFor:)`): 배경 회의(KnowledgeReview·ProjectMemoryCleanup)가 `prepareMeeting`으로
+  이 값을 쓰므로, 그 `requestDebate`가 지금처럼 host의 models(테스트의 가짜)로 부른다. 답 밖에서 chat에 직접 부르는 테스트는 `answerTurn(chat)`
+  (run_conditions.swift: chat의 값 + chat.models)을 넘긴다. `reloadPictures`·`startDirectPicture`는 그대로(목록 (1): host 상자 / 번호는 지역 값).
 - **E3d2 Solo 쪽**: `runSolo`와 그 아래(Solo, Peer의 `beginPeer`, ProjectChat의 Solo 경로). `activeWorkspace` 40곳 중 남은 것 전부.
 - **E3e forwarding 지우기**: `active*`·그림 변수 계산 속성을 지운다. 컴파일 오류가 나는 곳이 남은 호출부다. I3 확인. 남는 곳으로 이미 아는 것:
   `finish(_:_:error:)`(2165행~)가 `endPeer(activePeerSession)`와 `runCancellation?.isCancelled`를 읽음 → `finish`가 `turn`을 받는다(E5의 `RunHost.finish`도).

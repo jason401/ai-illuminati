@@ -95,7 +95,7 @@ extension Discussion {
         var options = VoteCount.options(in: question)
         if options.isEmpty {
             changeTurn(id, index) { $0.status = L("\(self.label(moderator))가 선택지를 정리하는 중…", "\(self.label(moderator)) is drafting the choices…") }
-            let result = requestDebate(moderator, """
+            let result = requestDebate(turn, moderator, """
                 \(Self.debateContext(rules: rules, transcript: transcript))
                 [MODE4 OPTIONS]
                 The user wants the AIs to vote on the latest user message. Turn it into 2–\(VoteCount.maxOptions) clear, mutually exclusive
@@ -141,7 +141,7 @@ extension Discussion {
             group.enter()
             DispatchQueue.global().async {
                 let ran = AnswerModel()
-                let result = self.requestDebate(account, prompt, 300, cancellation, hard: true, web: true, progress: ran.watch())
+                let result = self.requestDebate(turn, account, prompt, 300, cancellation, hard: true, web: true, progress: ran.watch())
                 defer { group.leave() }
                 guard !cancellation.isCancelled else { return }
                 var entry: ChatTurn.Entry

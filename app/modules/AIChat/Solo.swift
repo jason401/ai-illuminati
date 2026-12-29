@@ -971,7 +971,7 @@ extension Discussion {
                     defer { group.leave() }
                     let started = Date()
                     let brief = self.briefPrompt(account, chat: id, history: history, question: question)
-                    let result = self.requestDebate(account, brief ?? Self.soloContext(rules: rules, transcript: asked) + "\n[SOLO TURN]\n" + instruction,
+                    let result = self.requestDebate(self.turn, account, brief ?? Self.soloContext(rules: rules, transcript: asked) + "\n[SOLO TURN]\n" + instruction,
                                                     binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, hard: called.count > 1, web: true,
                                                     fresh: brief == nil ? freshTranscript.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil,
                                                     workspace: toolsBinding,
@@ -988,7 +988,7 @@ extension Discussion {
                         self.notePeerOutcome(account, reply: raw)
                         if let newState, k == 0 { self.saveState(newState, room: id, index: index) }
                         if k == 0 { self.deliverSpaceBuild(raw, room: id, turn: index, cancellation: cancellation) }
-                        let harvest = self.collectPictures(text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
+                        let harvest = self.collectPictures(self.turn, text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                         entry = .init(round: 1, speaker: speaker, text: harvest.text, failed: false, model: ran.name)
                         entry.stats = ran.stats
                         entry.images = harvest.images.isEmpty ? nil : harvest.images
@@ -1109,7 +1109,7 @@ extension Discussion {
             }
             let ran = AnswerModel()
             // Full access works on its own for long (tests, builds): the same 8 hours as a called AI, not 15 minutes.
-            let result = requestDebate(account, prompt, binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, web: true,
+            let result = requestDebate(self.turn, account, prompt, binding.fullAccess == true ? 8 * 3600 : Self.soloTimeout, cancellation, web: true,
                                        fresh: brief == nil ? fresh.map { $0 + "\n[SOLO TURN]\n" + instruction } : nil, workspace: binding,
                                        screen: screenAnswer(account, room: id, index: index), steering: steer, progress: ran.watch(progress))
             if cancellation.isCancelled { break }
@@ -1120,7 +1120,7 @@ extension Discussion {
                 notePeerOutcome(account, reply: raw)
                 if let newState { self.saveState(newState, room: id, index: index) }
                 deliverSpaceBuild(raw, room: id, turn: index, cancellation: cancellation)
-                let harvest = collectPictures(text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
+                let harvest = collectPictures(self.turn, text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 var changes = Self.changes(own, since: before)
                 if var made = backup, (try? made.finish()) != nil { changes += made.changes.filter { $0.kind != "directory" } }
                 let sessions = activeSessionRoom != nil

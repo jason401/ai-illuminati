@@ -69,7 +69,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
             .padding(.horizontal, 10)
             // Other chats stay usable while one answers (Discussion.maxRunning at once).
             .disabled(discussion.importingMaterials)
-            pinnedChats(SidebarProjects.pinned(grouped))
+            pinnedChats(SidebarProjects.pinned(grouped), projects: grouped.projects)
             if !discussion.sidebarSearching {
                 workingChats
                 unreadChats
@@ -92,7 +92,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                             }
                             .buttonStyle(.plainHit).disabled(discussion.running || discussion.importingMaterials)
                         } else {
-                            ForEach(grouped.projects) { projectGroup($0) }
+                            ForEach(grouped.projects) { projectGroup($0, projects: grouped.projects) }
                         }
                         SpaceSidebarSection(discussion: discussion); sharedFolders
                         // Loose pinned chats stay at the top of Recents too.
@@ -104,7 +104,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                                 let page = SidebarFold.recentsPage
                                 let open = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
                                 let listed = SidebarFold.listed(recents, limit: folds.limit("recents", page: page), open: open)
-                                ForEach(listed) { chatGroup($0) }
+                                ForEach(listed) { chatGroup($0, projects: grouped.projects) }
                                 moreRow("recents", page: page, total: recents.count, listed: listed.count)
                             }
                         }
@@ -165,13 +165,13 @@ struct ChatSidebar<Model: ChatSettings>: View {
         moreRow(Self.searchFold, page: page, total: found.total, listed: found.results.count)
     }
 
-    @ViewBuilder private func pinnedChats(_ chats: [Conversation]) -> some View {
+    @ViewBuilder private func pinnedChats(_ chats: [Conversation], projects: [ProjectGroup]) -> some View {
         if !chats.isEmpty {
             VStack(alignment: .leading, spacing: 1) {
                 SidebarHeader(title: L("고정됨", "Pinned"), fold: "pinned")
                 if !folds.isFolded("pinned") {
                     fixedSidebarRows(rowHeight: ChatViewSize.sidebarChatRowHeight, maxRows: SidebarFold.topSectionPage) {
-                        ForEach(chats) { chatGroup($0) }
+                        ForEach(chats) { chatGroup($0, projects: projects) }
                     }
                 }
             }
@@ -352,11 +352,11 @@ struct ChatSidebar<Model: ChatSettings>: View {
     }
 
     // The same items in the ⋯ menu and on right-click.
-    @ViewBuilder private func chatMenu(_ conversation: Conversation) -> some View {
+    @ViewBuilder private func chatMenu(_ conversation: Conversation, projects: [ProjectGroup]) -> some View {
         Button(L("이름 바꾸기…", "Rename…")) { discussion.rename(conversation.id) }
         // A project chat too: pinned, it shows in Pinned at the top and stays in its folder.
         Button(conversation.pinned == true ? L("고정 해제", "Unpin") : L("맨 위에 고정", "Pin to top")) { discussion.togglePin(conversation.id) }
-        moveMenu(conversation)
+        moveMenu(conversation, projects: projects)
         if let todo = Discussion.todoToFinish(room: conversation.id, in: todos.snapshot) {
             Button(L("완료로 표시", "Mark as done")) { discussion.markTodoDone(todo.id) }
         }
@@ -372,9 +372,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
     }
 
     // The same as dragging the chat onto a project folder: the projects it can go into.
-    @ViewBuilder private func moveMenu(_ conversation: Conversation) -> some View {
-        let projects = SidebarProjects.group(discussion.listedConversations.filter(\.hasContent), todo: todos.snapshot, pinned: folds.pinnedProjects,
-                                             names: projectInfo.names).projects
+    @ViewBuilder private func moveMenu(_ conversation: Conversation, projects: [ProjectGroup]) -> some View {
         let targets = projects.filter {
             SidebarProjects.moveRefusal(conversation, into: $0, todo: todos.snapshot, running: false, mode: discussion.configuration(of: conversation.id).mode) == nil
         }
@@ -413,7 +411,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
 
     // A project folder: click to open its TODO board, double-click or the chevron to fold or unfold, + for a new chat in it,
     // right-click to pin. Inside: answering chats, ongoing TODOs, regular chats, and any finished chat in view.
-    @ViewBuilder private func projectGroup(_ group: ProjectGroup) -> some View {
+    @ViewBuilder private func projectGroup(_ group: ProjectGroup, projects: [ProjectGroup]) -> some View {
         let open = !folds.isFolded("project." + group.id)
         let openTodo = discussion.openTodoChat
         projectRow(group, open: open)
@@ -425,30 +423,30 @@ struct ChatSidebar<Model: ChatSettings>: View {
             if open {
                 // Chats answering now come first, then ongoing TODO chats.
                 ForEach(rooms.running) { room in
-                    if todoIDs.contains(room.id) { todoRoom(room, pieces: rooms.pieces[room.id]) } else { chatGroup(room, depth: 1) }
+                    if todoIDs.contains(room.id) { todoRoom(room, pieces: rooms.pieces[room.id], projects: projects) } else { chatGroup(room, depth: 1, projects: projects) }
                 }
-                ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id]) }
+                ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id], projects: projects) }
                 // Its own chats: the newest page and the open chat.
                 let key = SidebarFold.projectChatsPrefix + group.id, page = folds.projectPage
                 let current = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
                 let chats = SidebarFold.listedChats(rooms.chats, limit: folds.limit(key, page: page), open: current)
-                ForEach(chats.rows) { chatGroup($0, depth: 1) }
+                ForEach(chats.rows) { chatGroup($0, depth: 1, projects: projects) }
                 moreRow(key, page: page, total: chats.total, listed: chats.listed, depth: 1)
             }
             ForEach(SidebarProjects.visibleFinished(rooms.finished, pieces: rooms.pieces, open: openTodo,
                                                      searching: false)) {
-                todoRoom($0, pieces: rooms.pieces[$0.id], contextOnly: true)
+                todoRoom($0, pieces: rooms.pieces[$0.id], contextOnly: true, projects: projects)
             }
         }
     }
 
-    private func todoRoom(_ room: Conversation, pieces: TodoPieceGroup?, contextOnly: Bool = false) -> some View {
-        chatGroup(room, depth: 1, todo: todos.snapshot.items.first { $0.room == room.id }?.state, pieceNumber: nil) {
-            if let pieces { todoPieces(pieces, parent: room.id, contextOnly: contextOnly) }
+    private func todoRoom(_ room: Conversation, pieces: TodoPieceGroup?, contextOnly: Bool = false, projects: [ProjectGroup]) -> some View {
+        chatGroup(room, depth: 1, todo: todos.snapshot.items.first { $0.room == room.id }?.state, pieceNumber: nil, projects: projects) {
+            if let pieces { todoPieces(pieces, parent: room.id, contextOnly: contextOnly, projects: projects) }
         }
     }
 
-    @ViewBuilder private func todoPieces(_ pieces: TodoPieceGroup, parent: UUID, contextOnly: Bool) -> some View {
+    @ViewBuilder private func todoPieces(_ pieces: TodoPieceGroup, parent: UUID, contextOnly: Bool, projects: [ProjectGroup]) -> some View {
         let current = discussion.openTodoChat
         let running = discussion.runningTodoRooms
         let automatic = pieces.rows.contains { $0.id == current || running.contains($0.id) }
@@ -469,7 +467,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
             .accessibilityValue(shown ? L("펼쳐짐", "Expanded") : L("접힘", "Collapsed"))
         }
         ForEach(SidebarProjects.visiblePieces(pieces, open: current, contextOnly: contextOnly, expanded: shown)) {
-            chatGroup($0.chat, depth: 2, todo: $0.state, pieceNumber: $0.number)
+            chatGroup($0.chat, depth: 2, todo: $0.state, pieceNumber: $0.number, projects: projects)
         }
     }
 
@@ -580,12 +578,12 @@ struct ChatSidebar<Model: ChatSettings>: View {
     // A chat and, under it, the rooms attached to it, folded together behind one chip on its row (childrenShown,
     // Meeting.swift): sub-rooms by part, then meetings (the newest 5 until "show all"), then subagent records (working
     // ones first, the newest 8). depth 1: inside a project folder. todo: the state of the TODO this chat works on.
-    private func chatGroup(_ conversation: Conversation, depth: Int = 0, todo: TodoItem.State? = nil, pieceNumber: Int? = nil) -> some View {
-        chatGroup(conversation, depth: depth, todo: todo, pieceNumber: pieceNumber) { EmptyView() }
+    private func chatGroup(_ conversation: Conversation, depth: Int = 0, todo: TodoItem.State? = nil, pieceNumber: Int? = nil, projects: [ProjectGroup]) -> some View {
+        chatGroup(conversation, depth: depth, todo: todo, pieceNumber: pieceNumber, projects: projects) { EmptyView() }
     }
 
     @ViewBuilder private func chatGroup<Below: View>(_ conversation: Conversation, depth: Int, todo: TodoItem.State?, pieceNumber: Int?,
-                                                     @ViewBuilder below: () -> Below) -> some View {
+                                                     projects: [ProjectGroup], @ViewBuilder below: () -> Below) -> some View {
         let attached = discussion.meetings(of: conversation.id)
         let subs = discussion.subRooms(of: conversation.id)
         let meetings = attached.filter { $0.subOf == nil && $0.agentOf == nil }
@@ -595,7 +593,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                                     working: attached.filter { discussion.childWorking($0) }.count)
         let shown = children.total > 0 && discussion.childrenShown(conversation.id)
         let selectedChild = todo != nil && discussion.openTodoChat == conversation.id && discussion.currentID != conversation.id ? discussion.currentID : nil
-        chatRow(conversation, children: children, shown: shown, depth: depth, todo: todo, pieceNumber: pieceNumber)
+        chatRow(conversation, children: children, shown: shown, depth: depth, todo: todo, pieceNumber: pieceNumber, projects: projects)
         below()
         if shown || selectedChild != nil {
             ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, depth: depth) }
@@ -641,7 +639,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
     }
 
     private func chatRow(_ conversation: Conversation, children: ChatChildren = ChatChildren(), shown: Bool = false, depth: Int = 0, todo: TodoItem.State? = nil,
-                         pieceNumber: Int? = nil) -> some View {
+                         pieceNumber: Int? = nil, projects: [ProjectGroup]) -> some View {
         let selected = conversation.id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
         let hovered = discussion.hoverKey == conversation.id.uuidString
         let todoPrefix = "TODO · "
@@ -693,7 +691,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                 .accessibilityLabel(children.summary)
             }
             if conversation.hasContent && (hovered || selected) {
-                Menu { chatMenu(conversation) } label: { Image(systemName: "ellipsis").frame(width: 18, height: 18) }
+                Menu { chatMenu(conversation, projects: projects) } label: { Image(systemName: "ellipsis").frame(width: 18, height: 18) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .accessibilityLabel(L("대화 메뉴: ", "Chat options: ") + conversation.title)
             }
@@ -709,7 +707,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
         .onHover { inside in discussion.hover(conversation.id.uuidString, inside) }
         .help(dateText(conversation.updatedAt))
         .contextMenu {
-            if conversation.hasContent { chatMenu(conversation) }
+            if conversation.hasContent { chatMenu(conversation, projects: projects) }
         }
         // Drag it onto a project folder to put it in that project.
         .onDrag {

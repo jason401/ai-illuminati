@@ -396,6 +396,13 @@ draw·드래그, ChatSidebar·ChatComposer 호출부) → E4b `ConversationStore
 | 실행 중 상태가 host/worker 사이에서 다른 객체로 감 | worker도 자기 scheduler를 만들지 않는다: worker의 scheduler 관련 호출은 지금처럼 host로(`host` 확인 그대로) |
 | main 스레드 순서(afterRun이 같은 블록에서 다음 턴 시작, 686~689행 주석) | `runFinished`·`afterRun`·`flushQueue`를 한 객체로 같이 옮기고 호출 순서를 바꾸지 않는다. `testTodoStartRace`, `testQueuedMessages` |
 
+**E4d 끝(2026-12-29, 이동 `08c69685` + 수정 커밋)**: `RunScheduler`(RunScheduler.swift, internal)가 `workers`·`steers`·`sendAfterStop`과
+`runFinished`·`afterRun`·`enqueue`·`steerRead`·`flushQueue`·`registerWorker`·`runToken`을 갖고, worker 만들기 4곳(startTurn, 그림 바로 그리기,
+holdMeeting, MeetingRunner.open)은 모두 `scheduler.makeWorker`를 거친다. Discussion은 `lazy var scheduler`(host만, `assert(host == nil)`)와
+`RunSchedulerHost`(RunHost를 넓힌 protocol: runningRooms·stoppingRooms·hasWorkSlot·steering·prepare·sendToTodo·startTurn·selectImageLeader와 끝난 뒤
+처리 5개)로 연결한다. 남긴 것: `runningRooms`·`stoppingRooms`·`steering`(`@Published`, 화면이 봄), `subWaiting`·`joinWaiting`(Delegate가 씀, E5d),
+`maxRunning`·`hasWorkSlot`, `stop(room:)`·`sendQueueNow`·`editQueued`·`removeQueued`·`cancelAll`(forwarding). S1 변화 없음. Discussion.swift 2,207줄(기록만).
+
 ---
 
 ## 7. E5 실행 방식을 `ChatRun` protocol로 (위험 높음)

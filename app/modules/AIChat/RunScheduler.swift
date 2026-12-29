@@ -127,11 +127,13 @@ final class RunScheduler {
     }
 
     // The running answer read a message (background thread): it belongs to that turn now.
+    // The block holds the host itself (as it did before), so it never reads an unowned host that is gone.
     private func steerRead(_ text: String, room: UUID, index: Int) {
+        let host = self.host
         DispatchQueue.main.async {
-            guard let i = self.host.steering[room]?.firstIndex(where: { $0.text == text }), let pair = self.host.steering[room]?.remove(at: i) else { return }
-            let question = self.host.prepare(pair.message, room: room, forced: false).question
-            self.host.changeTurn(room, index, save: true) { $0.followUps = ($0.followUps ?? []) + [question] }
+            guard let i = host.steering[room]?.firstIndex(where: { $0.text == text }), let pair = host.steering[room]?.remove(at: i) else { return }
+            let question = host.prepare(pair.message, room: room, forced: false).question
+            host.changeTurn(room, index, save: true) { $0.followUps = ($0.followUps ?? []) + [question] }
         }
     }
 

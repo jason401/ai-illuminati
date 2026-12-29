@@ -626,8 +626,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         return .init(question: question, mentioned: mentioned, picked: picked, images: images)
     }
 
-    // Sent while the chat answers (RunScheduler.enqueue).
-    func enqueue(_ message: QueuedMessage, room: UUID) { scheduler.enqueue(message, room: room) }
+    // Sent while the chat answers (RunScheduler.enqueue; a worker's goes to its host).
+    func enqueue(_ message: QueuedMessage, room: UUID) { (host ?? self).scheduler.enqueue(message, room: room) }
 
     // A call's run conditions with the turn's channel (requestDebate, project work); the runtime uses it only for Claude.
     static func steered(_ run: RunConditions, _ channel: SteerChannel?) -> RunConditions { var run = run; run.steering = channel; return run }
@@ -698,7 +698,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     func sendQueueNow() {
         let room = currentID
         if running, let cancellation = debateCancellation {
-            scheduler.sendQueueAfterStop(room); stopping = true; cancellation.cancel()
+            (host ?? self).scheduler.sendQueueAfterStop(room); stopping = true; cancellation.cancel()
         } else if !running {
             attachmentError = flushQueue(room)
         }

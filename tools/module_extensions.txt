@@ -18,7 +18,7 @@ app/modules/AIChat/ChatWindow.swift	Account	each AI's name color in the chat win
 app/modules/AIChat/Enterprise.swift	EnterpriseLock	internal reading of one field (isPersonal)
 app/modules/AIChat/Pictures.swift	SpacePictures	the chat's picture maker writes the prompt for a Space's pictures
 app/modules/AIChat/Route.swift	LocalModel	routing asks the local model to sort a message (Route is the chat's)
-app/modules/AIChat/Solo.swift	SpaceStore	syncing the Spaces folder shrinks pictures with the chat's Pictures
+app/modules/AIChat/SpaceView.swift	SpaceStore	syncing the Spaces folder shrinks pictures with the chat's Pictures
 app/modules/AIChat/TodoChatsApp.swift	TodoScheduler	Discussion plugs into the scheduler as TodoChats (P0 seam)
 app/modules/AIProjects/ProjectWork.swift	ProjectBinding	one computed key (groupKey) of a Workspace value
 app/modules/AIWorkspace/Workspace.swift	GeminiLinks	the folder mode's note for agy, next to the folder rules it describes
@@ -37,7 +37,7 @@ own	app/modules/AIChat/ProjectCreate.swift	Discussion	wiring project creation ca
 own	app/modules/AIChat/RoomDocuments.swift	Discussion	room document session reset and attachment helpers (E2 ratchet)
 own	app/modules/AIChat/Route.swift	Discussion	message routing judge and opinion digest helpers (E2 ratchet)
 own	app/modules/AIChat/SidebarProjects.swift	Discussion	project board opening and sidebar project state (E2 ratchet)
-own	app/modules/AIChat/Solo.swift	Discussion	solo run mode, chat folders and Space lock lookup (E2 ratchet)
+own	app/modules/AIChat/Solo.swift	Discussion	the answer's instruction (soloInstruction, briefPrompt), read by SoloRun and ProjectChat (E2 ratchet)
 own	app/modules/AIChat/SpaceView.swift	Discussion	Space viewing and refinement actions (E2 ratchet)
 own	app/modules/AIChat/SubRoomViews.swift	Discussion	sub-room split watching and view state (E2 ratchet)
 own	app/modules/AIChat/TodoChatsApp.swift	Discussion	TodoChats protocol conformance for TodoScheduler (E2 ratchet)

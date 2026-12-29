@@ -922,16 +922,3 @@ extension Discussion {
         return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
     }
 }
-
-extension SpaceStore {
-    // The Spaces folder checked now (main thread): big picture files made smaller, the list and open pages refreshed.
-    func syncLibrary() -> [SpaceSyncNote] {
-        dispatchPrecondition(condition: .onQueue(.main))
-        let result = SpaceLibrary.sync { file in
-            Pictures.spaceDataURL(file, side: 3072).flatMap { url in url.firstIndex(of: ",").flatMap { Data(base64Encoded: String(url[url.index(after: $0)...])) } }
-        }
-        result.reshaped.forEach(dataChanged)
-        reload()
-        return result.notes
-    }
-}

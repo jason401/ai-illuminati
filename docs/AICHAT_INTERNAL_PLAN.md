@@ -20,7 +20,7 @@
 | # | 문장 | 확인 |
 |---|---|---|
 | I1 | `ChatWindow.swift`가 창 조립만 한다: 사이드바·입력·대화·머리는 각자 View 파일(E1) | 파일 목록 |
-| I2 | AIChat에서 `extension Discussion`이 있는 파일은 E2 목록에 있는 것뿐이고, 목록은 줄기만 한다(23 → E5 뒤 17 이하: 실행 파일 Meeting·Debate·Vote·Collaboration·Delegate·ChatGoal이 빠짐. 실행이 아닌 14개는 7.1) | E2 검사(실패) |
+| I2 | AIChat에서 `extension Discussion`이 있는 파일은 E2 목록에 있는 것뿐이고, 목록은 줄기만 한다(실행 파일 Meeting·Debate·Vote·Collaboration·Delegate·ChatGoal이 빠짐. 실행이 아닌 것은 7.1. 남는 줄은 줄마다 이유) | E2 검사(실패) |
 | I3 | Discussion에 `active*` 저장 변수가 없다. 한 번의 답에 필요한 값은 `TurnContext`로 인자로 간다 | `rg "var active[A-Z]" app/modules/AIChat` = 0 |
 | I4 | Discussion은 facade: 상태는 `ConversationStore`·`ChatNavigation`·`RunScheduler`가 갖는다. 줄 수 목표는 없다(사용자 결정 2026-12-29: 크기 상한을 두지 않는다) | 파일 목록 |
 | I5 | App이 보는 AIChat public 이름은 그대로다(이름·인자 같음. `@Published` 표시만 바뀔 수 있고 그때 `docs/api/AIChat.txt` 갱신 + MODULES.md 이유 한 줄) | S1, `rg "discussion\." app/macos` 결과가 고치지 않고 빌드됨 |
@@ -426,7 +426,8 @@ protocol RunHost: AnyObject {
     …
 }
 ```
-- **RunHost 크기 단위**: protocol 요구사항(함수·속성) 하나 = 1. 목표 25 이하. 계산만 하는 것은 static으로 빼서 세지 않는다.
+- **RunHost 범위**: 실행 여럿이 쓰는 것만 둔다. 한 실행 종류만 쓰는 것은 그 역할의 host protocol(예: `SoloHost: RunHost`)로, 계산만 하는 것은 static으로.
+  숫자 상한은 두지 않는다(사용자 결정 2026-12-29, `test_run_host.py` 삭제).
 - `startTurn`의 if 사슬(1.4)은 `let run: ChatRun = …` 고르기 + `run.run(turn, …, host: worker)`이 된다. 고르는 규칙은 그대로.
 - `ChatRun`인 것(`startTurn`의 가지): `MeetingRun`, `DebateRun`, `VoteRun`, `CollaborationRun`, `SequentialRun`, `LegacyRun`(옛 mode 1 `run`),
   `SoloRun`. `HeldMeetingRun`은 답 중간에 AI가 여는 회의라 `ChatRun`을 따르되 `holdMeeting`이 부른다.
@@ -499,7 +500,7 @@ protocol RunHost: AnyObject {
   계정 고르기의 계산은 Discussion static으로(동작 그대로, 인스턴스 함수는 그것을 부름): `configuration(of: Conversation)`·
   `soloNext(_:model:)`·`autoOff(_:)`·`lastResort(_:usage:excluded:)`·`canRequestInput(_:room:)`, `saveState`는 `static …(host:)`.
   startTurn의 Solo 가지 넷(@ 의견, 판정한 의견·작업, @·한 명)은 if 사슬 순서 그대로 `SoloRun(…).run(turn, …, host: worker)`.
-  **RunHost 15 → 24**(목표 ≤ 25): `runProjectSolo`·`digestOpinions`(ProjectChat·Route는 7.1, SoloRun이 부르는 함수로 남음),
+  **RunHost 15 → 24**: `runProjectSolo`·`digestOpinions`(ProjectChat·Route는 7.1, SoloRun이 부르는 함수로 남음),
   `soloInstruction`·`briefPrompt`(채팅 상태: 폴더·멤버·picks·Space·메모리·ask_ai를 읽음, ProjectChat도 부름), `agentProgress`·
   `screenAnswer`·`notePeerOutcome`·`deliverSpaceBuild`(host 채팅의 기록·Mac 제어 Stop·ask_ai 결과·Space 카드), `lock(of:)`(지금 저장된
   잠금, 없는 채팅은 아무에게도 안 잠김). Solo.swift에는 `extension Discussion`이 하나 남는다: 실행이 아닌 지시 만들기(`soloInstruction`·
@@ -507,7 +508,7 @@ protocol RunHost: AnyObject {
   `own` 줄은 유지(이유 글은 가드 hash 대상이라 그대로; 바꾸려면 사용자 승인). E2 `own` 줄 19 그대로, 단어 `Discussion` 2 → 25(static 참조만).
 - **라운드 7 상태(2026-12-29)**: 끝. E5b·E5c1·E5c2·E5e1·E5e2로 `startTurn`의 모든 가지가 `ChatRun` 값이다(MeetingRun·DebateRun·VoteRun·
   CollaborationRun·SequentialRun·LegacyRun·SoloRun, HeldMeetingRun). 다음은 **라운드 8**: E5d `SplitScheduler`(위임), E5f `GoalScheduler`(Goal).
-  RunHost 여유는 1줄이라, 둘은 `RunSchedulerHost`(E4d) 위의 조정자로 두고 RunHost 줄을 늘리지 않는 쪽을 먼저 본다.
+  둘은 `ChatRun`이 아니므로 `RunSchedulerHost`(E4d) 위의 조정자로 둔다. 라운드 8 순서와 같이 하는 수정은 7.2.
 - **E5f Goal → `GoalScheduler`**: `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal`. Goal은 Solo 위에서 도는 루프라 Solo 뒤.
 - 각 단계 끝: 그 파일의 E2 `own` 줄 삭제.
 
@@ -523,15 +524,30 @@ protocol RunHost: AnyObject {
 **위험**
 | 위험 | 대비 |
 |---|---|
-| `RunHost`가 커져 Discussion 전체를 다시 감쌈 | 목표 25 이하(위 단위). 넘으면 그 TODO에서 줄마다 이유를 적고, 계산만 하는 것은 static으로 뺀다 |
+| `RunHost`가 커져 Discussion 전체를 다시 감쌈 | 한 실행만 쓰는 줄은 역할별 host protocol로, 계산만 하는 것은 static으로 뺀다 |
 | 실행 고르는 if 사슬의 조건 순서가 바뀜 | 사슬은 그대로 두고 각 가지의 호출만 바꾼다. `testStartTurn`·`testRouteJudged`·`testPickedRoute` |
 | 취소·멈춤 전달(`runCancellation`, `stoppedBy`)이 빠짐 | `TurnContext.cancellation`만 쓰게 하고, mode2의 "stopped" 사례(462행)와 Goal 멈춤 테스트 |
-| 위임의 화면 확장은 실행이 아니라서 안 줄어듦 | 남는 `own` 줄은 이유와 함께 목록에 남긴다(I2 목표 17 이하) |
+| 위임의 화면 확장은 실행이 아니라서 안 줄어듦 | 남는 `own` 줄은 이유와 함께 목록에 남긴다 |
 
 ### 7.1 E5 뒤 남는 것 (이 문서 범위 밖, 후보)
 - worker Discussion을 `TurnContext` + `ChatRun` 실행자로 바꾸기(`Discussion(workerFor:)` 없애기).
 - 실행이 아닌 `extension Discussion`(Route, ProjectChat, Peer, Attachments, Enterprise, ChatTools, ChatFind, ChatSearch, SidebarProjects,
   ProjectCreate, SpaceView, RoomDocuments, TodoChatsApp, DeviceSync)을 자기 타입으로. DeviceSync는 aichat-split-measure "Sync" 3번과 같다.
+
+
+### 7.2 라운드 8 순서 (2026-12-29, 라운드 7 검토 뒤)
+라운드 7 검토에서 나온 수정과 E5d·E5f를 한 줄로 묶었다. 사용자 결정(2026-12-29): RunHost 숫자 상한 삭제(역할별 host로 대신),
+옛 mode 1·2 삭제, `syncLibrary`를 SpaceView.swift로(가드 허용 목록 변경, 이번 commit에서 함).
+1. **8-1 실행 끝 보장(A1~A4)**: `startTurn`이 `run.run` 뒤 finish가 안 불렸으면 부름(`TurnContext` 표시), `finish`는 받은 `id`로 끝냄,
+   `host == nil` 끝 처리는 `scheduler.runFinished` 하나로, `lazy var scheduler`의 `assert` → `precondition`. 로컬 `scheduler` 이름(TodoScheduler)은 `todos`로.
+2. **8-2 옛 mode 1·2 삭제(C1·C2·C3)**: `modernModes`·`SequentialRun`·`LegacyRun`과 그 테스트, SoloRun의 `cancellation` 필드(→ `turn.cancellation`),
+   실행 고르기를 순수 함수로.
+3. **8-3·8-4 E5d `SplitScheduler`**: 위 E5d.
+4. **8-5 역할별 host(B2·C5)**: `RunHost`(공통) + `SoloHost: RunHost`(Solo·프로젝트 전용 9줄), `sessionNote` 쓰기는 함수로.
+5. **8-6·8-7 프로젝트 실행 값(B1·B6)**: `runProjectSolo`·`digestOpinions`를 값으로(`ProjectRun`은 AIProjects에 이미 있는 이름이라 다른 이름),
+   ProjectChat·Solo의 겹치는 지시 조립을 하나로, Solo.swift의 남은 `extension Discussion`(지시 만들기)을 정리.
+6. **8-8 E5f `GoalScheduler`**: Goal은 프로젝트 작업 경로 위에서 돌므로 8-6·8-7 뒤.
+나중 후보(이번 순서 밖): run 파일의 `Discussion.xxx` static 호출을 값 타입으로(B4), 멤버·picks 설정 함수를 `ChatPicks` 같은 주인으로(B5).
 
 ---
 
@@ -603,8 +619,7 @@ E5b (권장 E5f) → E6a → E6b
 
 - 1.3의 숫자는 단어 일치라 주석이 섞였을 수 있다. E3a 시작 때 코드만(주석·문자열 제외, `check_module_dependencies.code_only`) 다시 센다.
 - 하위 View로 바꿀 때 SwiftUI 갱신 범위가 줄어 화면이 더 빨라질 것이라는 건 가정이다. 측정하지 않았고, 목표도 아니다(동작 그대로가 목표).
-- `RunHost` 25, K1 주입 요구사항 12, E2 목록 17 이하는 이 문서가 정한 목표값이다. RunHost·K1은 이전 측정(53 + 79 이름)을 static·값 메서드로 줄였을 때의 추정이고,
-  E2 17은 23에서 실행 파일 6개를 뺀 수다.
+- K1 주입 요구사항 12는 이 문서가 정한 목표값이다. 이전 측정(53 + 79 이름)을 static·값 메서드로 줄였을 때의 추정이다.
 - 하위 View·E4 파일의 줄 수(`~`)는 행 범위로 낸 추정이다.
 - 그림 번호 외에 답 중간에 여러 스레드가 함께 바꾸는 `active*`가 있는지는 안 읽었다(E3a에서 확인).
 - `ConversationStore`로 `conversations`를 옮기면 S1 snapshot의 `@Published` 표시가 바뀐다고 봤다. 실제 symbolgraph 출력은 E4c에서 확인.
@@ -640,14 +655,14 @@ E5b (권장 E5f) → E6a → E6b
 | E4c1 | [E4c1] ConversationStore: 바꾸기 | E4b | `change`·`changeTurn`·`changeWriting`(부분 저장 조절은 worker에 또는 방별), rename·pin | `testQueuedMessages`·`testMoveChatToProject`·`testFinishedTodoCleanup` 통과, 두 채팅 동시 답의 부분 저장이 서로 안 막힘(테스트 한 줄) |
 | E4c2 | [E4c2] ConversationStore: conversations 저장소와 facade | E4c1 | `conversations` 저장소를 store로, Discussion은 forwarding + store `objectWillChange` 전달 + `conversations.didSet` 유지, `$conversations` 사용처 rg. 사이드바는 SidebarFeed만 관찰한다. ConversationStore로 옮길 때 feed의 입력만 바꾼다. | `testDeviceSync`·`testReuseBlankProjectChat`·`testChatNotes` 통과, S1 변화가 있으면 snapshot + MODULES.md 이유 한 줄 |
 | E4d | [E4d] RunScheduler 분리 | E4c2 | RunScheduler.swift(workers, 대기열, steering, runFinished/afterRun, worker 만들기 4곳), `RunSchedulerHost` protocol | `testTodoStartRace`·`testTodoConcurrency`·`testQueuedMessages`·`testStartTurn` 통과, main.swift·TodoChatsApp 그대로 빌드, Discussion.swift 줄 수 기록 |
-| E5a | [E5a] ChatRun·RunHost 측정과 정의 | E4d | 실행 파일들이 Discussion·ChatRecords에서 쓰는 이름 재측정, ChatRun.swift(`ChatRun`, `RunHost`), Discussion이 RunHost를 따름 | `RunHost` 요구사항 수와 이유를 7절에 기록(목표 ≤ 25), 동작 변화 0 |
+| E5a | [E5a] ChatRun·RunHost 측정과 정의 | E4d | 실행 파일들이 Discussion·ChatRecords에서 쓰는 이름 재측정, ChatRun.swift(`ChatRun`, `RunHost`), Discussion이 RunHost를 따름 | `RunHost` 요구사항 수와 이유를 7절에 기록, 동작 변화 0 |
 | E5b | [E5b] MeetingRun + MeetingRunner | E5a | `runMeeting`·`holdMeeting` → `MeetingRun`·`HeldMeetingRun`, KnowledgeReview·ProjectMemoryCleanup은 `MeetingRunner.runBackgroundMeeting`으로, public `meets`·`autoPicked`는 Discussion.swift 본체로, `runDebate`는 임시로 RunHost 줄, Meeting.swift `own` 줄 삭제 | Meeting.swift에 `extension Discussion` 0, 두 파일의 단어 `Discussion` 감소 수 기록, `testAutoMeeting`·`testMeetingTool`·`testMeetingFold`·`testKnowledgeReview`·`testProjectMemoryCleanup` 통과 |
 | E5c1 | [E5c1] DebateRun·VoteRun | E5b | `runDebate`·`runVote` → 실행 값, startTurn 가지와 E5b의 임시 `runDebate` RunHost 줄을 `DebateRun`으로, own 줄 삭제 | Debate·Vote에 `extension Discussion` 0, mode2 mode 3·4 사례 통과 |
 | E5c2 | [E5c2] CollaborationRun·SequentialRun·LegacyRun | E5c1 | `runCollaboration`·`runSequential`·옛 mode 1 `run` → 실행 값(`request`는 `turn.answer`로), own 줄 삭제 | Collaboration에 `extension Discussion` 0, mode2 mode 2 사례·`testCollabLog`·`testOpinionDigest` 통과 |
 | E5d | [E5d] 위임 → SplitScheduler | E5c2 | 부분 방 실행·합치기와 `splitRecords`·`splitPlans` → `SplitScheduler`, 화면 확장은 View로 바꾸거나 이유와 함께 목록에 남김 | Delegate.swift에 `extension Discussion` 0, `testDelegate`·`testAgentRooms`·`testSubRoomScreens`·`testTodoSplitExecution` 통과 |
 | E5e1 | [E5e1] Solo.swift의 실행 아닌 helper 빼기 | E5d | 화면·설정 함수, `spaceLock` 등을 주인 파일·타입으로 | Solo.swift 줄 감소 기록, `testSpace`·`testStartTurn`·`testLocalLeadPicked` 통과 |
 | E5e2 | [E5e2] SoloRun | E5e1 | `runSolo`와 Solo 전용 실행 helper → `SoloRun` | Solo.swift의 실행 부분에 `extension Discussion` 0(남는 확장은 이유 기록), `testSoloContextGrows`·`testPeerReview`·`testRouteJudged`·`testPickedRoute`·`testFailureRecovery` 통과 |
-| E5f | [E5f] Goal → GoalScheduler, I2·I4·I6 확인 | E5e2 | `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal` → `GoalScheduler`, ChatGoal.swift own 줄 삭제 | ChatGoal.swift에 `extension Discussion` 0, E2 목록 ≤ 17(아니면 남은 줄의 이유), Discussion.swift 줄 수와 남은 덩어리 기록, `testChatGoal`·`testTodoGoal`·`testTodoRunModes` 통과 |
+| E5f | [E5f] Goal → GoalScheduler, I2·I4·I6 확인 | E5e2 | `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal` → `GoalScheduler`, ChatGoal.swift own 줄 삭제 | ChatGoal.swift에 `extension Discussion` 0, 남은 E2 `own` 줄마다 이유, Discussion에 남은 덩어리 기록, `testChatGoal`·`testTodoGoal`·`testTodoRunModes` 통과 |
 | E6a | [E6a] Knowledge 묶음 재측정 probe | E5b (권장 E5f) | `tools/probes/aichat_split_measure.py`(three_part_measure 함수 재사용, `KEEP`에 AIChat, `--bundle knowledge`, `--with UsageShare`, 입구 포함/제외 두 줄), 실행, `docs/aichat-split-measure.md`에 "재측정 (E6)" 절 | 같은 HEAD에서 두 번 실행한 출력이 같음, (a)~(e) 숫자가 문서에 있음, three_part_measure.py를 고쳤으면 그 출력이 전과 같음 |
 | E6b | [E6b] AIKnowledge GO/NO-GO 판정 | E6a | 8절 K1~K6을 하나씩 판정해 표로, GO면 옮길 파일·새 public 이름·seam·snapshot struct 목록과 모듈 만들기 TODO 초안, NO-GO면 실패 기준과 바꿀 일 | `docs/aichat-split-measure.md`에 판정 표와 결론(GO/NO-GO), 이 문서 0.1 I7 확인, THREE_PART_PLAN E절에 결과 한 줄 |
 

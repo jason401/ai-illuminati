@@ -344,8 +344,6 @@ PYTHONDONTWRITEBYTECODE=1 limit 120 python3 tools/tests/test_searxng_helper.py  
 part "test_searxng_helper.py" $PART_T0; PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 60 python3 tools/tests/test_run_log.py   # this script's run log and its report
 part "test_run_log.py" $PART_T0; PART_T0=$EPOCHREALTIME
-PYTHONDONTWRITEBYTECODE=1 limit 60 python3 tools/tests/test_run_host.py   # RunHost (ChatRun.swift) stays at 25 requirements or fewer
-part "test_run_host.py" $PART_T0; PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 60 python3 tools/tests/test_paper_check.py   # the paper project checker (tools/paper), no network
 part "test_paper_check.py" $PART_T0; PART_T0=$EPOCHREALTIME
 # The local tool loop's terminal command (tools/illuminati_agent) with a fake model; its absolute path finds workspace_mcp.py.

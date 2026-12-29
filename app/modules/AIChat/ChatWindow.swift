@@ -126,7 +126,7 @@ struct ChatView<Model: ChatSettings>: View {
         let _ = SidebarCount.chatView += 1   // redraw count (SidebarCount)
         let wide = layout.wide
         // ⌘F: find in the open chat (again: back to the words).
-        let findKey = Button("") { discussion.findOpen = true; discussion.findFocus += 1 }
+        let findKey = Button("") { discussion.navigation.findOpen = true; discussion.navigation.findFocus += 1 }
             .keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         let inline = wide && pin.pinned
         let overSidebar = !inline && (pin.pinned && pin.floating || pin.peek)   // floating (no dim, until unpinned) or peeking
@@ -177,7 +177,7 @@ struct ChatView<Model: ChatSettings>: View {
                 }
                 if overSidebar {
                     // Under the right panels and the toolbar, whose sidebar button pins or hides from here.
-                    slidOver(ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model).equatable().onHover { pin.hover("panel", $0, holds: discussion.sidebarSearching) }, from: .leading)
+                    slidOver(ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model).equatable().onHover { pin.hover("panel", $0, holds: discussion.navigation.sidebarSearching) }, from: .leading)
                 }
                 if let todoProject, !todoInline { slidOver(ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)) }
                 if inboxShown && !notesInline { slidOver(InboxPanel(discussion: discussion) { discussion.inboxShown = false }) }
@@ -281,7 +281,7 @@ struct ChatView<Model: ChatSettings>: View {
             // Every screen's title and actions are in the toolbar (ChatToolbar: ChatPath, ChatControls).
             // Another chat waits for approval: say so here, whichever chat is open.
             ApprovalBanner(discussion: discussion)
-            if discussion.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil && !discussion.current.turns.isEmpty {
+            if discussion.navigation.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil && !discussion.current.turns.isEmpty {
                 ChatFindBar(discussion: discussion).padding(.horizontal, 28).padding(.bottom, 4)
             }
             if discussion.viewingBoard, let project = discussion.boardProject, discussion.boardTab == .info {
@@ -414,7 +414,7 @@ public final class ChatWindow {
                 // Waiting approval cards stay: the approval window, menu bar, inbox and iPhone still answer them.
                 NSApp.setActivationPolicy(.accessory)
                 // Reopened later, the chat starts again from its latest turns.
-                discussion.showLatestTurns()
+                discussion.navigation.showLatestTurns()
                 ChatNotes.shared.flush()
                 // No chat open: Gemma need not hold its memory (an answer under way finishes first).
                 if discussion.model.hasLocal {

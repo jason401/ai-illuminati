@@ -69,11 +69,11 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 if state.sidebarSearching {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundColor(.secondary).frame(width: 18)
-                        TextField(L("대화 검색", "Search chats"), text: Binding(get: { feed.state.sidebarSearch }, set: { discussion.sidebarSearch = $0 }))
+                        TextField(L("대화 검색", "Search chats"), text: Binding(get: { feed.state.sidebarSearch }, set: { discussion.navigation.sidebarSearch = $0 }))
                             .textFieldStyle(.plain)
                         Button(action: {
-                            discussion.sidebarSearching = false; discussion.sidebarSearch = ""
-                            discussion.searchSide = .all; discussion.searchKind = .all
+                            discussion.navigation.sidebarSearching = false; discussion.navigation.sidebarSearch = ""
+                            discussion.navigation.searchSide = .all; discussion.navigation.searchKind = .all
                         }) { Image(systemName: "xmark.circle.fill").frame(width: 22, height: 22) }
                             .buttonStyle(.plainHit).foregroundColor(.secondary)
                     }
@@ -81,7 +81,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                     ChatSearchFilters(discussion: discussion)
                 } else {
-                    SidebarRow(hover: sidebarHover, title: L("검색", "Search"), symbol: "magnifyingglass") { discussion.sidebarSearching = true }
+                    SidebarRow(hover: sidebarHover, title: L("검색", "Search"), symbol: "magnifyingglass") { discussion.navigation.sidebarSearching = true }
                 }
                 inboxRow
             }

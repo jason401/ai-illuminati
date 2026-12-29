@@ -118,43 +118,43 @@ extension Discussion {
     // Shows a turn of the open chat: draws enough earlier turns, then the transcript scrolls to it.
     func jump(to turn: UUID) {
         guard let index = current.turns.firstIndex(where: { $0.id == turn }) else { return }
-        shownTurns = max(shownTurns, current.turns.count - index)
-        jumpTurn = turn
-        jumpCount += 1
+        navigation.shownTurns = max(navigation.shownTurns, current.turns.count - index)
+        navigation.jumpTurn = turn
+        navigation.jumpCount += 1
     }
 
     var findHits: [ChatFind.Hit] {
-        ChatFind.hits(current, findText, panelAvailable: showingChat && !inboxShown && ChatPanelVisibility.shownMac == nil)
+        ChatFind.hits(current, navigation.findText, panelAvailable: showingChat && !inboxShown && ChatPanelVisibility.shownMac == nil)
     }
 
     func findHighlight(turn: UUID, speaker: String? = nil) -> FindHighlight {
-        guard findOpen else { return FindHighlight() }
-        return FindHighlight(words: findText, current: jumpTurn == turn && findSpeaker == speaker)
+        guard navigation.findOpen else { return FindHighlight() }
+        return FindHighlight(words: navigation.findText, current: navigation.jumpTurn == turn && navigation.findSpeaker == speaker)
     }
 
     // Merge or restore the tab stops without scrolling the transcript.
     func findPanelChanged() {
-        guard findOpen, showingChat else { return }
+        guard navigation.findOpen, showingChat else { return }
         let hits = findHits
-        guard let index = hits.lastIndex(where: { $0.turn == jumpTurn }) else { return }
+        guard let index = hits.lastIndex(where: { $0.turn == navigation.jumpTurn }) else { return }
         selectFindHit(hits[index], at: index, scroll: false)
     }
 
     // Re-locate by turn and speaker, even if earlier turns or the space for tabs changed.
     func findStep(_ delta: Int) {
         let hits = findHits
-        guard !hits.isEmpty else { findPosition = 0; clearFindAnswer(); return }
-        let at = hits.lastIndex { $0.turn == jumpTurn && $0.speaker == findSpeaker }
-            ?? hits.lastIndex { $0.turn == jumpTurn }
-        let index = (findFresh ? nil : at).map { ($0 + delta + hits.count) % hits.count } ?? (hits.count - 1)
+        guard !hits.isEmpty else { navigation.findPosition = 0; clearFindAnswer(); return }
+        let at = hits.lastIndex { $0.turn == navigation.jumpTurn && $0.speaker == navigation.findSpeaker }
+            ?? hits.lastIndex { $0.turn == navigation.jumpTurn }
+        let index = (navigation.findFresh ? nil : at).map { ($0 + delta + hits.count) % hits.count } ?? (hits.count - 1)
         selectFindHit(hits[index], at: index)
     }
 
     func selectFindHit(_ hit: ChatFind.Hit, at index: Int, scroll: Bool = true) {
-        findPosition = index
-        findFresh = false
+        navigation.findPosition = index
+        navigation.findFresh = false
         if let speaker = hit.speaker {
-            findSpeaker = speaker
+            navigation.findSpeaker = speaker
             answersPanel = AnswersPanelTarget(turnID: hit.turn, speaker: speaker, openedByFind: answersPanel?.openedByFind ?? true)
         } else {
             clearFindAnswer()
@@ -163,13 +163,13 @@ extension Discussion {
     }
 
     private func clearFindAnswer() {
-        findSpeaker = nil
+        navigation.findSpeaker = nil
         if answersPanel?.openedByFind == true { answersPanel = nil }
     }
 
     func closeFind() {
         clearFindAnswer()
-        findOpen = false; findText = ""; findPosition = 0; findFresh = true
+        navigation.findOpen = false; navigation.findText = ""; navigation.findPosition = 0; navigation.findFresh = true
     }
 }
 
@@ -182,14 +182,14 @@ struct ChatFindBar: View {
         let hits = discussion.findHits
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundColor(.secondary)
-            TextField(L("이 대화에서 찾기", "Find in this chat"), text: $discussion.findText)
+            TextField(L("이 대화에서 찾기", "Find in this chat"), text: Binding(get: { discussion.navigation.findText }, set: { discussion.navigation.findText = $0 }))
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .onSubmit { discussion.findStep(-1) }
                 .onExitCommand { discussion.closeFind() }
-                .onChange(of: discussion.findText) { _ in discussion.findFresh = true; discussion.findStep(0) }
-            if !discussion.findText.trimmingCharacters(in: .whitespaces).isEmpty {
-                Text(hits.isEmpty ? L("없음", "No results") : "\(discussion.findPosition + 1) / \(hits.count)")
+                .onChange(of: discussion.navigation.findText) { _ in discussion.navigation.findFresh = true; discussion.findStep(0) }
+            if !discussion.navigation.findText.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text(hits.isEmpty ? L("없음", "No results") : "\(discussion.navigation.findPosition + 1) / \(hits.count)")
                     .font(.system(size: 11)).foregroundColor(.secondary).monospacedDigit()
                     .help(L("찾은 말이 있는 턴과 답변 탭", "Matching turns and answer tabs"))
             }
@@ -205,6 +205,6 @@ struct ChatFindBar: View {
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
         .frame(maxWidth: 520)
         .onAppear { focused = true }
-        .onChange(of: discussion.findFocus) { _ in focused = true }
+        .onChange(of: discussion.navigation.findFocus) { _ in focused = true }
     }
 }

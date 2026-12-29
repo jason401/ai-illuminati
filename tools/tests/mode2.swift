@@ -4180,7 +4180,7 @@ func testSidebarFeed() {
     check(1, "next minute") { d.conversations[1].updatedAt = minute.addingTimeInterval(60) }
     check(1, "input request") { d.changeTurn(id, 0) { $0.answeredAt = minute; $0.inputRequest = "choose" } }
     expect(row().waitingForInput, "input badge")
-    check(1, "search filters") { d.sidebarSearching = true; d.sidebarSearch = "a"; d.searchKind = .work }
+    check(1, "search filters") { d.navigation.sidebarSearching = true; d.navigation.sidebarSearch = "a"; d.navigation.searchKind = .work }
     expect(feed.state.sidebarSearch == "a" && feed.state.searchKind == .work, "latest filter values")
 
     let link = MeetingLink(room: id, turn: turn.id)
@@ -4201,7 +4201,7 @@ func testSidebarFeed() {
     check(1, "approval cleared") { center.requests.removeAll { $0.id == request.id } }
 
     d.runningRooms = []
-    d.sidebarSearching = false
+    d.navigation.sidebarSearching = false
     d.conversations = (0..<700).map { i in
         Conversation(title: "Chat \(i)", updatedAt: minute.addingTimeInterval(Double(-i)), turns: [turn], pinned: i % 30 == 0)
     }
@@ -4275,10 +4275,10 @@ func testSidebarStateFields() {
         ("agent tool", { agentLink { $0.lastTool = "Read" } }),
         ("agent failed", { agentLink { $0.failed = true } }),
         ("agent ended", { agentLink { $0.endedAt = minute } }),
-        ("sidebarSearching", { d.sidebarSearching = true }),
-        ("sidebarSearch", { d.sidebarSearch = "word" }),
-        ("searchSide", { d.searchSide = .personal }),
-        ("searchKind", { d.searchKind = .work }),
+        ("sidebarSearching", { d.navigation.sidebarSearching = true }),
+        ("sidebarSearch", { d.navigation.sidebarSearch = "word" }),
+        ("searchSide", { d.navigation.searchSide = .personal }),
+        ("searchKind", { d.navigation.searchKind = .work }),
         ("importingMaterials", { d.importingMaterials = true }),
         ("inboxShown", { d.inboxShown = true }),
         ("childrenOpen", { d.childrenOpen.insert(id) }),
@@ -9104,16 +9104,16 @@ func testShownTurns() {
     chat.conversations.insert(long, at: 0)
     chat.currentID = long.id
     let first = chat.currentID
-    expect(chat.shownTurns == Discussion.turnPage, "a chat opens with its latest \(Discussion.turnPage) turns")
-    chat.shownTurns += Discussion.turnPage * 4
-    chat.reachedBottom = true
+    expect(chat.navigation.shownTurns == ChatNavigation.turnPage, "a chat opens with its latest \(ChatNavigation.turnPage) turns")
+    chat.navigation.shownTurns += ChatNavigation.turnPage * 4
+    chat.navigation.reachedBottom = true
     chat.newConversation()
     chat.currentID = first
-    expect(chat.shownTurns == Discussion.turnPage && !chat.reachedBottom, "coming back to a chat shows its latest turns again")
+    expect(chat.navigation.shownTurns == ChatNavigation.turnPage && !chat.navigation.reachedBottom, "coming back to a chat shows its latest turns again")
     expect(chat.current.turns.count == 88, "the saved turns are untouched")
-    chat.shownTurns = 88
-    chat.showLatestTurns()
-    expect(chat.shownTurns == Discussion.turnPage, "closing the window shows the latest turns next time")
+    chat.navigation.shownTurns = 88
+    chat.navigation.showLatestTurns()
+    expect(chat.navigation.shownTurns == ChatNavigation.turnPage, "closing the window shows the latest turns next time")
     print("PASS: long chats show the latest turns after switching or reopening")
 }
 runTest("testShownTurns", testShownTurns)

@@ -217,17 +217,17 @@ func testChatFind() {
     expect(ChatFind.hits(chat.current, "   ").isEmpty && ChatFind.hits(chat.current, "CHUNG").isEmpty, "blank words find nothing")
     expect(ChatFind.ranges("Spacing and spacing", "SPACING").count == 2, "case does not matter")
 
-    chat.findOpen = true; chat.findText = "청룡영화제"; chat.findFresh = true
+    chat.navigation.findOpen = true; chat.navigation.findText = "청룡영화제"; chat.navigation.findFresh = true
     chat.findStep(0)
-    expect(chat.jumpTurn == c.turns[40].id && chat.findPosition == 2, "a new search starts at the newest turn")
+    expect(chat.navigation.jumpTurn == c.turns[40].id && chat.navigation.findPosition == 2, "a new search starts at the newest turn")
     chat.findStep(-1); chat.findStep(-1)
-    expect(chat.jumpTurn == c.turns[2].id && chat.findPosition == 0, "earlier moves up")
-    expect(chat.shownTurns >= 43, "a turn not drawn yet is drawn before scrolling to it")
+    expect(chat.navigation.jumpTurn == c.turns[2].id && chat.navigation.findPosition == 0, "earlier moves up")
+    expect(chat.navigation.shownTurns >= 43, "a turn not drawn yet is drawn before scrolling to it")
     chat.findStep(-1)
-    expect(chat.jumpTurn == c.turns[40].id, "and wraps around")
-    let count = chat.jumpCount
+    expect(chat.navigation.jumpTurn == c.turns[40].id, "and wraps around")
+    let count = chat.navigation.jumpCount
     chat.jump(to: UUID())
-    expect(chat.jumpCount == count, "an unknown turn is ignored")
+    expect(chat.navigation.jumpCount == count, "an unknown turn is ignored")
 
     let marked = ChatFind.highlighted(AttributedString("a 청룡영화제 b 청룡영화제"), "청룡영화제", current: true)
     expect(marked.runs.filter { $0.backgroundColor != nil }.count == 2 && String(marked.characters) == "a 청룡영화제 b 청룡영화제", "the words are highlighted, the text unchanged")
@@ -239,7 +239,7 @@ func testChatFind() {
     var other = Conversation(); other.turns = [ChatTurn(question: "x")]
     chat.conversations.append(other)
     chat.open(other.id)
-    expect(!chat.findOpen && chat.findText.isEmpty && chat.jumpTurn == nil, "opening another chat closes find")
+    expect(!chat.navigation.findOpen && chat.navigation.findText.isEmpty && chat.navigation.jumpTurn == nil, "opening another chat closes find")
     print("PASS: find in a chat (turns with the words, counts, newest first, earlier and next with wrap, earlier turns drawn, highlights, closed on another chat)")
 }
 
@@ -270,10 +270,10 @@ private func testFindDigestAnswers(_ chat: Discussion) {
 
     chat.conversations = [room]; chat.currentID = room.id
     func search(_ words: String) {
-        chat.findOpen = true; chat.findText = words; chat.findFresh = true; chat.findStep(0)
+        chat.navigation.findOpen = true; chat.navigation.findText = words; chat.navigation.findFresh = true; chat.findStep(0)
     }
     search("shared")
-    expect(chat.jumpTurn == turn.id && chat.answersPanel == nil, "first visit the summary")
+    expect(chat.navigation.jumpTurn == turn.id && chat.answersPanel == nil, "first visit the summary")
     chat.findStep(-1)
     expect(chat.answersPanel?.speaker == "A", "Return reaches the first matching tab")
     chat.findStep(-1)
@@ -291,7 +291,7 @@ private func testFindDigestAnswers(_ chat: Discussion) {
     expect(selected?.name == "B" && marked.runs.filter { $0.backgroundColor != nil }.count == 2 && chat.current.turns.last?.answersOpen != true,
            "the matching tab highlights both occurrences without changing the fold")
     chat.findStep(-1)
-    expect(chat.jumpTurn == room.turns.first?.id && chat.answersPanel == nil, "another turn dismisses the automatic panel")
+    expect(chat.navigation.jumpTurn == room.turns.first?.id && chat.answersPanel == nil, "another turn dismisses the automatic panel")
     chat.findStep(1); search("error")
     expect(chat.answersPanel == nil, "no results dismiss the automatic panel")
     chat.showAnswer(turn: turn.id, speaker: "A")
@@ -301,9 +301,9 @@ private func testFindDigestAnswers(_ chat: Discussion) {
     chat.inboxShown = true
     search("second")
     expect(chat.answersPanel == nil, "Inbox keeps the answer inline")
-    let jump = chat.jumpCount
+    let jump = chat.navigation.jumpCount
     chat.inboxShown = false; chat.findPanelChanged()
-    expect(chat.jumpCount == jump, "restoring answer tabs does not scroll the transcript")
+    expect(chat.navigation.jumpCount == jump, "restoring answer tabs does not scroll the transcript")
     expect(chat.answersPanel?.speaker == "B", "the panel takes over when available again")
     chat.showAnswer(turn: turn.id, speaker: "A"); chat.closeFind()
     expect(chat.answersPanel?.speaker == "A", "a chip picked during find remains open")
@@ -352,7 +352,7 @@ func testChatSearch() {
     let chat = Discussion(model: m)
     chat.conversations = chats; chat.currentID = chats[5].id
     chat.openResult(story)
-    expect(chat.currentID == chats[0].id && chat.jumpTurn == chats[0].turns[1].id && chat.findOpen && chat.findText == "청룡영화제", "opened at the turn with ⌘F on the words")
+    expect(chat.currentID == chats[0].id && chat.navigation.jumpTurn == chats[0].turns[1].id && chat.navigation.findOpen && chat.navigation.findText == "청룡영화제", "opened at the turn with ⌘F on the words")
 
     // A broken chat file is skipped, the others load.
     try? FileManager.default.createDirectory(atPath: ChatStore.dir, withIntermediateDirectories: true)

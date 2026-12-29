@@ -1,5 +1,6 @@
 import Foundation
 import Cocoa
+import Combine
 import AIAccounts
 import AIChatRecords
 import AILocalization
@@ -28,7 +29,7 @@ public final class Discussion: ObservableObject, RunHost {
         didSet {
             if currentID != oldValue {
                 notesPanelOpened = false; answersPanel = nil
-                closeFind(); showLatestTurns(); pickedRoute = nil; splitSeen(currentID)
+                closeFind(); navigation.showLatestTurns(); pickedRoute = nil; splitSeen(currentID)
             }
         }
     }
@@ -43,11 +44,6 @@ public final class Discussion: ObservableObject, RunHost {
     func showAnswer(turn: UUID, speaker: String) {
         let target = AnswersPanelTarget(turnID: turn, speaker: speaker)
         answersPanel = answersPanel?.turnID == turn && answersPanel?.speaker == speaker ? nil : target
-    }
-    func showLatestTurns() {
-        shownTurns = Self.turnPage; reachedBottom = false; loadingEarlier = false; earlierRowInView = false
-        jumpTurn = nil
-        transcriptGeneration += 1
     }
     @Published public var importingMaterials = false
     @Published public private(set) var stoppingJobsForDeletion = false
@@ -281,7 +277,7 @@ public final class Discussion: ObservableObject, RunHost {
             let standard = ModelHub.pictureModel(.imageDraw)
             turn.final = PictureOptions.help(standard?.defaults ?? .init(), model: standard?.title)
             turn.finalBy = L("이 Mac", "This Mac")
-            if id == currentID { shownTurns += 1 }
+            if id == currentID { navigation.shownTurns += 1 }
             change(id, save: true) { c in
                 if c.turns.isEmpty { c.title = String(question.prefix(40)) }
                 c.turns.append(turn)
@@ -308,7 +304,7 @@ public final class Discussion: ObservableObject, RunHost {
         if !images.isEmpty { turn.images = images }      // the starting photo shows in the message, and counts as an Image
         turn.mode = configuration(of: id).mode; turn.modeVersion = Self.modernModes ? 2 : nil
         turn.status = L("이 Mac이 그림 그리는 중…", "This Mac is drawing…")
-        if id == currentID { shownTurns += 1 }
+        if id == currentID { navigation.shownTurns += 1 }
         change(id, save: true) { c in
             if c.turns.isEmpty { c.title = String(question.prefix(40)) }
             c.turns.append(turn)
@@ -472,32 +468,9 @@ public final class Discussion: ObservableObject, RunHost {
         return sent
     }
     @Published var inputHeight: CGFloat = 40
-    // Chat window only (not saved): sidebar search and which row the pointer is over.
-    @Published var sidebarSearching = false
-    @Published var sidebarSearch = ""
-    @Published var searchSide = ChatSearch.SideFilter.all
-    @Published var searchKind = ChatSearch.KindFilter.all
-    // The transcript's end is out of view: the chat shows a jump-to-bottom button above the message box.
-    @Published var awayFromBottom = false
-    // Long chats draw only the latest turns; scrolling to the top adds earlier ones. Display only:
-    // the saved history and what the AIs receive are untouched.
-    @Published var shownTurns = Discussion.turnPage
-    // Turns drawn when a chat opens, and how many each scroll to the top adds.
-    static let turnPage = 20
-    // Earlier turns are added only after the chat has opened at its latest turn, so opening it does not load them all.
-    var reachedBottom = false
-    var loadingEarlier = false
-    var earlierRowInView = false
-    @Published var transcriptGeneration = 0   // bumped to open the transcript afresh
-    // ⌘F in the open chat (ChatFind.swift), and a turn the transcript is asked to scroll to (also from search results).
-    @Published var findOpen = false
-    @Published var findText = ""
-    @Published var findPosition = 0
-    @Published var findFocus = 0
-    var findFresh = true
-    var findSpeaker: String?
-    @Published var jumpTurn: UUID?
-    @Published var jumpCount = 0
+    // Screen state of the chat window (ChatNavigation.swift): find, sidebar search, scrolling.
+    let navigation = ChatNavigation()
+    private var navigationChange: AnyCancellable?
     @Published public var hoverKey: String?
     // Manual opens belong to the current chat; ChatView decides when notes open automatically.
     @Published var notesPanelOpened = false
@@ -637,6 +610,7 @@ public final class Discussion: ObservableObject, RunHost {
         conversations = [fresh] + drafted.filter { $0.id != fresh.id } + loaded.filter(\.hasContent)
         currentID = fresh.id
         notesPanelClosedRooms = ChatNotes.closedPanels
+        navigationChange = navigation.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         pruneClosedNotesPanels(keeping: Set(conversations.map(\.id)))
         roomDrafts = saved
         unreadRooms = parts.unread.loadUnread(known: known)
@@ -850,7 +824,7 @@ public final class Discussion: ObservableObject, RunHost {
         turn.askedAt = Date(); turn.answeredAt = turn.askedAt
         turn.mode = configuration(of: room).mode; turn.modeVersion = Self.modernModes ? 2 : nil
         turn.final = note; turn.finalBy = "TODO"
-        if room == currentID { shownTurns += 1 }
+        if room == currentID { navigation.shownTurns += 1 }
         change(room, save: true) { $0.turns.append(turn) }
         return .sent(nil)
     }
@@ -1567,7 +1541,7 @@ public final class Discussion: ObservableObject, RunHost {
         }
         // One more turn shown, so the oldest shown one does not drop off the top while the
         // view scrolls to the new one (that left the transcript blank until the next scroll).
-        if id == currentID { shownTurns += 1 }
+        if id == currentID { navigation.shownTurns += 1 }
         change(id, save: true) { c in
             if c.turns.isEmpty { c.title = String(question.prefix(40)) }
             c.turns.append(turn)

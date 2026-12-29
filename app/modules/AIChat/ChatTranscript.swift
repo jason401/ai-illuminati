@@ -14,7 +14,7 @@ extension ChatView {
                 let busy = discussion.running || discussion.importingMaterials
                 let accountLabels = Dictionary(discussion.model.accounts.map { ($0.id, discussion.label($0)) }, uniquingKeysWith: { first, _ in first })
                 let chatFolder = Discussion.chatFolder(discussion.currentID).path
-                let found = discussion.findOpen ? Set(ChatFind.hits(conversation, discussion.findText).map(\.turn)) : []
+                let found = discussion.navigation.findOpen ? Set(ChatFind.hits(conversation, discussion.navigation.findText).map(\.turn)) : []
                 if conversation.turns.isEmpty {
                     Text(L("자료를 연결하고 협업 참여 계정을 선택하세요. 보기에서는 읽기만, 작성에서는 자동 백업 후 파일을 고치고 결과물을 만듭니다.", "Link materials and select collaboration accounts. View only reads; Write backs up linked files before editing and creating deliverables."))
                         .foregroundColor(.secondary)
@@ -32,10 +32,10 @@ extension ChatView {
                     .font(.callout)
                     .foregroundColor(.secondary)
                 }
-                let hidden = max(0, conversation.turns.count - discussion.shownTurns)
+                let hidden = max(0, conversation.turns.count - discussion.navigation.shownTurns)
                 if hidden > 0 {
                     Button(action: { showEarlierTurns(proxy) }) {
-                        Text(L("이전 대화 \(min(hidden, Discussion.turnPage))턴 더 보기 · \(hidden)턴 숨김", "Show \(min(hidden, Discussion.turnPage)) earlier turns · \(hidden) hidden"))
+                        Text(L("이전 대화 \(min(hidden, ChatNavigation.turnPage))턴 더 보기 · \(hidden)턴 숨김", "Show \(min(hidden, ChatNavigation.turnPage)) earlier turns · \(hidden) hidden"))
                             .font(.callout)
                     }
                     .buttonStyle(.link)
@@ -82,18 +82,18 @@ extension ChatView {
         .coordinateSpace(name: ChatViewSize.bottomID)
         .onPreferenceChange(TranscriptBottomKey.self) { end in
             let away = end > viewport.size.height + ChatViewSize.bottomSlack
-            if away != discussion.awayFromBottom { withAnimation(.easeOut(duration: 0.15)) { discussion.awayFromBottom = away } }
+            if away != discussion.navigation.awayFromBottom { withAnimation(.easeOut(duration: 0.15)) { discussion.navigation.awayFromBottom = away } }
         }
         .onPreferenceChange(TranscriptTopKey.self) { top in
             // The "show earlier" row came into view near the top: add the next page.
-            discussion.earlierRowInView = top > -40 && top < viewport.size.height
-            if discussion.reachedBottom && discussion.earlierRowInView { showEarlierTurns(proxy) }
+            discussion.navigation.earlierRowInView = top > -40 && top < viewport.size.height
+            if discussion.navigation.reachedBottom && discussion.navigation.earlierRowInView { showEarlierTurns(proxy) }
         }
         // A new scroll view for each chat (the .id below), so it opens at the latest turn once,
         // instead of keeping the last chat's offset and landing in empty space.
         .onAppear { openAtLatestTurn(proxy) }
         .overlay(alignment: .bottom) {
-            if discussion.awayFromBottom {
+            if discussion.navigation.awayFromBottom {
                 Button(action: { withAnimation { proxy.scrollTo(ChatViewSize.bottomID, anchor: .bottom) } }) {
                     Image(systemName: "arrow.down")
                         .font(.system(size: 13, weight: .semibold))
@@ -112,14 +112,14 @@ extension ChatView {
         // Only a new turn in the same chat: switching chats makes a new scroll view, which does not fire this.
         // Not animated, and once more after the lazy list has laid the new turn out: an animated jump
         // to a turn it knew only by estimate could stop in empty space until the next scroll.
-        .onChange(of: discussion.jumpCount) { _ in scrollToJump(proxy) }
+        .onChange(of: discussion.navigation.jumpCount) { _ in scrollToJump(proxy) }
         .onChange(of: discussion.current.turns.count) { _ in
             guard let last = discussion.current.turns.last?.id else { return }
             proxy.scrollTo(last, anchor: .top)
             DispatchQueue.main.async { if discussion.current.turns.last?.id == last { proxy.scrollTo(last, anchor: .top) } }
         }
         // A new scroll view also when the window is reopened (showLatestTurns), so it opens at the latest turn again.
-        .id("\(discussion.currentID)-\(discussion.transcriptGeneration)")
+        .id("\(discussion.currentID)-\(discussion.navigation.transcriptGeneration)")
       }
     }
     }
@@ -139,7 +139,7 @@ extension ChatView {
     private func openAtLatestTurn(_ proxy: ScrollViewProxy) {
         let chat = discussion.currentID
         // Opened from a search result: show that turn instead.
-        if discussion.jumpTurn != nil { return scrollToJump(proxy, opening: true) }
+        if discussion.navigation.jumpTurn != nil { return scrollToJump(proxy, opening: true) }
         DispatchQueue.main.async {
             if let last = discussion.current.turns.last { proxy.scrollTo(last.id, anchor: .top) }
             DispatchQueue.main.async {
@@ -148,35 +148,35 @@ extension ChatView {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             guard discussion.currentID == chat else { return }
-            discussion.reachedBottom = true
+            discussion.navigation.reachedBottom = true
             // A short last page leaves the row in view already: no scroll would add the next one.
-            if discussion.earlierRowInView { showEarlierTurns(proxy) }
+            if discussion.navigation.earlierRowInView { showEarlierTurns(proxy) }
         }
     }
 
     // Scrolls to the turn asked for (⌘F, a search result). Again after layout: far turns are known only by estimate.
     private func scrollToJump(_ proxy: ScrollViewProxy, opening: Bool = false) {
-        guard let target = discussion.jumpTurn else { return }
+        guard let target = discussion.navigation.jumpTurn else { return }
         let chat = discussion.currentID
         for delay in [0.0, 0.05, 0.2] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                if discussion.currentID == chat, discussion.jumpTurn == target { proxy.scrollTo(target, anchor: .top) }
+                if discussion.currentID == chat, discussion.navigation.jumpTurn == target { proxy.scrollTo(target, anchor: .top) }
             }
         }
         // Earlier pages load only after the user scrolls up from here.
-        if opening { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if discussion.currentID == chat { discussion.reachedBottom = true } } }
+        if opening { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if discussion.currentID == chat { discussion.navigation.reachedBottom = true } } }
     }
 
     // Adds the next page of earlier turns and keeps the turn being read where it was.
     private func showEarlierTurns(_ proxy: ScrollViewProxy) {
         let turns = discussion.current.turns
-        guard !discussion.loadingEarlier, turns.count > discussion.shownTurns else { return }
-        discussion.loadingEarlier = true
-        let anchor = turns[turns.count - discussion.shownTurns].id
-        discussion.shownTurns += Discussion.turnPage
+        guard !discussion.navigation.loadingEarlier, turns.count > discussion.navigation.shownTurns else { return }
+        discussion.navigation.loadingEarlier = true
+        let anchor = turns[turns.count - discussion.navigation.shownTurns].id
+        discussion.navigation.shownTurns += ChatNavigation.turnPage
         DispatchQueue.main.async {
             proxy.scrollTo(anchor, anchor: .top)
-            DispatchQueue.main.async { discussion.loadingEarlier = false }
+            DispatchQueue.main.async { discussion.navigation.loadingEarlier = false }
         }
     }
 }

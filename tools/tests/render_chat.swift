@@ -177,7 +177,7 @@ import AIWorkspace
         chat.conversations = [conversation]; chat.currentID = conversation.id
         if CommandLine.arguments.contains("--answers-panel") { chat.notesPanelOpened = true }
         if CommandLine.arguments.contains("--find-answer") {
-            chat.findOpen = true; chat.findText = "측정 오차"; chat.findStep(0)
+            chat.navigation.findOpen = true; chat.navigation.findText = "측정 오차"; chat.findStep(0)
         } else if CommandLine.arguments.contains("--digest") {
             chat.showAnswer(turn: turn.id, speaker: "ChatGPT (School)")
         }
@@ -252,13 +252,13 @@ import AIWorkspace
             var earlier = ChatTurn(question: "Which spacing did we pick for the sidebar?")
             earlier.mode = 0; earlier.final = "We kept 16 pt above the first row."; earlier.finalBy = "Preview AI"
             chat.conversations[0].turns.insert(earlier, at: 0)
-            chat.findOpen = true; chat.findText = "spacing"; chat.findStep(0)
+            chat.navigation.findOpen = true; chat.navigation.findText = "spacing"; chat.findStep(0)
         }
         if CommandLine.arguments.contains("--search") {
             // Sidebar search: Korean words with endings, a filter menu and results with their lines.
             AppLanguage.current = .korean
             chat.conversations += searchFixtures()
-            chat.sidebarSearching = true; chat.sidebarSearch = CommandLine.arguments.contains("--search-blank") ? "" : "청룡영화제"
+            chat.navigation.sidebarSearching = true; chat.navigation.sidebarSearch = CommandLine.arguments.contains("--search-blank") ? "" : "청룡영화제"
         }
         if CommandLine.arguments.contains("--list") {
             // List marks: a work chat (Git project), an Enterprise chat and open chats.

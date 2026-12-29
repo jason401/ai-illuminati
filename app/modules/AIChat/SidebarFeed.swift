@@ -149,10 +149,10 @@ struct SidebarState: Equatable {
         viewingBoard = d.viewingBoard
         viewingAssistant = d.viewingAssistant
         inboxShown = d.inboxShown
-        sidebarSearching = d.sidebarSearching
-        sidebarSearch = d.sidebarSearch
-        searchSide = d.searchSide
-        searchKind = d.searchKind
+        sidebarSearching = d.navigation.sidebarSearching
+        sidebarSearch = d.navigation.sidebarSearch
+        searchSide = d.navigation.searchSide
+        searchKind = d.navigation.searchKind
         running = d.running
         importingMaterials = d.importingMaterials
         stoppingJobsForDeletion = d.stoppingJobsForDeletion

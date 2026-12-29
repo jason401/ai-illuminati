@@ -36,7 +36,7 @@ struct ChatComposer<Model: ChatSettings>: View {
             Spacer()
             if discussion.conversations.contains(where: { $0.id == link.room }) {
                 Button(L("← 원래 채팅으로", "← Back to the chat")) {
-                    discussion.open(link.room); discussion.jumpTurn = link.turn; discussion.jumpCount += 1
+                    discussion.open(link.room); discussion.navigation.jumpTurn = link.turn; discussion.navigation.jumpCount += 1
                 }
                 .buttonStyle(.link).font(.system(size: 13))
             }

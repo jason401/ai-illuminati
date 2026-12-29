@@ -131,7 +131,7 @@ struct AnswersPanel: View {
                         .padding(.horizontal, 14).padding(.bottom, 12)
                 }
                 .onAppear { scrollToMatch(proxy) }
-                .onChange(of: discussion.jumpCount) { _ in scrollToMatch(proxy) }
+                .onChange(of: discussion.navigation.jumpCount) { _ in scrollToMatch(proxy) }
             }
             .id(target.selected.id)
             .focusable()
@@ -147,13 +147,13 @@ struct AnswersPanel: View {
 
     // Wait for the new tab to lay out and read the current query after the jump.
     private func scrollToMatch(_ proxy: ScrollViewProxy) {
-        let jump = discussion.jumpCount
+        let jump = discussion.navigation.jumpCount
         DispatchQueue.main.async {
-            guard discussion.jumpCount == jump, discussion.answersPanel?.turnID == target.turn.id,
+            guard discussion.navigation.jumpCount == jump, discussion.answersPanel?.turnID == target.turn.id,
                   discussion.answersPanel?.speaker == target.selected.name,
                   discussion.findHighlight(turn: target.turn.id, speaker: target.selected.name).current,
                   !target.selected.failed, let text = target.selected.text,
-                  let match = ChatFind.firstBlock(text, discussion.findText) else { return }
+                  let match = ChatFind.firstBlock(text, discussion.navigation.findText) else { return }
             proxy.scrollTo(ChatMarkdown.BlockID(offset: match.index), anchor: UnitPoint(x: 0, y: match.fraction))
         }
     }

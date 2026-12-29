@@ -186,13 +186,13 @@ extension Discussion {
         open(result.id)
         guard currentID == result.id, let turn = result.turn else { return }
         if !result.words.isEmpty {
-            findText = result.words; findOpen = true; findFresh = false
+            navigation.findText = result.words; navigation.findOpen = true; navigation.findFresh = false
             let hits = findHits
             if let index = hits.lastIndex(where: { $0.turn == turn }) {
                 selectFindHit(hits[index], at: index)
                 return
             }
-            findPosition = 0
+            navigation.findPosition = 0
         }
         jump(to: turn)
     }
@@ -204,13 +204,13 @@ struct ChatSearchFilters: View {
     @ObservedObject var discussion: Discussion
     var body: some View {
         HStack(spacing: 6) {
-            Picker("", selection: $discussion.searchSide) {
+            Picker("", selection: Binding(get: { discussion.navigation.searchSide }, set: { discussion.navigation.searchSide = $0 })) {
                 Text(L("Enterprise 포함", "With Enterprise")).tag(ChatSearch.SideFilter.all)
                 Text(L("Enterprise 아님", "Not Enterprise")).tag(ChatSearch.SideFilter.personal)
                 Text("Enterprise").tag(ChatSearch.SideFilter.enterprise)
             }
             .help(L("Enterprise 방: 직접 잠근 대화", "Enterprise chats: the ones you locked"))
-            Picker("", selection: $discussion.searchKind) {
+            Picker("", selection: Binding(get: { discussion.navigation.searchKind }, set: { discussion.navigation.searchKind = $0 })) {
                 Text(L("일반·작업", "Plain · Work")).tag(ChatSearch.KindFilter.all)
                 Text(L("일반", "Plain")).tag(ChatSearch.KindFilter.plain)
                 Text(L("작업", "Work")).tag(ChatSearch.KindFilter.work)

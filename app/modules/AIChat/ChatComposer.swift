@@ -672,8 +672,8 @@ struct ChatComposer<Model: ChatSettings>: View {
         .fixedSize()
         .help((members.isEmpty ? L("지금 자동이면: ", "Automatic now: ") + (next.map { discussion.label($0) } ?? L("쓸 수 있는 계정 없음", "No account available")) + "\n" : "")
               + (members.count == 1 ? spent.map { ChosenSpent.note(discussion.label($0.account), resets: $0.resets, weekly: $0.weekly) + "\n" } ?? "" : "")
-              + L("답할 AI: 자동이면 5시간이 \(Int(AutoPick.threshold))% 이상 남은 계정 중 주간이 가장 많이 남은 계정. 여러 명을 체크하면 일반 채팅에서는 모두 동시에 답하고, 프로젝트 채팅에서는 한 명이 작업하고 나머지가 바뀐 내용을 검수해요 (@는 그 메시지에만 적용).",
-                "Who answers: automatic picks, among accounts with at least \(Int(AutoPick.threshold))% of the 5-hour limit left, the one with the most weekly usage left. Check several: in a plain chat they all answer at the same time; in a project chat one works and the others review its changes (@ applies to one message only)."))
+              + L("답할 AI: 자동이면 두 한도가 모두 \(Int(AutoPick.threshold))% 이상 남은 계정 중 리셋 전에 버려질 몫이 큰 계정(주간 남은 양 ÷ 리셋까지 남은 날)부터 써요. 직전 계정은 \(Int(AutoPick.threshold))% 이상이면 그대로 쓰고, 새 메시지에서 다른 계정이 2배 넘게 여유로울 때만 바꿔요. 여러 명을 체크하면 일반 채팅에서는 모두 동시에 답하고, 프로젝트 채팅에서는 한 명이 작업하고 나머지가 바뀐 내용을 검수해요 (@는 그 메시지에만 적용). 직접 고른 계정은 한도가 0%일 때만 쉬어요.",
+                "Who answers: automatic picks, among accounts with at least \(Int(AutoPick.threshold))% of both limits left, the one that would throw away the most at its reset (weekly left ÷ days to the reset). The last account stays while it keeps \(Int(AutoPick.threshold))%; a new message moves only to one with over twice its room. Check several: in a plain chat they all answer at the same time; in a project chat one works and the others review its changes (@ applies to one message only). An account you pick waits only when a limit is at 0%."))
     }
 
     // The account picked by hand (one only), whose model the chat may pick.

@@ -483,11 +483,11 @@ protocol RunHost: AnyObject {
   화면·휴대폰이 부르는 설정 변경과 조회(`soloNext`·`memberIDs`·`settleMembers`·`autoOff`·`standingMembers`·`crew`·`chatPicks`·`picturePick`·
   `pickAccountAuto`·`toggleMember`·`pickAccount`·`pickModel`·`pickEffort`·`openChatFolder`·`soloBinding`·`linkedProject`·`lastResort`·`mentionCandidates`)는
   `configure(room:)`와 `model`을 쓰므로 ConversationStore가 아니라 Discussion.swift 본문(MARK: The chat's folder, members and picks). 답의 Space
-  (`deliverSpaceBuild`·`syncSpaces`·`spaceDrawers`·`drawSpacePictures`)와 Space 잠금(`spaceLock`·`fillSpaceLocks`·`spaceWorkers`·`refineAccount`)은
+  (`spaceRule`·`deliverSpaceBuild`·`syncSpaces`·`spaceDrawers`·`drawSpacePictures`)와 Space 잠금(`spaceLock`·`fillSpaceLocks`·`spaceWorkers`·`refineAccount`)은
   SpaceView.swift의 한 `extension Discussion`으로(Solo의 둘째 블록 삭제, data_folder_rule 22 블록). `extension SpaceStore`의 `syncLibrary`는
   허용 목록(해시된 guard) 줄이 Solo.swift를 가리켜 Solo.swift에 남김. 공개 이름(`fillSpaceLocks`)과 S1은 그대로, 새 `own` 줄 없음.
   Solo.swift의 `extension Discussion`에 남은 것: `runSolo`·`endSolo`와 그 답의 지시·문맥을 만드는 helper(`soloInstruction`·`composeInstruction`·
-  `briefPrompt`·`soloContext`·`soloPrevious`·`soloAsked`·`historyNote`·`spaceRule`·`memoryRule`·`projectMemoryRule`·`lastQuestion`·`smallLocal`·
+  `briefPrompt`·`soloContext`·`soloPrevious`·`soloAsked`·`historyNote`·`memoryRule`·`projectMemoryRule`·`lastQuestion`·`smallLocal`·
   `asksAboutYouTube`·`localWorkNote`·`localCheckNote`·`fullAccessNote`·`soloTimeout`·`stamps`·`changes`): ProjectChat의 Solo 경로·토론·Route도
   부르는 것이 있어 E5e2(`SoloRun`)가 함께 정한다.
 - **E5f Goal → `GoalScheduler`**: `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal`. Goal은 Solo 위에서 도는 루프라 Solo 뒤.

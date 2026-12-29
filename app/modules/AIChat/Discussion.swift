@@ -1791,7 +1791,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         """
     }
 
-    // Words people use for each AI, in Korean and English (also common misspellings): @ names (Solo), the iPhone page, the debate's first lap.
+    // Words people use for each AI, in Korean and English (also common misspellings): @ names (Mentions), the iPhone page, the debate's first lap.
     static let aiNames: [Account.Provider: [String]] = Dictionary(uniqueKeysWithValues: Account.Provider.allCases.map { ($0, ModelHub.companyAliases($0)) })
 
     // MARK: The chat's folder, members and picks (the message box's chips, the phone's lists, who answers next).

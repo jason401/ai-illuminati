@@ -253,8 +253,24 @@ extension Discussion {
         }
     }
 
-    // An answer's Space: its <space-build> and pictures, the Spaces folder checked after it, and an Enterprise Space's lock
-    // (who may change it: the Space window's menu and refineSpace above).
+    // An answer's Space: the rule a Space request gets, its <space-build> and pictures, the Spaces folder checked after it,
+    // and an Enterprise Space's lock (who may change it: the Space window's menu and refineSpace above).
+
+    // A message asking for a Space, or naming existing ones to change or reuse, gets the Space rule (and those Spaces).
+    // `draws`: a ChatGPT account can draw the page's pictures (SpacePictures.chatRule).
+    // `folder`: the AI may write in the Spaces folder, so it edits the files there (SpaceLibrary.rule); a block is left
+    // only for painted pictures a ChatGPT account draws.
+    // `allowed`: the Spaces this account may see (an Enterprise Space's code goes only to its organization).
+    static func spaceRule(_ question: String, draws: Bool = false, folder: Bool = false, allowed: (SpaceManifest) -> Bool = { _ in true }) -> String {
+        let named = SpaceStore.named(in: question).filter(allowed)
+        guard Route.asksSpace(question) || !named.isEmpty else { return "" }
+        if folder {
+            return SpaceLibrary.rule(root: SpaceStore.root.path, spaces: SpaceLibrary.all().filter(allowed), draws: draws)
+                + (draws ? "\n" + SpaceLibrary.pictureBlockRule : "")
+        }
+        return SpaceBuilder.rule + (named.isEmpty ? "" : "\n" + SpaceBuilder.chatRule(named)) + "\n" + SpacePictures.chatRule(draws: draws)
+    }
+
     // An answer's <space-build>: checked, saved as a draft and shown as a card under the answer (the first one only).
     // for="id": a change to that Space; from="id": a new one made from it, its picture files copied to the draft.
     // Its <space-picture> requests are drawn first (drawSpacePictures), so this waits for them.

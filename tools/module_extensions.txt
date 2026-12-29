@@ -28,7 +28,6 @@ own	app/modules/AIChat/ChatFind.swift	Discussion	in-chat find and jumping to a t
 own	app/modules/AIChat/ChatGoal.swift	Discussion	goal continuation, pause/resume and lock wait (E2 ratchet)
 own	app/modules/AIChat/ChatSearch.swift	Discussion	sidebar search navigation and opening results (E2 ratchet)
 own	app/modules/AIChat/ChatTools.swift	Discussion	wiring search_chats/read_chat tool callbacks (E2 ratchet)
-own	app/modules/AIChat/Collaboration.swift	Discussion	collaboration run mode and artifact opening (E2 ratchet)
 own	app/modules/AIChat/Delegate.swift	Discussion	sub-room delegation, queuing and join checks (E2 ratchet)
 own	app/modules/AIChat/DeviceSync.swift	Discussion	cross-Mac chat sync hooks on Discussion (E2 ratchet)
 own	app/modules/AIChat/Enterprise.swift	Discussion	Enterprise lock checks and restricted actions (E2 ratchet)

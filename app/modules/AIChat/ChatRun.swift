@@ -28,7 +28,7 @@ protocol RunHost: AnyObject {
     func collectPictures(_ turn: TurnContext, _ text: String, account: Account, since: Date, id: UUID, index: Int?,
                          cancellation: DebateCancellation?, ran: AnswerModel?) -> Pictures.Harvest
     func finish(_ turn: TurnContext, _ id: UUID, _ index: Int, error: String?)
-    // DebateRun and VoteRun (meetings through DebateRun), later Collaboration too: one model call of the chat with its
+    // DebateRun and VoteRun (meetings through DebateRun): one model call of the chat with its
     // Enterprise check, model picks and sessions (Attachments.swift); the pictures a speaker made, shown to every later
     // speaker of the answer; how an AI makes pictures in this chat (its picture makers and this Mac's picture model).
     func requestDebate(_ turn: TurnContext, _ account: Account, _ prompt: String, _ timeout: TimeInterval, _ token: DebateCancellation,
@@ -36,6 +36,10 @@ protocol RunHost: AnyObject {
                        steering: SteerChannel?, progress: ((AnswerProgress) -> Void)?) -> Result<String, ModelFailure>
     func sharePictures(_ turn: TurnContext, _ images: [ChatImage], by speaker: String)
     func pictureRule(_ account: Account, chat id: UUID?) -> String
+    // CollaborationRun, LegacyRun and SequentialRun call the model themselves (their own call kinds, or `turn.answer`):
+    // the chat's Enterprise gate before each call, and the session line a collaboration session writes under the toolbar.
+    func permits(_ account: Account, room: UUID) -> Bool
+    var sessionNote: String { get set }
 }
 
 // The defaults Discussion's own functions have (a protocol requirement cannot have them).

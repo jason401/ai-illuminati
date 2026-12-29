@@ -460,9 +460,18 @@ protocol RunHost: AnyObject {
   (`speechPrompt`·`localSpeech`)는 DebateRun 메서드. 토론만의 것이 아닌 `isOutOfUsage`·`errorHandoffs`·`errorTriage`(Solo·ProjectChat)·`aiNames`
   (Solo·RemoteChats)와 채팅의 멈춤 버튼 `stopDebate`는 Discussion.swift 본체로(이름 그대로). startTurn 가지는 순서 그대로 `VoteRun(…).run`·
   `DebateRun(…).run(…, host: worker)`. **RunHost 11 → 13**: 임시 `runDebate` 줄 삭제, `requestDebate`(채팅의 모델 호출: Enterprise·picks·세션)·
-  `sharePictures`(앞 발언자 그림을 뒤 발언자에게)·`pictureRule`(채팅의 그림 담당) 추가 — 셋 다 E5c2 Collaboration도 쓴다. 기본값은 RunHost extension.
+  `sharePictures`(앞 발언자 그림을 뒤 발언자에게)·`pictureRule`(채팅의 그림 담당) 추가(E5c2 Collaboration은 자기 호출을 유지해 쓰지 않음). 기본값은 RunHost extension.
   Debate·Vote `extension Discussion` 1+1 → 0, 단어 `Discussion` 5→9·1→2(static 참조 `Discussion.describe`·`transcript`·`headlineRule`·
   `isOutOfUsage`·`aiNames`가 늘어난 것; 인스턴스 접근은 0), E2 `own` 줄 22 → 20.
+  **E5c2 끝(2026-12-29)**: `struct CollaborationRun`(Collaboration.swift; 모델 호출 `call`과 결과 폴더 `directory`는 그 private 메서드·static)과
+  새 파일 LegacyRun.swift의 `struct LegacyRun`(옛 mode 1: `askAll`은 그 메서드)·`struct SequentialRun`(옛 mode 2: `proposedOrder`는 그 static).
+  셋 다 `TurnContext`와 `RunHost`만 쓰고, Collaboration의 멈춤은 `turn.cancellation`(startTurn이 같은 토큰을 이미 turn에 둠). 옛 모드의
+  `request`는 `LegacyRun.request`(static, SequentialRun도 부름)로 `turn.answer`를 부른다(worker의 turn에는 늘 있음; Discussion의 `request`는 삭제).
+  Collaboration은 E5c1의 예상과 달리 `requestDebate`를 쓰지 않는다: 호출 종류 `.collaboration`·effort·읽기 전용 여부가 달라 prompt·동작을 그대로
+  두려고 자기 `call`을 유지. 결과 열기 `openArtifact`(NSWorkspace, 화면 일)는 실행이 아니라 그 버튼이 있는 `TurnView`의 private 함수로.
+  startTurn 가지는 순서 그대로 `CollaborationRun`·`SequentialRun`·`LegacyRun(…).run(…, host: worker)`. **RunHost 13 → 15**: `permits`(세 실행이
+  호출 전에 채팅의 Enterprise 검사)·`sessionNote`(협업 세션이 툴바 아래에 쓰는 한 줄). Collaboration `extension Discussion` 1 → 0,
+  E2 `own` 줄 20 → 19, data_folder_rule 23 블록.
 - **E5d 위임 → `SplitScheduler`**: `openSubRoom`·`queueSub`·`drainSubs`·`checkJoin`·`splitTurnEnded`·`stopSplits`와 `splitRecords`·`splitPlans`.
   카드·사이드바 화면(SubRoomViews, AgentRooms)은 `discussion`을 받는 View로 바꾸거나, 길면 E2 목록에 남기고 7.1에 적는다.
 - **E5e1 Solo의 실행 아닌 helper 빼기**: Solo.swift의 화면·설정 함수와 `spaceLock` 등(약 25개, 실행이 아님)을 그 주인 파일·타입으로. 실행을 옮기기 전에

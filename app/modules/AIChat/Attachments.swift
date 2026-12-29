@@ -68,15 +68,6 @@ extension Discussion {
         draft = ""
     }
 
-    // Old modes 1 and 2: `turn.answer` is the chat's `answer` the worker took (tests set it).
-    func request(_ turn: TurnContext, _ account: Account, prompt: String, timeout: TimeInterval = 240) -> Result<String, ModelFailure> {
-        guard permits(account, room: currentID) else { return .failure(Enterprise.blocked(account)) }
-        let images = turn.pictures.images
-        if images.isEmpty { return (turn.answer ?? answer)(account, turn.documentText + "\n" + prompt, timeout) }
-        return ModelHub.ask(account, ModelRequest(prompt: turn.documentText + "\n" + turn.pictures.context + "\n" + prompt, images: images, timeout: timeout,
-                                                  run: .app(account).tagged("attachment")), cancel: nil, progress: nil)
-    }
-
     // fresh: a shorter prompt (summary + recent turns) for an AI that starts without a session it can resume.
     // `turn`: the answer's values, read when the call is made (pictures under their lock, models the answer's).
     func requestDebate(_ turn: TurnContext, _ account: Account, _ prompt: String, _ timeout: TimeInterval, _ token: DebateCancellation, hard: Bool = false, web: Bool = false,

@@ -449,7 +449,7 @@ module is that module's public function now; the block keeps only the chat's par
 | ChatFind:58 | a | find in a chat (jump, step, close) | `ChatFindBar` (a view) shares the file: C1 decides views |
 | ChatSearch:150 | a | open a search result | — |
 | ChatTools:154 | a | `linkChatTools`: sets `ProjectChats.list` (P0 injection) | — |
-| Collaboration:65 | a | the collaboration run | — |
+| Collaboration:65 | a | the collaboration run | gone in E5c2: `CollaborationRun` (a ChatRun value); `openArtifact` is `TurnView`'s |
 | Debate:45 | a | the debate run, speakers, search notes | gone in E5c1: `DebateRun` (a ChatRun value) |
 | Delegate:151 | b | sub-rooms (2026-11-17, P2): hidden chats, places, join turn, Stop, restart cards | the Git side is `SubWork` (AIProjects: create, report, merge, resync, remove, leftover, discard) |
 | DeviceSync:472 | a | chat state turn, `continueFromDevice`, `openRemote`, share toggle | reads another Mac's copy through `ChatStore.links.remote`; C1: the block leaves DeviceSync.swift, and `SyncSnapshot`/`RemoteChat` (they hold `ChatTurn`) need an owner |

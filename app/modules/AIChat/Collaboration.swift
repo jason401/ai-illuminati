@@ -1,4 +1,4 @@
-import Cocoa
+import Foundation
 import CryptoKit
 import AIAccounts
 import AIChatRecords
@@ -51,16 +51,19 @@ struct MaterialContext {
     }
 }
 
-extension Discussion {
-    static func collaborationDirectory(_ room: UUID, _ turn: UUID) -> URL {
+// Mode 3 · Collaboration: the moderator plans tasks with dependencies, the team does them (in waves, at most one task per
+// account at a time), each result is reviewed by another account, and the moderator integrates the final deliverable.
+struct CollaborationRun: ChatRun {
+    let team: [Account], leader: String?, fallbackLeader: Account.Provider, id: UUID, index: Int
+
+    static func directory(_ room: UUID, _ turn: UUID) -> URL {
         URL(fileURLWithPath: ChatStore.dir).appendingPathComponent("\(room.uuidString).work/\(turn.uuidString)")
     }
-    func openArtifact(_ path: String) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
     // `turn` is copied into the call's run closure: the folders as the run started, the backup path as it is when the call runs.
-    func collaborationCall(_ turn: TurnContext, _ account: Account, prompt: String, images: [URL], role: String,
-                           room: UUID, token: DebateCancellation, web: Bool = false, mutable: Bool = false, ran: AnswerModel = AnswerModel()) -> Result<String, ModelFailure> {
+    private func call(_ turn: TurnContext, _ account: Account, prompt: String, images: [URL], role: String,
+                      room: UUID, token: DebateCancellation, web: Bool = false, mutable: Bool = false, ran: AnswerModel = AnswerModel(), host: RunHost) -> Result<String, ModelFailure> {
         if token.isCancelled { return .failure(.failed("Cancelled")) }
-        guard permits(account, room: room) else { return .failure(Enterprise.blocked(account)) }
+        guard host.permits(account, room: room) else { return .failure(Enterprise.blocked(account)) }
         let marker = ["Plan", "계획", "Integrate deliverable", "최종 통합"].contains(role) ? "[MODE3 MODERATION]" : "[MODE3 SPEECH]"
         let full = "[COLLABORATION]\n" + prompt + "\n" + marker + "\nRole: " + role
         let invoke: (String, [URL], ModelSession?) -> Result<String, ModelFailure> = { text, pictures, session in
@@ -70,16 +73,16 @@ extension Discussion {
         }
         if turn.sessionRoom != nil {
             return SessionStore.ask(account, room: room, prompt: full, images: images, timeout: 600, token: token, web: web,
-                                    speaker: label(account), appendContext: true, invoke: invoke,
-                                    note: { text in DispatchQueue.main.async { self.sessionNote = text } })
+                                    speaker: host.label(account), appendContext: true, invoke: invoke,
+                                    note: { text in DispatchQueue.main.async { host.sessionNote = text } })
         }
         return invoke(full, images, nil)
     }
-    func runCollaboration(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, team: [Account], leader: String?, fallbackLeader: Account.Provider,
-                          cancellation: DebateCancellation, id: UUID, index: Int) {
+    func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {
+        let cancellation = turn.cancellation ?? DebateCancellation()   // none: nothing can stop this answer
         let moderator = team.first { $0.id == leader } ?? team.first { $0.provider == fallbackLeader } ?? team[0]
         let turnID = UUID()
-        let directory = Self.collaborationDirectory(id, turnID)
+        let directory = Self.directory(id, turnID)
         var tasks: [CollaborationTask] = [], failedAccounts: Set<String> = []
         let taskLock = NSLock()
         var backup: WorkspaceBackup?
@@ -89,8 +92,8 @@ extension Discussion {
                 backup = try WorkspaceBackup.begin(workspace, room: id, runID: turnID)
                 turn.shared.workspaceBackupPath = backup!.directory
                 let path = backup!.directory
-                changeTurn(id, index, save: true) { $0.backupPath = path }
-            } catch { finish(turn, id, index, error: "백업 실패로 작업을 시작하지 않았습니다: " + error.localizedDescription); return }
+                host.changeTurn(id, index, save: true) { $0.backupPath = path }
+            } catch { host.finish(turn, id, index, error: "백업 실패로 작업을 시작하지 않았습니다: " + error.localizedDescription); return }
         }
         func finishRun(_ error: String? = nil) {
             var failure = error
@@ -98,13 +101,13 @@ extension Discussion {
                 do {
                     try saved.finish(); backup = saved
                     let changes = saved.changes
-                    changeTurn(id, index, save: true) { $0.workspaceChanges = changes }
+                    host.changeTurn(id, index, save: true) { $0.workspaceChanges = changes }
                 } catch { failure = "변경 목록 확인 실패. 원본 백업은 보존했습니다: " + error.localizedDescription }
             }
             turn.shared.workspaceBackupPath = nil
-            finish(turn, id, index, error: failure)
+            host.finish(turn, id, index, error: failure)
         }
-        func persist() { taskLock.lock(); let snapshot = tasks; taskLock.unlock(); changeTurn(id, index, save: true) { $0.tasks = snapshot } }
+        func persist() { taskLock.lock(); let snapshot = tasks; taskLock.unlock(); host.changeTurn(id, index, save: true) { $0.tasks = snapshot } }
         func write(_ text: String, _ filename: String) throws -> String {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let url = directory.appendingPathComponent(filename)
@@ -117,8 +120,8 @@ extension Discussion {
             var task = CollaborationTask(title: title, accountID: account.id, state: "running")
             task.planID = planID; task.dependsOn = prerequisites; task.expectedFiles = expectedFiles
             taskLock.lock(); tasks.append(task); taskLock.unlock(); persist()
-            changeTurn(id, index) { $0.status = self.label(account) + ": " + title }
-            let result = collaborationCall(turn, account, prompt: prompt, images: images, role: title, room: id, token: cancellation, web: true, mutable: mutable, ran: ran)
+            host.changeTurn(id, index) { $0.status = host.label(account) + ": " + title }
+            let result = call(turn, account, prompt: prompt, images: images, role: title, room: id, token: cancellation, web: true, mutable: mutable, ran: ran, host: host)
             if cancellation.isCancelled { task.state = "stopped" }
             else if case .success(let text) = result, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 do {
@@ -131,22 +134,22 @@ extension Discussion {
                     }
                     let file = try write(text, "\(task.id.uuidString).md")
                     task.output = file; task.outputDigest = try WorkspaceBackup.digest(URL(fileURLWithPath: file)); task.state = "done"
-                    var entry = ChatTurn.Entry.reply(round: 1, speaker: self.label(account), text: text)
+                    var entry = ChatTurn.Entry.reply(round: 1, speaker: host.label(account), text: text)
                     entry.model = ran.name
-                    changeTurn(id, index, save: true) { [entry] in $0.entries.append(entry) }
+                    host.changeTurn(id, index, save: true) { [entry] in $0.entries.append(entry) }
                     taskLock.lock(); if let i = tasks.firstIndex(where: { $0.id == task.id }) { tasks[i] = task }; taskLock.unlock(); persist(); return text
                 } catch { task.state = "failed: " + error.localizedDescription }
             } else {
                 task.state = "failed"
                 if case .failure(let failure) = result {
-                    task.state += ": " + Self.describe(failure)
+                    task.state += ": " + Discussion.describe(failure)
                     taskLock.lock(); failedAccounts.insert(account.id); taskLock.unlock()
                 }
             }
             taskLock.lock(); if let i = tasks.firstIndex(where: { $0.id == task.id }) { tasks[i] = task }; taskLock.unlock(); persist(); return nil
         }
-        let roster = team.map { "\($0.id): \(label($0))" }.joined(separator: "\n")
-        let recent = String(Self.transcript(history).suffix(18000))
+        let roster = team.map { "\($0.id): \(host.label($0))" }.joined(separator: "\n")
+        let recent = String(Discussion.transcript(history).suffix(18000))
         let base = """
         User request: \(question)
         Prior conversation (recent excerpt): \(recent)
@@ -200,7 +203,7 @@ extension Discussion {
                 scheduledAccounts.insert(item.accountID); return true
             }
             guard !wave.isEmpty else {
-                changeTurn(id, index, save: true) { $0.error = L("선행 작업 실패로 일부 작업을 실행하지 못했습니다. 완료 결과는 보존했습니다.", "Some tasks have failed prerequisites or accounts. Completed results are preserved.") }
+                host.changeTurn(id, index, save: true) { $0.error = L("선행 작업 실패로 일부 작업을 실행하지 못했습니다. 완료 결과는 보존했습니다.", "Some tasks have failed prerequisites or accounts. Completed results are preserved.") }
                 break
             }
             let group = DispatchGroup(), outputLock = NSLock()
@@ -227,14 +230,14 @@ extension Discussion {
         for (assignment, author, output) in outputs where !cancellation.isCancelled {
             let revision = SHA256.hash(data: Data(output.utf8)).map { String(format: "%02x", $0) }.joined()
             if let reviewer = team.first(where: { $0.id != author.id && $0.provider != author.provider && !failedAccounts.contains($0.id) }) ?? team.first(where: { $0.id != author.id && !failedAccounts.contains($0.id) }) {
-                if let review = perform(reviewer, title: L("검토 ", "Review ") + assignment.id + " · " + label(author), prompt: base + "\n" + coverage + "\nEvidence:\n" + shared + "\nImmutable contribution SHA256 " + revision + " by " + label(author) + ":\n" + String(output.prefix(45000)) + "\nFind concrete unsupported claims, errors, contradictions and unmet requirements. Give actionable corrections and cite evidence. Up to 2500 characters. Do not claim execution or validation that did not occur.") { reviews.append(review) }
+                if let review = perform(reviewer, title: L("검토 ", "Review ") + assignment.id + " · " + host.label(author), prompt: base + "\n" + coverage + "\nEvidence:\n" + shared + "\nImmutable contribution SHA256 " + revision + " by " + host.label(author) + ":\n" + String(output.prefix(45000)) + "\nFind concrete unsupported claims, errors, contradictions and unmet requirements. Give actionable corrections and cite evidence. Up to 2500 characters. Do not claim execution or validation that did not occur.") { reviews.append(review) }
             }
         }
         if !cancellation.isCancelled && !outputs.isEmpty {
             guard let integrator = (!failedAccounts.contains(moderator.id) ? moderator : team.first { !failedAccounts.contains($0.id) }) else {
                 persist(); finishRun("No account remains for integration. Individual deliverables are saved."); return
             }
-            let contributions = outputs.map { "[Task \($0.0.id) · \(label($0.1))]\n\($0.2)" }.joined(separator: "\n\n")
+            let contributions = outputs.map { "[Task \($0.0.id) · \(host.label($0.1))]\n\($0.2)" }.joined(separator: "\n\n")
             guard contributions.count + shared.count + reviews.joined().count <= 150000 else { finishRun("Integration is too large for one call. Individual deliverables are saved; request integration in sections."); return }
             let integrated = AnswerModel()
             if let final = perform(integrator, title: L("최종 통합", "Integrate deliverable"), prompt: base + "\n" + coverage + "\n[Evidence]\n" + shared + "\n[Contributions]\n" + contributions + "\n[Cross-review]\n" + reviews.joined(separator: "\n\n") + "\nCreate the final deliverable requested by the user, not a summary of the team's conversation. Resolve review findings against evidence. If a draft is requested, write the full draft with sections. Clearly mark missing data, provisional claims and unresolved tasks. Preserve citations to file/page/slide IDs. When writing is granted, apply review corrections to the actual requested deliverable files before replying. Markdown output; no TL;DR requirement or short chat length limit.", mutable: (turn.workspace?.level ?? .view) != .view, ran: integrated) {
@@ -246,12 +249,12 @@ extension Discussion {
                         let output = folder.appendingPathComponent("AI-Illuminati-Result-\(turnID.uuidString).md")
                         try final.write(to: output, atomically: true, encoding: .utf8); file = output.path
                     }
-                    changeTurn(id, index, save: true) { $0.final = final; $0.finalBy = self.label(integrator); $0.finalModel = integrated.name; $0.artifact = file }
-                } catch { changeTurn(id, index, save: true) { $0.error = error.localizedDescription } }
+                    host.changeTurn(id, index, save: true) { $0.final = final; $0.finalBy = host.label(integrator); $0.finalModel = integrated.name; $0.artifact = file }
+                } catch { host.changeTurn(id, index, save: true) { $0.error = error.localizedDescription } }
             }
         }
         persist()
-        changeTurn(id, index, save: true) { $0.endReason = coverage + (cancellation.isCancelled ? " · stopped" : ""); $0.status = "" }
+        host.changeTurn(id, index, save: true) { $0.endReason = coverage + (cancellation.isCancelled ? " · stopped" : ""); $0.status = "" }
         finishRun()
     }
 }

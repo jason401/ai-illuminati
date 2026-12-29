@@ -110,6 +110,9 @@ struct TurnView: View, Equatable {
         return text
     }
 
+    // A collaboration result, the final deliverable or a changed file, in its own app (screen work, not the run's).
+    private func openArtifact(_ path: String) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             // The user's side, all on the right like the desktop apps: attached pictures, the message,
@@ -233,12 +236,12 @@ struct TurnView: View, Equatable {
                             Text((accountLabels[task.accountID] ?? task.accountID) + " · " + task.state).font(.caption).foregroundColor(.secondary)
                         }
                         Spacer()
-                        if let path = task.output { Button(L("결과 열기", "Open result")) { discussion.openArtifact(path) } }
+                        if let path = task.output { Button(L("결과 열기", "Open result")) { openArtifact(path) } }
                     }
                 }
             }
             }
-            if let file = turn.artifact { Button(L("최종 결과물 열기", "Open final deliverable")) { discussion.openArtifact(file) } }
+            if let file = turn.artifact { Button(L("최종 결과물 열기", "Open final deliverable")) { openArtifact(file) } }
             if let options = turn.voteOptions {
                 VoteResultView(options: options, votes: turn.votes)
             }
@@ -480,7 +483,7 @@ struct TurnView: View, Equatable {
                                     "This file was only in the cloud before the answer, so it was not backed up. Google Drive keeps versions and a trash (30 days); iCloud keeps Recently Deleted (30 days)."))
                     }
                     Spacer()
-                    if !change.kind.hasSuffix("deleted") { Button(L("파일 열기", "Open file")) { discussion.openArtifact(change.path) } }
+                    if !change.kind.hasSuffix("deleted") { Button(L("파일 열기", "Open file")) { openArtifact(change.path) } }
                     Button("Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: change.path)]) }
                 }
             }

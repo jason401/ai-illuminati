@@ -16,7 +16,9 @@ AccountRule.Why.doubled | case doubled
 AccountRule.Why.kept | case kept
 AccountRule.Why.last | case last
 AccountRule.Why.local | case local
+AccountRule.pace(_:now:) | static func pace(_ usage: AIUsage?, now: Date) -> Double
 AccountRule.pick(_:usage:previous:moment:now:localReady:) | static func pick(_ candidates: [Account], usage: [String : AIUsage], previous: String?, moment: PickMoment, now: Date = Date(), localReady: (Account) -> Bool = ModelHub.localReady) -> (account: Account, why: AccountRule.Why)?
+AccountRule.threshold | static let threshold: Double
 AgentProgress | struct AgentProgress
 AgentProgress.Kind | enum Kind
 AgentProgress.Kind.finished | case finished

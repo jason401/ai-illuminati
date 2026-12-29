@@ -1851,9 +1851,10 @@ func testTodoUsageBar() {
     print("PASS: TODO usage bar near a reset (need, surplus order, chats unchanged, waiting text)")
 }
 
-// Chat Auto by reset pace (AutoPick.choose rank: .resetPace): the weekly left above 10% per day to its reset, so an account
-// that resets soon spends its limit first; no weekly limit (school Claude) counts 90; Enterprise within 90% of the best;
-// current kept at 10%; fallback, Peer.choose and todoCrew unchanged. Fixed `now`, made-up readings only.
+// Chat Auto by reset pace (AutoPick.choose rank: .resetPace, through AccountRule since 2/5): the weekly left above 10% per
+// day to its reset, so an account that resets soon spends its limit first; no weekly limit (school Claude) counts 90;
+// Enterprise within 90% of the best; current kept at 10% (a new message moves over twice its pace); fallback, Peer.choose
+// and todoCrew unchanged. Fixed `now`, made-up readings only.
 func testChatResetPace() {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
     let day: TimeInterval = 86400
@@ -1944,10 +1945,41 @@ func testChatResetPace() {
     expect(Peer.choose(asker: asker, picked: nil, accounts: [asker, a, b], usage: levels, lock: nil)?.id == "pace-b", "Peer.choose: the most weekly left")
     levels = ["pace-a": usage(week: 50, resetIn: day), "pace-b": usage(week: 80, resetIn: 6 * day)]
     expect(AutoPick.todoCrew([a, b], usage: levels, lock: nil, allowed: [], now: now)?.lead.id == "pace-b", "todoCrew: same surplus, the most weekly left")
-    print("PASS: chat Auto by reset pace (soon-reset first, 6 h floor, 7 days when unknown, school 90, Enterprise 90%, others unchanged)")
+
+    // 12. AccountRule (2/5): previous A at 15 against school 90. A new message moves (more than twice), the same work stays;
+    // the default moment is continuing, so callers that pass none keep A.
+    levels = ["pace-a": usage(week: 25, resetIn: day), "pace-s": noWeekly(60)]
+    let moved = AutoPick.paced([a, school], usage: levels, lock: nil, current: "pace-a", moment: .newMessage, now: now)
+    expect(moved?.account.id == "pace-s" && moved?.why == .doubled
+           && AutoPick.choose([a, school], usage: levels, lock: nil, current: "pace-a", rank: .resetPace, moment: .newMessage, now: now)?.id == "pace-s",
+           "new message: school 90 > 2 × 15, moved")
+    expect(pick([a, school], levels, current: "pace-a") == "pace-a"
+           && AutoPick.paced([a, school], usage: levels, lock: nil, current: "pace-a", moment: .continuing, now: now)?.why == .kept,
+           "continuing (the default): kept at 15")
+    expect(AutoPick.switchNote("Claude (학교)").contains("Claude (학교)"), "the switch line names the account")
+
+    // 13. A plain chat: soloNext shows the account the answer's first pick takes, and the switch shows as one line. Readings
+    // without reset times, since both read the clock: A 1.4 (20% weekly over 7 days) against school 90.
+    let m = AppModel()
+    m.accounts = [a, school]
+    m.latestUsage = ["pace-a": usage(week: 20, resetIn: nil), "pace-s": noWeekly(60)]
+    let chat = Discussion(model: m)
+    chat.configure { $0.lastSoloAccountID = "pace-a" }
+    let lock = NSLock()
+    var asked: [String] = []
+    chat.fakeModels.onWorkspace = { account, _, _, _, _ in lock.lock(); asked.append(account.id); lock.unlock(); return .success("ok") }
+    chat.fakeModels.onAnswer = { _, _, _, _, _ in .success("ok") }
+    let shown = chat.soloNext?.id
+    chat.draft = "next question"
+    chat.send(); waitFor(chat)
+    let turn = chat.current.turns.last
+    expect(shown == "pace-s" && asked == ["pace-s"], "soloNext (\(shown ?? "nil")) is the account that answered first (\(asked))")
+    expect(turn?.orderNote == AutoPick.switchNote(chat.label(school)) && chat.configuration.lastSoloAccountID == "pace-s",
+           "one switch line instead of a hand-over note: \(turn?.orderNote ?? "nil")")
+    print("PASS: chat Auto by reset pace (soon-reset first, 6 h floor, 7 days when unknown, school 90, Enterprise 90%, new message moves over 2×, soloNext = first pick, others unchanged)")
 }
 
-// The one Auto account rule (AIRuntime AccountRule.pick, 1/5: not used by the app yet): the reset-pace rule moved from
+// The one Auto account rule (AIRuntime AccountRule.pick, chat Auto's since 2/5): the reset-pace rule moved from
 // AutoPick.choose, plus a new message moving to an account whose pace is more than twice the previous one's. Fixed `now`,
 // made-up readings, this Mac's model ready only through the injected check.
 func testAccountRule() {

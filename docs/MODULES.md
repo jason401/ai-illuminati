@@ -916,9 +916,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   The screen role retains the existing storage key `eye.step` for compatibility. External clients supply their own choice.
   Test coverage includes testRouteJudged, testModelHub and testModelHubList.
 - `AccountRule` (2026-12-29, `AccountRule.swift`: `pick(_:usage:previous:moment:now:localReady:)`, `Why` (`kept`/`doubled`/
-  `best`/`local`/`last`)) is the one Auto account rule, so chat and Eye stop choosing by two different rules (1/5: not
-  called by the app yet; chat moves from AIChat's `AutoPick.choose(rank: .resetPace)` and Eye from `CloudResolver.best` in
-  the next steps). Callers pass only state: accounts already filtered (Enterprise lock, Auto off, login needed, failed),
+  `best`/`local`/`last`)) is the one Auto account rule, so chat and Eye stop choosing by two different rules (2/5: AIChat's
+  `AutoPick.choose(rank: .resetPace)`/`paced` call it with the chat's filtered candidates and `.newMessage` for a user
+  message's first pick; Eye moves from `CloudResolver.best` in a later step). `threshold` and `pace(_:now:)` (2/5) are
+  public so AutoPick's 10% bar and the pace its tests and TODO numbers read are this rule's, not a second copy. Callers pass only state: accounts already filtered (Enterprise lock, Auto off, login needed, failed),
   readings, the previous account and AIModels' `PickMoment` (`newMessage`/`continuing`). The rule is AutoPick's reset pace
   (10% kept, school 90%, 6 h floor, 7 days when unknown or stale, local, most left) plus one change: a new message moves
   from a previous account with enough left only when the best pace is more than twice its own. `Why` is for logs and

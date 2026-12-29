@@ -2,8 +2,8 @@ import Foundation
 import AIAccounts
 import AIModels
 
-// The one rule for which account answers when the user left it on Auto (chat now through AIChat's AutoPick, Eye through
-// CloudResolver; both move here from 2/5 on). Callers pass only state: the accounts they may use (Enterprise lock, Auto
+// The one rule for which account answers when the user left it on Auto (chat through AIChat's AutoPick since 2/5, Eye
+// through CloudResolver from a later step). Callers pass only state: the accounts they may use (Enterprise lock, Auto
 // off, login needed and failed accounts already left out), the readings, the account that answered last and whether this
 // is a new user message or the same work going on. It reads no settings and starts nothing.
 public enum AccountRule {
@@ -15,7 +15,7 @@ public enum AccountRule {
         case last      // nobody has enough: the most left of the two limits, above 0
     }
 
-    static let threshold = 10.0               // both limits keep this much (%) for the user's own share
+    public static let threshold = 10.0        // both limits keep this much (%) for the user's own share
     static let schoolWithin = 0.9             // an Enterprise account goes first within this share of the best pace
     static let minDays = 0.25                 // under 6 hours to the reset counts as 6 hours
     static let staleAfter: TimeInterval = 1800 // an older reading's reset time is not trusted (7 days)
@@ -40,7 +40,7 @@ public enum AccountRule {
     // %p of the weekly limit above `threshold` per day to its reset, so the account that resets soon spends what it would
     // otherwise throw away first. A 5-hour window but no weekly one (e.g. Claude Enterprise): 100% for one day (90). No
     // reset time, a reset already past (left() is 100% again) or a reading older than `staleAfter`: 7 days.
-    static func pace(_ usage: AIUsage?, now: Date) -> Double {
+    public static func pace(_ usage: AIUsage?, now: Date) -> Double {
         if let usage, usage.weekly == nil, usage.fiveHour != nil { return 100 - threshold }
         var days = 7.0
         if let reset = usage?.weekly?.resetsAt, reset > now,

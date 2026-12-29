@@ -12,7 +12,7 @@ import AIProjects
 // with usage left and, when that account runs low or hits its limit, another account continues from
 // the same chat history and the same folders.
 public enum AutoPick {
-    static let threshold = 10.0   // switch when the 5-hour or weekly limit has less than this left
+    static let threshold = AccountRule.threshold   // switch when the 5-hour or weekly limit has less than this left (10%)
 
     // What is left (0–100). A plan without that limit is not held back by it (100). No reading yet: 50.
     public static func fiveHour(_ usage: AIUsage?) -> Double { fiveHour(usage, now: Date()) }
@@ -101,52 +101,43 @@ public enum AutoPick {
     static let enterpriseBonus = 10.0
 
     // How a new account is ranked among those with enough left. `.weeklyLeft` (reviewers, TODO crew, meetings): the most
-    // weekly left. `.resetPace` (plain and project chats): the most weekly left per day to its reset, so the account
-    // whose limit resets soon spends what it would otherwise throw away first.
+    // weekly left. `.resetPace` (plain and project chats): AccountRule (AIRuntime), the most weekly left per day to its
+    // reset, so the account whose limit resets soon spends what it would otherwise throw away first.
     enum Rank { case weeklyLeft, resetPace }
 
-    // %p of the weekly limit above `threshold` per day to its reset. A plan known to have no weekly limit (a reading with
-    // a 5-hour window but none weekly, e.g. Claude Enterprise) counts 100% for one day (90). No reset time, a reset
-    // already past (left() is 100% again) or a reading older than `staleAfter`: 7 days; under 6 hours counts as 6 hours
-    // so the last minutes before a reset do not jump ahead of everyone.
-    static func pace(_ usage: AIUsage?, now: Date) -> Double {
-        if let usage, usage.weekly == nil, usage.fiveHour != nil { return 100 - threshold }
-        var days = 7.0
-        if let reset = usage?.weekly?.resetsAt, reset > now,
-           usage?.checkedAt.map({ now.timeIntervalSince($0) < staleAfter }) ?? true {
-            days = max(reset.timeIntervalSince(now) / 86400, 0.25)
-        }
-        return (weekly(usage, now: now) - threshold) / days
-    }
+    static func pace(_ usage: AIUsage?, now: Date) -> Double { AccountRule.pace(usage, now: now) }
 
     // Stay with the current account while it has enough left. Otherwise, among accounts with enough
     // 5-hour usage left, the one ranked first by `rank` (Enterprise first when close). If none
     // has enough, the one with the most left at all (still above 0).
     // Illuminati has no usage limit, so it would always have the most left: it comes after every cloud account with enough
     // left and before those without (when a model fits in memory now), and a chat it took goes back to the cloud once one
-    // has enough again.
+    // has enough again. `moment` matters only for `.resetPace`: a new user message may move from the current account
+    // (AccountRule's twice-the-pace rule); `.continuing` (the default) always keeps it while it has enough.
     static func choose(_ accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?, current: String?,
-                       excluded: Set<String> = [], rank: Rank = .weeklyLeft, now: Date = Date()) -> Account? {
+                       excluded: Set<String> = [], rank: Rank = .weeklyLeft, moment: PickMoment = .continuing, now: Date = Date()) -> Account? {
+        if rank == .resetPace { return paced(accounts, usage: usage, lock: lock, current: current, excluded: excluded, moment: moment, now: now)?.account }
         let all = candidates(accounts, usage: usage, lock: lock, excluded: excluded)
         let local = all.first(where: ModelHub.isLocalAI), list = all.filter { !ModelHub.isLocalAI($0) }
         if let current, let keep = list.first(where: { $0.id == current }), enough(usage[keep.id], purpose: .chat, now: now) { return keep }
         func bonus(_ account: Account) -> Double { account.isSchool ? enterpriseBonus : 0 }
-        let ready = list.filter { enough(usage[$0.id], purpose: .chat, now: now) }
-        switch rank {
-        case .weeklyLeft:
-            func score(_ a: Account) -> (Double, Double) { (weekly(usage[a.id], now: now) + bonus(a), fiveHour(usage[a.id], now: now)) }
-            if let best = ready.max(by: { score($0) < score($1) }) { return best }
-        case .resetPace:
-            // Enterprise first when its pace is within 90% of the best one; ties go to the most 5-hour left.
-            func score(_ a: Account) -> (Double, Double) { (pace(usage[a.id], now: now), fiveHour(usage[a.id], now: now)) }
-            if let top = ready.map({ score($0).0 }).max() {
-                let school = ready.filter { $0.isSchool && score($0).0 + 1e-9 >= top * 0.9 }
-                if let best = (school.isEmpty ? ready : school).max(by: { score($0) < score($1) }) { return best }
-            }
-        }
+        func score(_ a: Account) -> (Double, Double) { (weekly(usage[a.id], now: now) + bonus(a), fiveHour(usage[a.id], now: now)) }
+        if let best = list.filter({ enough(usage[$0.id], purpose: .chat, now: now) }).max(by: { score($0) < score($1) }) { return best }
         if let local, ModelHub.localReady(local) { return local }
         func least(_ account: Account) -> Double { min(fiveHour(usage[account.id], now: now), weekly(usage[account.id], now: now)) }
         return list.filter { least($0) > 0 }.max { least($0) + bonus($0) < least($1) + bonus($1) }
+    }
+
+    // Plain and project chats on Auto: the accounts this chat may use (candidates: chat state stays here), then AccountRule
+    // decides. `why` == .doubled: a new message moved to an account with more than twice the pace (switchNote).
+    static func paced(_ accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?, current: String?,
+                      excluded: Set<String> = [], moment: PickMoment, now: Date = Date()) -> (account: Account, why: AccountRule.Why)? {
+        AccountRule.pick(candidates(accounts, usage: usage, lock: lock, excluded: excluded), usage: usage, previous: current, moment: moment, now: now)
+    }
+
+    // The line a chat shows when a new message moved to an account with much more left (next to the handoff notes).
+    static func switchNote(_ name: String) -> String {
+        L("\(name)가 여유가 훨씬 많아 바꿨어요", "Switched: \(name) has much more left")
     }
 
     static func describe(_ usage: AIUsage?) -> String {
@@ -207,8 +198,10 @@ extension Discussion {
     func soloNext(room: UUID) -> Account? {
         let config = configuration(of: room), lock = conversation(room).enterpriseLock
         if let id = config.soloAccountID, let chosen = model.accounts.first(where: { $0.id == id }), Enterprise.permits(chosen, lock: lock) { return chosen }
-        // Every cloud AI switched off in Settings: Gemma on this Mac, as when they are all out of usage.
-        return AutoPick.choose(model.accounts, usage: model.latestUsage, lock: lock, current: config.lastSoloAccountID, excluded: autoOff, rank: .resetPace)
+        // Every cloud AI switched off in Settings: Gemma on this Mac, as when they are all out of usage. A new message's pick,
+        // so it is the account the answer loop takes first.
+        return AutoPick.choose(model.accounts, usage: model.latestUsage, lock: lock, current: config.lastSoloAccountID, excluded: autoOff,
+                               rank: .resetPace, moment: .newMessage)
             ?? (autoOff.isEmpty ? nil : lastResort(usage: model.latestUsage, excluded: []))
     }
 
@@ -1048,8 +1041,14 @@ extension Discussion {
             let account: Account
             if let id = manual, let chosen = model.accounts.first(where: { $0.id == id }), !excluded.contains(id), Enterprise.permits(chosen, lock: chatLock) {
                 account = chosen
-            } else if let chosen = AutoPick.choose(model.accounts, usage: usage, lock: chatLock, current: last, excluded: excluded.union(autoOff), rank: .resetPace) {
-                account = chosen
+            } else if let chosen = AutoPick.paced(model.accounts, usage: usage, lock: chatLock, current: last, excluded: excluded.union(autoOff),
+                                                  moment: excluded.isEmpty ? .newMessage : .continuing) {
+                // Only this message's first pick may move to an account with much more left; a hand-over keeps the rule's usual way.
+                account = chosen.account
+                if chosen.why == .doubled, !handedOver {
+                    handedOver = true
+                    notes.append(AutoPick.switchNote(label(chosen.account)))
+                }
             } else if lastError == nil, let local = lastResort(usage: usage, excluded: excluded) {
                 // Every cloud account is out: Gemma on this Mac answers (its data never leaves the Mac,
                 // so it may continue personal and Enterprise chats alike). Not after an error: that one stays.

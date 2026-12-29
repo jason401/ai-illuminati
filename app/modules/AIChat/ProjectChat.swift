@@ -560,8 +560,8 @@ extension Discussion {
         let chatLock = self.lock(of: id)
         var excluded = Set<String>(), checkpoint = run.checkpoint("Project turn started")
         // Picked by hand (@ or one account checked): that one. Otherwise the same rule as a plain chat: the last
-        // account keeps going while 5-hour and weekly usage both have AutoPick.threshold% (10%) or more left. During the
-        // work only a usage-limit error hands it to another AI.
+        // account keeps going while 5-hour and weekly usage both have AutoPick.threshold% (10%) or more left (a new message:
+        // unless another has more than twice its pace). During the work only a usage-limit error hands it to another AI.
         var handedFrom: (name: String, limit: Bool)?   // the AI that reached its usage limit or failed, shown while the next one takes over
         var errorHandoffs = 0, lastError: String?   // failures other than a usage limit that were handed over, and the last one
         // What the AI wrote before it stopped goes to the next one, with the checkpoint (where it was, what came next).
@@ -680,10 +680,20 @@ extension Discussion {
             }
             run.reviewPending = { !requested.requested && snapshot.changes(root: reviewRoot) != nil }
         }
+        // Only the first pick of a turn the user's own message started may move to an account with much more left (AccountRule's
+        // twice-the-pace rule): never a goal's next step, a TODO's run, a retry or a hand-over.
+        var newMessage = !ChatGoal.isResume(question) && todo == nil
+        // Who answered last, also within this turn (a goal's next pick after a move must not go back to the turn's first one).
+        var previous = config.lastSoloAccountID
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
             let eligible = model.accounts.filter { $0.isCloud && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true) }
-            let account = pickedLocal ?? preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
-                ?? AutoPick.choose(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock, current: config.lastSoloAccountID, rank: .resetPace)
+            let picked = pickedLocal ?? preferred.flatMap { wanted in eligible.first { $0.id == wanted } }
+            let paced = picked != nil ? nil
+                : AutoPick.paced(workers == nil ? eligible.filter { !autoOff.contains($0.id) } : eligible, usage: model.latestUsage, lock: chatLock,
+                                 current: previous, moment: newMessage ? .newMessage : .continuing)
+            let account = picked ?? paced?.account
+            newMessage = false
+            if let paced, paced.why == .doubled { run.note(AutoPick.switchNote(label(paced.account))) }
             guard let account else {
                 // Every AI out of usage with the goal open: the next turn starts by itself at the first reset (GoalRun).
                 if goalOn, lastError == nil, GoalLink.shared.goal(run: run.id)?.active == true,
@@ -792,6 +802,7 @@ extension Discussion {
                     saved.lastSoloAccountID = account.id
                     conversation.configuration = saved
                 }
+                previous = account.id
                 if splitThisTurn { end(); return }
                 // The goal (ChatGoal.swift): an answer with items still open is not the end. The same AI goes on; when nothing
                 // moved since the last check (the checklist, HEAD) another AI takes over; when that did not move it either, the

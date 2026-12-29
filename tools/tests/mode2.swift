@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import Cocoa
 import UniformTypeIdentifiers
 import CoreText
@@ -4066,6 +4067,10 @@ func testRoomDrafts() {
     chat.saveDrafts()
     expect(FileManager.default.fileExists(atPath: file.path), "the boxes are written")
     let written = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+    let worker = Discussion(workerFor: chat, room: a)
+    worker.draft = "worker"; worker.saveDrafts()
+    expect((try? String(contentsOf: file, encoding: .utf8)) == written && worker.roomDrafts.isEmpty,
+           "a worker has its own boxes and never writes the host's drafts")
     expect(!written.contains("summary") && written.contains(picture.id.uuidString), "only the box is written, the picture by name")
     do {
         let again = Discussion(model: model)
@@ -4078,15 +4083,13 @@ func testRoomDrafts() {
     }
     // Pictures whose file is gone are left out; the box of a chat deleted since goes, a blank new chat's comes back.
     let gone = UUID(), blank = UUID()
-    let stale: [String: Discussion.RoomDraft] = [
+    let stale: [String: RoomDraft] = [
         a.uuidString: .init(text: "x", images: [ChatImage(conversationID: a, name: "gone.png")]),
         gone.uuidString: .init(text: "deleted chat"),
         blank.uuidString: .init(text: "new chat", blank: true)]
     let staleFile = URL(fileURLWithPath: file.path + ".stale")
     try! JSONEncoder().encode(stale).write(to: staleFile)
-    Discussion.draftsFile = staleFile
-    let loaded = Discussion.loadDrafts(known: [a, b])
-    Discussion.draftsFile = file
+    let loaded = RoomDrafts.loadDrafts(file: staleFile, known: [a, b])
     try? FileManager.default.removeItem(at: staleFile)
     expect(loaded[a]?.images == [] && loaded[a]?.text == "x" && loaded[gone] == nil && loaded[blank]?.text == "new chat",
            "on start: missing pictures dropped, a deleted chat's box dropped, a blank chat's kept")
@@ -4171,8 +4174,17 @@ func testUnreadChats() {
 
     // The board in place of the chat counts as elsewhere; stopped answers and meetings are never listed.
     chat.openBoard(project: nil)
+    var beforeChange: [Bool] = []
+    let observer = chat.objectWillChange.sink { beforeChange.append(chat.unreadRooms[a] != nil) }
     chat.noteFinished(a, stopped: false)
     expect(chat.unreadRooms[a] != nil, "an answer that ends behind the board is listed")
+    let worker = Discussion(workerFor: chat, room: a)
+    worker.markSeen(a)
+    expect(chat.unreadRooms[a] != nil && worker.unreadRooms.isEmpty, "a worker cannot clear the host's unread badge")
+    chat.markSeen(a)
+    observer.cancel()
+    expect(beforeChange == [false, true], "the host publishes before inserting and removing the badge")
+    chat.noteFinished(a, stopped: false)
     chat.noteFinished(b, stopped: false)
     chat.markSeen([b])
     expect(chat.unreadRooms.keys.sorted { $0.uuidString < $1.uuidString } == [a], "marking some seen leaves the others")
@@ -4184,7 +4196,7 @@ func testUnreadChats() {
     chat.conversations.append(meeting)
     chat.noteFinished(meeting.id, stopped: false)
     expect(chat.unreadRooms.isEmpty, "a meeting's chat is not listed")
-    let stale = Discussion.loadUnread(known: [])
+    let stale = chat.parts.unread.loadUnread(known: [])
     expect(stale.isEmpty, "a deleted chat drops out on start")
     chat.open(a)
     chat.fakeModels.onWorkspace = { _, prompt, _, _, progress in

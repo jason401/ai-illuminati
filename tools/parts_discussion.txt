@@ -11,3 +11,5 @@
 # - Listed file missing -> failure (remove its line).
 # This file is guarded in `tools/module_guard.sha256` (G7).
 app/modules/AIChat/Parts/ChatParts.swift	0	part wiring and rules
+app/modules/AIChat/Parts/RoomDrafts.swift	0	local unsent message boxes
+app/modules/AIChat/Parts/UnreadRooms.swift	0	local unread state and input requests

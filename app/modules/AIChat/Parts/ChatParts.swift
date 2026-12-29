@@ -15,17 +15,13 @@ import Foundation
 //       then wires cross-part closures at the end.
 //   (d) No SwiftUI: parts in layers 1-3 must not import SwiftUI, so they can later move to AIChatCore.
 //
-// Ownership: each host Discussion (`host == nil`, `init(model:)`) owns its own ChatParts built once via
-// `make()` so separate hosts (e.g. tests) stay isolated. Worker Discussions (`init(workerFor:room:)`,
-// `host != nil`) use a separate init and currently copy `host.parts` (a value struct). Each part added
-// in P2+ must decide whether it is shared across host and workers (then a `final class`, e.g. layer 1
-// storage, with host-only persistence like drafts/unread guarded by `host == nil`) or made per worker
-// (e.g. layer 2 per-turn execution state).
+// Each host owns its parts. A worker has its own in-memory boxes and unread list so
+// changing its local state can never schedule a host save or clear a host badge.
 struct ChatParts {
-    // Part instances live here as layers 1-3 are extracted (starting in P2).
+    let drafts: RoomDrafts
+    let unread: UnreadRooms
 
-    // The single place that builds parts in layer order and wires late dependencies.
-    static func make() -> ChatParts {
-        ChatParts()
+    static func make(drafts: RoomDraftsDeps, unread: UnreadRoomsDeps) -> ChatParts {
+        ChatParts(drafts: RoomDrafts(drafts), unread: UnreadRooms(unread))
     }
 }

@@ -65,7 +65,10 @@ public final class Discussion: ObservableObject {
     @Published public var runningRooms: Set<UUID> = []
     @Published public var stoppingRooms: Set<UUID> = []
     // Chats whose answer ended while you were elsewhere, not opened since (UnreadChats.swift): room → when it ended.
-    @Published var unreadRooms: [UUID: Date] = [:]
+    var unreadRooms: [UUID: Date] {
+        get { parts.unread.unreadRooms }
+        set { parts.unread.unreadRooms = newValue }
+    }
     // Messages sent while a chat answers (PendingInputs.swift): written into the running answer when it can read them
     // (steering, one Claude answering alone), else queued in the chat (Conversation.queued) and sent together at the end.
     var steer: SteerChannel?                        // a worker: its answer's channel (nil: nothing can be written into it)
@@ -601,11 +604,32 @@ public final class Discussion: ObservableObject {
     }
 
     public let model: any ChatSettings
-    let parts: ChatParts   // per host via init(model:); workers use a separate init and copy host.parts (see ChatParts.swift; drafts/unread persist on host == nil only)
+    // Bind after currentID and conversations are initialized. The parts never retain their owner.
+    private(set) lazy var parts: ChatParts = {
+        let chat: (UUID) -> Conversation? = { [weak self] room in self?.conversations.first { $0.id == room } }
+        let isHost = host == nil
+        return ChatParts.make(
+            drafts: RoomDraftsDeps(
+                file: { isHost ? Self.draftsFile : nil },
+                openBox: { [weak self] in
+                    guard let self else { return nil }
+                    return (self.currentID, RoomDraft(text: self.draft, mentions: self.draftMentions, images: self.pendingImages))
+                },
+                chat: chat),
+            unread: UnreadRoomsDeps(
+                isHost: { isHost }, file: { Self.unreadFile }, chat: chat,
+                isTodo: { room in TodoStore.shared.snapshot.items.contains { $0.room == room } },
+                visibleRoom: { [weak self] in
+                    guard let self, self.showingChat, Self.appActive() else { return nil }
+                    return self.currentID
+                },
+                editRequest: { [weak self] room, edit in self?.editInputRequest(room, edit) ?? false },
+                willChange: { [weak self] in self?.objectWillChange.send() }))
+    }()
     fileprivate let work = DispatchQueue(label: "discussion")
 
     public init(model: any ChatSettings) {
-        self.model = model; parts = ChatParts.make()
+        self.model = model
         // The newest blank chat (settings only) becomes the new chat, so its settings are kept;
         // older blank ones hold nothing and are removed.
         // A blank chat with an unsent message box stays, also one never saved (a new chat typed into before quitting).
@@ -614,7 +638,8 @@ public final class Discussion: ObservableObject {
             if let project = chat.workspace?.project { chat.workspace?.project = ProjectWork.identified(project) }
             return chat
         }
-        let saved = Self.loadDrafts(known: Set(loaded.map(\.id)))
+        let known = Set(loaded.map(\.id))
+        let saved = RoomDrafts.loadDrafts(file: Self.draftsFile, known: known)
         let blanks = loaded.filter { !$0.hasContent && saved[$0.id] == nil }
         for old in blanks.dropFirst() { try? ChatStore.delete(old) }
         let drafted = loaded.filter { !$0.hasContent && saved[$0.id] != nil }
@@ -625,7 +650,7 @@ public final class Discussion: ObservableObject {
         notesPanelClosedRooms = ChatNotes.closedPanels
         pruneClosedNotesPanels(keeping: Set(conversations.map(\.id)))
         roomDrafts = saved
-        unreadRooms = Self.loadUnread(known: Set(loaded.map(\.id)))
+        unreadRooms = parts.unread.loadUnread(known: known)
         restoreDraft()
         linkChatTools()
         SidebarFold.shared.adoptPins(conversations)
@@ -641,12 +666,13 @@ public final class Discussion: ObservableObject {
         }
     }
 
-    // A worker for one message in one chat: same accounts, sessions and test hooks, only that chat (separate init; copies host.parts).
+    // A worker for one message in one chat: same accounts, sessions and test hooks, only that chat.
     init(workerFor host: Discussion, room: UUID) {
-        model = host.model; parts = host.parts
+        model = host.model
         conversations = host.conversations.filter { $0.id == room }
         currentID = room
         self.host = host
+        _ = parts   // Bind while the weak host is alive.
         answer = host.answer; models = host.models
         routeJudge = host.routeJudge
         useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
@@ -2169,18 +2195,13 @@ public final class Discussion: ObservableObject {
     // draft/draftMentions/pendingImages; leaving a chat moves it here (stashDraft), opening one brings its box back
     // (restoreDraft). Only sending, emptying the box or deleting the chat throws it away. Kept on this Mac only
     // (draftsFile), never synced; the pictures stay in the chat's .assets folder and only their names are written.
-    struct RoomDraft: Codable, Equatable {
-        var text = ""
-        var mentions: [String] = []
-        var images: [ChatImage] = []
-        var blank: Bool?   // its chat had nothing saved yet (a new chat): it comes back after a restart
-        var isEmpty: Bool { text.isEmpty && images.isEmpty }
-    }
     /// Where the unsent message boxes are kept between launches; set by the app before the first chat loads.
     /// nil (tests, other programs): in memory only.
     public static var draftsFile: URL?
-    var roomDrafts: [UUID: RoomDraft] = [:] { didSet { draftsChanged() } }
-    private var draftsSave: DispatchWorkItem?
+    var roomDrafts: [UUID: RoomDraft] {
+        get { parts.drafts.roomDrafts }
+        set { parts.drafts.roomDrafts = newValue }
+    }
 
     func hasDraft(_ room: UUID) -> Bool {
         roomDrafts[room] != nil || (room == currentID && !(draft.isEmpty && pendingImages.isEmpty))
@@ -2214,61 +2235,12 @@ public final class Discussion: ObservableObject {
         draft = editor.string
     }
 
-    private func draftsChanged() {
-        guard host == nil, Self.draftsFile != nil else { return }
-        draftsSave?.cancel()
-        let save = DispatchWorkItem { [weak self] in self?.writeDrafts() }
-        draftsSave = save
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: save)
-    }
+    private func draftsChanged() { parts.drafts.draftsChanged() }
 
     /// Writes the unsent message boxes now, with a character still being composed (quitting the app).
     public func saveDrafts() {
         commitComposing()
-        writeDrafts()
-    }
-
-    // Half a second after a change: the character being composed is left alone (the user is still typing it).
-    private func writeDrafts() {
-        draftsSave?.cancel(); draftsSave = nil
-        guard host == nil, let file = Self.draftsFile else { return }
-        var all = roomDrafts
-        all[currentID] = RoomDraft(text: draft, mentions: draftMentions, images: pendingImages)
-        var out: [String: RoomDraft] = [:]
-        for (room, box) in all where !box.isEmpty && conversation(room).meetingOf == nil {
-            var box = box
-            box.blank = conversations.contains { $0.id == room && !$0.hasContent } ? true : nil
-            out[room.uuidString] = box
-        }
-        do {
-            if out.isEmpty {
-                if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
-                return
-            }
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(out).write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        } catch {}
-    }
-
-    // The boxes saved last time: pictures whose file is gone are left out; the box of a chat deleted since (not a blank
-    // new chat) goes with its pictures.
-    static func loadDrafts(known: Set<UUID>) -> [UUID: RoomDraft] {
-        guard let file = draftsFile, let data = try? Data(contentsOf: file),
-              let saved = try? JSONDecoder().decode([String: RoomDraft].self, from: data) else { return [:] }
-        var out: [UUID: RoomDraft] = [:]
-        for (key, box) in saved {
-            guard let room = UUID(uuidString: key) else { continue }
-            guard known.contains(room) || box.blank == true else {
-                for item in box.images { try? ImageStore.remove(item) }
-                continue
-            }
-            var box = box
-            box.images = box.images.filter { FileManager.default.fileExists(atPath: $0.url.path) }
-            box.blank = nil
-            if !box.isEmpty { out[room] = box }
-        }
-        return out
+        parts.drafts.writeDrafts()
     }
 
     // Unread: a chat whose answer ended while you were not looking at it stays listed
@@ -2287,87 +2259,22 @@ public final class Discussion: ObservableObject {
         return chat.meetingOf == nil && chat.subOf == nil && !TodoStore.shared.current.items.contains { $0.room == room }
     }
 
-    // An answer ended (main thread, from runFinished).
-    func noteFinished(_ room: UUID, stopped: Bool) {
-        guard host == nil, !stopped, let chat = conversations.first(where: { $0.id == room }), chat.meetingOf == nil, chat.hasContent,
-              !TodoStore.shared.snapshot.items.contains(where: { $0.room == room }) else { return }
-        if ChatInputRequest.pending(in: chat) != nil { markSeen(room); return }
-        // On screen as it ended: already seen.
-        if room == currentID && showingChat && Self.appActive() { return }
-        unreadRooms[room] = Date()
-        writeUnread()
-    }
+    func noteFinished(_ room: UUID, stopped: Bool) { parts.unread.noteFinished(room, stopped: stopped) }
+    func markSeen(_ room: UUID) { parts.unread.markSeen(room) }
+    func markSeen(_ rooms: [UUID]) { parts.unread.markSeen(rooms) }
+    func markAllSeen() { parts.unread.markAllSeen() }
+    func seeOpenChat() { parts.unread.seeOpenChat() }
+    @discardableResult func dismissInputRequest(_ room: UUID) -> Bool { parts.unread.dismissInputRequest(room) }
+    @discardableResult func restoreInputRequest(_ room: UUID) -> Bool { parts.unread.restoreInputRequest(room) }
 
-    // Opening a chat is enough to count it as seen.
-    func markSeen(_ room: UUID) {
-        guard unreadRooms.removeValue(forKey: room) != nil else { return }
-        writeUnread()
-    }
-
-    // Takes an AI's request out of the inbox without replying (the panel's ✓ or right-click, the phone's swipe): the
-    // latest turn's request goes, its answer stays, and the chat counts as read. Saved with the chat, so the Mac and the
-    // phone both drop it; the chat keeps its place in the lists. False: no request waits there.
-    @discardableResult func dismissInputRequest(_ room: UUID) -> Bool {
+    // Only the latest turn of an idle chat can change. Keep the chat's place and timestamp.
+    private func editInputRequest(_ room: UUID, _ edit: (inout ChatTurn, Bool) -> Bool) -> Bool {
         guard host == nil, !runningRooms.contains(room), let i = conversations.firstIndex(where: { $0.id == room }),
-              ChatInputRequest.pending(in: conversations[i]) != nil, let last = conversations[i].turns.indices.last,
-              let text = conversations[i].turns[last].inputRequest else { return false }
-        ChatInputRequest.dismissed[room] = (conversations[i].turns[last].id, text)
-        conversations[i].turns[last].inputRequest = nil
-        ChatStore.save(conversations[i])
-        markSeen(room)
-        return true
-    }
-
-    // Undo: the request comes back only while that turn is still the chat's latest (a reply since handled it for real).
-    @discardableResult func restoreInputRequest(_ room: UUID) -> Bool {
-        guard let saved = ChatInputRequest.dismissed.removeValue(forKey: room), host == nil, !runningRooms.contains(room),
-              let i = conversations.firstIndex(where: { $0.id == room }), let last = conversations[i].turns.indices.last,
-              conversations[i].turns[last].id == saved.turn, conversations[i].turns[last].inputRequest == nil else { return false }
-        conversations[i].turns[last].inputRequest = saved.text
+              let last = conversations[i].turns.indices.last else { return false }
+        var turn = conversations[i].turns[last]
+        guard edit(&turn, ChatInputRequest.pending(in: conversations[i]) != nil) else { return false }
+        conversations[i].turns[last] = turn
         ChatStore.save(conversations[i])
         return true
-    }
-
-    // Several at once, one write.
-    func markSeen(_ rooms: [UUID]) {
-        let before = unreadRooms.count
-        for room in rooms { unreadRooms.removeValue(forKey: room) }
-        if unreadRooms.count != before { writeUnread() }
-    }
-
-    func markAllSeen() {
-        guard !unreadRooms.isEmpty else { return }
-        unreadRooms = [:]
-        writeUnread()
-    }
-
-    // The app came to the front, or the chat came back in place of the board/Space: the open chat is seen now.
-    func seeOpenChat() { if showingChat && Self.appActive() { markSeen(currentID) } }
-
-    private func writeUnread() {
-        guard host == nil, let file = Self.unreadFile else { return }
-        var out: [String: Date] = [:]
-        for (room, at) in unreadRooms { out[room.uuidString] = at }
-        do {
-            if out.isEmpty {
-                if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
-                return
-            }
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            try encoder.encode(out).write(to: file, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-        } catch {}
-    }
-
-    // The list saved last time, without chats deleted since.
-    static func loadUnread(known: Set<UUID>) -> [UUID: Date] {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let file = unreadFile, let data = try? Data(contentsOf: file),
-              let saved = try? decoder.decode([String: Date].self, from: data) else { return [:] }
-        var out: [UUID: Date] = [:]
-        for (key, at) in saved { if let room = UUID(uuidString: key), known.contains(room) { out[room] = at } }
-        return out
     }
 }

@@ -1,6 +1,5 @@
 # App files (G3): every app/macos/*.swift, with why it is App work (screens, settings, app start, connecting modules).
 # A new App file needs a line here with its reason; first check whether a module owns the work (AGENTS.md "Module rules").
-# File sizes are tools/size_limits.txt's (S3: a cap per file and per module, ceilings that only go down).
 main.swift app start: menu, AppDelegate, the real data folder, connects the modules
 Settings.swift AppModel and the Settings tabs (account list, options)
 SettingsWindow.swift screen: the Settings window and its tab bar (tabs of one width)

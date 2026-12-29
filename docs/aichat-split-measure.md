@@ -6,7 +6,7 @@ moved or split. HEAD `f8dd1e1`. **Result: all three NO-GO**; the smaller cuts tr
 
 ## Size
 AIChat 29,485 of 78,557 module lines (`app/modules/*/*.swift`) = 37.5 %; the App (`app/macos`) adds 22,080.
-S3 now holds AIChat at its share (ceiling 37.6 %, `tools/size_limits.txt`), so it cannot keep growing while this stands.
+(2026-12-22 S3 held AIChat at its share; the module share cap was removed 2026-12-27 and the file cap 2026-12-29: no size limit now.)
 
 ## Method
 - `swiftc -dump-ast` of all AIChat files against the built modules (`build_modules.sh`). Every `decl=`/`bind=`

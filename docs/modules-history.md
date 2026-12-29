@@ -717,6 +717,15 @@ by 0.01% and was squeezed to fit. Removed from `tools/size_limits.txt` (`cap mod
 from `tools/check_modules.py`; `sizes` still prints each module's share. The file cap (1,500 lines and per-file ceilings)
 stays. `test_size_limits.py` now checks that a growing module never fails. Hashes updated for the three files.
 
+### S3 file size cap removed (2026-12-29)
+
+Guard change by the user's decision in chat ("크기 상한 같은건 정하지 말자고 … 코드 크기 상한을 정하는놈이 어디있어").
+The 1,500-line file cap and its per-file ceilings kept turning into plan goals and approval requests (raising
+Discussion's ceiling, `sizes --lower`) instead of design reasons. Removed: `tools/size_limits.txt`,
+`tools/tests/test_size_limits.py`, the S3 failures and `sizes --lower` in `tools/check_modules.py`. `sizes` still prints
+the biggest files and module shares, slow still prints the App's lines. Hashes updated (two lines dropped,
+`check_modules.py` changed). Do not add a size limit back without the user asking for it.
+
 ### G8 direct model access (2026-12-25)
 
 With user approval, P0-2 adds a warning to the fast checks and runs `test_model_access.py` in run_mode2 stage 1.

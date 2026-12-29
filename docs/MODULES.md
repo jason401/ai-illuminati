@@ -53,7 +53,7 @@ A failing check means the code changes, not the check. If a check must change, w
 | G9 part `Discussion` ratchet (fast, **fail**) | counts `\bDiscussion\b` in Swift code (comments and strings ignored, including `\(...)` interpolation — check by hand like G5/G8) for every `.swift` file under `app/modules/AIChat/Parts/` (non-`.swift` files ignored) against `tools/parts_discussion.txt` (`file<TAB>count<TAB>memo`): unlisted part files, counts over the listed number, counts under it (ratchet: lower the number), and missing listed files all **fail**; any `import SwiftUI` in code there (any form, e.g. `@preconcurrency import`, `import struct SwiftUI.X`) also **fails** (ChatParts.swift rule (d)) | extracted AIChat part files regaining direct `Discussion` coupling or SwiftUI before `AIChatCore` split |
 | S1 API snapshots (slow) | each module's public declarations (`swift-symbolgraph-extract`, public and open, no synthesized members, sorted text) equal `docs/api/<Name>.txt`; update with `zsh tools/check_modules.sh snapshot` | bulk `public` slipping by unseen |
 | S2 boundaries (slow) | each `boundary` line (`code<TAB>name[<TAB>hidden]`) compiled outside the module must fail with exactly the "inaccessible due to 'internal'" (or, hidden, "cannot find … in scope" for a type that exists inside) error and no other | boundary checks that pass for another reason |
-| S3 sizes (fast and slow, no compiler) | every `app/macos/*.swift` and every `.swift` under `app/modules/<Name>/` (including subfolders) ≤ 1,500 lines (`tools/size_limits.txt`, a reason per line); a file already over keeps its size of 2026-12-22 as a ceiling that only goes down; over the cap or a ceiling **fails**. Modules have no share cap (2026-12-27): a big module is split when it is optimized. `python3 tools/check_modules.py sizes` lists files and module shares; after code shrinks (S3 warns) `sizes --lower` lowers the ceilings and its own hash line; a higher ceiling, a new exception or a cap is a guard change (hashed, G7) | one file becoming where everything goes; a size warning nobody acts on |
+| S3 sizes (report only) | `python3 tools/check_modules.py sizes` lists the biggest files and each module's share; slow prints the App's lines. No size limit on files or modules (user decisions 2026-12-27 and 2026-12-29): a big file is split when it is optimized, not to fit a number | — |
 
 G4 stays a warning (T5, 2026-11-13). It becomes a failure (a guard change: the user approves) only when all hold, not after
 a time or a number of commits: (1) no false hit on correct code: a full `check_modules.sh` run warns 0 times, and an
@@ -341,7 +341,7 @@ These are app-internal seams: no new module or public symbol.
 App cleanup (Settings.swift 2,351 lines and the rest of `app/macos`, 7,402 lines on 2026-11-15, counted as in the size
 line above) is outside the modules follow-up (T5). The old S3 warned only above `# baseline-lines` (7,054) in
 `tools/app_files.txt` and was about 3× over (22,080) when it was replaced on 2026-12-22: the App total is no longer
-limited, its files are. See `tools/size_limits.txt` for file ceilings; module shares have no cap since 2026-12-27.
+limited, and since 2026-12-29 neither are its files (no size limit).
 
 Startup, ToolHub, ChatLinksApp/ChatScreensApp, RunConditions.app, settings/windows/menu, notifications, login and
 updater remain App composition or platform work. Gemini allowWeb in RunConditionsApp still expresses App policy;

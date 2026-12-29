@@ -19,10 +19,10 @@
 
 | # | 문장 | 확인 |
 |---|---|---|
-| I1 | `ChatWindow.swift`가 1,500줄 이하이고 `tools/size_limits.txt`에서 그 예외 줄이 없다 | `python3 tools/check_modules.py sizes` |
+| I1 | `ChatWindow.swift`가 창 조립만 한다: 사이드바·입력·대화·머리는 각자 View 파일(E1) | 파일 목록 |
 | I2 | AIChat에서 `extension Discussion`이 있는 파일은 E2 목록에 있는 것뿐이고, 목록은 줄기만 한다(23 → E5 뒤 17 이하: 실행 파일 Meeting·Debate·Vote·Collaboration·Delegate·ChatGoal이 빠짐. 실행이 아닌 14개는 7.1) | E2 검사(실패) |
 | I3 | Discussion에 `active*` 저장 변수가 없다. 한 번의 답에 필요한 값은 `TurnContext`로 인자로 간다 | `rg "var active[A-Z]" app/modules/AIChat` = 0 |
-| I4 | `Discussion.swift`가 1,500줄 이하이고 예외 줄이 없다. Discussion은 facade: 상태는 `ConversationStore`·`ChatNavigation`·`RunScheduler`가 갖는다 | S3, 파일 목록 |
+| I4 | Discussion은 facade: 상태는 `ConversationStore`·`ChatNavigation`·`RunScheduler`가 갖는다. 줄 수 목표는 없다(사용자 결정 2026-12-29: 크기 상한을 두지 않는다) | 파일 목록 |
 | I5 | App이 보는 AIChat public 이름은 그대로다(이름·인자 같음. `@Published` 표시만 바뀔 수 있고 그때 `docs/api/AIChat.txt` 갱신 + MODULES.md 이유 한 줄) | S1, `rg "discussion\." app/macos` 결과가 고치지 않고 빌드됨 |
 | I6 | `startTurn`의 실행 방식은 `ChatRun` protocol 값이다(Meeting·Debate·Vote·Collaboration·Sequential·옛 mode 1·Solo). 위임과 Goal은 `SplitScheduler`·`GoalScheduler`. Meeting·Debate·Vote·Collaboration·Delegate·ChatGoal 파일에 `extension Discussion`이 없다 | E2 목록에서 그 줄들이 빠짐 |
 | I7 | Knowledge 묶음 `AIKnowledge` GO/NO-GO가 6절 기준표대로 판정되어 `docs/aichat-split-measure.md`에 적혀 있다 | 문서 |
@@ -134,8 +134,7 @@ AIChat 안의 Binding: `$discussion.searchSide`·`searchKind`(ChatSearch 207·21
   확인하는 값은 그대로다. 기대값을 바꿔야 하면 그 TODO 안에서 원인을 고치고, 원래 동작이 틀렸던 것이면 commit 메시지에 적는다.
 - 확인: `zsh tools/tests/run_mode2.sh` 전체(AIChat 변경은 test_map에서 ALL), `zsh tools/check_modules.sh`(slow 포함),
   빌드(`zsh tools/build_app.sh --stage`; 서명 때문에 sandbox에서 실패하면 run_mode2의 컴파일로 대신하고 적는다).
-- 파일을 새로 만들면: AIChat 모듈 파일은 `build_modules.sh`가 폴더째 읽으니 목록 수정이 필요 없다. 새 파일도 1,500줄 이하.
-  줄이 줄면 `python3 tools/check_modules.py sizes --lower`로 천장을 내린다(같은 commit).
+- 파일을 새로 만들면: AIChat 모듈 파일은 `build_modules.sh`가 폴더째 읽으니 목록 수정이 필요 없다.
 - public 이름은 새로 만들지 않는다. 새 타입은 전부 internal. S1 snapshot이 바뀌면 그 이유를 MODULES.md에 한 줄.
 - 옮기는 commit과 고치는 commit을 나눈다: 먼저 "그대로 옮김"(git diff `--color-moved`로 확인), 그다음 접근 수준·호출부.
 - 끝나면 E2 목록에서 그 TODO가 없앤 `extension Discussion` 줄을 지운다(목록은 줄기만 한다).
@@ -170,7 +169,7 @@ AIChat 안의 Binding: `$discussion.searchSide`·`searchKind`(ChatSearch 207·21
 - 행 범위는 위치일 뿐이고 **부르는 곳**(1.2 끝)이 어느 View로 갈지를 정한다. 각 TODO는 옮기기 전에 옮길 함수마다 부르는 곳을 rg로 확인한다.
 
 E1e 뒤 `ChatWindow.swift`에는 ChatView body·`chatPanel`·`chat(notesShown:todoShown:)`, `ChatWindow`, `ChatLayout`, `CopyButton`,
-`AIColors`, 아이콘, `ChatModelChoices`가 남는다(추정 800~1,050줄). `size_limits.txt`의 ChatWindow 줄은 `sizes --lower`가 지운다.
+`AIColors`, 아이콘, `ChatModelChoices`가 남는다(추정 800~1,050줄).
 
 **테스트**
 - 미리보기 비교: 시작 전에 `zsh tools/tests/render_chat.sh /tmp/e1-before`와 옵션별(`--answers-panel`, `--todo-goal` 등 스크립트에
@@ -200,9 +199,9 @@ E1e 뒤 `ChatWindow.swift`에는 ChatView body·`chatPanel`·`chat(notesShown:to
   `@MainActor` 같은 인자 없는 attribute, `extension AIChat.Discussion`)이 있는데 `own` 줄이 없는 파일은 **실패**. 나머지 G4는 경고 그대로.
   `own` 줄이 가리키는 파일에 extension이 더 없으면 경고(지울 줄을 알려 줌).
 - 지금 `g4_extensions()`(check_modules.py 85~114행)는 전역 `ROOT`·`failures`·`warnings`를 쓴다. 복사본으로 시험할 수 있게
-  `size_problems(root)`처럼 `root`를 받는 함수(`own_extension_problems(root)`)로 뺀다. 기존 G4 출력은 그대로.
+  `root`를 받는 함수(`own_extension_problems(root)`)로 뺀다. 기존 G4 출력은 그대로.
 - 테스트: 지금 `tools/tests/test_module_dependencies.py`는 G1(`check_module_dependencies.py`)만 시험한다. G4 Discussion 규칙은
-  `tools/tests/test_size_limits.py`처럼 새 `tools/tests/test_own_extensions.py`(가드 파일로 hash 목록에 추가)로: 임시 폴더 복사본에서 목록 밖 새 파일의
+  새 `tools/tests/test_own_extensions.py`(가드 파일로 hash 목록에 추가)로: 임시 폴더 복사본에서 목록 밖 새 파일의
   `extension Discussion` → 실패, `public extension Discussion`·`@MainActor extension Discussion`·`extension AIChat.Discussion` → 실패,
   목록 안 파일 → 통과, 다른 모듈의 같은 이름 타입 → 무관, 목록에 있는데 extension이 없는 파일 → 경고.
 - `docs/MODULES.md`: Guards 표 G4 줄에 한 문장, "Rules"에 "새 채팅 기능은 자기 타입(값·protocol·`ChatRun`)으로. Discussion을
@@ -382,7 +381,7 @@ meeting·heldBy·digestViews는 기본값. 이를 위해 steer 채널 만드는 
 
 **단계**: E4a1 `ChatNavigation` 타입 + 찾기·검색·스크롤 상태(ChatFind·ChatSearch·ChatTranscript 호출부) → E4a2 나머지 화면 상태(패널·mention·slash·
 draw·드래그, ChatSidebar·ChatComposer 호출부) → E4b `ConversationStore` 초안·안 읽음(독립된 저장 파일 두 개라 먼저) → E4c1 바꾸기(`change`·
-`changeTurn`·`changeWriting`, 부분 저장은 worker에) → E4c2 `conversations` 저장소·facade·didSet·S1 → E4d `RunScheduler`. E4d 뒤 `sizes --lower`.
+`changeTurn`·`changeWriting`, 부분 저장은 worker에) → E4c2 `conversations` 저장소·facade·didSet·S1 → E4d `RunScheduler`.
 
 **테스트**: `testRoomDrafts`, `testUnreadChats`, `testShownTurns`, `testChatFind`, `testChatSearch`, `testSidebarPin`,
 `testQueuedMessages`, `testStartTurn`, `testWorkingChats`, `testTodoConcurrency`, `testTodoStartRace`, `testFinishedTodoCleanup`,
@@ -396,7 +395,6 @@ draw·드래그, ChatSidebar·ChatComposer 호출부) → E4b `ConversationStore
 | 부분 저장 조절이 채팅 사이에서 섞임(동시에 답하는 두 채팅이 서로의 2초 저장을 막음) | 조절은 worker 또는 방별 |
 | 실행 중 상태가 host/worker 사이에서 다른 객체로 감 | worker도 자기 scheduler를 만들지 않는다: worker의 scheduler 관련 호출은 지금처럼 host로(`host` 확인 그대로) |
 | main 스레드 순서(afterRun이 같은 블록에서 다음 턴 시작, 686~689행 주석) | `runFinished`·`afterRun`·`flushQueue`를 한 객체로 같이 옮기고 호출 순서를 바꾸지 않는다. `testTodoStartRace`, `testQueuedMessages` |
-| Discussion.swift가 1,500줄 아래로 안 내려감 | E4d 뒤 다시 세고, 남은 큰 덩어리(`startTurn` 340줄, 그림 330줄)는 E5가 줄인다. I4는 E5 끝에 확인 |
 
 ---
 
@@ -443,8 +441,8 @@ protocol RunHost: AnyObject {
 - **E5c1 Debate·Vote**: 같은 토론 틀(발언 순서, 발언 길이, adversarial)을 나눠 쓴다. **E5c2 Collaboration·Sequential·옛 mode 1**.
 - **E5d 위임 → `SplitScheduler`**: `openSubRoom`·`queueSub`·`drainSubs`·`checkJoin`·`splitTurnEnded`·`stopSplits`와 `splitRecords`·`splitPlans`.
   카드·사이드바 화면(SubRoomViews, AgentRooms)은 `discussion`을 받는 View로 바꾸거나, 길면 E2 목록에 남기고 7.1에 적는다.
-- **E5e1 Solo의 실행 아닌 helper 빼기**: Solo.swift의 화면·설정 함수와 `spaceLock` 등(약 25개, 실행이 아님)을 그 주인 파일·타입으로. Solo.swift 1,460줄이
-  cap 바로 아래라 먼저 줄인다. **E5e2 `SoloRun`**: `runSolo`와 Solo 전용 실행 helper. ProjectChat의 Solo 경로(`runProjectSolo`)와 `Route.digestOpinions`는
+- **E5e1 Solo의 실행 아닌 helper 빼기**: Solo.swift의 화면·설정 함수와 `spaceLock` 등(약 25개, 실행이 아님)을 그 주인 파일·타입으로. 실행을 옮기기 전에
+  실행 아닌 것부터 뺀다. **E5e2 `SoloRun`**: `runSolo`와 Solo 전용 실행 helper. ProjectChat의 Solo 경로(`runProjectSolo`)와 `Route.digestOpinions`는
   SoloRun이 부르는 함수로 남긴다(ProjectChat·Route의 확장은 7.1).
 - **E5f Goal → `GoalScheduler`**: `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal`. Goal은 Solo 위에서 도는 루프라 Solo 뒤.
 - 각 단계 끝: 그 파일의 E2 `own` 줄 삭제.
@@ -464,7 +462,6 @@ protocol RunHost: AnyObject {
 | `RunHost`가 커져 Discussion 전체를 다시 감쌈 | 목표 25 이하(위 단위). 넘으면 그 TODO에서 줄마다 이유를 적고, 계산만 하는 것은 static으로 뺀다 |
 | 실행 고르는 if 사슬의 조건 순서가 바뀜 | 사슬은 그대로 두고 각 가지의 호출만 바꾼다. `testStartTurn`·`testRouteJudged`·`testPickedRoute` |
 | 취소·멈춤 전달(`runCancellation`, `stoppedBy`)이 빠짐 | `TurnContext.cancellation`만 쓰게 하고, mode2의 "stopped" 사례(462행)와 Goal 멈춤 테스트 |
-| Solo.swift 1,500줄 cap | E5e1이 먼저 줄인다 |
 | 위임의 화면 확장은 실행이 아니라서 안 줄어듦 | 남는 `own` 줄은 이유와 함께 목록에 남긴다(I2 목표 17 이하) |
 
 ### 7.1 E5 뒤 남는 것 (이 문서 범위 밖, 후보)
@@ -560,25 +557,25 @@ E5b (권장 E5f) → E6a → E6b
 | # | 제목 | 선행 | 할 일 | 완료 기준 |
 |---|---|---|---|---|
 | E2 | [E2] extension Discussion 새 파일 금지 가드 | – | `module_extensions.txt`에 `own` 줄 23개, `check_modules.py`에 `own_extension_problems(root)`(목록 밖 실패, 빈 줄 경고)와 `g4_extensions()`의 `own` 줄 분리, 새 `tools/tests/test_own_extensions.py`(run_mode2 module checks 블록에 실행 줄, 가드 hash 목록에 추가), MODULES.md G4·Rules·Exceptions·G4 승격 조건 (3), guard hash | 목록 밖 새 파일의 `extension Discussion`(4가지 모양)이 실패하는 것을 테스트가 확인, 지금 코드는 새 경고 0으로 통과 |
-| E1a | [E1a] TurnView·줄 표시 파일로 옮기기 | – | 시작 전 미리보기 `/tmp/e1-before`(render_chat.sh의 모든 옵션). `TurnView`·`VoteResultView`·`ModeChangeMarker` → ChatTurnView.swift, 줄 표시(4096~4691) → ChatTurnLines.swift. `private` 삭제만 | 미리보기 파일 비교 같음(다르면 차이 설명), ChatWindow.swift 약 1,160줄 감소 + `sizes --lower` |
-| E1b | [E1b] 입력·패널·그림·원격 View 파일로 | E1a | `ChatInputTextView`·`MultilineInput` → ChatInput.swift, 패널·그림(3526~4035, `SidebarMenuAction` 제외)·`RemoteChatView` → ChatPanels.swift | 미리보기 같음, `testChatNotes`·`testWindowDrag` 통과, `sizes --lower` |
+| E1a | [E1a] TurnView·줄 표시 파일로 옮기기 | – | 시작 전 미리보기 `/tmp/e1-before`(render_chat.sh의 모든 옵션). `TurnView`·`VoteResultView`·`ModeChangeMarker` → ChatTurnView.swift, 줄 표시(4096~4691) → ChatTurnLines.swift. `private` 삭제만 | 미리보기 파일 비교 같음(다르면 차이 설명) |
+| E1b | [E1b] 입력·패널·그림·원격 View 파일로 | E1a | `ChatInputTextView`·`MultilineInput` → ChatInput.swift, 패널·그림(3526~4035, `SidebarMenuAction` 제외)·`RemoteChatView` → ChatPanels.swift | 미리보기 같음, `testChatNotes`·`testWindowDrag` 통과 |
 | E1c1 | [E1c1] 사이드바 전용 struct 옮기기 | E1b | `SidebarRowsHeight`·`CappedSidebarRows`·`SidebarRow`·`ChatChildren`·`ChildRoomRow`·사이드바 PreferenceKey·`SidebarMenuAction` → ChatSidebarRows.swift | 미리보기 같음, `testSidebarPin` 통과 |
 | E1c2 | [E1c2] ChatSidebar 하위 View | E1c1 | 사이드바 254~1081 + `sharedFolders`·`popUpAddShared`·`addSharedMenu` → `struct ChatSidebar<Model>`(ChatSidebar.swift). 1.2·3절의 객체와 `aiColorsRevision`을 거기서 observe | 미리보기 같음, `testSidebarPin`·`testSidebarProjects`·`testWorkingChats`·`testUnreadChats` 통과, ChatView에 사이드바 전용 객체(folds·approvals·knowledge·outside·folderSources) 사용 0(rg). pin·connect·sync는 body가 계속 쓰고, todos·projectInfo는 E1e(`soloHeader`) 뒤 0 |
 | E1d | [E1d] ChatComposer 하위 View | E1c2 | 입력 1535~2092 + 칩 2257~2450 + `teamSettings`·팀 controls·`ParticipantDropDelegate` → `struct ChatComposer<Model>`(ChatComposer.swift). 포커스(`focusRequest`)는 그대로 | 미리보기 같음, `testRoomDrafts`·`testQueuedMessages`·`testPickedRoute` 통과, 실기 항목(@·/ 목록, 칩, 팀 설정, 보내기, 대기열)을 미확인으로 기록 |
-| E1e | [E1e] ChatHeader·ChatTranscript, ChatWindow 1,500 이하 | E1d | `soloHeader` → `struct ChatHeader<Model>`(ChatHeader.swift), `transcript`·스크롤 → ChatTranscript.swift(ChatView extension, 스크롤 identity 유지) | ChatWindow.swift ≤ 1,500, `size_limits.txt`의 ChatWindow 줄 삭제(`sizes --lower`), `testShownTurns`·`testChatFind` 통과, 미리보기 같음 |
+| E1e | [E1e] ChatHeader·ChatTranscript | E1d | `soloHeader` → `struct ChatHeader<Model>`(ChatHeader.swift), `transcript`·스크롤 → ChatTranscript.swift(ChatView extension, 스크롤 identity 유지) | ChatWindow.swift가 창 조립만 남음, `testShownTurns`·`testChatFind` 통과, 미리보기 같음 |
 | E3a | [E3a] TurnContext 값 도입(forwarding) | E2 | TurnContext.swift(`TurnContext`, `TurnPictures.copy()`, `TurnShared`), Discussion `var turn`, `active*`·그림 변수 → forwarding, worker 복사 한 줄, 5절에 목록 두 개(답 밖 읽기·쓰기, closure 안 쓰기) | worker 그림 번호가 host와 독립인 테스트 한 줄 통과, 목록 두 개가 문서에 있음 |
 | E3b | [E3b] hard·picks를 호출 인자로, models는 turn.models | E3a | 먼저 옛 코드로 각 경로의 hard·picks를 기록하는 테스트, 그다음 스레드 사전 삭제, `ChatModelAccess.answer(…hard:picks:)`, 가짜 구현 인자 추가, `models.` 호출 → `turn.models.` | 기록 테스트가 바꾼 뒤에도 같음, `rg threadDictionary app/modules/AIChat` = 0 |
 | E3c1 | [E3c1] 회의 실행이 TurnContext를 인자로 | E3b | `runMeeting`·`holdMeeting`(새 TurnContext: models·자식 토큰·heldBy)이 `turn`을 받고 `self.active*`를 안 읽음 | Meeting.swift에 `active[A-Z]` 0(rg), `testAutoMeeting`·`testMeetingTool`·`testMeetingFold` 통과 |
 | E3c2 | [E3c2] 토론 실행이 TurnContext를 인자로 | E3c1 | `runDebate`·`runVote`·`runCollaboration`·`runSequential`·옛 mode 1 `run` | Debate·Vote·Collaboration에 `active[A-Z]` 0, mode2 mode 2·3·4 사례·`testCollabLog` 통과 |
 | E3d1 | [E3d1] 자료·판정 쪽이 TurnContext를 인자로 | E3c2 | Attachments(자료·그림 묻기), Route(`opinionView` 경로), ChatGoal 1곳 | 그 파일들에서 `active[A-Z]` 0, `testDocumentsProject`·`testRouteJudged`·`testOpinionDigest`·`testChatGoal` 통과 |
 | E3d2 | [E3d2] Solo 쪽이 TurnContext를 인자로 | E3d1 | `runSolo`와 Peer(`beginPeer`)·ProjectChat의 Solo 경로 | 그 파일들에서 `active[A-Z]` 0, `testPeerReview`·`testSoloContextGrows`·`testProjectWork`·`testFullAuto` 통과 |
-| E3e | [E3e] active* forwarding 지우기 | E3d2 | Discussion의 forwarding 계산 속성 삭제, 남은 호출부 고치기(`finish`가 turn을 받음, `runCancellation`은 worker 변수로 남김) | `rg "var active[A-Z]" app/modules/AIChat` = 0 (I3), `sizes --lower` |
+| E3e | [E3e] active* forwarding 지우기 | E3d2 | Discussion의 forwarding 계산 속성 삭제, 남은 호출부 고치기(`finish`가 turn을 받음, `runCancellation`은 worker 변수로 남김) | `rg "var active[A-Z]" app/modules/AIChat` = 0 (I3) |
 | E4a1 | [E4a1] ChatNavigation: 찾기·검색·스크롤 | E1e | ChatNavigation.swift, Discussion의 `objectWillChange` 전달, find·sidebar search·shownTurns 상태와 그 호출부(ChatFind·ChatSearch·ChatTranscript·ChatSidebar의 Binding) | 미리보기 같음, `testChatFind`·`testChatSearch`·`testShownTurns` 통과, docs/api 변화 0 |
 | E4a2 | [E4a2] ChatNavigation: 패널·입력 보조·드래그 | E4a1 | 패널·mention·slash·draw·드래그·children·`inputHeight`·`teamSettingsOpen`, `currentID.didSet`이 navigation 함수 부르기 | 미리보기 같음, `testSidebarPin`·`testChatNotes`·`testSubRoomScreens` 통과, docs/api 변화 0 |
 | E4b | [E4b] ConversationStore: 초안·안 읽음 | E4a2, E3e | ConversationStore.swift에 `RoomDraft`·drafts 저장/읽기, unread 저장/읽기·`markSeen`·`noteFinished`. `draft`·`pendingImages` 등 입력 내용의 자리 결정(6절 표) | `testRoomDrafts`·`testUnreadChats` 통과, 저장 파일 형식 같음 |
 | E4c1 | [E4c1] ConversationStore: 바꾸기 | E4b | `change`·`changeTurn`·`changeWriting`(부분 저장 조절은 worker에 또는 방별), rename·pin | `testQueuedMessages`·`testMoveChatToProject`·`testFinishedTodoCleanup` 통과, 두 채팅 동시 답의 부분 저장이 서로 안 막힘(테스트 한 줄) |
 | E4c2 | [E4c2] ConversationStore: conversations 저장소와 facade | E4c1 | `conversations` 저장소를 store로, Discussion은 forwarding + store `objectWillChange` 전달 + `conversations.didSet` 유지, `$conversations` 사용처 rg. 사이드바는 SidebarFeed만 관찰한다. ConversationStore로 옮길 때 feed의 입력만 바꾼다. | `testDeviceSync`·`testReuseBlankProjectChat`·`testChatNotes` 통과, S1 변화가 있으면 snapshot + MODULES.md 이유 한 줄 |
-| E4d | [E4d] RunScheduler 분리 | E4c2 | RunScheduler.swift(workers, 대기열, steering, runFinished/afterRun, worker 만들기 4곳), `RunSchedulerHost` protocol | `testTodoStartRace`·`testTodoConcurrency`·`testQueuedMessages`·`testStartTurn` 통과, main.swift·TodoChatsApp 그대로 빌드, Discussion.swift 줄 수 기록 + `sizes --lower` |
+| E4d | [E4d] RunScheduler 분리 | E4c2 | RunScheduler.swift(workers, 대기열, steering, runFinished/afterRun, worker 만들기 4곳), `RunSchedulerHost` protocol | `testTodoStartRace`·`testTodoConcurrency`·`testQueuedMessages`·`testStartTurn` 통과, main.swift·TodoChatsApp 그대로 빌드, Discussion.swift 줄 수 기록 |
 | E5a | [E5a] ChatRun·RunHost 측정과 정의 | E4d | 실행 파일들이 Discussion·ChatRecords에서 쓰는 이름 재측정, ChatRun.swift(`ChatRun`, `RunHost`), Discussion이 RunHost를 따름 | `RunHost` 요구사항 수와 이유를 7절에 기록(목표 ≤ 25), 동작 변화 0 |
 | E5b | [E5b] MeetingRun + MeetingRunner | E5a | `runMeeting`·`holdMeeting` → `MeetingRun`·`HeldMeetingRun`, KnowledgeReview·ProjectMemoryCleanup은 `MeetingRunner.runBackgroundMeeting`으로, public `meets`·`autoPicked`는 Discussion.swift 본체로, `runDebate`는 임시로 RunHost 줄, Meeting.swift `own` 줄 삭제 | Meeting.swift에 `extension Discussion` 0, 두 파일의 단어 `Discussion` 감소 수 기록, `testAutoMeeting`·`testMeetingTool`·`testMeetingFold`·`testKnowledgeReview`·`testProjectMemoryCleanup` 통과 |
 | E5c1 | [E5c1] DebateRun·VoteRun | E5b | `runDebate`·`runVote` → 실행 값, startTurn 가지와 E5b의 임시 `runDebate` RunHost 줄을 `DebateRun`으로, own 줄 삭제 | Debate·Vote에 `extension Discussion` 0, mode2 mode 3·4 사례 통과 |
@@ -586,7 +583,7 @@ E5b (권장 E5f) → E6a → E6b
 | E5d | [E5d] 위임 → SplitScheduler | E5c2 | 부분 방 실행·합치기와 `splitRecords`·`splitPlans` → `SplitScheduler`, 화면 확장은 View로 바꾸거나 이유와 함께 목록에 남김 | Delegate.swift에 `extension Discussion` 0, `testDelegate`·`testAgentRooms`·`testSubRoomScreens`·`testTodoSplitExecution` 통과 |
 | E5e1 | [E5e1] Solo.swift의 실행 아닌 helper 빼기 | E5d | 화면·설정 함수, `spaceLock` 등을 주인 파일·타입으로 | Solo.swift 줄 감소 기록, `testSpace`·`testStartTurn`·`testLocalLeadPicked` 통과 |
 | E5e2 | [E5e2] SoloRun | E5e1 | `runSolo`와 Solo 전용 실행 helper → `SoloRun` | Solo.swift의 실행 부분에 `extension Discussion` 0(남는 확장은 이유 기록), `testSoloContextGrows`·`testPeerReview`·`testRouteJudged`·`testPickedRoute`·`testFailureRecovery` 통과 |
-| E5f | [E5f] Goal → GoalScheduler, I2·I4·I6 확인 | E5e2 | `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal` → `GoalScheduler`, ChatGoal.swift own 줄 삭제 | ChatGoal.swift에 `extension Discussion` 0, E2 목록 ≤ 17(아니면 남은 줄의 이유), Discussion.swift ≤ 1,500이면 예외 줄 삭제(아니면 남은 덩어리 기록), `testChatGoal`·`testTodoGoal`·`testTodoRunModes` 통과 |
+| E5f | [E5f] Goal → GoalScheduler, I2·I4·I6 확인 | E5e2 | `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal` → `GoalScheduler`, ChatGoal.swift own 줄 삭제 | ChatGoal.swift에 `extension Discussion` 0, E2 목록 ≤ 17(아니면 남은 줄의 이유), Discussion.swift 줄 수와 남은 덩어리 기록, `testChatGoal`·`testTodoGoal`·`testTodoRunModes` 통과 |
 | E6a | [E6a] Knowledge 묶음 재측정 probe | E5b (권장 E5f) | `tools/probes/aichat_split_measure.py`(three_part_measure 함수 재사용, `KEEP`에 AIChat, `--bundle knowledge`, `--with UsageShare`, 입구 포함/제외 두 줄), 실행, `docs/aichat-split-measure.md`에 "재측정 (E6)" 절 | 같은 HEAD에서 두 번 실행한 출력이 같음, (a)~(e) 숫자가 문서에 있음, three_part_measure.py를 고쳤으면 그 출력이 전과 같음 |
 | E6b | [E6b] AIKnowledge GO/NO-GO 판정 | E6a | 8절 K1~K6을 하나씩 판정해 표로, GO면 옮길 파일·새 public 이름·seam·snapshot struct 목록과 모듈 만들기 TODO 초안, NO-GO면 실패 기준과 바꿀 일 | `docs/aichat-split-measure.md`에 판정 표와 결론(GO/NO-GO), 이 문서 0.1 I7 확인, THREE_PART_PLAN E절에 결과 한 줄 |
 

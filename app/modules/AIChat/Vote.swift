@@ -105,14 +105,14 @@ extension Discussion {
                 Return ONLY JSON: {"options":["…","…"]}
                 Do not use tools, change files, or run commands.
                 """, 180, cancellation, hard: true)
-            if cancellation.isCancelled { return endVote(id, index, stopped: true) }
+            if cancellation.isCancelled { return endVote(turn, id, index, stopped: true) }
             if case .success(let text) = result { options = VoteCount.parseOptions(text) }
             guard !options.isEmpty else {
                 changeTurn(id, index, save: true) {
                     $0.error = L("선택지를 만들지 못했어요. 선택지를 한 줄에 하나씩(1. … 2. …) 적어 다시 보내 주세요.",
                                  "Could not make the choices. List them one per line (1. … 2. …) and send again.")
                 }
-                return endVote(id, index)
+                return endVote(turn, id, index)
             }
         }
         let list = options
@@ -167,7 +167,7 @@ extension Discussion {
             }
         }
         group.wait()
-        if cancellation.isCancelled { return endVote(id, index, stopped: true) }
+        if cancellation.isCancelled { return endVote(turn, id, index, stopped: true) }
 
         // 3. The app counts, in the team's order.
         let ordered = team.compactMap { ballots[$0.id] }
@@ -181,14 +181,14 @@ extension Discussion {
             t.finalBy = L("앱이 집계", "Counted by the app")
             if sessions { t.sessionTranscript = raw }
         }
-        endVote(id, index)
+        endVote(turn, id, index)
     }
 
-    private func endVote(_ id: UUID, _ index: Int, stopped: Bool = false) {
+    private func endVote(_ turn: TurnContext, _ id: UUID, _ index: Int, stopped: Bool = false) {
         changeTurn(id, index, save: true) { t in
             t.status = ""
             if stopped { t.endReason = L("사용자가 중지했습니다.", "Stopped by you.") }
         }
-        finish(id, index)
+        finish(turn, id, index)
     }
 }

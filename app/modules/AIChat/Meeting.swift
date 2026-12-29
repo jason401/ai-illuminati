@@ -171,7 +171,7 @@ extension Discussion {
                 t.error = L("회의 결론을 정리하지 못했어요. 발언은 \"회의 과정 보기\"에 있어요.", "The meeting's result could not be written. What was said is under \"Show the meeting\".")
             }
         }
-        finish(id, index)
+        finish(turn, id, index)
     }
 
     // A meeting held in hidden chat `room` on `base`: its own sessions and lock (permits checks the session room), the

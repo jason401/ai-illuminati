@@ -138,7 +138,7 @@ func testRuntimeThroughApp() {
 
     // F6: a session answer that was stopped is not kept: the next message starts a new session, not a resume.
     let sessions = Discussion(model: model)
-    sessions.activeSessionRoom = sessions.currentID   // a room the app does not know is locked (Enterprise)
+    sessions.turn.sessionRoom = sessions.currentID   // a room the app does not know is locked (Enterprise)
     let prompt = "source\n[SOLO TURN]\nanswer"
     mode("session")
     let firstAnswer = sessions.requestDebate(answerTurn(sessions), claude, prompt, 30, DebateCancellation())

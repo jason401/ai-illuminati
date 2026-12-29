@@ -298,6 +298,7 @@ final class TurnShared { … }           // lock으로 지키는 상자. 어느 
   `finish(_:_:error:)`(2165행~)가 `endPeer(activePeerSession)`와 `runCancellation?.isCancelled`를 읽음 → `finish`가 `turn`을 받는다(E5의 `RunHost.finish`도).
   host의 `runFinished`·`cancelAll`·`runToken`(662·899~903행)과 `startDirectPicture`(328행, TurnContext 없이 worker를 만듦)는 `worker.runCancellation`을 읽는다 →
   `runCancellation`은 E3e에서는 worker의 저장 변수로 남기고(host가 멈춤 토큰을 읽는 길), `TurnContext.cancellation`과 같은 토큰을 가리키게 한다. 정리는 E4d(RunScheduler).
+  **E3 끝(2026-12-29, E3a `2fb4739`→E3c1 `8bce0ce`→E3c2 `e8f0d8f`→E3d1 `82338db`→E3d2 `13d5c1d`→E3e 이 커밋)**: Discussion의 `active*`·`digestViews`·그림 forwarding 계산 속성 전부 삭제, `finish(_ turn:…)`·`endSolo(_ turn:…)`·`endVote(_ turn:…)`가 `turn`을 받음(`turn.shared.peerSession`·`turn.cancellation?.isCancelled`). `reloadPictures`·`startTurn` 그림 준비는 host의 `turn.pictures` 상자 사용, `startDirectPicture`·`backgroundMeetingWorker`도 `worker.turn`의 `cancellation`을 `worker.runCancellation`과 같은 토큰으로 연결. `runCancellation`은 host(`runFinished`·`cancelAll`·`runToken`·`debateCancellation`)가 멈춤 토큰을 읽는 길로 worker 저장 변수에 남기고 E4d(`RunScheduler`)에서 정리. I3: `rg "var active[A-Z]" app/modules/AIChat` = 0(`ChatApp.swift:24` `activeSharedFolders`는 `ChatSettings` 프로토콜 요구사항이라 제외). `Discussion.swift` 천장 2,275 → 2,264.
 
 **E3a 결과 (2026-12-28, bdab56c 다음 commit, 줄 번호는 E3a 뒤 기준)**
 `Parts/TurnContext.swift`에 세 값이 있고, Discussion은 `var turn = TurnContext()`(**항상 있는 값**, Optional 아님: forwarding하는 옛

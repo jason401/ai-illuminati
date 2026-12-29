@@ -554,7 +554,7 @@ extension Discussion {
                 t.busyChoice = Self.busyChoice(holder: holder, question: ask, plan: source?.digest ?? source?.final, room: id)
                 t.inputRequest = Self.busyAsk
             }
-            return endSolo(id, index, stopped: false)
+            return endSolo(turn, id, index, stopped: false)
         }
         changeTurn(id, index, save: true) { $0.route = RouteChoice.one.route; $0.routeOne = true; $0.routeNote = shown }
         var turn = turn

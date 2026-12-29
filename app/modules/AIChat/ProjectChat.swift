@@ -448,25 +448,25 @@ extension Discussion {
                         mentions: [String], reviewers: [String] = [], cancellation: DebateCancellation, id: UUID, index: Int,
                         binding: WorkspaceBinding, fresh: String? = nil, keepState: Bool = false, note: String = "") {
         var turn = turn
-        guard let selected = binding.project else { finish(id, index, error: "No project selected."); return }
+        guard let selected = binding.project else { finish(turn, id, index, error: "No project selected."); return }
         var preferred = mentions.first ?? config.soloAccountID
         let pickedLocal = model.accounts.first { $0.id == preferred && $0.isLocal }
         let workers = TodoStore.shared.current.workers(room: id)
         if let pickedLocal {
             let name = label(pickedLocal)
             if !model.localEnabled {
-                return finish(id, index, error: L("로컬 모델이 꺼져 있어서 \(name)가 작업을 시작하지 못했어요. 설정에서 로컬 모델을 켜 주세요.",
+                return finish(turn, id, index, error: L("로컬 모델이 꺼져 있어서 \(name)가 작업을 시작하지 못했어요. 설정에서 로컬 모델을 켜 주세요.",
                                                  "Local models are off, so \(name) could not start. Turn local models on in Settings."))
             }
             if !ModelHub.localTools(pickedLocal) {
-                return finish(id, index, error: L("\(name)의 \"손 (파일 고치기)\"이 꺼져 있어요. 설정 → 채팅 → AI별 설정에서 켜 주세요.",
+                return finish(turn, id, index, error: L("\(name)의 \"손 (파일 고치기)\"이 꺼져 있어요. 설정 → 채팅 → AI별 설정에서 켜 주세요.",
                                                  "\(name)'s \"Hands (edit files)\" is off. Turn it on in Settings → Chat → Settings by AI."))
             }
             if selected.isDocuments || selected.isFolderless {
-                return finish(id, index, error: L("로컬 모델은 Git 프로젝트에서만 작업할 수 있어요.", "Local models can work only in Git projects."))
+                return finish(turn, id, index, error: L("로컬 모델은 Git 프로젝트에서만 작업할 수 있어요.", "Local models can work only in Git projects."))
             }
             if workers?.contains(pickedLocal.id) == false {
-                return finish(id, index, error: L("\(name)는 이 TODO에서 작업하도록 선택된 AI가 아니에요.", "\(name) is outside the accounts picked for this TODO."))
+                return finish(turn, id, index, error: L("\(name)는 이 TODO에서 작업하도록 선택된 AI가 아니에요.", "\(name) is outside the accounts picked for this TODO."))
             }
         }
         let fullAuto = binding.isFullAuto
@@ -508,7 +508,7 @@ extension Discussion {
             if let ended {
                 // On the main thread after the cleanup below, which kept the reply so far (cutOff): the failure says Try again.
                 if let error = ended { changeTurn(id, index) { Self.keepCutOff(&$0, nil, by: nil, error: error) } }
-                finish(id, index)
+                finish(turn, id, index)
             }
         }
         // Full auto keeps the Mac awake while the AI works (the display may still sleep).

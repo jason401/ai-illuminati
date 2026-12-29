@@ -2647,7 +2647,7 @@ do {
            "a column without text yet says it is writing")
     let side = Discussion(model: m)
     side.change(side.currentID) { $0.turns = [stopped] }
-    side.endSolo(side.currentID, 0, stopped: true)
+    side.endSolo(answerTurn(side), side.currentID, 0, stopped: true)
     let kept = side.current.turns[0]
     expect(kept.final == "half of B" && kept.finalAccountID == "b" && kept.moreAnswers?.map(\.text) == ["half of C"] && kept.partials == nil
            && kept.columns(["a", "b", "c"]).map(\.done) == [false, true, true] && !kept.columns(["a", "b", "c"])[0].writing,
@@ -3752,10 +3752,10 @@ func testImageEngine() {
     // A worker's pictures are its own box (TurnPictures.copy): numbering pictures in its answer leaves the host's count.
     let numbering = Discussion(workerFor: chat, room: room)
     numbering.turn = chat.turn.forWorker(room: room, cancellation: nil, steer: nil, models: chat.models, answer: chat.answer)
-    let (hostNext, hostNumber) = (chat.nextPicture, chat.imageNumber)
-    numbering.nextPicture += 3; numbering.sharePictures(answerTurn(numbering), harvest.images, by: "Claude")
-    expect(chat.nextPicture == hostNext && chat.imageNumber == hostNumber && numbering.nextPicture == hostNext + 3
-           && numbering.imageNumber == hostNumber + 1 && numbering.pictureLock !== chat.pictureLock, "a worker numbering pictures leaves the host's count")
+    let (hostNext, hostNumber) = (chat.turn.pictures.next, chat.turn.pictures.number)
+    numbering.turn.pictures.next += 3; numbering.sharePictures(answerTurn(numbering), harvest.images, by: "Claude")
+    expect(chat.turn.pictures.next == hostNext && chat.turn.pictures.number == hostNumber && numbering.turn.pictures.next == hostNext + 3
+           && numbering.turn.pictures.number == hostNumber + 1 && numbering.turn.pictures.lock !== chat.turn.pictures.lock, "a worker numbering pictures leaves the host's count")
 
     // Last: the cloud makers with enough usage first; out of usage, this Mac draws for them and says so. A request that
     // starts from a chat picture stays here; a maker running low comes after this Mac. First: this Mac before them all.

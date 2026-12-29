@@ -90,7 +90,7 @@ extension Discussion {
                 turn.shared.workspaceBackupPath = backup!.directory
                 let path = backup!.directory
                 changeTurn(id, index, save: true) { $0.backupPath = path }
-            } catch { finish(id, index, error: "백업 실패로 작업을 시작하지 않았습니다: " + error.localizedDescription); return }
+            } catch { finish(turn, id, index, error: "백업 실패로 작업을 시작하지 않았습니다: " + error.localizedDescription); return }
         }
         func finishRun(_ error: String? = nil) {
             var failure = error
@@ -102,7 +102,7 @@ extension Discussion {
                 } catch { failure = "변경 목록 확인 실패. 원본 백업은 보존했습니다: " + error.localizedDescription }
             }
             turn.shared.workspaceBackupPath = nil
-            finish(id, index, error: failure)
+            finish(turn, id, index, error: failure)
         }
         func persist() { taskLock.lock(); let snapshot = tasks; taskLock.unlock(); changeTurn(id, index, save: true) { $0.tasks = snapshot } }
         func write(_ text: String, _ filename: String) throws -> String {

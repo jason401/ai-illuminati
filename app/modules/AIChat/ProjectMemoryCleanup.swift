@@ -70,14 +70,14 @@ public enum ProjectMemoryCleanupLink {
                 if !applied { _ = ProjectMemoryCleanup.recordAttempt(group.id, at: Date()) }
             }
             let input = material(group: group, notes: notes, uses: uses, chats: chats, tasks: tasks, since: since, now: now, token: token)
-            guard !token.isCancelled else { worker.finish(room, 0); return }
+            guard !token.isCancelled else { worker.finish(worker.turn, room, 0); return }
             let brief = Discussion.meetingBrief(state: "", history: [], source: "", brief: input.text, appCalled: true)
             let result = worker.runDebate(worker.turn, question: topic, history: [], rules: rules, team: team, leader: leader,
                                           perAI: Discussion.meetingTurnsPerAI, cancellation: token, id: room, index: 0,
                                           meeting: brief, cleanup: true)
-            guard !token.isCancelled else { worker.finish(room, 0); return }
+            guard !token.isCancelled else { worker.finish(worker.turn, room, 0); return }
             guard let result, let edits = edits(from: result.text) else {
-                worker.finish(room, 0, error: L("정리 회의에서 유효한 변경 목록을 받지 못했어요.",
+                worker.finish(worker.turn, room, 0, error: L("정리 회의에서 유효한 변경 목록을 받지 못했어요.",
                                                "The cleanup meeting did not return a valid change list."))
                 return
             }
@@ -85,10 +85,10 @@ public enum ProjectMemoryCleanupLink {
                                               commits: input.commits, project: group.id, manual: manual, now: now) {
             case .applied(let record):
                 applied = true
-                worker.finish(room, 0)
+                worker.finish(worker.turn, room, 0)
                 if record.held?.isEmpty == false { KnowledgeInbox.shared.reload() }   // kind changes wait for the user
             case .refused(let reason):
-                worker.finish(room, 0, error: L("메모리 정리를 적용하지 못했어요. ", "Could not apply the memory cleanup. ") + reason)
+                worker.finish(worker.turn, room, 0, error: L("메모리 정리를 적용하지 못했어요. ", "Could not apply the memory cleanup. ") + reason)
             }
         }
     }

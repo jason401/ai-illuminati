@@ -555,7 +555,7 @@ private func testCapabilityLaunches() {
 
         let image = root.appendingPathComponent("screen-attachment.png")
         try! Data([0x89, 0x50, 0x4e, 0x47]).write(to: image)
-        chat.activeImages = [image]
+        chat.turn.pictures.images = [image]
         chat.fakeModels.onPictures = { _, _, _, _, _, _ in
             expect(false, "the attachment answer hook must not bypass the screen bridge")
             return .success("unexpected")

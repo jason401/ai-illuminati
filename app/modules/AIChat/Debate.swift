@@ -406,7 +406,7 @@ extension Discussion {
             t.status = ""
             if cancellation.isCancelled { t.endReason = L("사용자가 중지했습니다.", "Stopped by you.") }
         }
-        if meeting == nil { finish(id, index) }
+        if meeting == nil { finish(turn, id, index) }
         return outcome
     }
 }

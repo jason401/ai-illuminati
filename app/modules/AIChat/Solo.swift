@@ -904,7 +904,7 @@ extension Discussion {
                 [Request]
                 \(question)
                 """, timeout: 240, cancel: cancellation, web: true)
-            if cancellation.isCancelled { return endSolo(id, index, stopped: true) }
+            if cancellation.isCancelled { return endSolo(turn, id, index, stopped: true) }
             var entry: ChatTurn.Entry
             switch result {
             case .success(let text):
@@ -1032,7 +1032,7 @@ extension Discussion {
                 digestOpinions(turn, question: question, answers: answered.sorted { $0.k < $1.k }.map { ($0.account, $0.text) }, rules: rules,
                                binding: binding, cancellation: cancellation, id: id, index: index)
             }
-            return endSolo(id, index, stopped: cancellation.isCancelled)
+            return endSolo(turn, id, index, stopped: cancellation.isCancelled)
         }
 
         let chatLock = lock(of: id)
@@ -1141,7 +1141,7 @@ extension Discussion {
                     c.turns[index].partial = nil; c.turns[index].partialBy = nil; c.turns[index].activity = nil
                     if sessions { c.turns[index].sessionTranscript = "[User]\n" + question }
                 }
-                return endSolo(id, index)
+                return endSolo(turn, id, index)
             case .failure(let failure) where Self.isOutOfUsage(failure) || errorHandoffs < Self.errorHandoffs:
                 // A usage limit: another account continues the reply. Any other failure (at most errorHandoffs times): it first
                 // decides from the error whether to continue or to stop and say why (errorTriage).
@@ -1172,7 +1172,7 @@ extension Discussion {
         if var made = backup, (try? made.finish()) != nil { changes += made.changes.filter { $0.kind != "directory" } }
         let found = changes
         changeTurn(id, index, save: true) { $0.workspaceChanges = found.isEmpty ? nil : found }
-        endSolo(id, index, stopped: cancellation.isCancelled)
+        endSolo(turn, id, index, stopped: cancellation.isCancelled)
     }
 
     // How long one plain chat answer may take (full access: 8 hours). Tests shorten it.
@@ -1392,7 +1392,7 @@ extension Discussion {
         return join(parts) + "\n" + SessionStore.turnMarker + (join(turn).isEmpty ? "" : "\n" + join(turn))
     }
 
-    func endSolo(_ id: UUID, _ index: Int, stopped: Bool = false) {
+    func endSolo(_ turn: TurnContext, _ id: UUID, _ index: Int, stopped: Bool = false) {
         changeTurn(id, index, save: true) { t in
             t.status = ""
             t.activity = nil
@@ -1411,7 +1411,7 @@ extension Discussion {
             t.partials = nil
             if stopped { t.endReason = L("사용자가 중지했습니다.", "Stopped by you.") }
         }
-        finish(id, index)
+        finish(turn, id, index)
     }
 
     // Files in the chat folder and when each last changed, to list what this answer created or edited.

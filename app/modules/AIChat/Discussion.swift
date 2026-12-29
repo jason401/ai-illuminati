@@ -100,6 +100,8 @@ public final class Discussion: ObservableObject {
         set { if newValue { stoppingRooms.insert(currentID) } else { stoppingRooms.remove(currentID) } }
     }
     public var anyRunning: Bool { !runningRooms.isEmpty }
+    // Kept on the worker for the host (runFinished, cancelAll, runToken, debateCancellation) until RunScheduler (E4d);
+    // always points to the same token as turn.cancellation.
     var runCancellation: DebateCancellation?
     // A worker: when the reply so far was last saved while it was written (changeWriting).
     private var partialSavedAt = Date.distantPast
@@ -116,33 +118,15 @@ public final class Discussion: ObservableObject {
         // A worker's notes show only while its chat is the open one.
         didSet { if let host, host.currentID == currentID { host.sessionNote = sessionNote } }
     }
-    // One answer's values (Parts/TurnContext.swift): a worker's come from the host's in startTurn. The names below
-    // forward to them until each run takes the value as an argument (docs/AICHAT_INTERNAL_PLAN.md 5, E3c~E3e).
+    // One answer's values (Parts/TurnContext.swift): the host prepares them in startTurn and copies a fresh box into
+    // each worker (forWorker); runs take TurnContext as an argument.
     var turn = TurnContext()
-    var activeSessionRoom: UUID? { get { turn.sessionRoom } set { turn.sessionRoom = newValue } }
-    var activeDocumentText: String { get { turn.documentText } set { turn.documentText = newValue } }
-    var activeMaterials: [RoomDocument] { get { turn.materials } set { turn.materials = newValue } }
-    var activeWorkspace: WorkspaceBinding? { get { turn.workspace } set { turn.workspace = newValue } }
-    var activePeerSession: PeerLink.Session? { get { turn.shared.peerSession } set { turn.shared.peerSession = newValue } }   // mode 0: this message's ask_ai (Peer.swift)
-    var activeWorkspaceBackupPath: String? { get { turn.shared.workspaceBackupPath } set { turn.shared.workspaceBackupPath = newValue } }
-    var activeAdversarial: Bool { get { turn.adversarial } set { turn.adversarial = newValue } }
-    var activeMeeting: Bool { get { turn.meeting } set { turn.meeting = newValue } }   // Meeting.swift
-    var activeHeldBy: String? { get { turn.heldBy } set { turn.heldBy = newValue } }   // quick format, result for it
-    var activeHeld: Bool { activeHeldBy != nil }
-    var activeSpeechLength: Int { get { turn.speechLength } set { turn.speechLength = newValue } }
-    var activeImages: [URL] { get { turn.pictures.images } set { turn.pictures.images = newValue } }
-    var digestViews: Bool { get { turn.digestViews } set { turn.digestViews = newValue } }   // Route.swift, digestOpinions
     // Tests only: sorts a project chat's message (Route.swift) without calling an AI.
     var routeJudge: ((String) -> (route: RouteChoice, by: String?))?
     // Tests only, every chat: the picked judge's reply to the prompt (nil: no clear verdict), instead of calling it.
     static var judgeReplyForTests: ((RouteJudge, String) -> String?)?
     var forcedRoute: RouteChoice?   // "Run as work / opinion" under the last answer, for the next send only
     @Published var pickedRoute: RouteChoice?   // the way picked in the message box for the next message (nil: the app decides)
-    // Pictures made during a turn are added while other calls may read them, so they go through pictureLock (TurnPictures).
-    var imageContext: String { get { turn.pictures.context } set { turn.pictures.context = newValue } }
-    var imageNumber: Int { get { turn.pictures.number } set { turn.pictures.number = newValue } }
-    var pictureLock: NSLock { turn.pictures.lock }
-    var nextPicture: Int { get { turn.pictures.next } set { turn.pictures.next = newValue } }
 
     // The picture makers that draw for `account` (Settings by AI), best first. Empty when
     // none is checked or `account` is one of them (it draws itself). In an Enterprise chat only makers of its organization.
@@ -334,6 +318,8 @@ public final class Discussion: ObservableObject {
         let cancellation = DebateCancellation()
         let worker = Discussion(workerFor: self, room: id)
         worker.runCancellation = cancellation
+        let context = TurnContext(room: id, cancellation: cancellation, models: worker.models)
+        worker.turn = context
         workers[id] = worker
         runningRooms.insert(id)
         stoppingRooms.remove(id)
@@ -347,21 +333,21 @@ public final class Discussion: ObservableObject {
                 if case .activity(let what) = update { worker.changeTurn(id, index) { $0.status = what } }
             }
             let result = worker.models.draw(request, source: source?.url, cancel: cancellation, progress: progress, steps: steps)
-            if cancellation.isCancelled { return worker.finish(id, index, error: L("그림을 멈췄어요.", "Drawing stopped.")) }
+            if cancellation.isCancelled { return worker.finish(context, id, index, error: L("그림을 멈췄어요.", "Drawing stopped.")) }
             var picture: ModelPicture
             switch result {
             case .success(let drawn): picture = drawn
                 if let source { picture.made.from = Pictures.number(source) }
-            case .failure(let why): return worker.finish(id, index, error: Self.localFailure(why))
+            case .failure(let why): return worker.finish(context, id, index, error: Self.localFailure(why))
             }
             guard let image = try? ImageStore.importImage(picture.png, name: "picture-\(number).png", conversationID: id, made: picture.made) else {
-                return worker.finish(id, index, error: L("그린 그림을 저장하지 못했어요.", "Could not save the picture."))
+                return worker.finish(context, id, index, error: L("그린 그림을 저장하지 못했어요.", "Could not save the picture."))
             }
             worker.changeTurn(id, index, save: true) { t in
                 t.final = L("[그림 \(number)]", "[Picture \(number)]"); t.finalBy = speaker; t.finalImages = [image]
                 t.status = ""
             }
-            worker.finish(id, index)
+            worker.finish(context, id, index)
         }
         return nil
     }
@@ -445,7 +431,8 @@ public final class Discussion: ObservableObject {
                     }
                     c.turns[i] = t
                 }
-                owner.pictureLock.lock(); owner.nextPicture = max(owner.nextPicture, next); owner.pictureLock.unlock()
+                let pictures = owner.turn.pictures
+                pictures.lock.lock(); pictures.next = max(pictures.next, next); pictures.lock.unlock()
             }
         }
     }
@@ -684,6 +671,7 @@ public final class Discussion: ObservableObject {
     func backgroundMeetingWorker(_ room: UUID, cancellation: DebateCancellation) -> Discussion {
         let worker = Discussion(workerFor: self, room: room)
         worker.runCancellation = cancellation
+        worker.turn = TurnContext(room: room, cancellation: cancellation, models: worker.models, answer: worker.answer)
         workers[room] = worker
         runningRooms.insert(room)
         return worker
@@ -1533,21 +1521,21 @@ public final class Discussion: ObservableObject {
             turn.error = L("답할 수 있는 AI가 없어요. 참여 AI를 켜고, 설정에서 로그인됐는지 확인해 주세요.", "No AI is available. Enable a participant and check its sign-in in Settings.")
             return turn.error
         }
-        activeSessionRoom = config.sessionsOn && (Self.modernModes || config.mode == 3) ? id : nil
+        self.turn.sessionRoom = config.sessionsOn && (Self.modernModes || config.mode == 3) ? id : nil
         let chat = conversation(id)
-        activeMaterials = chat.documents ?? []
+        self.turn.materials = chat.documents ?? []
         let solo = Self.modernModes && config.mode == 0
-        activeWorkspace = solo ? soloBinding(id) : chat.workspace
-        if !solo, var readOnly = activeWorkspace, readOnly.project != nil {
+        self.turn.workspace = solo ? soloBinding(id) : chat.workspace
+        if !solo, var readOnly = self.turn.workspace, readOnly.project != nil {
             readOnly.project = nil
             readOnly.level = .view
             readOnly.roots = readOnly.roots.map { WorkspaceRoot(path: $0.path, directory: $0.directory) }
-            activeWorkspace = readOnly
+            self.turn.workspace = readOnly
         }
-        activeAdversarial = Self.modernModes && config.mode == 2
-        activeSpeechLength = SpeechLength.clamp(config.speechLength)
+        self.turn.adversarial = Self.modernModes && config.mode == 2
+        self.turn.speechLength = SpeechLength.clamp(config.speechLength)
         // Mode 0 names its folders after the session marker, so a new file does not restart the session.
-        activeDocumentText = solo ? MaterialContext.overview(activeMaterials) : activeWorkspace?.description ?? MaterialContext.overview(activeMaterials)
+        self.turn.documentText = solo ? MaterialContext.overview(self.turn.materials) : self.turn.workspace?.description ?? MaterialContext.overview(self.turn.materials)
         let history = chat.turns
         // Everything earlier in this chat that the AIs should see: the user's photos and the pictures
         // the AIs drew, in order. New pictures made in this turn are added as they arrive.
@@ -1558,14 +1546,15 @@ public final class Discussion: ObservableObject {
             shared += (t.finalImages ?? []).map { ($0, "\($0.name.replacingOccurrences(of: ".png", with: "")) in the final answer by \(t.finalBy ?? "")" + Self.madeNote($0)) }
         }
         let sent = Self.picturesToSend(shared.map(\.1), current: (turn.images ?? []).count, question: question)
-        pictureLock.lock()
-        activeImages = shared.indices.filter(sent.contains).map { shared[$0].0.url }
-        imageNumber = shared.count
-        imageContext = shared.enumerated().map {
+        let pictures = self.turn.pictures
+        pictures.lock.lock()
+        pictures.images = shared.indices.filter(sent.contains).map { shared[$0].0.url }
+        pictures.number = shared.count
+        pictures.context = shared.enumerated().map {
             "Image \($0.offset + 1): " + (sent.contains($0.offset) ? "" : "(not attached; the user can name \"Image \($0.offset + 1)\" to show it again) ") + $0.element.1
         }.joined(separator: "\n")
-        nextPicture = Pictures.nextNumber(history)
-        pictureLock.unlock()
+        pictures.next = Pictures.nextNumber(history)
+        pictures.lock.unlock()
         // Mode 1 sends the running summary, which only mode 1 updates. After messages in modes 2/3,
         // add those exchanges in full so mode 1 (and its next summary) knows about them.
         var summary = chat.summary
@@ -1613,7 +1602,7 @@ public final class Discussion: ObservableObject {
             defer { ProjectWork.release(projectLocks) }
             func lock() -> Bool {
                 do { projectLocks = try ProjectWork.acquire(worker.turn.workspace); return true }
-                catch { worker.finish(id, index, error: error.localizedDescription); return false }
+                catch { worker.finish(worker.turn, id, index, error: error.localizedDescription); return false }
             }
             if meeting {
                 worker.runMeeting(worker.turn, question: question, history: history, rules: rules, team: meetingTeam, room: meetingID,
@@ -1641,7 +1630,7 @@ public final class Discussion: ObservableObject {
                         guard let judge else { return }
                         worker.changeTurn(id, index) { $0.status = L("\(worker.judgeName(judge))가 어떻게 답할지 판정하는 중…", "\(worker.judgeName(judge)) is deciding how to answer…") }
                     }, cancellation: cancellation)
-                    if cancellation.isCancelled { return worker.endSolo(id, index, stopped: true) }
+                    if cancellation.isCancelled { return worker.endSolo(worker.turn, id, index, stopped: true) }
                     if by != nil && by != L("규칙", "rule") { judgedBy = by }
                 }
                 let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
@@ -1655,7 +1644,7 @@ public final class Discussion: ObservableObject {
                 // Work while another writer holds the project: no waiting (only a goal waits), the plan and the card instead.
                 if route == .work {
                     do {
-                        guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(id, index, stopped: true) }
+                        guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(worker.turn, id, index, stopped: true) }
                         projectLocks = got.locks; waited = got.waited
                     } catch where ProjectWork.isBusy(error.localizedDescription) && !todoRun {
                         let lead = Array((handLocal.map { [$0] } ?? (opinionMembers.isEmpty ? team.map(\.id) : opinionMembers)).prefix(1))
@@ -1663,7 +1652,7 @@ public final class Discussion: ObservableObject {
                                                  note: Self.routeNote(.work, by: by, names: lead.map(name), forced: forced != nil),
                                                  planned: by == L("규칙", "rule") || (forced == .work && history.last?.question == question),
                                                  answering: lead, cancellation: cancellation, id: id, index: index)
-                    } catch { return worker.finish(id, index, error: error.localizedDescription) }
+                    } catch { return worker.finish(worker.turn, id, index, error: error.localizedDescription) }
                 }
                 // Opinions never fall back to work: with fewer than two members ready (or picked by the app), the lead answers alone.
                 // Views the app picks for (autoTeamPicks in Settings → Chat): only those AIs, one answers alone, none: no answer.
@@ -1673,7 +1662,7 @@ public final class Discussion: ObservableObject {
                         $0.error = L("의견을 줄 AI가 없어요. 설정 → 채팅 → AI별 설정의 \"자동으로 부르기\"에서 로그인된 AI를 켜 주세요.",
                                      "No AI can give a view. Turn on a signed-in AI under \"Picked automatically\" in Settings → Chat → Settings by AI.")
                     }
-                    return worker.endSolo(id, index, stopped: false)
+                    return worker.endSolo(worker.turn, id, index, stopped: false)
                 }
                 let viewers = picked ? autoTeam : opinionMembers
                 if route == .all && viewers.count < 2 { route = .one }
@@ -1681,7 +1670,7 @@ public final class Discussion: ObservableObject {
                 let answering = route == .one ? Array((handLocal.map { [$0] } ?? (picked ? autoTeam : opinionMembers.isEmpty ? team.map(\.id) : opinionMembers)).prefix(1)) : viewers
                 guard route == .work || !answering.isEmpty else {
                     worker.changeTurn(id, index, save: true) { $0.error = L("답할 수 있는 AI가 없어요.", "No AI is available.") }
-                    return worker.endSolo(id, index, stopped: false)
+                    return worker.endSolo(worker.turn, id, index, stopped: false)
                 }
                 let note = route == .work
                     ? localNote ?? Self.routeNote(.work, by: by, names: doers.isEmpty ? team.map(worker.label) : doers.map(name),
@@ -1707,7 +1696,7 @@ public final class Discussion: ObservableObject {
             } else if solo {
                 var waited = false
                 do {
-                    guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(id, index, stopped: true) }
+                    guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(worker.turn, id, index, stopped: true) }
                     projectLocks = got.locks; waited = got.waited
                 } catch where project && !todoRun && ProjectWork.isBusy(error.localizedDescription) {
                     // Work picked with @ while another job writes the project: the plan and the card, as above.
@@ -1715,7 +1704,7 @@ public final class Discussion: ObservableObject {
                     return worker.answerBusy(worker.turn, question: question, history: history, rules: rules, config: config, holder: holder,
                                              note: localNote ?? Self.routeNote(.work, by: nil, names: called.prefix(1).map(name), forced: true),
                                              planned: false, answering: Array(called.prefix(1)), cancellation: cancellation, id: id, index: index)
-                } catch { return worker.finish(id, index, error: error.localizedDescription) }
+                } catch { return worker.finish(worker.turn, id, index, error: error.localizedDescription) }
                 // ask_ai during the answer (Peer.swift); with reviewers (a project chat with two or more members, or none checked) also
                 // a review of what changed, and the lead fixes what is right.
                 let binding = worker.turn.workspace ?? worker.soloBinding(id)
@@ -1948,7 +1937,7 @@ public final class Discussion: ObservableObject {
             \(question)
             """
         }, id: id, index: index)
-        guard !first.isEmpty else { return finish(id, index, error: L("모든 AI가 답하지 못했어요.", "None of the AIs could respond.")) }
+        guard !first.isEmpty else { return finish(turn, id, index, error: L("모든 AI가 답하지 못했어요.", "None of the AIs could respond.")) }
 
         var current = first
         if first.count > 1 {
@@ -2027,7 +2016,7 @@ public final class Discussion: ObservableObject {
             c.summary = newSummary
             if c.turns.indices.contains(index) { c.turns[index].status = "" }
         }
-        finish(id, index)
+        finish(turn, id, index)
     }
 
     // Full transcript, without summarizing or dropping earlier turns.
@@ -2106,7 +2095,7 @@ public final class Discussion: ObservableObject {
             }
             changeTurn(id, index, save: true) { $0.entries.append(entry) }
         }
-        guard !successful.isEmpty else { return finish(id, index, error: L("모든 AI가 답하지 못했어요.", "None of the AIs could respond.")) }
+        guard !successful.isEmpty else { return finish(turn, id, index, error: L("모든 AI가 답하지 못했어요.", "None of the AIs could respond.")) }
         // Only the selected representative schedules. If unavailable, retain the user's order.
         if let moderator = successful.first(where: { $0.provider == leader }), team.count > 1 {
             changeTurn(id, index) { $0.status = L("대표 \(self.label(moderator))이(가) 다음 순서를 정하는 중…", "Moderator \(self.label(moderator)) is setting the next order…") }
@@ -2135,14 +2124,14 @@ public final class Discussion: ObservableObject {
             changeTurn(id, index, save: true) { $0.orderNote = L("대표가 발언하지 못해 기존 순서를 유지합니다.", "The moderator was unavailable. Keeping the current order.") }
         }
         changeTurn(id, index, save: true) { $0.status = "" }
-        finish(id, index)
+        finish(turn, id, index)
     }
 
-    func finish(_ id: UUID, _ index: Int, error: String? = nil) {
+    func finish(_ turn: TurnContext, _ id: UUID, _ index: Int, error: String? = nil) {
         // The message's ask_ai and meeting tools close before the chat shows it ended (the caller's endPeer after this
         // finds nothing left): closed after, an AI could still convene for an answer that looked done.
-        endPeer(turn, activePeerSession)
-        let cancelled = runCancellation?.isCancelled == true
+        endPeer(turn, turn.shared.peerSession)
+        let cancelled = turn.cancellation?.isCancelled == true
         changeTurn(id, index, save: true) { t in
             if let error {
                 t.error = error

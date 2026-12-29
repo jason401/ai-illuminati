@@ -1605,8 +1605,8 @@ public final class Discussion: ObservableObject, RunHost {
                 catch { worker.finish(worker.turn, id, index, error: error.localizedDescription); return false }
             }
             if meeting {
-                worker.runMeeting(worker.turn, question: question, history: history, rules: rules, team: meetingTeam, room: meetingID,
-                                  cancellation: cancellation, id: id, index: index)
+                MeetingRun(team: meetingTeam, room: meetingID, cancellation: cancellation, id: id, index: index)
+                    .run(worker.turn, question: question, history: history, rules: rules, host: worker)
             } else if pickedOpinion {
                 // Two or more picked with @ in a project chat: each gives an opinion, read only. "Run as work" sends it again without the @.
                 let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
@@ -1637,8 +1637,8 @@ public final class Discussion: ObservableObject, RunHost {
                 // Judged a meeting: the AIs found for it meet in a hidden chat of its own, as when asked for one.
                 if route == .meeting && !judgedMeeting.isEmpty && forced == nil {
                     let room = DispatchQueue.main.sync { self.openMeeting(for: id, turn: self.conversation(id).turns[index], history: history) }
-                    return worker.runMeeting(worker.turn, question: question, history: history, rules: rules, team: judgedMeeting, room: room,
-                                             cancellation: cancellation, id: id, index: index, by: by)
+                    return MeetingRun(team: judgedMeeting, room: room, cancellation: cancellation, id: id, index: index, by: by)
+                        .run(worker.turn, question: question, history: history, rules: rules, host: worker)
                 }
                 if route == .meeting { route = .one }
                 // Work while another writer holds the project: no waiting (only a goal waits), the plan and the card instead.

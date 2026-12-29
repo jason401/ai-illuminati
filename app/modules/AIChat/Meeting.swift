@@ -141,39 +141,6 @@ extension Discussion {
         """
     }
 
-    // The chat's worker holds the meeting in the hidden chat `room` and puts the result on turn `index` of chat `id`.
-    // `by`: who judged that the message asks for a meeting (Route.swift); nil when it was asked for.
-    // `turn`: the answer's values (the worker's); the speeches take them as a meeting's (meetingTurn).
-    func runMeeting(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, team: [Account], room: UUID,
-                    cancellation: DebateCancellation, id: UUID, index: Int, by: String? = nil) {
-        let names = team.map(label)
-        let note = Self.routeNote(.meeting, by: by, names: names, forced: by == nil)
-        changeTurn(id, index, save: true) { t in
-            t.route = RouteChoice.meeting.route; t.meetingRoom = room; t.routeNote = note
-            t.status = L("회의 중… (\(names.joined(separator: ", "))) · 아래 \"회의 과정 보기\"에서 볼 수 있어요",
-                         "Meeting… (\(names.joined(separator: ", "))) · see \"Show the meeting\" below")
-        }
-        let (meeting, folder) = Self.meetingTurn(turn, room: room, binding: soloBinding(id))
-        let brief = Self.meetingBrief(state: Self.loadState(id), history: history, source: folder.appendingPathComponent(Self.meetingSource).path)
-        let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
-        let result = runDebate(meeting, question: question, history: [], rules: rules, team: team, leader: leader, perAI: Self.meetingTurnsPerAI,
-                               cancellation: cancellation, id: room, index: 0, meeting: brief)
-        changeTurn(room, 0, save: true) { $0.answeredAt = Date() }
-        changeTurn(id, index, save: true) { t in
-            t.status = ""
-            if let result {
-                t.final = result.text
-                t.finalBy = L("회의 · ", "Meeting · ") + names.joined(separator: ", ")
-                t.finalImages = result.images.isEmpty ? nil : result.images
-            } else if cancellation.isCancelled {
-                t.endReason = L("회의를 중지했어요. 지금까지의 발언은 \"회의 과정 보기\"에 있어요.", "Meeting stopped. What was said so far is under \"Show the meeting\".")
-            } else {
-                t.error = L("회의 결론을 정리하지 못했어요. 발언은 \"회의 과정 보기\"에 있어요.", "The meeting's result could not be written. What was said is under \"Show the meeting\".")
-            }
-        }
-        finish(turn, id, index)
-    }
-
     // A meeting held in hidden chat `room` on `base`: its own sessions and lock (permits checks the session room), the
     // folders of `binding` read only and the meeting's folder for notes, no tools (no tool session; depth 1).
     // Returns those values and the meeting's folder.
@@ -260,6 +227,45 @@ extension Discussion {
             }
         }
         return failed
+    }
+}
+
+// A meeting the user asked for (or the router judged, Route.swift: `by`, nil when asked for): the chat's worker holds it
+// in the hidden chat `room` and puts the result on turn `index` of chat `id`. The speeches take the answer's values as a
+// meeting's (meetingTurn).
+struct MeetingRun: ChatRun {
+    let team: [Account], room: UUID, cancellation: DebateCancellation, id: UUID, index: Int
+    var by: String?
+
+    func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {
+        let names = team.map(host.label)
+        let note = Discussion.routeNote(.meeting, by: by, names: names, forced: by == nil)
+        host.changeTurn(id, index, save: true) { t in
+            t.route = RouteChoice.meeting.route; t.meetingRoom = room; t.routeNote = note
+            t.status = L("회의 중… (\(names.joined(separator: ", "))) · 아래 \"회의 과정 보기\"에서 볼 수 있어요",
+                         "Meeting… (\(names.joined(separator: ", "))) · see \"Show the meeting\" below")
+        }
+        let (meeting, folder) = Discussion.meetingTurn(turn, room: room, binding: host.soloBinding(id))
+        let brief = Discussion.meetingBrief(state: Discussion.loadState(id), history: history,
+                                            source: folder.appendingPathComponent(Discussion.meetingSource).path)
+        let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
+        let result = host.runDebate(meeting, question: question, history: [], rules: rules, team: team, leader: leader,
+                                    perAI: Discussion.meetingTurnsPerAI, cancellation: cancellation, id: room, index: 0,
+                                    meeting: brief, cleanup: false, resultPrompt: nil, minSpeakers: nil)
+        host.changeTurn(room, 0, save: true) { $0.answeredAt = Date() }
+        host.changeTurn(id, index, save: true) { t in
+            t.status = ""
+            if let result {
+                t.final = result.text
+                t.finalBy = L("회의 · ", "Meeting · ") + names.joined(separator: ", ")
+                t.finalImages = result.images.isEmpty ? nil : result.images
+            } else if cancellation.isCancelled {
+                t.endReason = L("회의를 중지했어요. 지금까지의 발언은 \"회의 과정 보기\"에 있어요.", "Meeting stopped. What was said so far is under \"Show the meeting\".")
+            } else {
+                t.error = L("회의 결론을 정리하지 못했어요. 발언은 \"회의 과정 보기\"에 있어요.", "The meeting's result could not be written. What was said is under \"Show the meeting\".")
+            }
+        }
+        host.finish(turn, id, index)
     }
 }
 

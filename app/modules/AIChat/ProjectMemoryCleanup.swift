@@ -31,8 +31,8 @@ public enum ProjectMemoryCleanupLink {
                 guard let enterpriseLock, locks.allSatisfy({ $0?.organization == enterpriseLock.organization }) else { continue }
             }
             let lock = enterpriseLock ?? locks.compactMap { $0 }.first
-            let team = Discussion.meetingTeam(discussion.model.accounts, usage: discussion.model.latestUsage,
-                                              picks: discussion.model.autoTeamPicks) {
+            let team = MeetingRunner.team(discussion.model.accounts, usage: discussion.model.latestUsage,
+                                          picks: discussion.model.autoTeamPicks) {
                 ($0.isCloud || discussion.model.localEnabled) && Enterprise.permits($0, lock: lock)
             }
             guard team.count >= 2 else { continue }
@@ -57,12 +57,8 @@ public enum ProjectMemoryCleanupLink {
     private static func start(in discussion: Discussion, group: ProjectGroup, chats: [Conversation], tasks: [TodoItem],
                               lock: EnterpriseLock?, team: [Account], since: Date, now: Date, manual: Bool) {
         let topic = L("프로젝트 메모리 정리", "Project memory cleanup")
-        let room = discussion.openMeeting(topic: topic, appLock: lock)
-        let token = DebateCancellation()
-        let worker = discussion.backgroundMeetingWorker(room, cancellation: token)
-        worker.prepareMeeting(room: room, binding: WorkspaceBinding(roots: []), appCalled: true)
-        let rules = discussion.model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
-        let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
+        let meeting = MeetingRunner.open(in: discussion, topic: topic, appLock: lock)
+        let token = meeting.token
         let notes = ProjectMemoryStore.shared.notes(group.id), uses = ProjectMemoryStore.shared.usage(group.id)
         DispatchQueue.global(qos: .utility).async {
             var applied = false
@@ -70,25 +66,22 @@ public enum ProjectMemoryCleanupLink {
                 if !applied { _ = ProjectMemoryCleanup.recordAttempt(group.id, at: Date()) }
             }
             let input = material(group: group, notes: notes, uses: uses, chats: chats, tasks: tasks, since: since, now: now, token: token)
-            guard !token.isCancelled else { worker.finish(worker.turn, room, 0); return }
-            let brief = Discussion.meetingBrief(state: "", history: [], source: "", brief: input.text, appCalled: true)
-            let result = worker.runDebate(worker.turn, question: topic, history: [], rules: rules, team: team, leader: leader,
-                                          perAI: Discussion.meetingTurnsPerAI, cancellation: token, id: room, index: 0,
-                                          meeting: brief, cleanup: true)
-            guard !token.isCancelled else { worker.finish(worker.turn, room, 0); return }
+            guard !token.isCancelled else { meeting.finish(); return }
+            let result = meeting.hold(topic, brief: MeetingRunner.projectBrief(input.text), team: team)
+            guard !token.isCancelled else { meeting.finish(); return }
             guard let result, let edits = edits(from: result.text) else {
-                worker.finish(worker.turn, room, 0, error: L("정리 회의에서 유효한 변경 목록을 받지 못했어요.",
+                meeting.finish(error: L("정리 회의에서 유효한 변경 목록을 받지 못했어요.",
                                                "The cleanup meeting did not return a valid change list."))
                 return
             }
-            switch ProjectMemoryCleanup.apply(edits, meeting: room, attendees: result.attendees, chats: input.chats,
+            switch ProjectMemoryCleanup.apply(edits, meeting: meeting.room, attendees: result.attendees, chats: input.chats,
                                               commits: input.commits, project: group.id, manual: manual, now: now) {
             case .applied(let record):
                 applied = true
-                worker.finish(worker.turn, room, 0)
+                meeting.finish()
                 if record.held?.isEmpty == false { KnowledgeInbox.shared.reload() }   // kind changes wait for the user
             case .refused(let reason):
-                worker.finish(worker.turn, room, 0, error: L("메모리 정리를 적용하지 못했어요. ", "Could not apply the memory cleanup. ") + reason)
+                meeting.finish(error: L("메모리 정리를 적용하지 못했어요. ", "Could not apply the memory cleanup. ") + reason)
             }
         }
     }

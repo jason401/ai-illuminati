@@ -290,7 +290,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     // The red badge counts what blocks work, like the Dock. The second number counts requests and reviews.
     private var inboxRow: some View {
         let inbox = Inbox.of(discussion)
-        return Button(action: { discussion.inboxShown.toggle() }) {
+        return Button(action: { discussion.navigation.inboxShown.toggle() }) {
             HStack(spacing: 8) {
                 Image(systemName: inbox.blocked.isEmpty ? "bell" : "bell.badge").frame(width: 18)
                     .foregroundColor(inbox.blocked.isEmpty ? nil : .red)
@@ -625,7 +625,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             let listed = all ? meetings : meetings.enumerated().filter { $0.offset < 5 || $0.element.id == state.currentID }.map(\.element)
             ForEach(shown ? listed : listed.filter { $0.id == selectedChild }) { meetingRow($0, depth: depth) }
             if shown && meetings.count > 5 && !all {
-                Button(L("회의 전체 보기 (\(meetings.count))", "Show all meetings (\(meetings.count))")) { discussion.meetingsAll.insert(conversation.id) }
+                Button(L("회의 전체 보기 (\(meetings.count))", "Show all meetings (\(meetings.count))")) { discussion.navigation.meetingsAll.insert(conversation.id) }
                     .buttonStyle(.link).font(.system(size: 11)).padding(.leading, 47 + CGFloat(depth) * 12).frame(height: 22)
             }
             ForEach(agents.enumerated().filter { (shown && ($0.offset < 8 || $0.element.id == state.currentID))

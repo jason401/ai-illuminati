@@ -74,7 +74,7 @@ extension Discussion {
         guard SpaceStore.shared.manifest(id) != nil else { return }
         commitComposing()
         viewingRemote = nil; viewingBoard = false
-        viewingSpace = id
+        navigation.viewingSpace = id
     }
 
     // The Space button in the message box: with words, they are sent as a Space request; without, it starts one.
@@ -177,9 +177,9 @@ extension Discussion {
         SpaceActions(open: { [weak self] target in
             guard let self else { return }
             if let chat = target["chat"].flatMap(UUID.init(uuidString:)), self.conversations.contains(where: { $0.id == chat }) {
-                self.viewingSpace = nil; self.open(chat)
+                self.navigation.viewingSpace = nil; self.open(chat)
             } else if let todo = target["todo"] {
-                self.viewingSpace = nil; self.openSpaceTodo(todo)
+                self.navigation.viewingSpace = nil; self.openSpaceTodo(todo)
             } else if let name = target["file"], let origin = origin.flatMap(UUID.init(uuidString:)) {
                 let folder = Self.chatFolder(origin).resolvingSymlinksInPath().standardizedFileURL
                 let file = folder.appendingPathComponent(name).resolvingSymlinksInPath().standardizedFileURL
@@ -668,7 +668,7 @@ struct SpaceSidebarSection: View {
 
     private func row(_ space: SpaceManifest, listed: [String]) -> some View {
         let key = "space." + space.id
-        let selected = discussion.viewingSpace == space.id
+        let selected = discussion.navigation.viewingSpace == space.id
         return Button(action: { discussion.openSpace(space.id) }) {
             HStack(spacing: 8) {
                 Image(systemName: SpaceStyle.icon(space.icon)).foregroundColor(SpaceStyle.color(space.color)).frame(width: 18)
@@ -728,7 +728,7 @@ struct SpaceSidebarSection: View {
             alert.informativeText = L("화면·데이터·이전 판을 휴지통으로 옮겨요.", "Its page, data and versions go to the Trash.")
             alert.addButton(withTitle: L("휴지통으로", "Move to Trash")); alert.addButton(withTitle: L("취소", "Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
-            if discussion.viewingSpace == id { discussion.viewingSpace = nil }
+            if discussion.navigation.viewingSpace == id { discussion.navigation.viewingSpace = nil }
             try? store.delete(id)
         }
     }

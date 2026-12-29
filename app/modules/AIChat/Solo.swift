@@ -690,7 +690,7 @@ extension Discussion {
     // The @ list: every account (Gemini too: it only never answers automatically), matching what was typed
     // after @ by name or by the AI's name in English or Korean. At most 9, numbered 1–9.
     func mentionCandidates() -> [Account] {
-        guard let query = mentionQuery?.lowercased() else { return [] }
+        guard let query = navigation.mentionQuery?.lowercased() else { return [] }
         let list = Self.mentionable(model.accounts, lock: current.enterpriseLock, localEnabled: model.localEnabled)
             .filter { Self.mentionMatches($0, query: query, label: label($0)) }
         return Array(list.prefix(9))

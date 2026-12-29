@@ -499,7 +499,7 @@ func testSubRoomScreens() {
     SplitStore.shared.change(main.id, "scr") { $0.closed = true }
     spin(2) { chat.openSplits(main.id).isEmpty }
     expect(chat.childrenShown(main.id), "unfolded by the user, they stay")
-    chat.childrenOpen.remove(main.id)
+    chat.navigation.childrenOpen.remove(main.id)
     expect(!chat.childrenShown(main.id), "an ended split folds into the chat row's chip")
 
     try? fm.removeItem(at: SplitStore.folder.appendingPathComponent(main.id.uuidString + ".json"))

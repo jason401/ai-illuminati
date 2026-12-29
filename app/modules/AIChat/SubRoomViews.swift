@@ -175,7 +175,7 @@ struct SplitPlanCard: View {
     @ObservedObject var discussion: Discussion
     var body: some View {
         let waiting = request != nil
-        let open = waiting || discussion.splitPlanShown.contains(split.id)
+        let open = waiting || discussion.navigation.splitPlanShown.contains(split.id)
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "square.split.2x1").foregroundColor(.secondary)
@@ -186,7 +186,7 @@ struct SplitPlanCard: View {
                 Text(L("AI \(split.parts.count + 1)명", "\(split.parts.count + 1) AIs")).font(.system(size: 11)).foregroundColor(.secondary)
                 Spacer()
                 if !waiting {
-                    Button(action: { discussion.splitPlanShown.formSymmetricDifference([split.id]) }) {
+                    Button(action: { discussion.navigation.splitPlanShown.formSymmetricDifference([split.id]) }) {
                         Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold)).frame(width: 24, height: 24)
                     }
                     .buttonStyle(.plainHit).foregroundColor(.secondary)

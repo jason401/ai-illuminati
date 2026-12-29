@@ -2504,15 +2504,15 @@ do {
     m.latestUsage = ["at-claude": full, "at-codex": full, "at-codex-s": full, "at-gemini": full]
     m.sharedFolders = []
     let chat = Discussion(model: m)
-    chat.mentionQuery = ""
+    chat.navigation.mentionQuery = ""
     expect(chat.mentionCandidates().map(\.id) == ["at-claude", "at-codex", "at-codex-s", "at-gemini"], "the @ list has every account, Gemini too, in Settings order")
-    chat.mentionQuery = "gpt"
+    chat.navigation.mentionQuery = "gpt"
     expect(chat.mentionCandidates().map(\.id) == ["at-codex", "at-codex-s"], "typing narrows the list")
-    chat.mentionQuery = "제미"
+    chat.navigation.mentionQuery = "제미"
     expect(chat.mentionCandidates().map(\.id) == ["at-gemini"], "Korean names match too")
-    chat.mentionQuery = "zzz"
+    chat.navigation.mentionQuery = "zzz"
     expect(chat.mentionCandidates().isEmpty, "nothing matches: no list")
-    chat.mentionQuery = nil
+    chat.navigation.mentionQuery = nil
     let labels = Dictionary(uniqueKeysWithValues: m.accounts.map { ($0.id, chat.label($0)) })
     expect(Discussion.mentions(in: "@\(labels["at-gemini"]!) hi", picked: ["at-codex", "at-gemini"], accounts: m.accounts, label: chat.label) == ["at-gemini"],
            "a picked name deleted from the text is not called")
@@ -4023,7 +4023,7 @@ func testRoomDrafts() {
 
     // A: text with its last character still being composed, an @ name and a picture.
     let editor = NSTextView()
-    chat.mentionEditor = editor
+    chat.navigation.mentionEditor = editor
     editor.string = "@Draft Claude 안녕 테스"
     editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
     editor.setMarkedText("트", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -4280,16 +4280,16 @@ func testSidebarStateFields() {
         ("searchSide", { d.navigation.searchSide = .personal }),
         ("searchKind", { d.navigation.searchKind = .work }),
         ("importingMaterials", { d.importingMaterials = true }),
-        ("inboxShown", { d.inboxShown = true }),
-        ("childrenOpen", { d.childrenOpen.insert(id) }),
-        ("childrenClosed", { d.childrenClosed.insert(other.id) }),
-        ("meetingsAll", { d.meetingsAll.insert(id) }),
+        ("inboxShown", { d.navigation.inboxShown = true }),
+        ("childrenOpen", { d.navigation.childrenOpen.insert(id) }),
+        ("childrenClosed", { d.navigation.childrenClosed.insert(other.id) }),
+        ("meetingsAll", { d.navigation.meetingsAll.insert(id) }),
         ("currentID", { d.currentID = other.id }),
         ("current meeting", { d.currentID = meeting.id }),
         ("viewingBoard", { d.viewingBoard = true }),
         ("boardProject", { d.boardProject = "p" }),
         ("viewingAssistant", { d.viewingAssistant = true }),
-        ("viewingSpace", { d.viewingSpace = "space" }),
+        ("viewingSpace", { d.navigation.viewingSpace = "space" }),
         ("viewingRemote", { d.viewingRemote = RemoteViewing(chat: remote) }),
     ]
     for (label, write) in fields {

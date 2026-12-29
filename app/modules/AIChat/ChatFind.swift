@@ -124,7 +124,7 @@ extension Discussion {
     }
 
     var findHits: [ChatFind.Hit] {
-        ChatFind.hits(current, navigation.findText, panelAvailable: showingChat && !inboxShown && ChatPanelVisibility.shownMac == nil)
+        ChatFind.hits(current, navigation.findText, panelAvailable: showingChat && !navigation.inboxShown && ChatPanelVisibility.shownMac == nil)
     }
 
     func findHighlight(turn: UUID, speaker: String? = nil) -> FindHighlight {
@@ -155,7 +155,7 @@ extension Discussion {
         navigation.findFresh = false
         if let speaker = hit.speaker {
             navigation.findSpeaker = speaker
-            answersPanel = AnswersPanelTarget(turnID: hit.turn, speaker: speaker, openedByFind: answersPanel?.openedByFind ?? true)
+            navigation.answersPanel = ChatNavigation.AnswersPanelTarget(turnID: hit.turn, speaker: speaker, openedByFind: navigation.answersPanel?.openedByFind ?? true)
         } else {
             clearFindAnswer()
         }
@@ -164,7 +164,7 @@ extension Discussion {
 
     private func clearFindAnswer() {
         navigation.findSpeaker = nil
-        if answersPanel?.openedByFind == true { answersPanel = nil }
+        if navigation.answersPanel?.openedByFind == true { navigation.answersPanel = nil }
     }
 
     func closeFind() {

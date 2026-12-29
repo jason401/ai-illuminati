@@ -18,7 +18,7 @@ public final class Discussion: ObservableObject, RunHost {
         didSet {
             guard host == nil, conversations.count < oldValue.count else { return }
             let known = Set(conversations.map(\.id))
-            pruneClosedNotesPanels(keeping: known)
+            navigation.pruneClosedNotesPanels(keeping: known)
             if let room = ChatNotes.shared.room, !known.contains(room), oldValue.contains(where: { $0.id == room }) {
                 ChatNotes.shared.discard()
             }
@@ -28,31 +28,17 @@ public final class Discussion: ObservableObject, RunHost {
         // Coming back to a chat starts again from its latest turns.
         didSet {
             if currentID != oldValue {
-                notesPanelOpened = false; answersPanel = nil
+                navigation.notesPanelOpened = false; navigation.answersPanel = nil
                 closeFind(); navigation.showLatestTurns(); pickedRoute = nil; splitSeen(currentID)
             }
         }
-    }
-    // The answer shown in the right "Answers" panel: a summed-up turn's chip (ChatWindow.swift DigestChips). Not saved.
-    struct AnswersPanelTarget: Equatable {
-        let turnID: UUID
-        var speaker: String
-        var openedByFind = false
-    }
-    @Published var answersPanel: AnswersPanelTarget?
-    // The same chip again closes it; another chip shows that answer instead.
-    func showAnswer(turn: UUID, speaker: String) {
-        let target = AnswersPanelTarget(turnID: turn, speaker: speaker)
-        answersPanel = answersPanel?.turnID == turn && answersPanel?.speaker == speaker ? nil : target
     }
     @Published public var importingMaterials = false
     @Published public private(set) var stoppingJobsForDeletion = false
     @Published public var viewingRemote: RemoteViewing?   // a chat from another Mac, shown read only
     @Published public var viewingAssistant = false
     @Published public var viewingBoard = false            // the TODO board in place of the chat (Todo.swift)
-    @Published var viewingSpace: String?           // a Space in place of the chat (SpaceView.swift)
     @Published public var boardProject: String?           // the board shows only this project (SidebarProjects.key); nil = all
-    @Published var boardTab: BoardTab = .todo       // a project's folder: its Project info (ProjectInfoView.swift) or its whole TODO board
     // Several chats can work at once. Each sent message runs on its own worker (a Discussion with `host`
     // set and only that chat), so the run state below (active…, pictures, cancellation) is per chat; the
     // worker hands every change back to the host, which the window shows.
@@ -79,7 +65,6 @@ public final class Discussion: ObservableObject, RunHost {
     @Published var splitRecords: [UUID: [Split]] = [:]
     @Published var splitPlans: [UUID: Split] = [:]
     var agentSavedAt: [UUID: Date] = [:]
-    @Published var splitPlanShown: Set<String> = []   // approved split cards unfolded by the user
     var splitWatch: NSObjectProtocol?
     var jobEnded: NSObjectProtocol?   // job_start's end, as a line in the chat (linkChatTools)
     var wokenJobs: Set<String> = []   // job_start wake: sent once per job
@@ -467,44 +452,15 @@ public final class Discussion: ObservableObject, RunHost {
         }
         return sent
     }
-    @Published var inputHeight: CGFloat = 40
     // Screen state of the chat window (ChatNavigation.swift): find, sidebar search, scrolling.
     let navigation = ChatNavigation()
     private var navigationChange: AnyCancellable?
     @Published public var hoverKey: String?
-    // Manual opens belong to the current chat; ChatView decides when notes open automatically.
-    @Published var notesPanelOpened = false
-    @Published private(set) var notesPanelClosedRooms: Set<UUID> = []
-    // The inbox panel (Inbox.swift) in the notes' place; closed at launch, so it is never a window that stays up.
-    @Published var inboxShown = false
-    // Manual opens belong to the current project; ChatView decides when its TODOs open automatically.
-    @Published var todoPanelOpened = false
-    @Published var teamSettingsOpen = false   // the team mode settings popover in the message box
-    // @ in the message box: the accounts picked so far, and the list while it is open.
+    // @ in the message box: the accounts picked so far (saved with the unsent box).
     @Published var draftMentions: [String] = [] { didSet { if draftMentions != oldValue { draftsChanged() } } }
-    @Published var mentionQuery: String?      // what was typed after @ (the list is open while this is set)
-    @Published var mentionIndex = 0
-    var mentionLocation = 0
-    weak var mentionEditor: NSTextView?      // the message box, for picking from the list with the mouse
-    @Published var focusRequest = 0          // bumped when a new chat opens: the message box takes the typing
-    @Published var slashMenu: (location: Int, query: String, choices: [RouteChoice])?   // "/" typed first: the ways to pick
-    @Published var drawSlash: (location: Int, query: String)?    // "/d…" typed first: "/draw" in that list (DrawPanel)
-    @Published var drawText: String?                             // what follows "/draw " in the box, while it is one
-    @Published var drawClosed = false                            // Esc closed the panel for this message
-    @Published var drawIndex = 0
-    @Published var slashIndex = 0
     public func hover(_ key: String, _ inside: Bool) {
         if inside { hoverKey = key } else if hoverKey == key { hoverKey = nil }
     }
-    @Published var imageDropActive = false  // a photo is being dragged over the chat window
-    @Published var openEntries: Set<UUID> = []  // AI replies unfolded in the chat (not saved)
-    // The rooms under a chat in the sidebar (sub-rooms, meetings, subagent records; Meeting.swift), unfolded or folded
-    // by the user, and the chats showing all their meetings (not saved).
-    @Published var childrenOpen: Set<UUID> = []
-    @Published var childrenClosed: Set<UUID> = []
-    @Published var meetingsAll: Set<UUID> = []
-    @Published var draggingProvider: Account.Provider?
-    var draggingConversationID: UUID?
     @Published var useClaude = true
     @Published var useCodex = true
     @Published var useGemini = true
@@ -609,9 +565,8 @@ public final class Discussion: ObservableObject, RunHost {
         let fresh = blanks.first ?? drafted.first ?? Conversation()
         conversations = [fresh] + drafted.filter { $0.id != fresh.id } + loaded.filter(\.hasContent)
         currentID = fresh.id
-        notesPanelClosedRooms = ChatNotes.closedPanels
         navigationChange = navigation.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
-        pruneClosedNotesPanels(keeping: Set(conversations.map(\.id)))
+        navigation.restoreClosedNotesPanels(keeping: Set(conversations.map(\.id)))
         roomDrafts = saved
         unreadRooms = parts.unread.loadUnread(known: known)
         restoreDraft()
@@ -893,29 +848,16 @@ public final class Discussion: ObservableObject, RunHost {
     func showNotesPanel(_ shown: Bool, room: UUID) {
         guard room == currentID, showingChat else { return }
         // The latest choice is remembered: opened again by hand, it opens by itself again too.
-        if shown {
-            inboxShown = false
-            MacConnect.shared.shown = nil
-            if notesPanelClosedRooms.remove(room) != nil { ChatNotes.closedPanels = notesPanelClosedRooms }
-        } else if notesPanelClosedRooms.insert(room).inserted {
-            ChatNotes.closedPanels = notesPanelClosedRooms
-        }
-        notesPanelOpened = shown
-    }
-
-    private func pruneClosedNotesPanels(keeping known: Set<UUID>) {
-        let remaining = notesPanelClosedRooms.intersection(known)
-        guard remaining != notesPanelClosedRooms else { return }
-        notesPanelClosedRooms = remaining
-        ChatNotes.closedPanels = remaining
+        if shown { navigation.inboxShown = false; MacConnect.shared.shown = nil }
+        navigation.noteNotesPanel(shown, room: room)
     }
 
     // Starts an empty chat (reuses the open one if it is still empty).
     func newConversation() {
         guard !importingMaterials else { return }
-        defer { focusRequest += 1 }
+        defer { navigation.focusRequest += 1 }
         viewingBoard = false
-        viewingSpace = nil
+        navigation.viewingSpace = nil
         if viewingRemote != nil && current.turns.isEmpty { viewingRemote = nil; return }
         if current.turns.isEmpty && (current.documents ?? []).isEmpty && current.workspace == nil { return }
         // A loose blank chat left with something typed is the new chat again, with its box.
@@ -941,7 +883,7 @@ public final class Discussion: ObservableObject, RunHost {
         if leaving { stashDraft() }   // the box goes with the chat it was typed in, and comes back with it
         viewingRemote = nil
         viewingBoard = false
-        viewingSpace = nil
+        navigation.viewingSpace = nil
         dropBlanks(except: id)
         currentID = id
         if leaving { restoreDraft() }
@@ -1360,8 +1302,8 @@ public final class Discussion: ObservableObject, RunHost {
     }
     private func clearDraft() {
         draftMentions = []
-        mentionQuery = nil
-        slashMenu = nil; drawSlash = nil; drawText = nil; drawClosed = false
+        navigation.mentionQuery = nil
+        navigation.slashMenu = nil; navigation.drawSlash = nil; navigation.drawText = nil; navigation.drawClosed = false
         pendingImages = []
         draft = ""
         pickedRoute = nil
@@ -2176,7 +2118,7 @@ public final class Discussion: ObservableObject, RunHost {
             roomDrafts[currentID] = box
         }
         draft = ""; draftMentions = []; pendingImages = []
-        attachmentError = nil; mentionQuery = nil; slashMenu = nil; drawSlash = nil; drawText = nil; drawClosed = false
+        attachmentError = nil; navigation.mentionQuery = nil; navigation.slashMenu = nil; navigation.drawSlash = nil; navigation.drawText = nil; navigation.drawClosed = false
     }
 
     func restoreDraft() {
@@ -2187,7 +2129,7 @@ public final class Discussion: ObservableObject, RunHost {
     // A Korean (or other) character still being composed is not in `draft` yet, and the box would not take the next
     // chat's text while it is: finish it first (also before a screen without the box, and before quitting).
     func commitComposing() {
-        guard let editor = mentionEditor, editor.hasMarkedText() else { return }
+        guard let editor = navigation.mentionEditor, editor.hasMarkedText() else { return }
         editor.unmarkText()
         editor.inputContext?.discardMarkedText()
         draft = editor.string
@@ -2210,7 +2152,7 @@ public final class Discussion: ObservableObject, RunHost {
     static var appActive: () -> Bool = { NSApp?.isActive ?? true }
 
     // The open chat is on screen (not the board, a Space or another Mac's chat).
-    var showingChat: Bool { !viewingAssistant && viewingRemote == nil && !viewingBoard && viewingSpace == nil }
+    var showingChat: Bool { !viewingAssistant && viewingRemote == nil && !viewingBoard && navigation.viewingSpace == nil }
 
     func canRequestInput(_ room: UUID) -> Bool {
         let chat = conversation(room)

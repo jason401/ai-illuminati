@@ -107,7 +107,7 @@ extension Discussion {
         Self.saveText(source, to: Self.chatFolder(room.id).appendingPathComponent(Self.meetingSource))
         conversations.append(room)
         ChatStore.save(room)
-        if let id { childrenClosed.remove(id) }
+        if let id { navigation.childrenClosed.remove(id) }
         return room.id
     }
 
@@ -195,8 +195,8 @@ extension Discussion {
     // is the open chat, and fold once all ended; opening the chat alone leaves them folded. A new meeting or split
     // unfolds them again.
     func childrenShown(_ id: UUID) -> Bool {
-        if childrenOpen.contains(id) { return true }
-        if childrenClosed.contains(id) { return false }
+        if navigation.childrenOpen.contains(id) { return true }
+        if navigation.childrenClosed.contains(id) { return false }
         return !openSplits(id).isEmpty || meetings(of: id).contains { $0.id == currentID || childWorking($0) }
     }
 
@@ -208,8 +208,8 @@ extension Discussion {
     }
 
     func toggleChildren(_ id: UUID) {
-        if childrenShown(id) { childrenOpen.remove(id); childrenClosed.insert(id) }
-        else { childrenClosed.remove(id); childrenOpen.insert(id) }
+        if childrenShown(id) { navigation.childrenOpen.remove(id); navigation.childrenClosed.insert(id) }
+        else { navigation.childrenClosed.remove(id); navigation.childrenOpen.insert(id) }
     }
 
     // Removes the hidden meeting chats of a deleted chat (files, sessions and backups too).

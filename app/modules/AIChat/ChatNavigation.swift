@@ -1,5 +1,7 @@
 import Foundation
+import Cocoa
 import Combine
+import AIAccounts
 
 // The chat window's screen state (layer 4, UI; docs/AICHAT_INTERNAL_PLAN.md 6, E4a): never saved, never sent to an AI.
 // The chat (Discussion) owns one and passes its changes on, so every view that observes the chat redraws as before.
@@ -31,10 +33,79 @@ final class ChatNavigation: ObservableObject {
     @Published var jumpTurn: UUID?
     @Published var jumpCount = 0
 
+    // The answer shown in the right "Answers" panel: a summed-up turn's chip (ChatWindow.swift DigestChips).
+    struct AnswersPanelTarget: Equatable {
+        let turnID: UUID
+        var speaker: String
+        var openedByFind = false
+    }
+    @Published var answersPanel: AnswersPanelTarget?
+    @Published var viewingSpace: String?           // a Space in place of the chat (SpaceView.swift)
+    @Published var boardTab: BoardTab = .todo       // a project's folder: its Project info (ProjectInfoView.swift) or its whole TODO board
+    @Published var splitPlanShown: Set<String> = []   // approved split cards unfolded by the user
+    @Published var inputHeight: CGFloat = 40
+    // Manual opens belong to the current chat; ChatView decides when notes open automatically.
+    @Published var notesPanelOpened = false
+    @Published private(set) var notesPanelClosedRooms: Set<UUID> = []
+    // The inbox panel (Inbox.swift) in the notes' place; closed at launch, so it is never a window that stays up.
+    @Published var inboxShown = false
+    // Manual opens belong to the current project; ChatView decides when its TODOs open automatically.
+    @Published var todoPanelOpened = false
+    @Published var teamSettingsOpen = false   // the team mode settings popover in the message box
+    // @ in the message box: the list while it is open.
+    @Published var mentionQuery: String?      // what was typed after @ (the list is open while this is set)
+    @Published var mentionIndex = 0
+    var mentionLocation = 0
+    weak var mentionEditor: NSTextView?      // the message box, for picking from the list with the mouse
+    @Published var focusRequest = 0          // bumped when a new chat opens: the message box takes the typing
+    @Published var slashMenu: (location: Int, query: String, choices: [RouteChoice])?   // "/" typed first: the ways to pick
+    @Published var drawSlash: (location: Int, query: String)?    // "/d…" typed first: "/draw" in that list (DrawPanel)
+    @Published var drawText: String?                             // what follows "/draw " in the box, while it is one
+    @Published var drawClosed = false                            // Esc closed the panel for this message
+    @Published var drawIndex = 0
+    @Published var slashIndex = 0
+    @Published var imageDropActive = false  // a photo is being dragged over the chat window
+    @Published var openEntries: Set<UUID> = []  // AI replies unfolded in the chat (not saved)
+    // The rooms under a chat in the sidebar (sub-rooms, meetings, subagent records; Meeting.swift), unfolded or folded
+    // by the user, and the chats showing all their meetings (not saved).
+    @Published var childrenOpen: Set<UUID> = []
+    @Published var childrenClosed: Set<UUID> = []
+    @Published var meetingsAll: Set<UUID> = []
+    @Published var draggingProvider: Account.Provider?
+    var draggingConversationID: UUID?
+
     // Coming back to a chat (or reopening the window) starts again from its latest turns.
     func showLatestTurns() {
         shownTurns = Self.turnPage; reachedBottom = false; loadingEarlier = false; earlierRowInView = false
         jumpTurn = nil
         transcriptGeneration += 1
+    }
+
+    // The same chip again closes it; another chip shows that answer instead.
+    func showAnswer(turn: UUID, speaker: String) {
+        let target = AnswersPanelTarget(turnID: turn, speaker: speaker)
+        answersPanel = answersPanel?.turnID == turn && answersPanel?.speaker == speaker ? nil : target
+    }
+
+    // The notes panel's latest choice per chat is remembered: opened again by hand, it opens by itself again too.
+    func noteNotesPanel(_ shown: Bool, room: UUID) {
+        if shown {
+            if notesPanelClosedRooms.remove(room) != nil { ChatNotes.closedPanels = notesPanelClosedRooms }
+        } else if notesPanelClosedRooms.insert(room).inserted {
+            ChatNotes.closedPanels = notesPanelClosedRooms
+        }
+        notesPanelOpened = shown
+    }
+
+    func restoreClosedNotesPanels(keeping known: Set<UUID>) {
+        notesPanelClosedRooms = ChatNotes.closedPanels
+        pruneClosedNotesPanels(keeping: known)
+    }
+
+    func pruneClosedNotesPanels(keeping known: Set<UUID>) {
+        let remaining = notesPanelClosedRooms.intersection(known)
+        guard remaining != notesPanelClosedRooms else { return }
+        notesPanelClosedRooms = remaining
+        ChatNotes.closedPanels = remaining
     }
 }

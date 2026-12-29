@@ -58,7 +58,7 @@ extension ChatView {
                                     .frame(maxWidth: .infinity)
                             }
                             TurnView(turn: turn, discussion: discussion, busy: busy,
-                                     openEntries: discussion.openEntries.intersection((turn.entries + (turn.peerNotes ?? [])).map(\.id)),
+                                     openEntries: discussion.navigation.openEntries.intersection((turn.entries + (turn.peerNotes ?? [])).map(\.id)),
                                      accountLabels: accountLabels, chatFolder: chatFolder, language: AppLanguage.current,
                                      askedTime: turn.askedAt.map { ChatTime.stamp($0) },
                                      answeredTime: (turn.answeredAt ?? (last && turn.askedAt == nil && turn.final != nil ? conversation.updatedAt : nil)).map { ChatTime.stamp($0) },

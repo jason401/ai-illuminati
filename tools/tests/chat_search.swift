@@ -88,12 +88,12 @@ func testEnterpriseMarks() {
     lock.lock(); let reviewed = asked; lock.unlock()
     expect(reviewed == [personal.id], "the gate stops personal and other-organization accounts, not open chats")
     expect(!chat.permits(personal, room: UUID()) && chat.permits(local, room: UUID()), "a chat that cannot be found sends only to models on this Mac")
-    chat.mentionQuery = ""
+    chat.navigation.mentionQuery = ""
     expect(Set(chat.mentionCandidates().map(\.id)) == [school.id, schoolCodex.id], "the @ list in a locked chat has only allowed accounts")
     expect(Discussion.mentions(in: "@" + chat.label(personal) + " hi", picked: [personal.id],
                                accounts: m.accounts.filter { Enterprise.permits($0, lock: schoolLock) }, label: chat.label).isEmpty,
            "a personal account picked before cannot be called")
-    chat.mentionQuery = nil
+    chat.navigation.mentionQuery = nil
 
     // Saved and loaded with its lock; the open chat stays open.
     let reloaded = Discussion(model: m)
@@ -181,7 +181,7 @@ func testMeetingFold() {
     expect(chat.childrenShown(room.id), "double-click unfolds the meetings")
     chat.toggleChildren(room.id)
     expect(!chat.childrenShown(room.id), "double-click again folds them")
-    chat.childrenClosed.remove(room.id)
+    chat.navigation.childrenClosed.remove(room.id)
     chat.currentID = meeting.id
     expect(chat.childrenShown(room.id), "an open meeting stays listed")
     chat.currentID = room.id
@@ -193,7 +193,7 @@ func testMeetingFold() {
     expect(chat.childWorking(agent) && chat.childWorking(meeting) && chat.childrenShown(room.id), "a working agent or meeting unfolds them")
     chat.toggleChildren(room.id)
     expect(!chat.childrenShown(room.id), "folded by the user, they stay folded while one works")
-    chat.childrenClosed.remove(room.id)
+    chat.navigation.childrenClosed.remove(room.id)
     chat.runningRooms.remove(room.id)
     expect(!chat.childWorking(agent) && !chat.childrenShown(room.id), "all ended: folded again")
     let children = ChatChildren(subs: 2, meetings: 1, agents: 14, working: 1)
@@ -273,17 +273,17 @@ private func testFindDigestAnswers(_ chat: Discussion) {
         chat.navigation.findOpen = true; chat.navigation.findText = words; chat.navigation.findFresh = true; chat.findStep(0)
     }
     search("shared")
-    expect(chat.navigation.jumpTurn == turn.id && chat.answersPanel == nil, "first visit the summary")
+    expect(chat.navigation.jumpTurn == turn.id && chat.navigation.answersPanel == nil, "first visit the summary")
     chat.findStep(-1)
-    expect(chat.answersPanel?.speaker == "A", "Return reaches the first matching tab")
+    expect(chat.navigation.answersPanel?.speaker == "A", "Return reaches the first matching tab")
     chat.findStep(-1)
-    expect(chat.answersPanel?.speaker == "B" && chat.answersPanel?.openedByFind == true, "Return reaches the next matching tab")
+    expect(chat.navigation.answersPanel?.speaker == "B" && chat.navigation.answersPanel?.openedByFind == true, "Return reaches the next matching tab")
     chat.findStep(1)
-    expect(chat.answersPanel?.speaker == "A", "next reverses the order within a turn")
+    expect(chat.navigation.answersPanel?.speaker == "A", "next reverses the order within a turn")
     chat.closeFind()
-    expect(chat.answersPanel == nil, "closing find dismisses its panel")
+    expect(chat.navigation.answersPanel == nil, "closing find dismisses its panel")
     search("second")
-    let selected = chat.answersPanel.flatMap { PanelAnswer($0, in: chat.current) }?.selected
+    let selected = chat.navigation.answersPanel.flatMap { PanelAnswer($0, in: chat.current) }?.selected
     let highlight = chat.findHighlight(turn: turn.id, speaker: "B")
     expect(highlight.current && !chat.findHighlight(turn: turn.id).current && !chat.findHighlight(turn: turn.id, speaker: "A").current,
            "only the current answer gets the strong highlight")
@@ -291,22 +291,22 @@ private func testFindDigestAnswers(_ chat: Discussion) {
     expect(selected?.name == "B" && marked.runs.filter { $0.backgroundColor != nil }.count == 2 && chat.current.turns.last?.answersOpen != true,
            "the matching tab highlights both occurrences without changing the fold")
     chat.findStep(-1)
-    expect(chat.navigation.jumpTurn == room.turns.first?.id && chat.answersPanel == nil, "another turn dismisses the automatic panel")
+    expect(chat.navigation.jumpTurn == room.turns.first?.id && chat.navigation.answersPanel == nil, "another turn dismisses the automatic panel")
     chat.findStep(1); search("error")
-    expect(chat.answersPanel == nil, "no results dismiss the automatic panel")
-    chat.showAnswer(turn: turn.id, speaker: "A")
+    expect(chat.navigation.answersPanel == nil, "no results dismiss the automatic panel")
+    chat.navigation.showAnswer(turn: turn.id, speaker: "A")
     search("second"); chat.findStep(-1); chat.closeFind()
-    expect(chat.answersPanel?.speaker == "B", "a manual panel stays at the retargeted tab")
-    chat.answersPanel = nil
-    chat.inboxShown = true
+    expect(chat.navigation.answersPanel?.speaker == "B", "a manual panel stays at the retargeted tab")
+    chat.navigation.answersPanel = nil
+    chat.navigation.inboxShown = true
     search("second")
-    expect(chat.answersPanel == nil, "Inbox keeps the answer inline")
+    expect(chat.navigation.answersPanel == nil, "Inbox keeps the answer inline")
     let jump = chat.navigation.jumpCount
-    chat.inboxShown = false; chat.findPanelChanged()
+    chat.navigation.inboxShown = false; chat.findPanelChanged()
     expect(chat.navigation.jumpCount == jump, "restoring answer tabs does not scroll the transcript")
-    expect(chat.answersPanel?.speaker == "B", "the panel takes over when available again")
-    chat.showAnswer(turn: turn.id, speaker: "A"); chat.closeFind()
-    expect(chat.answersPanel?.speaker == "A", "a chip picked during find remains open")
+    expect(chat.navigation.answersPanel?.speaker == "B", "the panel takes over when available again")
+    chat.navigation.showAnswer(turn: turn.id, speaker: "A"); chat.closeFind()
+    expect(chat.navigation.answersPanel?.speaker == "A", "a chip picked during find remains open")
     search("second")
 }
 

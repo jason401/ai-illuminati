@@ -135,14 +135,14 @@ struct DrawOptionsPanel: View {
             .padding(.horizontal, 4)
             if !reading.completions.isEmpty {
                 ForEach(Array(reading.completions.enumerated()), id: \.element.name) { n, option in
-                    row(option, highlighted: n == min(discussion.drawIndex, reading.completions.count - 1)) { DrawPanel.complete(option, $0) }
+                    row(option, highlighted: n == min(discussion.navigation.drawIndex, reading.completions.count - 1)) { DrawPanel.complete(option, $0) }
                 }
             } else if !fold.folded {
                 HStack(spacing: 4) {
                     Text(L("비율", "Shape")).font(.system(size: 11)).foregroundColor(.secondary).frame(width: 34, alignment: .leading)
                     ForEach(PictureOptions.ratios, id: \.self) { ratio in
                         let on = (reading.typed.settings.ratio ?? "1:1") == ratio && reading.typed.settings.size?.contains("x") != true
-                        Button(action: { if let editor = discussion.mentionEditor { DrawPanel.put("--ar " + ratio, removing: ["ar", "ratio", "aspect"], ratio: true, editor, exactSize: true) } }) {
+                        Button(action: { if let editor = discussion.navigation.mentionEditor { DrawPanel.put("--ar " + ratio, removing: ["ar", "ratio", "aspect"], ratio: true, editor, exactSize: true) } }) {
                             Text(ratio).font(.system(size: 11).monospacedDigit()).padding(.horizontal, 8).frame(minHeight: 22)
                                 .background(on ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.06), in: Capsule())
                                 .contentShape(Capsule())
@@ -155,7 +155,7 @@ struct DrawOptionsPanel: View {
                     row(option, highlighted: false) { DrawPanel.append(option.typed.trimmingCharacters(in: .whitespaces) + (option.value.isEmpty ? "" : " "), $0) }
                 }
                 if let again {
-                    Button(action: { if let editor = discussion.mentionEditor { DrawPanel.put(again.again, removing: ["ar", "ratio", "aspect", "size", "seed"], ratio: true, editor) } }) {
+                    Button(action: { if let editor = discussion.navigation.mentionEditor { DrawPanel.put(again.again, removing: ["ar", "ratio", "aspect", "size", "seed"], ratio: true, editor) } }) {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.counterclockwise").font(.system(size: 11))
                             Text(L("방금 그림 이어서", "Like the last picture")).font(.system(size: 12))
@@ -167,7 +167,7 @@ struct DrawOptionsPanel: View {
                     .help(L("이 채팅의 마지막 그림과 같은 크기와 seed를 넣어요. 하나만 바꿔 비교할 때 써요.", "Adds the last picture's size and seed, to change one thing and compare."))
                 }
                 if discussion.pendingImages.isEmpty, !Pictures.ordered(discussion.current.turns).isEmpty {
-                    Button(action: { if let editor = discussion.mentionEditor { DrawPanel.put("--from last", removing: ["from"], ratio: false, editor) } }) {
+                    Button(action: { if let editor = discussion.navigation.mentionEditor { DrawPanel.put("--from last", removing: ["from"], ratio: false, editor) } }) {
                         HStack(spacing: 6) {
                             Image(systemName: "photo").font(.system(size: 11))
                             Text(L("마지막 사진·그림을 원본으로", "Start from the latest picture")).font(.system(size: 12))
@@ -221,7 +221,7 @@ struct DrawOptionsPanel: View {
     }
 
     private func row(_ option: PictureOptions.Option, highlighted: Bool, _ pick: @escaping (NSTextView) -> Void) -> some View {
-        Button(action: { if let editor = discussion.mentionEditor { pick(editor) } }) {
+        Button(action: { if let editor = discussion.navigation.mentionEditor { pick(editor) } }) {
             HStack(spacing: 8) {
                 Text("--" + option.name).font(.system(size: 12).monospaced()).foregroundColor(.orange).frame(width: 64, alignment: .leading)
                 Text(option.summary).font(.system(size: 12)).lineLimit(1)

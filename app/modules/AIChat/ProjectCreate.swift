@@ -23,7 +23,7 @@ extension Discussion {
         chat.workspace = WorkspaceBinding(roots: project.linkedRoots, project: project)
         conversations.insert(chat, at: 0)
         ChatStore.save(chat)
-        if open { self.open(chat.id); focusRequest += 1 }
+        if open { self.open(chat.id); navigation.focusRequest += 1 }
         return chat.id
     }
 
@@ -98,7 +98,7 @@ extension Discussion {
             return addProjectChat(binding, title: L("새 대화", "New chat"), open: true, lock: lock)
         }
         open(keep.id)   // the same chat keeps its draft and waiting pictures
-        focusRequest += 1
+        navigation.focusRequest += 1
         let extra = blanks.filter { $0.id != keep.id && SidebarProjects.removableBlank($0) && !hasDraft($0.id) }
         if !extra.isEmpty { removeChats(extra) }
         return keep.id

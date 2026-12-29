@@ -145,10 +145,10 @@ struct SidebarState: Equatable {
         openTodoChat = d.openTodoChat
         remoteID = d.viewingRemote?.chat.id
         boardProject = d.boardProject
-        viewingSpace = d.viewingSpace
+        viewingSpace = d.navigation.viewingSpace
         viewingBoard = d.viewingBoard
         viewingAssistant = d.viewingAssistant
-        inboxShown = d.inboxShown
+        inboxShown = d.navigation.inboxShown
         sidebarSearching = d.navigation.sidebarSearching
         sidebarSearch = d.navigation.sidebarSearch
         searchSide = d.navigation.searchSide
@@ -159,9 +159,9 @@ struct SidebarState: Equatable {
         runningRooms = d.runningRooms
         stoppingRooms = d.stoppingRooms
         runningTodoRooms = d.runningTodoRooms
-        childrenOpen = d.childrenOpen
-        childrenClosed = d.childrenClosed
-        meetingsAll = d.meetingsAll
+        childrenOpen = d.navigation.childrenOpen
+        childrenClosed = d.navigation.childrenClosed
+        meetingsAll = d.navigation.meetingsAll
 
         // Same stable partition as listedConversations, indexing all children in the same pass.
         let chats = d.conversations

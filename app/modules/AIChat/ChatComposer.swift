@@ -59,9 +59,9 @@ struct ChatComposer<Model: ChatSettings>: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 if !(discussion.current.queued ?? []).isEmpty || !(discussion.steering[discussion.currentID] ?? []).isEmpty { waitingList }
-                if discussion.mentionQuery != nil { mentionList }
-                if discussion.slashMenu != nil || discussion.drawSlash != nil { slashList }
-                if let text = discussion.drawText, !discussion.drawClosed { DrawOptionsPanel(discussion: discussion, text: text) }
+                if discussion.navigation.mentionQuery != nil { mentionList }
+                if discussion.navigation.slashMenu != nil || discussion.navigation.drawSlash != nil { slashList }
+                if let text = discussion.navigation.drawText, !discussion.navigation.drawClosed { DrawOptionsPanel(discussion: discussion, text: text) }
                 if !discussion.pendingImages.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -89,11 +89,11 @@ struct ChatComposer<Model: ChatSettings>: View {
                             .padding(.leading, 5).padding(.top, 2)
                             .allowsHitTesting(false)
                     }
-                    MultilineInput(text: $discussion.draft, height: $discussion.inputHeight,
+                    MultilineInput(text: $discussion.draft, height: Binding(get: { discussion.navigation.inputHeight }, set: { discussion.navigation.inputHeight = $0 }),
                                    onSend: { discussion.send() }, onPasteImages: { discussion.addPastedImages($0) },
                                    onKey: { event, editor in mentionKey(event, editor) },
-                                   onTextChange: { editor in mentionChanged(editor) }, focusRequest: discussion.focusRequest)
-                        .frame(height: discussion.inputHeight)
+                                   onTextChange: { editor in mentionChanged(editor) }, focusRequest: discussion.navigation.focusRequest)
+                        .frame(height: discussion.navigation.inputHeight)
                         .accessibilityLabel(L("질문 입력", "Message"))
                 }
                 HStack(spacing: 10) {
@@ -153,7 +153,7 @@ struct ChatComposer<Model: ChatSettings>: View {
         if (1...2).contains(config.mode) {
             summary += "  " + L("\(config.turnsPerAI ?? 4)회", "\(config.turnsPerAI ?? 4) turns") + " · " + SpeechLength.name(SpeechLength.clamp(config.speechLength)).components(separatedBy: " · ").first!
         }
-        return Button(action: { discussion.teamSettingsOpen.toggle() }) {
+        return Button(action: { discussion.navigation.teamSettingsOpen.toggle() }) {
             HStack(spacing: 4) {
                 Text(summary).foregroundColor(.primary)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary)
@@ -163,7 +163,7 @@ struct ChatComposer<Model: ChatSettings>: View {
         }
         .buttonStyle(.plain)
         .help(L("참여 AI와 이 모드의 설정", "Participants and settings for this mode"))
-        .popover(isPresented: $discussion.teamSettingsOpen, arrowEdge: .bottom) { teamSettings }
+        .popover(isPresented: Binding(get: { discussion.navigation.teamSettingsOpen }, set: { discussion.navigation.teamSettingsOpen = $0 }), arrowEdge: .bottom) { teamSettings }
         .disabled(discussion.importingMaterials)
     }
 
@@ -174,7 +174,7 @@ struct ChatComposer<Model: ChatSettings>: View {
         return VStack(alignment: .leading, spacing: 1) {
             ForEach(Array(list.enumerated()), id: \.element.id) { n, account in
                 let usage = discussion.model.latestUsage[account.id]
-                Button(action: { if let editor = discussion.mentionEditor { pickMention(account, editor) } }) {
+                Button(action: { if let editor = discussion.navigation.mentionEditor { pickMention(account, editor) } }) {
                     HStack(spacing: 8) {
                         Text("\(n + 1)").font(.system(size: 11, weight: .semibold).monospacedDigit())
                             .frame(width: 18, height: 18)
@@ -186,7 +186,7 @@ struct ChatComposer<Model: ChatSettings>: View {
                             .font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     .padding(.horizontal, 8).frame(height: 28)
-                    .background(n == discussion.mentionIndex ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .background(n == discussion.navigation.mentionIndex ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -201,10 +201,10 @@ struct ChatComposer<Model: ChatSettings>: View {
     // "/" at the start of a message: the ways this chat offers, narrowed as the word is typed. Return or Tab picks
     // (the word becomes "/work "), ↑↓ moves, Esc closes.
     private var slashList: some View {
-        let list = discussion.slashMenu?.choices ?? []
+        let list = discussion.navigation.slashMenu?.choices ?? []
         return VStack(alignment: .leading, spacing: 1) {
             ForEach(Array(list.enumerated()), id: \.element) { n, choice in
-                Button(action: { if let editor = discussion.mentionEditor { pickSlash(choice, editor) } }) {
+                Button(action: { if let editor = discussion.navigation.mentionEditor { pickSlash(choice, editor) } }) {
                     HStack(spacing: 8) {
                         Image(systemName: choice.icon).font(.system(size: 11)).frame(width: 18, height: 18)
                         Text(choice.title).font(.system(size: 13))
@@ -214,14 +214,14 @@ struct ChatComposer<Model: ChatSettings>: View {
                         Text(Route.hint(choice)).font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     .padding(.horizontal, 8).frame(height: 28)
-                    .background(n == discussion.slashIndex ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .background(n == discussion.navigation.slashIndex ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
             // "/draw": this Mac's picture model draws the words as typed (Pictures.direct), listed while it can.
-            if discussion.drawSlash != nil {
-                Button(action: { if let editor = discussion.mentionEditor { pickDraw(editor) } }) {
+            if discussion.navigation.drawSlash != nil {
+                Button(action: { if let editor = discussion.navigation.mentionEditor { pickDraw(editor) } }) {
                     HStack(spacing: 8) {
                         Image(systemName: "paintbrush.pointed").font(.system(size: 11)).frame(width: 18, height: 18)
                         Text(L("그림 그리기", "Draw a picture")).font(.system(size: 13))
@@ -230,7 +230,7 @@ struct ChatComposer<Model: ChatSettings>: View {
                         Text(L("이 Mac의 그림 모델이 그대로 그려요", "This Mac's picture model draws it as typed")).font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     .padding(.horizontal, 8).frame(height: 28)
-                    .background(discussion.slashIndex >= list.count ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .background(discussion.navigation.slashIndex >= list.count ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -243,23 +243,23 @@ struct ChatComposer<Model: ChatSettings>: View {
     }
 
     private func slashChanged(_ editor: NSTextView) {
-        let menu = discussion.mentionQuery == nil
+        let menu = discussion.navigation.mentionQuery == nil
             ? Route.slashMenu(editor.string, cursor: editor.selectedRange().location, offered: discussion.routeChoices) : nil
-        let draw = discussion.mentionQuery == nil && DrawPanel.available(discussion) ? DrawPanel.slash(editor.string, cursor: editor.selectedRange().location) : nil
-        if menu?.query != discussion.slashMenu?.query || draw?.query != discussion.drawSlash?.query { discussion.slashIndex = 0 }
-        discussion.slashMenu = menu
-        discussion.drawSlash = draw
+        let draw = discussion.navigation.mentionQuery == nil && DrawPanel.available(discussion) ? DrawPanel.slash(editor.string, cursor: editor.selectedRange().location) : nil
+        if menu?.query != discussion.navigation.slashMenu?.query || draw?.query != discussion.navigation.drawSlash?.query { discussion.navigation.slashIndex = 0 }
+        discussion.navigation.slashMenu = menu
+        discussion.navigation.drawSlash = draw
         // "/draw …" in the box: the option panel reads it as it is typed; Esc closed it until the box holds another message.
         let typed = DrawPanel.available(discussion) && draw == nil ? DrawPanel.typed(editor.string) : nil
         let opened = typed != nil
-        if !opened { discussion.drawClosed = false }
-        if opened && typed != discussion.drawText { discussion.drawIndex = 0 }
-        discussion.drawText = opened ? typed : nil
+        if !opened { discussion.navigation.drawClosed = false }
+        if opened && typed != discussion.navigation.drawText { discussion.navigation.drawIndex = 0 }
+        discussion.navigation.drawText = opened ? typed : nil
     }
 
     private func pickDraw(_ editor: NSTextView) {
-        guard let menu = discussion.drawSlash else { return }
-        discussion.slashMenu = nil; discussion.drawSlash = nil
+        guard let menu = discussion.navigation.drawSlash else { return }
+        discussion.navigation.slashMenu = nil; discussion.navigation.drawSlash = nil
         let range = NSRange(location: menu.location, length: 1 + (menu.query as NSString).length)
         guard NSMaxRange(range) <= (editor.string as NSString).length else { return }
         let after = NSMaxRange(range) < (editor.string as NSString).length
@@ -270,14 +270,14 @@ struct ChatComposer<Model: ChatSettings>: View {
         }
         // Past the space already there, and the "/" list stays shut on the word just picked (as pickSlash); the panel opens.
         if after { editor.setSelectedRange(NSRange(location: menu.location + (token as NSString).length + 1, length: 0)) }
-        discussion.slashMenu = nil; discussion.drawSlash = nil
-        discussion.drawText = DrawPanel.typed(editor.string)
+        discussion.navigation.slashMenu = nil; discussion.navigation.drawSlash = nil
+        discussion.navigation.drawText = DrawPanel.typed(editor.string)
         editor.window?.makeFirstResponder(editor)
     }
 
     private func pickSlash(_ choice: RouteChoice, _ editor: NSTextView) {
-        guard let menu = discussion.slashMenu else { return }
-        discussion.slashMenu = nil
+        guard let menu = discussion.navigation.slashMenu else { return }
+        discussion.navigation.slashMenu = nil
         let range = NSRange(location: menu.location, length: 1 + (menu.query as NSString).length)
         guard NSMaxRange(range) <= (editor.string as NSString).length else { return }
         // Keep a space already there after the word instead of doubling it.
@@ -289,15 +289,15 @@ struct ChatComposer<Model: ChatSettings>: View {
             editor.didChangeText()
         }
         if after { editor.setSelectedRange(NSRange(location: menu.location + (token as NSString).length + 1, length: 0)) }
-        discussion.slashMenu = nil
+        discussion.navigation.slashMenu = nil
         editor.window?.makeFirstResponder(editor)
     }
 
     // Opens, narrows or closes the list as the text after @ changes; colors the picked names.
     private func mentionChanged(_ editor: NSTextView) {
-        discussion.mentionEditor = editor
+        discussion.navigation.mentionEditor = editor
         defer { colorMentions(editor); slashChanged(editor) }
-        guard discussion.configuration.mode == 0 else { discussion.mentionQuery = nil; return }
+        guard discussion.configuration.mode == 0 else { discussion.navigation.mentionQuery = nil; return }
         let text = editor.string as NSString
         let cursor = editor.selectedRange().location
         var at: Int?
@@ -309,20 +309,20 @@ struct ChatComposer<Model: ChatSettings>: View {
             i -= 1
         }
         guard let at, at == 0 || CharacterSet.whitespacesAndNewlines.contains(UnicodeScalar(text.character(at: at - 1)) ?? " ") else {
-            discussion.mentionQuery = nil; return
+            discussion.navigation.mentionQuery = nil; return
         }
         // Right after a name already picked: no list.
         let tail = text.substring(from: at)
         for id in discussion.draftMentions {
             if let account = discussion.model.accounts.first(where: { $0.id == id }), tail.hasPrefix("@" + discussion.label(account)) {
-                discussion.mentionQuery = nil; return
+                discussion.navigation.mentionQuery = nil; return
             }
         }
         let query = text.substring(with: NSRange(location: at + 1, length: cursor - at - 1))
-        if query != discussion.mentionQuery { discussion.mentionIndex = 0 }
-        discussion.mentionLocation = at
-        discussion.mentionQuery = query
-        if discussion.mentionCandidates().isEmpty { discussion.mentionQuery = nil }
+        if query != discussion.navigation.mentionQuery { discussion.navigation.mentionIndex = 0 }
+        discussion.navigation.mentionLocation = at
+        discussion.navigation.mentionQuery = query
+        if discussion.mentionCandidates().isEmpty { discussion.navigation.mentionQuery = nil }
     }
 
     private func mentionKey(_ event: NSEvent, _ editor: NSTextView) -> Bool {
@@ -349,41 +349,41 @@ struct ChatComposer<Model: ChatSettings>: View {
             return false
         }
         // Shift too: Shift+Return keeps making a new line.
-        if discussion.slashMenu != nil || discussion.drawSlash != nil, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-           discussion.mentionQuery == nil {
-            let choices = discussion.slashMenu?.choices ?? []
-            let count = choices.count + (discussion.drawSlash == nil ? 0 : 1)
+        if discussion.navigation.slashMenu != nil || discussion.navigation.drawSlash != nil, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           discussion.navigation.mentionQuery == nil {
+            let choices = discussion.navigation.slashMenu?.choices ?? []
+            let count = choices.count + (discussion.navigation.drawSlash == nil ? 0 : 1)
             switch event.keyCode {
             case 36, 76, 48:                              // Return, Enter, Tab
-                let n = min(discussion.slashIndex, count - 1)
+                let n = min(discussion.navigation.slashIndex, count - 1)
                 if n < choices.count { pickSlash(choices[n], editor) } else { pickDraw(editor) }
                 return true
-            case 125: discussion.slashIndex = min(discussion.slashIndex + 1, count - 1); return true   // ↓
-            case 126: discussion.slashIndex = max(discussion.slashIndex - 1, 0); return true            // ↑
-            case 53: discussion.slashMenu = nil; discussion.drawSlash = nil; return true               // Esc
+            case 125: discussion.navigation.slashIndex = min(discussion.navigation.slashIndex + 1, count - 1); return true   // ↓
+            case 126: discussion.navigation.slashIndex = max(discussion.navigation.slashIndex - 1, 0); return true            // ↑
+            case 53: discussion.navigation.slashMenu = nil; discussion.navigation.drawSlash = nil; return true               // Esc
             default: return false
             }
         }
         // The /draw panel: Tab fills the option name being typed, ↑↓ moves among them, Esc closes the panel.
-        if let text = discussion.drawText, !discussion.drawClosed, flags.isEmpty, !event.modifierFlags.contains(.shift) {
+        if let text = discussion.navigation.drawText, !discussion.navigation.drawClosed, flags.isEmpty, !event.modifierFlags.contains(.shift) {
             let list = DrawPanel.read(text).completions
             switch event.keyCode {
-            case 48 where !list.isEmpty: DrawPanel.complete(list[min(discussion.drawIndex, list.count - 1)], editor); return true   // Tab
-            case 125 where !list.isEmpty: discussion.drawIndex = min(discussion.drawIndex + 1, list.count - 1); return true       // ↓
-            case 126 where !list.isEmpty: discussion.drawIndex = max(discussion.drawIndex - 1, 0); return true                    // ↑
-            case 53: discussion.drawClosed = true; return true                                                                     // Esc
+            case 48 where !list.isEmpty: DrawPanel.complete(list[min(discussion.navigation.drawIndex, list.count - 1)], editor); return true   // Tab
+            case 125 where !list.isEmpty: discussion.navigation.drawIndex = min(discussion.navigation.drawIndex + 1, list.count - 1); return true       // ↓
+            case 126 where !list.isEmpty: discussion.navigation.drawIndex = max(discussion.navigation.drawIndex - 1, 0); return true                    // ↑
+            case 53: discussion.navigation.drawClosed = true; return true                                                                     // Esc
             default: break
             }
         }
-        guard discussion.mentionQuery != nil, flags.isEmpty else { return false }
+        guard discussion.navigation.mentionQuery != nil, flags.isEmpty else { return false }
         let list = discussion.mentionCandidates()
         guard !list.isEmpty else { return false }
         switch event.keyCode {
         case 36, 76, 48:                                  // Return, Enter, Tab
-            pickMention(list[min(discussion.mentionIndex, list.count - 1)], editor); return true
-        case 125: discussion.mentionIndex = min(discussion.mentionIndex + 1, list.count - 1); return true   // ↓
-        case 126: discussion.mentionIndex = max(discussion.mentionIndex - 1, 0); return true                // ↑
-        case 53: discussion.mentionQuery = nil; return true                                                // Esc
+            pickMention(list[min(discussion.navigation.mentionIndex, list.count - 1)], editor); return true
+        case 125: discussion.navigation.mentionIndex = min(discussion.navigation.mentionIndex + 1, list.count - 1); return true   // ↓
+        case 126: discussion.navigation.mentionIndex = max(discussion.navigation.mentionIndex - 1, 0); return true                // ↑
+        case 53: discussion.navigation.mentionQuery = nil; return true                                                // Esc
         default:
             if let key = event.charactersIgnoringModifiers, let n = Int(key), (1...list.count).contains(n) {
                 pickMention(list[n - 1], editor); return true
@@ -394,10 +394,10 @@ struct ChatComposer<Model: ChatSettings>: View {
 
     private func pickMention(_ account: Account, _ editor: NSTextView) {
         let cursor = editor.selectedRange().location
-        let start = discussion.mentionLocation
+        let start = discussion.navigation.mentionLocation
         guard start <= cursor, cursor <= (editor.string as NSString).length else { return }
         if !discussion.draftMentions.contains(account.id) { discussion.draftMentions.append(account.id) }
-        discussion.mentionQuery = nil
+        discussion.navigation.mentionQuery = nil
         let range = NSRange(location: start, length: cursor - start)
         let token = "@" + discussion.label(account) + " "
         if editor.shouldChangeText(in: range, replacementString: token) {
@@ -829,8 +829,8 @@ struct ChatComposer<Model: ChatSettings>: View {
                             .accessibilityLabel(provider.title + L(" 순서 이동", " reorder handle"))
                             .onDrag {
                                 guard !discussion.running else { return NSItemProvider() }
-                                discussion.draggingProvider = provider
-                                discussion.draggingConversationID = discussion.currentID
+                                discussion.navigation.draggingProvider = provider
+                                discussion.navigation.draggingConversationID = discussion.currentID
                                 return NSItemProvider(object: provider.rawValue as NSString)
                             }
                     }
@@ -975,12 +975,12 @@ private struct ParticipantDropDelegate: DropDelegate {
     let target: Account.Provider
 
     func validateDrop(info: DropInfo) -> Bool {
-        !discussion.running && discussion.draggingProvider != nil
-            && discussion.draggingConversationID == discussion.currentID
+        !discussion.running && discussion.navigation.draggingProvider != nil
+            && discussion.navigation.draggingConversationID == discussion.currentID
     }
 
     func dropEntered(info: DropInfo) {
-        guard validateDrop(info: info), let source = discussion.draggingProvider else { return }
+        guard validateDrop(info: info), let source = discussion.navigation.draggingProvider else { return }
         withAnimation(.easeInOut(duration: 0.15)) {
             discussion.moveProvider(source, to: target)
         }
@@ -992,8 +992,8 @@ private struct ParticipantDropDelegate: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         guard validateDrop(info: info) else { return false }
-        discussion.draggingProvider = nil
-        discussion.draggingConversationID = nil
+        discussion.navigation.draggingProvider = nil
+        discussion.navigation.draggingConversationID = nil
         return true
     }
 }

@@ -98,7 +98,7 @@ struct ChatPath: View {
                     Text(discussion.sessionNote).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
                 }
             }
-        } else if discussion.viewingBoard && discussion.boardProject != nil && discussion.boardTab == .todo {
+        } else if discussion.viewingBoard && discussion.boardProject != nil && discussion.navigation.boardTab == .todo {
             // A project's whole board: the way back to its Project info.
             Button(action: { discussion.showBoardTab(.info) }) {
                 Label(L("프로젝트 정보", "Project info"), systemImage: "chevron.left").font(.system(size: 13, weight: .medium)).frame(minHeight: 24)
@@ -107,7 +107,7 @@ struct ChatPath: View {
             .help(L("프로젝트 정보로 돌아가기 (할 일은 오른쪽에)", "Back to Project info (TODOs on the right)"))
         } else if discussion.viewingBoard {
             title(discussion.boardProject != nil ? L("프로젝트 정보", "Project info") : L("할 일 보드", "TODO board"))
-        } else if let space = discussion.viewingSpace {
+        } else if let space = discussion.navigation.viewingSpace {
             SpaceHeader(discussion: discussion, id: space, actions: false)
         } else if let remote = discussion.viewingRemote {
             HStack(spacing: 6) {
@@ -169,9 +169,9 @@ struct ChatControls: View {
                 controls(compact: true).fixedSize()
             }
             .frame(maxWidth: layout.wide ? 580 : 340, alignment: .trailing)
-        } else if discussion.viewingBoard, discussion.boardTab == .info, let project = discussion.boardProject {
+        } else if discussion.viewingBoard, discussion.navigation.boardTab == .info, let project = discussion.boardProject {
             TodoPanelButton(discussion: discussion, project: project).fixedSize()
-        } else if let space = discussion.viewingSpace {
+        } else if let space = discussion.navigation.viewingSpace {
             SpaceHeader(discussion: discussion, id: space, actions: true).fixedSize()
         } else {
             Color.clear.frame(width: 1, height: 24)   // AppKit treats a zero-sized toolbar view as ambiguous
@@ -202,7 +202,7 @@ struct ChatControls: View {
                       ? L("이 대화에 연결한 폴더: AI가 읽고 쓰고 지울 수 있어요 (답하기 전에 자동 백업)", "Folders linked to this chat: its AI may read, edit and delete (backed up before each answer)")
                       : L("이 대화에 연결한 폴더: 권한은 모드 설정(입력창 오른쪽)에서 정해요", "Folders linked to this chat: set access in the mode settings (right of the message box)"))
             }
-            Button(action: { discussion.answersPanel = nil; discussion.showNotesPanel(!notesShown, room: room) }) {
+            Button(action: { discussion.navigation.answersPanel = nil; discussion.showNotesPanel(!notesShown, room: room) }) {
                 Image(systemName: "note.text").frame(width: 24, height: 24)
             }
             .buttonStyle(.plainHit).foregroundColor(notesShown ? .accentColor : .secondary)

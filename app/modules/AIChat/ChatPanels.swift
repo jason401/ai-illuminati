@@ -11,7 +11,7 @@ import AIRuntime
 // written and checked, and "Continue on this Mac".
 struct RemoteChatView: View {
     let viewing: RemoteViewing
-    @ObservedObject var discussion: Discussion   // unfolded AI replies live in discussion.openEntries
+    @ObservedObject var discussion: Discussion   // unfolded AI replies live in discussion.navigation.openEntries
     @ObservedObject var sync: DeviceSync
 
     var body: some View {
@@ -21,7 +21,7 @@ struct RemoteChatView: View {
                     LazyVStack(alignment: .leading, spacing: 28) {
                         ForEach(snap.turns) { turn in
                             TurnView(turn: turn, discussion: discussion, busy: true,
-                                     openEntries: discussion.openEntries.intersection((turn.entries + (turn.peerNotes ?? [])).map(\.id)), accountLabels: [:],
+                                     openEntries: discussion.navigation.openEntries.intersection((turn.entries + (turn.peerNotes ?? [])).map(\.id)), accountLabels: [:],
                                      chatFolder: "", language: AppLanguage.current,
                                      askedTime: turn.askedAt.map { ChatTime.stamp($0) }, answeredTime: turn.answeredAt.map { ChatTime.stamp($0) })
                         }
@@ -149,8 +149,8 @@ struct AnswersPanel: View {
     private func scrollToMatch(_ proxy: ScrollViewProxy) {
         let jump = discussion.navigation.jumpCount
         DispatchQueue.main.async {
-            guard discussion.navigation.jumpCount == jump, discussion.answersPanel?.turnID == target.turn.id,
-                  discussion.answersPanel?.speaker == target.selected.name,
+            guard discussion.navigation.jumpCount == jump, discussion.navigation.answersPanel?.turnID == target.turn.id,
+                  discussion.navigation.answersPanel?.speaker == target.selected.name,
                   discussion.findHighlight(turn: target.turn.id, speaker: target.selected.name).current,
                   !target.selected.failed, let text = target.selected.text,
                   let match = ChatFind.firstBlock(text, discussion.navigation.findText) else { return }
@@ -164,7 +164,7 @@ struct AnswersPanel: View {
                 HStack(spacing: 14) {
                     ForEach(target.columns) { column in
                         let selected = column.id == target.selected.id
-                        Button(action: { discussion.answersPanel = .init(turnID: target.turn.id, speaker: column.name) }) {
+                        Button(action: { discussion.navigation.answersPanel = .init(turnID: target.turn.id, speaker: column.name) }) {
                             HStack(spacing: 5) {
                                 Circle().fill(Account.Provider.of(speaker: column.name)?.color ?? .secondary).frame(width: 7, height: 7)
                                 Text(column.name).font(.system(size: 12, weight: selected ? .semibold : .regular))
@@ -530,11 +530,11 @@ struct ImageAttachmentDropDelegate: DropDelegate {
         // The board and Project info take their own drops; the chat behind them is not shown.
         !discussion.viewingBoard && (info.hasItemsConforming(to: [UTType.fileURL, UTType.image]) || PictureDrop.hasPromises())
     }
-    func dropEntered(info: DropInfo) { discussion.imageDropActive = validateDrop(info: info) }
-    func dropExited(info: DropInfo) { discussion.imageDropActive = false }
+    func dropEntered(info: DropInfo) { discussion.navigation.imageDropActive = validateDrop(info: info) }
+    func dropExited(info: DropInfo) { discussion.navigation.imageDropActive = false }
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: validateDrop(info: info) ? .copy : .forbidden) }
     func performDrop(info: DropInfo) -> Bool {
-        discussion.imageDropActive = false
+        discussion.navigation.imageDropActive = false
         guard validateDrop(info: info) else { return false }
         let conversationID = discussion.currentID
         PictureDrop.receive(info.itemProviders(for: [UTType.image])) { urls, folder in

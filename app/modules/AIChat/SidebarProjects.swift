@@ -298,28 +298,28 @@ extension Discussion {
     // on Project info; ChatView opens its TODOs beside it when there is room. `tab: .todo` asks for its whole board.
     public func openBoard(project: String?, tab: BoardTab? = nil) {
         commitComposing()
-        if !viewingBoard || boardProject != project { todoPanelOpened = false }
-        viewingRemote = nil; viewingSpace = nil; boardProject = project; viewingBoard = true
-        boardTab = project == nil ? .todo : tab ?? .info
+        if !viewingBoard || boardProject != project { navigation.todoPanelOpened = false }
+        viewingRemote = nil; navigation.viewingSpace = nil; boardProject = project; viewingBoard = true
+        navigation.boardTab = project == nil ? .todo : tab ?? .info
     }
-    public func showBoardTab(_ tab: BoardTab) { boardTab = tab }
+    public func showBoardTab(_ tab: BoardTab) { navigation.boardTab = tab }
     func todoPanelWasClosed(_ project: String) -> Bool {
         UserDefaults.app.stringArray(forKey: Self.closedTodoPanelsKey)?.contains(project) == true
     }
 
     public func showTodoPanel(_ shown: Bool) {
-        guard viewingBoard, boardTab == .info, let project = boardProject else { return }
+        guard viewingBoard, navigation.boardTab == .info, let project = boardProject else { return }
         let defaults = UserDefaults.app
         var closed = Set(defaults.stringArray(forKey: Self.closedTodoPanelsKey) ?? [])
         // The latest choice is remembered: opened again by hand, it opens by itself again too.
         if shown {
-            inboxShown = false
+            navigation.inboxShown = false
             MacConnect.shared.shown = nil
             if closed.remove(project) != nil { defaults.set(closed.sorted(), forKey: Self.closedTodoPanelsKey) }
         } else {
             if closed.insert(project).inserted { defaults.set(closed.sorted(), forKey: Self.closedTodoPanelsKey) }
         }
-        todoPanelOpened = shown
+        navigation.todoPanelOpened = shown
     }
 }
 

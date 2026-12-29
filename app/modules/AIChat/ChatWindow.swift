@@ -47,9 +47,9 @@ enum ChatPanelVisibility {
     static func current(_ d: Discussion) -> (panel: ChatPanel, answer: PanelAnswer?, inline: Bool) {
         let layout = ChatLayout.shared
         let fits = layout.wide && SidebarPin.shared.pinned ? layout.notesFit : layout.notesFitAlone
-        let answer = d.answersPanel.flatMap { PanelAnswer($0, in: d.current) }
-        let panel = chat(available: !d.inboxShown && shownMac == nil, showingChat: d.showingChat, hasAnswer: answer != nil,
-                         notesOpened: d.notesPanelOpened, fits: fits, notesClosed: d.notesPanelClosedRooms.contains(d.currentID))
+        let answer = d.navigation.answersPanel.flatMap { PanelAnswer($0, in: d.current) }
+        let panel = chat(available: !d.navigation.inboxShown && shownMac == nil, showingChat: d.showingChat, hasAnswer: answer != nil,
+                         notesOpened: d.navigation.notesPanelOpened, fits: fits, notesClosed: d.navigation.notesPanelClosedRooms.contains(d.currentID))
         return (panel, answer, fits)
     }
 
@@ -57,9 +57,9 @@ enum ChatPanelVisibility {
     static func todoProject(_ d: Discussion) -> String? {
         let layout = ChatLayout.shared
         let fits = layout.wide && SidebarPin.shared.pinned ? layout.todoFit : layout.todoFitAlone
-        let info = d.viewingBoard && d.boardTab == .info
+        let info = d.viewingBoard && d.navigation.boardTab == .info
         return d.boardProject.flatMap { project in
-            !d.inboxShown && shownMac == nil && shows(manuallyOpened: info && d.todoPanelOpened, automatic: info, fits: fits,
+            !d.navigation.inboxShown && shownMac == nil && shows(manuallyOpened: info && d.navigation.todoPanelOpened, automatic: info, fits: fits,
                                                      wasClosed: d.todoPanelWasClosed(project)) ? project : nil
         }
     }
@@ -78,7 +78,7 @@ struct PanelAnswer {
     let selected: ChatTurn.Column
     let answeredTime: String?
 
-    init?(_ target: Discussion.AnswersPanelTarget, in room: Conversation) {
+    init?(_ target: ChatNavigation.AnswersPanelTarget, in room: Conversation) {
         guard let turn = room.turns.first(where: { $0.id == target.turnID }), let order = turn.answerOrder else { return nil }
         let columns = turn.columns(order)
         guard let selected = columns.first(where: { $0.name == target.speaker }) else { return nil }
@@ -132,7 +132,7 @@ struct ChatView<Model: ChatSettings>: View {
         let overSidebar = !inline && (pin.pinned && pin.floating || pin.peek)   // floating (no dim, until unpinned) or peeking
         // The notes sit beside the chat when it keeps at least `wide` points, else they slide over it.
         let (panel, answer, notesInline) = ChatPanelVisibility.current(discussion)
-        let inboxShown = discussion.inboxShown
+        let inboxShown = discussion.navigation.inboxShown
         let macShown = inboxShown ? nil : ChatPanelVisibility.shownMac
         let macInline = inline ? layout.macFit : layout.macFitAlone
         let panelAvailable = !inboxShown && macShown == nil
@@ -141,9 +141,9 @@ struct ChatView<Model: ChatSettings>: View {
         let room = discussion.currentID
         let showingChat = discussion.showingChat
         let answersAvailable = panelAvailable && showingChat
-        let stale = answer == nil ? discussion.answersPanel : nil
+        let stale = answer == nil ? discussion.navigation.answersPanel : nil
         // A clicked photo is shown large over the whole window until it is closed.
-        let photoShown = photo.image != nil && !discussion.viewingBoard && discussion.viewingSpace == nil
+        let photoShown = photo.image != nil && !discussion.viewingBoard && discussion.navigation.viewingSpace == nil
         Group {
             ZStack(alignment: .leading) {
                 findKey
@@ -168,7 +168,7 @@ struct ChatView<Model: ChatSettings>: View {
                     }
                     if inboxShown && notesInline {
                         Divider().opacity(0.5)
-                        InboxPanel(discussion: discussion) { discussion.inboxShown = false }
+                        InboxPanel(discussion: discussion) { discussion.navigation.inboxShown = false }
                     }
                     if let todoProject, todoInline {
                         Divider().opacity(0.5)
@@ -180,7 +180,7 @@ struct ChatView<Model: ChatSettings>: View {
                     slidOver(ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model).equatable().onHover { pin.hover("panel", $0, holds: discussion.navigation.sidebarSearching) }, from: .leading)
                 }
                 if let todoProject, !todoInline { slidOver(ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)) }
-                if inboxShown && !notesInline { slidOver(InboxPanel(discussion: discussion) { discussion.inboxShown = false }) }
+                if inboxShown && !notesInline { slidOver(InboxPanel(discussion: discussion) { discussion.navigation.inboxShown = false }) }
                 if let macShown, !macInline { slidOver(MacPanel(device: macShown, sync: sync)) }
                 if panel != .none && !notesInline { slidOver(chatPanel(room: room, answer: answer)) }
                 if photoShown, let image = photo.image {
@@ -207,12 +207,12 @@ struct ChatView<Model: ChatSettings>: View {
         }
         .environment(\.answersAvailable, answersAvailable)
         .onChange(of: answersAvailable) { available in
-            if !available { discussion.answersPanel = nil }
+            if !available { discussion.navigation.answersPanel = nil }
             discussion.findPanelChanged()
         }
         .task(id: stale) {
-            if let stale, discussion.answersPanel == stale, PanelAnswer(stale, in: discussion.current) == nil {
-                discussion.answersPanel = nil
+            if let stale, discussion.navigation.answersPanel == stale, PanelAnswer(stale, in: discussion.current) == nil {
+                discussion.navigation.answersPanel = nil
             }
         }
         .onChange(of: discussion.currentID) { _ in discussion.viewingAssistant = false; photo.image = nil }
@@ -220,21 +220,21 @@ struct ChatView<Model: ChatSettings>: View {
         .onChange(of: wide) { if $0 { pin.floating = false; pin.close() } }
         .onChange(of: discussion.viewingAssistant) {
             if $0 {
-                discussion.notesPanelOpened = false
-                discussion.todoPanelOpened = false
-                discussion.inboxShown = false
+                discussion.navigation.notesPanelOpened = false
+                discussion.navigation.todoPanelOpened = false
+                discussion.navigation.inboxShown = false
                 connect.shown = nil
                 photo.image = nil
             }
         }
         .onChange(of: discussion.viewingBoard) { if $0 { discussion.viewingAssistant = false } }
         // A peeking sidebar closes too, so it does not cover the inbox opened from it.
-        .onChange(of: discussion.inboxShown) { if $0 { connect.shown = nil; discussion.notesPanelOpened = false; pin.close(); discussion.todoPanelOpened = false } }
-        .onChange(of: connect.shown) { if $0 != nil { discussion.inboxShown = false; discussion.notesPanelOpened = false; discussion.todoPanelOpened = false } }
+        .onChange(of: discussion.navigation.inboxShown) { if $0 { connect.shown = nil; discussion.navigation.notesPanelOpened = false; pin.close(); discussion.navigation.todoPanelOpened = false } }
+        .onChange(of: connect.shown) { if $0 != nil { discussion.navigation.inboxShown = false; discussion.navigation.notesPanelOpened = false; discussion.navigation.todoPanelOpened = false } }
         // Leaving the chat (another Mac's chat, the board or a Space) closes the photo, so it does not come back later.
         .onChange(of: discussion.viewingRemote == nil) { if !$0 { discussion.viewingAssistant = false }; photo.image = nil }
         .onChange(of: discussion.viewingBoard) { _ in photo.image = nil }
-        .onChange(of: discussion.viewingSpace == nil) { if !$0 { discussion.viewingAssistant = false }; photo.image = nil }
+        .onChange(of: discussion.navigation.viewingSpace == nil) { if !$0 { discussion.viewingAssistant = false }; photo.image = nil }
         // Back in front, or back from the board/Space/another Mac's chat: the open chat counts as seen.
         .onChange(of: discussion.showingChat) { _ in discussion.seeOpenChat() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in discussion.seeOpenChat() }
@@ -243,7 +243,7 @@ struct ChatView<Model: ChatSettings>: View {
         // A photo dropped anywhere in the window is attached, not only on the message box.
         .onDrop(of: [UTType.fileURL, UTType.image, UTType.item], delegate: ImageAttachmentDropDelegate(discussion: discussion))
         .overlay {
-            if discussion.imageDropActive {
+            if discussion.navigation.imageDropActive {
                 ZStack {
                     Color.accentColor.opacity(0.08)
                     RoundedRectangle(cornerRadius: 12)
@@ -261,7 +261,7 @@ struct ChatView<Model: ChatSettings>: View {
 
     @ViewBuilder private func chatPanel(room: UUID, answer: PanelAnswer?) -> some View {
         if let answer {
-            AnswersPanel(discussion: discussion, target: answer) { discussion.answersPanel = nil }
+            AnswersPanel(discussion: discussion, target: answer) { discussion.navigation.answersPanel = nil }
         } else {
             NotesPanel(room: room) { discussion.showNotesPanel(false, room: room) }
         }
@@ -281,14 +281,14 @@ struct ChatView<Model: ChatSettings>: View {
             // Every screen's title and actions are in the toolbar (ChatToolbar: ChatPath, ChatControls).
             // Another chat waits for approval: say so here, whichever chat is open.
             ApprovalBanner(discussion: discussion)
-            if discussion.navigation.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil && !discussion.current.turns.isEmpty {
+            if discussion.navigation.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.navigation.viewingSpace == nil && !discussion.current.turns.isEmpty {
                 ChatFindBar(discussion: discussion).padding(.horizontal, 28).padding(.bottom, 4)
             }
-            if discussion.viewingBoard, let project = discussion.boardProject, discussion.boardTab == .info {
+            if discussion.viewingBoard, let project = discussion.boardProject, discussion.navigation.boardTab == .info {
                 ChatApp.screens.projectInfo(discussion, project)
             } else if discussion.viewingBoard {
                 ChatApp.screens.board(discussion)
-            } else if let space = discussion.viewingSpace {
+            } else if let space = discussion.navigation.viewingSpace {
                 SpaceMainView(discussion: discussion, id: space)
             } else if let remote = discussion.viewingRemote {
                 RemoteChatView(viewing: remote, discussion: discussion, sync: sync)
@@ -349,7 +349,7 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     private var goalDockShown: Bool {
-        discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
+        discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.navigation.viewingSpace == nil
     }
 
     static func greeting(_ mode: Int) -> String {
@@ -425,7 +425,7 @@ public final class ChatWindow {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        discussion.focusRequest += 1   // opened from the menu or the Dock: type right away
+        discussion.navigation.focusRequest += 1   // opened from the menu or the Dock: type right away
     }
 }
 

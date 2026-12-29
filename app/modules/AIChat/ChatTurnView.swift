@@ -492,7 +492,7 @@ struct TurnView: View, Equatable {
             ForEach(notes) { entry in
                 EntryRow(entry: entry,
                          isOpen: Binding(get: { openEntries.contains(entry.id) },
-                                         set: { if $0 { discussion.openEntries.insert(entry.id) } else { discussion.openEntries.remove(entry.id) } }),
+                                         set: { if $0 { discussion.navigation.openEntries.insert(entry.id) } else { discussion.navigation.openEntries.remove(entry.id) } }),
                          label: entry.speaker)
                 // A meeting the AI convened (convene_meeting): its result went to that AI; the speeches are in its own chat.
                 if let meeting = entry.meeting, discussion.conversations.contains(where: { $0.id == meeting }) {
@@ -513,7 +513,7 @@ struct TurnView: View, Equatable {
             ForEach(turn.entries) { entry in
                 EntryRow(entry: entry,
                          isOpen: Binding(get: { openEntries.contains(entry.id) },
-                                         set: { if $0 { discussion.openEntries.insert(entry.id) } else { discussion.openEntries.remove(entry.id) } }),
+                                         set: { if $0 { discussion.navigation.openEntries.insert(entry.id) } else { discussion.navigation.openEntries.remove(entry.id) } }),
                          label: (turn.modeVersion == 2 || (turn.mode ?? 1) >= 2) ? entry.speaker : "\(entry.round == 1 ? L("각자 답", "Initial answer") : L("검토 후", "After review")) · \(entry.speaker)")
             }
         }

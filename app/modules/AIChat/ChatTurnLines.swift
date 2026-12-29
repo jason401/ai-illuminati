@@ -284,7 +284,7 @@ struct DigestChips: View {
     @Environment(\.answersAvailable) private var answersAvailable
     let turn: ChatTurn
     let order: [String]
-    @ObservedObject var discussion: Discussion   // the selected chip follows discussion.answersPanel
+    @ObservedObject var discussion: Discussion   // the selected chip follows discussion.navigation.answersPanel
     let open: Binding<Bool>
     let matching: Set<String>
 
@@ -308,8 +308,8 @@ struct DigestChips: View {
 
     private func chip(_ column: ChatTurn.Column) -> some View {
         let stance = column.failed ? L("실패", "failed") : turn.digestStances?[column.name]
-        let selected = answersAvailable && discussion.answersPanel?.turnID == turn.id && discussion.answersPanel?.speaker == column.name
-        return Button(action: { discussion.showAnswer(turn: turn.id, speaker: column.name) }) {
+        let selected = answersAvailable && discussion.navigation.answersPanel?.turnID == turn.id && discussion.navigation.answersPanel?.speaker == column.name
+        return Button(action: { discussion.navigation.showAnswer(turn: turn.id, speaker: column.name) }) {
             HStack(spacing: 5) {
                 Circle().fill(Account.Provider.of(speaker: column.name)?.color ?? .secondary).frame(width: 7, height: 7)
                 Text(stance.map { "\(column.name) \($0)" } ?? column.name)

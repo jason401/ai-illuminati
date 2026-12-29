@@ -175,11 +175,11 @@ import AIWorkspace
             conversation.turns = [earlier, turn]
         }
         chat.conversations = [conversation]; chat.currentID = conversation.id
-        if CommandLine.arguments.contains("--answers-panel") { chat.notesPanelOpened = true }
+        if CommandLine.arguments.contains("--answers-panel") { chat.navigation.notesPanelOpened = true }
         if CommandLine.arguments.contains("--find-answer") {
             chat.navigation.findOpen = true; chat.navigation.findText = "측정 오차"; chat.findStep(0)
         } else if CommandLine.arguments.contains("--digest") {
-            chat.showAnswer(turn: turn.id, speaker: "ChatGPT (School)")
+            chat.navigation.showAnswer(turn: turn.id, speaker: "ChatGPT (School)")
         }
         // --picks: the message box's account, model and thinking picked by hand (else all Auto).
         if CommandLine.arguments.contains("--picks") {
@@ -287,7 +287,7 @@ import AIWorkspace
             chat.conversations += [failed, answered, paper]
             chat.unreadRooms = [failed.id: Date(), answered.id: Date().addingTimeInterval(-120)]
             ProjectCenter.shared.requests = [ProjectApproval(room: conversation.id, run: UUID(), title: "Run project command", detail: "fixture", deadline: Date().addingTimeInterval(600))]
-            chat.inboxShown = true
+            chat.navigation.inboxShown = true
         }
         if ProcessInfo.processInfo.environment["CHAT_KOREAN"] == "1" { AppLanguage.current = .korean }
         if CommandLine.arguments.contains("--subrooms") {
@@ -631,7 +631,7 @@ import AIWorkspace
             click(path, x: 12)
             settle(window, 0.4)
             // Project info: its title and TODO button are in the toolbar too, no header row in the content.
-            precondition(chat.viewingBoard && chat.boardTab == .info && controls.intrinsicContentSize.width > 40)
+            precondition(chat.viewingBoard && chat.navigation.boardTab == .info && controls.intrinsicContentSize.width > 40)
             try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("header-info-\(theme).png"))
             let todoShown = ChatPanelVisibility.todoProject(chat) != nil
             click(controls, x: controls.bounds.midX)

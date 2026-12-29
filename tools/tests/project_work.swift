@@ -2219,21 +2219,21 @@ func testDisconnectProjectFolder() {
     UserDefaults.app.set(true, forKey: "sidebar.todoPanelClosed")
     defer { UserDefaults.app.set(oldKeySetting, forKey: "sidebar.todoPanelClosed") }
     func showsTodo(fits: Bool) -> Bool {
-        guard let project = chat.boardProject, !chat.inboxShown, chat.viewingBoard, chat.boardTab == .info else { return false }
-        return ChatPanelVisibility.shows(manuallyOpened: chat.todoPanelOpened, automatic: true,
+        guard let project = chat.boardProject, !chat.navigation.inboxShown, chat.viewingBoard, chat.navigation.boardTab == .info else { return false }
+        return ChatPanelVisibility.shows(manuallyOpened: chat.navigation.todoPanelOpened, automatic: true,
                                          fits: fits, wasClosed: chat.todoPanelWasClosed(project))
     }
     chat.openBoard(project: new)
     layout.measure(1031)
-    expect(chat.boardTab == .info && showsTodo(fits: layout.todoFit), "Project info opens its TODO panel when it fits, ignoring the old global preference")
+    expect(chat.navigation.boardTab == .info && showsTodo(fits: layout.todoFit), "Project info opens its TODO panel when it fits, ignoring the old global preference")
     layout.measure(1030)
     expect(!showsTodo(fits: layout.todoFit), "the automatic TODO panel hides when the window narrows")
     layout.measure(1031)
     expect(showsTodo(fits: layout.todoFit), "the automatic TODO panel returns when the window widens")
-    chat.inboxShown = true
+    chat.navigation.inboxShown = true
     expect(!showsTodo(fits: true), "Project info leaves the open inbox in place")
     chat.showTodoPanel(true)
-    expect(showsTodo(fits: false) && !chat.inboxShown, "manually opening the TODO panel closes the inbox and shows it even without room beside")
+    expect(showsTodo(fits: false) && !chat.navigation.inboxShown, "manually opening the TODO panel closes the inbox and shows it even without room beside")
     chat.showTodoPanel(false)
     chat.openBoard(project: new)
     expect(!showsTodo(fits: true), "a closed TODO panel stays closed in the same project")
@@ -2241,11 +2241,11 @@ func testDisconnectProjectFolder() {
     expect(showsTodo(fits: false), "manually opening overrides a dismissed TODO panel")
     let otherProject = SidebarProjects.key(chat.conversation(loose).workspace!.project!)
     chat.openBoard(project: otherProject); chat.openBoard(project: new)
-    expect(!chat.todoPanelOpened && showsTodo(fits: true), "opened again by hand, the panel opens by itself again too")
+    expect(!chat.navigation.todoPanelOpened && showsTodo(fits: true), "opened again by hand, the panel opens by itself again too")
     chat.openBoard(project: otherProject)
-    expect(!chat.todoPanelOpened && showsTodo(fits: true), "dismissing one project's panel leaves the next project's automatic panel enabled")
+    expect(!chat.navigation.todoPanelOpened && showsTodo(fits: true), "dismissing one project's panel leaves the next project's automatic panel enabled")
     chat.openBoard(project: new, tab: .todo)
-    expect(chat.boardTab == .todo && !showsTodo(fits: true), "a TODO without a chat opens the whole board without a side panel")
+    expect(chat.navigation.boardTab == .todo && !showsTodo(fits: true), "a TODO without a chat opens the whole board without a side panel")
     checkNotesPanel()
     let grouped = SidebarProjects.group(chat.listedConversations, todo: todos.current, pinned: [], names: ProjectInfoStore.shared.names).projects
     expect(grouped.filter { $0.id == new }.count == 1 && grouped.first { $0.id == new }?.bindings.allSatisfy(\.isFolderless) == true && grouped.first { $0.id == new }?.name == "repo",
@@ -2372,8 +2372,8 @@ private func checkNotesPanel() {
     expect(!ChatNotes.closedPanels.contains(unknown), "startup prunes dismissed notes for missing chat IDs")
     let layout = ChatLayout()
     func showsNotes(fits: Bool) -> Bool {
-        ChatPanelVisibility.shows(manuallyOpened: chat.notesPanelOpened, automatic: chat.showingChat,
-                                  fits: fits, wasClosed: chat.notesPanelClosedRooms.contains(chat.currentID))
+        ChatPanelVisibility.shows(manuallyOpened: chat.navigation.notesPanelOpened, automatic: chat.showingChat,
+                                  fits: fits, wasClosed: chat.navigation.notesPanelClosedRooms.contains(chat.currentID))
     }
 
     chat.open(a.id)
@@ -2387,21 +2387,21 @@ private func checkNotesPanel() {
     expect(showsNotes(fits: layout.notesFit) && layout.macFit, "widening restores automatic notes and leaves room for another Mac")
     chat.showNotesPanel(false, room: a.id)
     expect(!showsNotes(fits: true) && ChatNotes.closedPanels.contains(a.id), "closing notes remembers that chat ID")
-    chat.inboxShown = true
+    chat.navigation.inboxShown = true
     MacConnect.shared.shown = "fixture"
     chat.showNotesPanel(true, room: a.id)
-    expect(showsNotes(fits: false) && !chat.inboxShown && MacConnect.shared.shown == nil && !ChatNotes.closedPanels.contains(a.id),
+    expect(showsNotes(fits: false) && !chat.navigation.inboxShown && MacConnect.shared.shown == nil && !ChatNotes.closedPanels.contains(a.id),
            "manually opening notes overrides fit and a remembered close, takes the panel space and opens by itself again later")
     chat.showNotesPanel(false, room: a.id)
     chat.open(b.id)
-    expect(!chat.notesPanelOpened && showsNotes(fits: true), "the next chat gets its own automatic notes")
+    expect(!chat.navigation.notesPanelOpened && showsNotes(fits: true), "the next chat gets its own automatic notes")
     chat.open(a.id)
     expect(!showsNotes(fits: true), "returning to a dismissed chat keeps its automatic notes closed")
     chat.change(b.id, save: true) { $0.title = "Second chat saved first" }
     chat.change(a.id, save: true) { $0.title = "Moved to the top" }
     expect(chat.conversations.first?.id == a.id && ChatNotes.closedPanels.contains(a.id), "saving and reordering a chat retains its dismissal")
     let reopened = Discussion(model: AppModel())
-    expect(reopened.notesPanelClosedRooms.contains(a.id), "the notes dismissal survives reloading the chats")
+    expect(reopened.navigation.notesPanelClosedRooms.contains(a.id), "the notes dismissal survives reloading the chats")
     chat.open(b.id)
     chat.openBoard(project: nil)
     expect(!showsNotes(fits: true), "the board does not open a chat's notes automatically")
@@ -2410,7 +2410,7 @@ private func checkNotesPanel() {
     ChatNotes.shared.text = "Pending notes"
     expect(chat.removeChats([a, b]) == 0, "test chats were deleted")
     ChatNotes.shared.flush()
-    expect(!ChatNotes.closedPanels.contains(a.id) && !chat.notesPanelClosedRooms.contains(a.id)
+    expect(!ChatNotes.closedPanels.contains(a.id) && !chat.navigation.notesPanelClosedRooms.contains(a.id)
            && !FileManager.default.fileExists(atPath: ChatNotes.file(a.id).path),
            "deleting a chat drops its dismissal and cancels any pending notes save")
 }
@@ -2586,18 +2586,18 @@ func testOpinionDigest() {
 func testAnswersPanel(_ chat: Discussion, turn: UUID, names: [String]) {
     expect(names.count == 2, "answers panel: two answerers \(names)")
     guard names.count == 2 else { return }
-    chat.answersPanel = nil
+    chat.navigation.answersPanel = nil
     func panel(available: Bool = true, showingChat: Bool = true, opened: Bool = false, fits: Bool = true, closed: Bool = false) -> ChatPanelVisibility.ChatPanel {
-        ChatPanelVisibility.chat(available: available, showingChat: showingChat, hasAnswer: chat.answersPanel != nil,
+        ChatPanelVisibility.chat(available: available, showingChat: showingChat, hasAnswer: chat.navigation.answersPanel != nil,
                                  notesOpened: opened, fits: fits, notesClosed: closed)
     }
     expect(panel() == .notes && panel(opened: true, fits: false) == .notes, "notes before picking a chip")
-    chat.showAnswer(turn: turn, speaker: names[0])
-    expect(chat.answersPanel == Discussion.AnswersPanelTarget(turnID: turn, speaker: names[0]), "answers panel: a chip opens its answer")
+    chat.navigation.showAnswer(turn: turn, speaker: names[0])
+    expect(chat.navigation.answersPanel == ChatNavigation.AnswersPanelTarget(turnID: turn, speaker: names[0]), "answers panel: a chip opens its answer")
     expect(panel() == .answers && panel(opened: true, fits: false) == .answers && panel(closed: true) == .answers,
            "answers replace automatic and manual notes, and open even when notes were closed")
     expect(panel(available: false) == .none && panel(showingChat: false) == .none, "Inbox, Mac or leaving the chat hides both panels")
-    if let target = chat.answersPanel {
+    if let target = chat.navigation.answersPanel {
         let answer = PanelAnswer(target, in: chat.current)
         expect(answer?.columns.map(\.name) == names && answer?.selected.name == names[0] && answer?.selected.text != nil,
                "answers panel: resolve the name in the original turn's account order")
@@ -2608,20 +2608,20 @@ func testAnswersPanel(_ chat: Discussion, turn: UUID, names: [String]) {
         missing.speaker = "missing"
         expect(PanelAnswer(missing, in: chat.current) == nil, "a speaker outside the order cannot open a panel")
     }
-    chat.showAnswer(turn: turn, speaker: names[1])
-    expect(chat.answersPanel == Discussion.AnswersPanelTarget(turnID: turn, speaker: names[1]), "answers panel: another chip shows that one instead")
-    chat.showAnswer(turn: turn, speaker: names[1])
-    expect(chat.answersPanel == nil, "answers panel: the same chip again closes it")
+    chat.navigation.showAnswer(turn: turn, speaker: names[1])
+    expect(chat.navigation.answersPanel == ChatNavigation.AnswersPanelTarget(turnID: turn, speaker: names[1]), "answers panel: another chip shows that one instead")
+    chat.navigation.showAnswer(turn: turn, speaker: names[1])
+    expect(chat.navigation.answersPanel == nil, "answers panel: the same chip again closes it")
     expect(panel() == .notes && panel(opened: true, fits: false) == .notes && panel(closed: true) == .none && panel(fits: false) == .none,
            "closing answers restores notes only where they were visible")
     let other = UUID()
-    chat.showAnswer(turn: turn, speaker: names[0]); chat.showAnswer(turn: other, speaker: names[0])
-    expect(chat.answersPanel?.turnID == other, "answers panel: the same AI in another turn is another answer")
+    chat.navigation.showAnswer(turn: turn, speaker: names[0]); chat.navigation.showAnswer(turn: other, speaker: names[0])
+    expect(chat.navigation.answersPanel?.turnID == other, "answers panel: the same AI in another turn is another answer")
     let room = chat.currentID
     chat.newConversation()
-    expect(chat.currentID != room && chat.answersPanel == nil, "answers panel: another chat starts with none")
-    chat.showAnswer(turn: turn, speaker: names[0]); chat.open(room)
-    expect(chat.answersPanel == nil, "answers panel: coming back to a chat starts with none too")
+    expect(chat.currentID != room && chat.navigation.answersPanel == nil, "answers panel: another chat starts with none")
+    chat.navigation.showAnswer(turn: turn, speaker: names[0]); chat.open(room)
+    expect(chat.navigation.answersPanel == nil, "answers panel: coming back to a chat starts with none too")
 }
 
 // The summary's "[stances]" block (Route.swift, splitStances): cut off the text, only known names, spaces evened out.

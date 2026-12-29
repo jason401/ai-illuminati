@@ -981,6 +981,44 @@ func testRouteJudged() {
     print("PASS: one-member project chats are judged (question → one without the lock, change → work)")
 }
 
+// Model pick 3/4: a project chat's message judged an opinion, with nobody checked: Auto answers it like any message (AccountRule),
+// so the account it moved to is kept for the next message and the move is noted. Made-up accounts and readings.
+func testOpinionAutoPick() {
+    let a = Account(id: "opinion-auto-a", provider: .claude, name: "OA"), b = Account(id: "opinion-auto-b", provider: .codex, name: "OB")
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("opinion-auto-" + UUID().uuidString)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    _ = git(["init", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    _ = git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! "Baseline\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "README.md"]); _ = git(["commit", "-m", "Initial"])
+    func reading(five: Double, week: Double) -> AIUsage {
+        var u = AIUsage(name: "u"); u.checkedAt = Date()
+        u.fiveHour = UsageWindow(usedPercent: 100 - five, resetsAt: nil); u.weekly = UsageWindow(usedPercent: 100 - week, resetsAt: nil); return u
+    }
+    let model = AppModel()
+    model.accounts = [a, b]
+    model.latestUsage = [a.id: reading(five: 5, week: 50), b.id: reading(five: 100, week: 60)]
+    let chat = Discussion(model: model)
+    chat.configure { $0.mode = 0; $0.lastSoloAccountID = a.id }
+    chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
+    Discussion.judgeReplyForTests = { _, _ in "ONE" }
+    defer { Discussion.judgeReplyForTests = { _, _ in "WORK" } }
+    var calls: [String] = []
+    chat.fakeModels.onWorkspace = { account, prompt, _, _, _ in
+        if prompt.contains("[Opinion mode]") { calls.append(account.id) }
+        return .success("View from \(account.id).")
+    }
+    chat.draft = "이 구조 어떻게 생각해?"; chat.send()
+    let deadline = Date().addingTimeInterval(30)
+    while Date() < deadline && (chat.anyRunning || chat.current.turns.last?.final == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+    let turn = chat.current.turns.last
+    expect(turn?.routeChoice == .one && calls == [b.id] && turn?.final == "View from \(b.id).", "A under 10%: B gives the view: \(calls)")
+    expect(chat.configuration.lastSoloAccountID == b.id, "the opinion's account is kept for the next message: \(chat.configuration.lastSoloAccountID ?? "-")")
+    expect(turn?.orderNote?.contains(chat.label(b)) == true, "the move is noted: \(turn?.orderNote ?? "no note")")
+    print("PASS: an opinion answered by Auto is picked, kept and noted like any message")
+}
+
 func testRoute() {
     expect(Route.parse("WORK") == .work && Route.parse(" one.") == .one && Route.parse("ALL") == .all && Route.parse("Opinion") == .all
            && Route.parse("ONE, not ALL") == nil && Route.parse("NONE") == nil && Route.parse("음") == nil, "the sorter's word is read, whole words only")

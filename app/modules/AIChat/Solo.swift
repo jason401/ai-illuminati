@@ -1086,6 +1086,7 @@ extension Discussion {
             let started = Date()
             var instruction = soloInstruction(turn, account, binding: binding, helper: helper, chat: id)
             if offersRequest { instruction += ChatInputRequest.rule }
+            if !extra.isEmpty { instruction += "\n" + extra }   // a project chat's opinion: read only (Route.opinionNote)
             if let unfinished {
                 instruction += """
 

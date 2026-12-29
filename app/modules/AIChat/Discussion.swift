@@ -1679,11 +1679,11 @@ public final class Discussion: ObservableObject {
                 worker.changeTurn(id, index, save: true) { $0.route = route.route; $0.routeOne = route == .one ? true : nil; $0.routeNote = note; $0.routeJudged = judgedBy != nil ? true : nil }
                 let binding = worker.turn.workspace ?? worker.soloBinding(id)
                 if route != .work {
-                    var turn = worker.turn; turn.digestViews = route == .all
-                    turn.workspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
+                    var turn = worker.turn; turn.digestViews = route == .all; turn.workspace = Route.opinionView(binding, chatFolder: Self.chatFolder(id).path)
                     let peer = worker.beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
-                    worker.runSolo(turn, question: question, history: history, rules: rules, config: config, mentions: answering,
-                                   cancellation: cancellation, id: id, index: index,
+                    // Whoever answers this chat now (Auto, or the one checked): no name, so Solo picks it as for any message (AccountRule, kept, noted).
+                    worker.runSolo(turn, question: question, history: history, rules: rules, config: config, mentions: handLocal == nil && !picked
+                                   && opinionMembers.isEmpty && called.isEmpty ? [] : answering, cancellation: cancellation, id: id, index: index,
                                    extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1))
                     worker.endPeer(turn, peer)
                 } else {

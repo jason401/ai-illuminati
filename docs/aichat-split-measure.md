@@ -34,6 +34,8 @@ A bundle can sit in two places, and each needs one direction to be empty:
 | Sync | 2,124 | 235 / 129 | 77 / 20 | `DeviceSync`: `extension Discussion`; rest: `KnowledgeMerge` extends `KnowledgeSync` | **NO-GO** |
 | (Collaboration + `Discussion` + `Peer`) | 5,950 | 143 / 155 | 264 / 22 | 15 rest files `extension Discussion` | NO-GO (for comparison) |
 
+Knowledge measured again after E5b (MeetingRunner): "재측정 (E6, HEAD 2d9f66be)" below. Still **NO-GO**.
+
 Files and lines: Knowledge/Memory/Skills = KnowledgeApproval 281, KnowledgeCandidates 262, KnowledgeMerge 963,
 KnowledgeReview 1,189, KnowledgeSync 606, Memory 1,154, Skills 590, ProjectMemoryCleanup 229, ProjectMemoryLink 206.
 Collaboration = Debate 417, Meeting 492, Vote 194, Delegate 721, Collaboration 254, AgentRooms 134, SubRoomViews 409.
@@ -85,6 +87,116 @@ Sync = DeviceSync 642, SyncSnapshot 38, RemoteChats 838, KnowledgeSync 606 (also
 
 Until then: split files inside AIChat (ChatWindow.swift 4,963 lines first: views, state and actions; Discussion.swift
 2,439), and put new work in the module that owns it; S3's ceilings stop both files and AIChat's share from growing.
+
+## 재측정 (E6, HEAD 2d9f66be)
+`docs/AICHAT_INTERNAL_PLAN.md` 8절(E6a 측정, E6b 판정)이다. E5b(`MeetingRunner`, 2d9f66be)와 E5a(`ChatRun`, a442b6df) 뒤에 Knowledge
+묶음만 다시 쟀다. 코드는 바꾸지 않았다. **결론: NO-GO** (K1·K2·K4·K5·K6 실패, K3만 통과). 모듈을 만들지 않고 파일은 AIChat에 그대로 둔다.
+
+```
+python3 tools/probes/aichat_split_measure.py --bundle knowledge                    # 표의 "핵심"·"입구 포함" 줄
+python3 tools/probes/aichat_split_measure.py --bundle knowledge --with UsageShare  # "+ UsageShare" 줄
+```
+`--modules DIR`로 `build_modules.sh` 결과를 다시 쓸 수 있다. 없으면 임시 폴더에 빌드한다(저장소·실제 데이터 안 건드림). 같은 HEAD에서 두 번
+돌린 출력이 같았다(정렬, 시간 없음).
+
+### 방법
+- 위 "Method"와 같은 AST 방법이다. `three_part_measure.py`의 함수(`dump`, `named`, `Refs`, `block`, `TOP_TYPE`, `code_only`)를 import한다.
+  그 파일의 `KEEP`(AIChat 안 참조를 버림)은 이 probe의 실행 안에서만 `{AIChat, main}`으로 바꾼다. `three_part_measure.py`는 고치지 않았다.
+  AIChat과 App(`app/macos`)의 `-dump-ast`만 읽는다(AIChat 이름 참조 21,029개).
+- 이름 하나 = 선언 하나(타입·멤버·enum case·init 각각 1). public = `docs/api/AIChat.txt`에 있음. internal 칸에는 AST에 안 나오고 단어로만
+  찾은 internal 최상위 타입 수를 더한다(멤버가 public이 되면 그 타입도 public이어야 하므로).
+- 한계: 위 "Limits"와 같다(정규식, 일부 암시적 사용 누락). 선언 위치가 없는 참조 468개 중 묶음 타입 이름 111개는 모두 컴파일러가 만든
+  Codable/RawRepresentable 멤버(`CodingKeys`, `rawValue`, `allCases`)이고 같은 파일 안에서만 쓰여 경계 수에 영향이 없다. 판정은 경계값이
+  아니어서(K2 96 대 30 등) rg로 다시 세지 않았다.
+
+### 묶음 경계 (타입 목록)
+9개 파일 5,465줄(KnowledgeReview 1,181, ProjectMemoryCleanup 222: E5b가 줄임) = 입구 502 + 핵심 4,963. UsageShare 96줄은 따로.
+- **입구 (AIChat 쪽, Discussion을 받음)**: `KnowledgeReviewLink`(KnowledgeReview.swift 893–1181), `ProjectMemoryCleanupLink`(ProjectMemoryCleanup.swift
+  10–222, 파일 전체).
+- **핵심**: KnowledgeApproval: `KnowledgeProposal`, `KnowledgeDiffLine`, `KnowledgeApproval`, `ProjectMemoryKindApproval`, `KnowledgeInbox` ·
+  KnowledgeCandidates: `KnowledgeCandidate`, `KnowledgeCandidates` · KnowledgeMerge: `KnowledgeCursor`, `KnowledgeDevice`, `KnowledgeRemote`,
+  `KnowledgeFile`, `Merger`, `extension KnowledgeSync` · KnowledgeReview: `KnowledgeDecision`, `KnowledgeReviewRecord`, `KnowledgeReview` ·
+  KnowledgeSync: `KnowledgeChange`, `KnowledgeState`, `KnowledgeHost`, `KnowledgeSync` · Memory: `MemoryScope`, `MemoryItem`, `MemoryChange`,
+  `MemoryData`, `LockedMemory`, `MemoryStore`, `MemoryLink` · Skills: `SkillStore`, `RequestParts`, `SkillLink` · ProjectMemoryLink: `ProjectMemory`.
+- **같이 가는 후보**: UsageShare: `UsageSummary`, `SharedUse`, `UsageShare`.
+
+### 숫자
+(a) 묶음 → AIChat 나머지, (b) AIChat 나머지 + App → 묶음(새 public = `docs/api/AIChat.txt`에 없는 이름), (c) 경계를 넘는 `extension`,
+(d) 묶음 코드(주석·문자열 제외)의 단어 `Discussion`, (e) 묶음이 AIChat을 import해야 하나, 채팅 필드 = 묶음이 쓰는 `Conversation`·`ChatTurn` 멤버 수.
+
+| 줄 | 줄 수 | (a) internal (AST + 단어) / public | (b) 새 public (AST + 단어) / 이미 public | (c) | (d) | (e) AIChat 필요 | 채팅 필드 |
+|---|---:|---:|---:|---:|---:|---|---:|
+| 이전 (f8dd1e1, 9개 파일 전체) | 5,480 | 46 / 56 | 58 / 13 | 0 | – | 예 | – |
+| **핵심** | 4,963 | **26** (23 + 3) / 27 | **96** (89 + 7) / 65 | 0 | **1** | **예** | 11 |
+| 핵심 + UsageShare | 5,059 | **14** (13 + 1) / 27 | **98** (90 + 8) / 65 | 0 | 1 | 예 | 11 |
+| 입구 포함 | 5,465 | 40 (36 + 4) / 49 | 58 (51 + 7) / 63 | 0 | 11 | 예 | 18 |
+| 입구 포함 + UsageShare | 5,561 | 28 (26 + 2) / 49 | 58 (51 + 7) / 63 | 0 | 11 | 예 | 18 |
+
+- 이전 줄과 비교할 것은 "입구 포함"이다: (a) internal 46 → 40, (b) internal 58 → 58. (b) public 13 → 63은 이번에 App의 사용(`MemoryStore`,
+  `SkillStore`, `KnowledgeReview*` …)을 넣었기 때문으로 본다. 이전 측정 스크립트가 남아 있지 않아 셈 방식이 같은지는 확인 못 했다.
+- (a) 핵심, 26개의 출처(선언 파일): UsageShare 10(`UsageShare.combined/due/entries/fileName/uses`, `UsageSummary.at/skills/init/Use.lastUsed`,
+  `SharedUse.chats`) + 단어 `UsageShare`·`UsageSummary`, ChatSearch 4(`bigrams`, `coverage`, `normalized`, `words`) + 단어 `ChatSearch`,
+  DeviceSync 4(`decoder()`, `encoder()`, `interval`, `download`), KnowledgeReview 입구 3(`KnowledgeReviewLink.eligible/sharedUsage/takesSynced`),
+  ChatTools 1(`ChatLink.projectMemoryLock`), ChatApp 1(`toolFailure`). 쓰는 파일: KnowledgeSync 13, KnowledgeReview 7, Memory 6,
+  ProjectMemoryLink 4, Skills 4, KnowledgeMerge 3.
+- (a) 핵심이 쓰는 public 27개도 AIChat 이름이라 사이클이다: `Conversation`·`ChatTurn`과 멤버 13, DeviceSync 8(`DeviceSync`, `shared`, `deviceID`,
+  `deviceName`, `folder`, `folderAvailable`, `settings`, `DeviceSyncSettings.syncsKnowledge`), `ChatLink.shared/conversations/day` 3,
+  `Enterprise.permits(_:lock:)`, `SidebarProjects.key`, `KnowledgeReviewLink.isReviewHost`.
+- UsageShare: 묶음 밖에서 쓰는 것은 `DeviceSync.interval` 하나, 묶음 밖 사용자는 입구 한 곳(`UsageSummary.init` ← KnowledgeReviewLink)뿐이다.
+  같이 옮기는 것이 맞다(핵심 (a) 26 → 14, (b) +2).
+- (b) 핵심, 96개를 쓰는 파일: KnowledgeReview 입구 39, Inbox 19, RemoteChats 13, ChatTurnLines 12, Solo 11, ProjectMemoryCleanup 입구 5,
+  Enterprise 3, ProjectChat 3, DeviceSync 2, ChatSidebar 1, ChatTurnView 1, App Settings 1(`MemoryItem.init`). 선언 파일: KnowledgeReview 24,
+  KnowledgeApproval 20, Memory 17, KnowledgeCandidates 14, ProjectMemoryLink 8, Skills 4, KnowledgeSync 2. 입구만 쓰는 이름이 39개
+  (`KnowledgeReview.apply/material/classifyBatch/conflicts/decisions/unusedSkills/readyTrials/recordAttempt/holdTainted/cooldown …`,
+  `KnowledgeCandidate.*`)이고, 입구를 빼도 57개다.
+- (c) 0: 경계를 넘는 extension이 없다(KnowledgeMerge의 `extension KnowledgeSync`는 핵심 안끼리).
+- (d) 핵심 1: `KnowledgeSync.start(discussion:)`(KnowledgeSync.swift 132행). 입구 10: KnowledgeReview 8, ProjectMemoryCleanup 2(E5b 전 2f76455c에서는
+  15, 5). 회의 호출은 모두 입구 안의 `MeetingRunner`(이름 10개: `open`, `hold`, `finish`, `team`, `meets`, `autoPicked`, `label`, `projectBrief`,
+  `room`, `token`)이고 핵심에는 0이다.
+- (e) 핵심이 쓰는 모듈: AIAccounts, AILocalization, AIProjects, AIWorkspace(+ Foundation, Combine, CryptoKit, Darwin, Security). AIRuntime·AIChatRecords는
+  입구만 쓴다(KnowledgeReview.swift의 `import AIRuntime`은 입구 몫). 그리고 AIChat.
+- 채팅 필드 11(핵심): `Conversation.id`, `title`, `turns`, `workspace`(WorkspaceBinding, AIWorkspace), `enterpriseLock`(EnterpriseLock, AIAccounts),
+  `meetingOf`, `agentOf`(Skills가 nil인지만 봄: Bool 둘로 충분), `ChatTurn.id`, `question`, `answeredAt`, `mode`.
+
+### 판정 (E6b)
+| # | 기준 | 값 | 판정 |
+|---|---|---|---|
+| K1 | (a) internal 0, 아니면 이름마다 옮김/주입이 적혀 있고 주입 요구사항 합 ≤ 12 | 핵심 26(UsageShare를 같이 옮기면 14) + 사이클인 public 27. 아래 seam 초안의 주입 요구사항 12~18 | **실패** (경계라 큰 값 18, 12 초과 6) |
+| K2 | (b) 새 public ≤ 30, 이름마다 이유 | 핵심 96(UsageShare 포함 98). 입구를 빼도 57 | **실패** (66 초과) |
+| K3 | (c) = 0 | 0 | 통과 |
+| K4 | 핵심의 (d) = 0, 회의는 `MeetingRunner`로만 | 1(`KnowledgeSync.start(discussion:)`). 핵심의 회의 호출 0 | **실패** (1) |
+| K5 | (e)가 graph 안 모듈뿐(AIChat 없음), 채팅은 값 snapshot | AIChat 필요(채팅 13 + 그 밖 27). AIChat 이름을 빼면 4개 모듈 모두 graph 안. snapshot 필드 11 | **실패** |
+| K6 | 계약 테스트 13개가 AIChat 없이 컴파일 | 0/13(핵심이 AIChat 이름을 씀). 테스트 본문도 11/13이 AIChat 타입을 씀 | **실패** |
+
+K1 seam 초안(핵심 + UsageShare 기준, 남은 이름마다):
+| 이름 | 처리 | 요구사항 |
+|---|---|---|
+| UsageShare 10 + 타입 2 | 같이 옮김 | 0 |
+| DeviceSync internal 4 + public 8 | KnowledgeSync가 받는 sync 폴더 protocol: `deviceID`, `deviceName`, `folder`, `folderAvailable`, `syncsKnowledge`, 설정 바뀜 알림, `interval`, `download`. `encoder`/`decoder`는 같은 설정을 묶음에 복사 | 8 |
+| `KnowledgeReviewLink.eligible/sharedUsage/takesSynced/isReviewHost` | 모두 `start(discussion:)` 안. `start`가 `shareable` closure를 받고, 세 대입은 AIChat 쪽 `DeviceSync.start`로(KnowledgeSync의 `isReviewHost`·`sharedUsage`가 public: K2 +2) | 1 |
+| ChatSearch 4 + 타입 | 글자 맞춤 함수 주입(4). 또는 같이 옮김(0, 대신 AIChat ChatSearch가 묶음 이름 5개를 public으로 씀: K2 +5) | 0~4 |
+| `ChatLink.shared/conversations/projectMemoryLock` | 채팅 snapshot을 주는 closure 1, 프로젝트 잠금 closure 1. `ChatLink.day`는 날짜 형식이라 복사 | 2 |
+| `Enterprise.permits(_:lock:)` | closure | 1 |
+| `SidebarProjects.key`, `toolFailure` | 순수 함수·한 줄이라 복사(또는 closure 1씩) | 0~2 |
+| 합 | | **12~18** |
+
+12는 ChatSearch를 같이 옮기고(K2 +5) helper 셋을 복사할 때만 나오는 경계값이라, 8절 "위험"대로 큰 값 18로 판정한다. 이 seam은 아직
+코드에 없다(초안일 뿐).
+
+### NO-GO: 바꿀 일 (각각 따로, 시작 안 함)
+1. **K4 (작음)**: `KnowledgeSync.start(discussion:)` → `start(shareable: @escaping () -> Set<UUID>)`, `KnowledgeReviewLink.isReviewHost/takesSynced/
+   sharedUsage` 대입 세 줄은 `DeviceSync.start`로. 핵심의 `Discussion` 0, K1 이름 4개 감소. 테스트 `testKnowledgeSyncReviewHost`, `testKnowledgeSyncMerge`.
+2. **K1·K5**: 채팅 snapshot struct(필드 11, `Conversation`·`ChatTurn` 대신), DeviceSync 앞의 sync 폴더 protocol(8), ChatSearch의 글자 맞춤 함수를
+   검색 주인 모듈로(K1 −4~5). 남은 이름 상위 파일: KnowledgeSync 13, KnowledgeReview 7, Memory 6.
+3. **K2 (가장 큼)**: 입구만 쓰는 39개는 리뷰의 회의 밖 단계(후보 고르기·자료 만들기, 결과 적용)를 핵심 함수 두 개로 묶으면 약 5개로 준다.
+   입구 밖 57개는 Inbox·RemoteChats(승인 목록: `KnowledgeApproval`, `KnowledgeDiffLine`, `KnowledgeInbox`, `ProjectMemoryKindApproval` 약 23개)를
+   표시용 값 하나로, ChatTurnLines 12(한 턴의 지식 변경·되돌리기)와 Solo 11(답 규칙: `MemoryStore.rule/localFacts/saveRule`,
+   `ProjectMemory.rule/toolRule/permits`, `SkillLink.rule`)을 작은 API로 줄여야 30 아래가 된다.
+4. **K6**: 1·2 뒤에 따라온다(sync 폴더와 채팅 snapshot의 테스트용 가짜). 앱 경로 테스트 `testKnowledgeReview`, `testProjectMemoryCleanup`,
+   `testProjectMemory*`는 AIChat 쪽에 남는다.
+
+1은 혼자 해도 되는 작은 일이다. 2·3은 각각 별도 계획이 필요하고, 다 한 뒤 `aichat_split_measure.py --bundle knowledge --with UsageShare`로
+다시 잰다. 그때까지 파일은 이미 `Knowledge*`·`Memory*`·`Skills`·`ProjectMemory*`·`UsageShare`로 모여 있으니 그대로 둔다.
 
 ## 라운드 3 빌드 시간 기준선 (2026-12-28, HEAD `c6d807d`)
 AIChat 정리를 라운드 8(Discussion 상태 0)에서 멈출지, 라운드 10(AIChatCore 모듈 분리)까지 갈지 정할 근거다. 코드·가드·빌드

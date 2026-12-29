@@ -527,6 +527,8 @@ D2·D3는 각자 자기 모듈의 `module_graph.txt` 줄, AIRuntime 줄의 새 �
 | E5 | 실행 방식을 `ChatRun` protocol로: Meeting → Debate·Vote → Delegate → Solo·Goal | 높음 |
 | E6 | 재측정 → Knowledge 묶음 `AIKnowledge` GO/NO-GO | 승인 |
 
+E6 결과(HEAD 2d9f66be): **NO-GO** — K2 새 public 96(기준 30), K1·K4·K5·K6도 실패. `docs/aichat-split-measure.md` "재측정 (E6, …)".
+
 ---
 
 ## 4. TODO 분할 (약 30분 단위)

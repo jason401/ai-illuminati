@@ -515,6 +515,10 @@ Memory 1,154, Skills 590, ProjectMemoryCleanup 229, ProjectMemoryLink 206 = 5,48
 **위험**: 단어 일치·정규식 방법의 한계(aichat-split-measure "Limits")는 그대로다. 판정이 경계값(K2가 28~32 등)이면 놓친 이름이 있을 수 있으니
 App·AIChat 쪽 사용처를 rg로 한 번 더 세고, 둘 중 큰 값으로 판정한다.
 
+**결과 (E6a·E6b, HEAD 2d9f66be)**: **NO-GO**. 핵심 기준 K1 internal 26(UsageShare 포함 14, seam 초안 주입 12~18 → 18), K2 새 public 96,
+K3 0(통과), K4 1(`KnowledgeSync.start(discussion:)`), K5 AIChat 필요(snapshot 필드 11), K6 0/13. 숫자·타입 목록·바꿀 일은
+`docs/aichat-split-measure.md` "재측정 (E6, HEAD 2d9f66be)"(I7). 모듈은 만들지 않았고 11절 "E6 뒤" 초안도 없다.
+
 ---
 
 ## 9. 순서와 의존

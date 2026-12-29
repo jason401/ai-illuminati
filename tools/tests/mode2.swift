@@ -4213,6 +4213,93 @@ func testSidebarFeed() {
     print("SidebarState 700 chats: \(elapsed) ns")
 }
 
+// S3b: the sidebar observes only SidebarFeed, so each Discussion value it shows (docs/AICHAT_INTERNAL_PLAN.md section 13)
+// must change the summary. stoppingJobsForDeletion is set only by delete's own flow (private(set)), so it is not written here.
+func testSidebarStateFields() {
+    let modes = Discussion.availableModes
+    Discussion.availableModes = [0, 1]  // a chat's own mode reaches the move menu
+    defer { Discussion.availableModes = modes }
+    let d = Discussion(model: AppModel(persist: false))
+    let id = d.currentID, minute = Date(timeIntervalSince1970: 1_800_000_000)
+    let turn = ChatTurn(question: "fixture")
+    let other = Conversation(title: "Other", updatedAt: minute, turns: [turn])
+    let third = Conversation(title: "Third", updatedAt: minute, turns: [turn])
+    let meeting = Conversation(title: "Meeting", turns: [turn], meetingOf: MeetingLink(room: id, turn: turn.id))
+    var sub = Conversation(title: "Sub", meetingOf: MeetingLink(room: id, turn: turn.id))
+    sub.subOf = SubRoomLink(room: id, split: "fixture", n: 1)
+    var agent = Conversation(title: "Agent", meetingOf: MeetingLink(room: id, turn: turn.id))
+    agent.agentOf = AgentRoomLink(room: id, turn: turn.id, toolUseID: "t1", description: "look", type: "Explore")
+    d.conversations = [Conversation(id: id, title: "Chat", updatedAt: minute, turns: [turn]), other, third]
+    func at(_ room: UUID) -> Int { d.conversations.firstIndex { $0.id == room }! }
+    func agentLink(_ edit: (inout AgentRoomLink) -> Void) { edit(&d.conversations[at(agent.id)].agentOf!) }
+    var failedPart = Split.Part(n: 1, room: UUID(), goal: "f", owned: [], forbidden: [], interfaces: "", done: "d")
+    failedPart.state = .failed
+    let center = ProjectCenter.shared
+    let request = ProjectApproval(room: third.id, run: UUID(), title: "Test", detail: "")
+    defer { center.requests.removeAll { $0.id == request.id } }
+    var part = Split.Part(n: 1, room: sub.id, goal: "g", owned: [], forbidden: [], interfaces: "", done: "d")
+    part.state = .merged; part.finished = Date()
+    let remote = RemoteChat(device: "mac", deviceName: "Mac", chat: UUID(), title: "Remote", school: false, status: .ready,
+                            file: URL(fileURLWithPath: "/tmp/remote.json"))
+    let fields: [(String, () -> Void)] = [
+        ("title", { d.conversations[at(id)].title = "Renamed" }),
+        ("pinned", { d.conversations[at(other.id)].pinned = true }),
+        ("project", { d.conversations[at(id)].workspace = WorkspaceBinding(roots: [], project: ProjectBinding(root: "/tmp/p", common: "", remote: "", remoteURL: "")) }),
+        ("turns", { d.conversations[at(id)].turns.append(ChatTurn(question: "again")) }),
+        ("enterpriseLock", { d.conversations[at(id)].enterpriseLock = EnterpriseLock(organization: "o", name: "O", lockedAt: minute) }),
+        ("shareToDevices", { d.conversations[at(id)].shareToDevices = true }),
+        ("updatedAt minute", { d.conversations[at(other.id)].updatedAt = minute.addingTimeInterval(120) }),
+        ("mode", { var config = d.configuration(of: id); config.mode = config.mode == 0 ? 1 : 0; d.conversations[at(id)].configuration = config }),
+        ("listed chats", { d.conversations.append(Conversation(title: "New", updatedAt: minute, turns: [turn])) }),
+        ("meetings", { d.conversations.append(meeting) }),
+        ("sub-rooms", { d.conversations.append(sub) }),
+        ("agents", { d.conversations.append(agent) }),
+        ("runningRooms", { d.runningRooms.insert(id) }),
+        ("answering", { d.changeTurn(id, 1) { $0.partialBy = "Claude" } }),
+        ("child working", { d.runningRooms.insert(sub.id) }),
+        ("stoppingRooms", { d.stoppingRooms.insert(id) }),
+        ("unreadRooms", { d.unreadRooms[other.id] = minute; d.unreadRooms[third.id] = minute }),
+        ("input request", { d.changeTurn(other.id, 0) { $0.answeredAt = minute; $0.inputRequest = "choose" } }),
+        ("failed", { d.changeTurn(third.id, 0) { $0.answeredAt = minute; $0.error = "boom" } }),
+        ("jobFailed", { d.changeTurn(third.id, 0) { $0.jobFailures = ["job"] } }),
+        ("waitingForApproval", { center.requests.append(request) }),
+        ("stoppedSplits", { d.splitRecords[third.id] = [Split(id: "s", room: third.id, repo: "/r", common: "/r", auto: true, parts: [failedPart])] }),
+        ("splitRecords", { d.splitRecords[id] = [Split(id: "fixture", room: id, repo: "/r", common: "/r", auto: true, parts: [part])] }),
+        ("sub-room goal", { d.splitRecords[id]![0].parts[0].goal = "g2" }),
+        ("sub-room name", { d.splitRecords[id]![0].parts[0].name = "Claude (School)" }),
+        ("sub-room state", { d.splitRecords[id]![0].parts[0].state = .reported }),
+        ("sub-room started", { d.splitRecords[id]![0].parts[0].started = minute }),
+        ("sub-room live", { d.splitRecords[id]![0].parts[0].live = true }),
+        ("agent type", { agentLink { $0.type = "Plan" } }),
+        ("agent description", { agentLink { $0.description = "plan it" } }),
+        ("agent tool", { agentLink { $0.lastTool = "Read" } }),
+        ("agent failed", { agentLink { $0.failed = true } }),
+        ("agent ended", { agentLink { $0.endedAt = minute } }),
+        ("sidebarSearching", { d.sidebarSearching = true }),
+        ("sidebarSearch", { d.sidebarSearch = "word" }),
+        ("searchSide", { d.searchSide = .personal }),
+        ("searchKind", { d.searchKind = .work }),
+        ("importingMaterials", { d.importingMaterials = true }),
+        ("inboxShown", { d.inboxShown = true }),
+        ("childrenOpen", { d.childrenOpen.insert(id) }),
+        ("childrenClosed", { d.childrenClosed.insert(other.id) }),
+        ("meetingsAll", { d.meetingsAll.insert(id) }),
+        ("currentID", { d.currentID = other.id }),
+        ("current meeting", { d.currentID = meeting.id }),
+        ("viewingBoard", { d.viewingBoard = true }),
+        ("boardProject", { d.boardProject = "p" }),
+        ("viewingAssistant", { d.viewingAssistant = true }),
+        ("viewingSpace", { d.viewingSpace = "space" }),
+        ("viewingRemote", { d.viewingRemote = RemoteViewing(chat: remote) }),
+    ]
+    for (label, write) in fields {
+        let before = SidebarState(d)
+        write()
+        expect(SidebarState(d) != before, "the sidebar summary follows " + label)
+    }
+    print("PASS: sidebar summary follows each shown field (\(fields.count))")
+}
+
 // Unread under Working: a chat whose answer ended while it was not on screen stays listed until it is opened;
 // an answer seen as it ended, one you stopped and a meeting's chat are not listed. Kept in a file in the test home. Fake answers.
 func testUnreadChats() {
@@ -5106,6 +5193,7 @@ runTest("testTodoOrder", testTodoOrder)
 runTest("testSidebarProjects", testSidebarProjects)
 runTest("testSidebarPin", testSidebarPin)
 runTest("testSidebarFeed", testSidebarFeed)
+runTest("testSidebarStateFields", testSidebarStateFields)
 runTest("testWorkingChats", testWorkingChats)
 runTest("testFinishedTodoCleanup", testFinishedTodoCleanup)
 runTest("testMoveChatToProject", testMoveChatToProject)

@@ -114,6 +114,13 @@ struct ChatView<Model: ChatSettings>: View {
     @ObservedObject private var connect = MacConnect.shared
     @ObservedObject private var photo = PhotoViewer.shared
     @AppStorage(AIColors.revisionKey, store: .app) private var aiColorsRevision = 0   // an AI's color changed: redraw
+    @StateObject private var sidebarFeed: SidebarFeedOwner   // the sidebar redraws from this summary, not every chat change
+
+    init(discussion: Discussion, model: Model) {
+        _discussion = ObservedObject(wrappedValue: discussion)
+        _model = ObservedObject(wrappedValue: model)
+        _sidebarFeed = StateObject(wrappedValue: SidebarFeedOwner(discussion))
+    }
 
     var body: some View {
         let wide = layout.wide
@@ -141,7 +148,7 @@ struct ChatView<Model: ChatSettings>: View {
                 findKey
                 HStack(spacing: 0) {
                     if inline {
-                        ChatSidebar(discussion: discussion, model: model)
+                        ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model)
                         Divider().opacity(0.5)
                     }
                     // Never wider than what is left: something too wide is cut on the right, the sidebar stays whole.
@@ -169,7 +176,7 @@ struct ChatView<Model: ChatSettings>: View {
                 }
                 if overSidebar {
                     // Under the right panels and the toolbar, whose sidebar button pins or hides from here.
-                    slidOver(ChatSidebar(discussion: discussion, model: model).onHover { pin.hover("panel", $0, holds: discussion.sidebarSearching) }, from: .leading)
+                    slidOver(ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model).onHover { pin.hover("panel", $0, holds: discussion.sidebarSearching) }, from: .leading)
                 }
                 if let todoProject, !todoInline { slidOver(ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)) }
                 if inboxShown && !notesInline { slidOver(InboxPanel(discussion: discussion) { discussion.inboxShown = false }) }

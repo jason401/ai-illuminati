@@ -125,13 +125,14 @@ struct ChildRoomRow<Mark: View, Trailing: View>: View {
     let title: String
     let help: String
     let key: String
-    @ObservedObject var discussion: Discussion
+    let discussion: Discussion   // opening the room; what it shows comes from feed
+    @ObservedObject var feed: SidebarFeed
     let hover: SidebarRowHover
     var depth = 0
     @ViewBuilder var mark: () -> Mark
     @ViewBuilder var trailing: () -> Trailing
     var body: some View {
-        let selected = room.id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
+        let selected = feed.state.selected(room.id)
         HStack(spacing: 5) {
             mark().frame(width: 18)
             Text(title).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
@@ -148,6 +149,22 @@ struct ChildRoomRow<Mark: View, Trailing: View>: View {
         .onTapGesture { discussion.open(room.id) }
         .onHover { inside in hover.set(key, inside) }
         .help(help)
-        .disabled(discussion.importingMaterials)
+        .disabled(feed.state.importingMaterials)
+    }
+}
+
+// The sidebar's redraws that no change publishes: each midnight (dates switch from time to day) and each expiry given.
+struct SidebarClock: TimelineSchedule {
+    let expiries: [Date]
+    func entries(from start: Date, mode: TimelineScheduleMode) -> AnyIterator<Date> {
+        let calendar = Calendar.current
+        var last: Date?
+        return AnyIterator {
+            guard let after = last else { last = start; return start }
+            let midnight = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: after)) ?? after.addingTimeInterval(86_400)
+            let next = expiries.filter { $0 > after }.min().map { min($0, midnight) } ?? midnight
+            last = next
+            return next
+        }
     }
 }

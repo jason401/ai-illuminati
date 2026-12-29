@@ -26,6 +26,12 @@ final class SidebarFeed: ObservableObject {
     }
 }
 
+// Holds the feed under ChatView's @StateObject without subscribing ChatView to it (like SidebarRowHoverOwner).
+final class SidebarFeedOwner: ObservableObject {
+    let feed: SidebarFeed
+    init(_ discussion: Discussion) { feed = SidebarFeed(discussion) }
+}
+
 // Keep the inputs to the sidebar's labels, badges, menus and ordering. No conversation or turn snapshots.
 struct SidebarState: Equatable {
     struct Row: Equatable, Identifiable {
@@ -50,7 +56,7 @@ struct SidebarState: Equatable {
     struct Child: Equatable {
         enum Kind: Equatable {
             case meeting
-            case sub(Int, goal: String?, name: String?, state: Split.State?, started: Date?)
+            case sub(Int, goal: String?, name: String?, state: Split.State?, started: Date?, live: Bool)
             case agent(type: String?, description: String?, failed: Bool, ended: Bool, tool: String?)
         }
         let id: UUID
@@ -76,7 +82,7 @@ struct SidebarState: Equatable {
             } else if let link = room.subOf {
                 subs += 1
                 let part = d.part(link)
-                kind = .sub(link.n, goal: part?.goal, name: part?.name, state: part?.state, started: part?.started)
+                kind = .sub(link.n, goal: part?.goal, name: part?.name, state: part?.state, started: part?.started, live: part?.live == true)
             } else {
                 meetings += 1
                 kind = .meeting
@@ -174,6 +180,14 @@ struct SidebarState: Equatable {
                        stoppedSplits: splits.filter(\.stopped).count, children: children)
         }
     }
+
+    // A chat's row is highlighted only while that chat itself is on screen (no board, Space, assistant or other Mac).
+    func selected(_ id: UUID) -> Bool {
+        id == currentID && remoteID == nil && !viewingBoard && !viewingAssistant && viewingSpace == nil
+    }
+    // The chat a shortened list keeps in view: the open one, or the chat of the open meeting.
+    var listedOpen: UUID? { remoteID == nil && !viewingBoard ? currentParent ?? currentID : nil }
+    func row(_ id: UUID) -> Row? { rows.first { $0.id == id } }
 
     // Same precedence as ChatSidebar.answering. Only the ring color's provider survives.
     private static func answering(_ chat: Conversation, in d: Discussion) -> Account.Provider? {

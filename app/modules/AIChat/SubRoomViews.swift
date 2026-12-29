@@ -74,8 +74,11 @@ extension Discussion {
         let working = split.parts.filter { !$0.ended || $0.live }.count
         if !split.closed, working > 0 { return .working(working) }
         guard split.parts.allSatisfy({ [.reported, .merged].contains($0.state) }) else { return nil }
-        let ended = split.parts.compactMap(\.finished).max() ?? split.created
-        return !split.closed || split.seen != true && now.timeIntervalSince(ended) < Self.doneShown ? .done : nil
+        return !split.closed || split.seen != true && now < Self.doneEnds(split) ? .done : nil
+    }
+    // When a closed split's Done stops showing (the sidebar's clock redraws then).
+    static func doneEnds(_ split: Split) -> Date {
+        (split.parts.compactMap(\.finished).max() ?? split.created).addingTimeInterval(doneShown)
     }
     // The user opened `room`: a closed split's Done there has been seen.
     func splitSeen(_ room: UUID) {
@@ -384,7 +387,8 @@ struct SplitBadgeView: View {
 // (both in the tooltip). Short, so the goal keeps the narrow sidebar's room.
 struct SubRoomRow: View {
     let room: Conversation
-    @ObservedObject var discussion: Discussion
+    let discussion: Discussion   // its part and state, read when feed (which summarizes them) changes
+    @ObservedObject var feed: SidebarFeed
     let hover: SidebarRowHover
     var depth = 0
     var body: some View {
@@ -394,7 +398,7 @@ struct SubRoomRow: View {
         TimelineView(.periodic(from: Date(), by: 30)) { context in
             ChildRoomRow(room: room, title: L("작업 \(link?.n ?? 0) · ", "Part \(link?.n ?? 0) · ") + (part?.goal ?? room.title),
                          help: [room.title, part?.name, part?.stateText(context.date)].compactMap { $0 }.joined(separator: " · "),
-                         key: "sub." + room.id.uuidString, discussion: discussion, hover: hover, depth: depth) {
+                         key: "sub." + room.id.uuidString, discussion: discussion, feed: feed, hover: hover, depth: depth) {
                 Circle().fill(part?.color ?? .secondary).frame(width: 6, height: 6)
             } trailing: {
                 // The AI's name without its account ("Claude (School)" → "Claude").

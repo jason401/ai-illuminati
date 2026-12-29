@@ -9,9 +9,12 @@ import AIWorkspace
 import AIProjects
 
 // The chat window's sidebar, pinned beside the chat or sliding over it (ChatView). It observes the shared objects it
-// reads itself, so a TODO, fold or inbox change redraws the sidebar, not the whole window.
+// reads itself, so a TODO, fold or inbox change redraws the sidebar, not the whole window. Of the chat state it observes
+// only SidebarFeed, so streamed text, typing and scrolling do not redraw it; `discussion` is for actions and for the
+// conversations behind the summary (docs/AICHAT_INTERNAL_PLAN.md section 13).
 struct ChatSidebar<Model: ChatSettings>: View {
-    @ObservedObject var discussion: Discussion
+    let discussion: Discussion
+    @ObservedObject var feed: SidebarFeed
     @ObservedObject var model: Model
 
     @ObservedObject private var sync = DeviceSync.shared
@@ -27,16 +30,24 @@ struct ChatSidebar<Model: ChatSettings>: View {
     @AppStorage(AIColors.revisionKey, store: .app) private var aiColorsRevision = 0   // an AI's color changed: redraw
     private var sidebarHover: SidebarRowHover { hoverOwner.hover }
 
-    var body: some View { sidebar() }
+    // Time passing publishes nothing: redraw at midnight (date tooltips) and when a closed split's Done expires.
+    var body: some View {
+        let expiries = feed.state.rows.compactMap { row -> Date? in
+            guard row.splitBadge == .done, let split = discussion.splitRecords[row.id]?.last, split.closed else { return nil }
+            return Discussion.doneEnds(split)
+        }
+        return TimelineView(SidebarClock(expiries: expiries)) { _ in sidebar() }
+    }
 
     // Pinned, Working and Unread stay above the project and recent chat list.
     private func sidebar() -> some View {
+        let state = feed.state
         let chats = discussion.listedConversations.filter {
-            $0.hasContent && (!discussion.sidebarSearching || ChatSearch.passes($0, side: discussion.searchSide, kind: discussion.searchKind))
+            $0.hasContent && (!state.sidebarSearching || ChatSearch.passes($0, side: state.searchSide, kind: state.searchKind))
         }
-        let query = discussion.sidebarSearching ? discussion.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        let query = state.sidebarSearching ? state.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         // Searching lists chats on their own, newest first: no projects, folders or pins.
-        let grouped = discussion.sidebarSearching
+        let grouped = state.sidebarSearching
             ? (projects: [], loose: [])
             : SidebarProjects.group(chats, todo: todos.snapshot, pinned: folds.pinnedProjects, names: projectInfo.names)
         return VStack(alignment: .leading, spacing: 0) {
@@ -50,10 +61,11 @@ struct ChatSidebar<Model: ChatSettings>: View {
                     discussion.newConversation()
                 }
                     .contextMenu { EnterpriseLockButtons(discussion: discussion, room: nil) }
-                if discussion.sidebarSearching {
+                if state.sidebarSearching {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundColor(.secondary).frame(width: 18)
-                        TextField(L("대화 검색", "Search chats"), text: $discussion.sidebarSearch).textFieldStyle(.plain)
+                        TextField(L("대화 검색", "Search chats"), text: Binding(get: { feed.state.sidebarSearch }, set: { discussion.sidebarSearch = $0 }))
+                            .textFieldStyle(.plain)
                         Button(action: {
                             discussion.sidebarSearching = false; discussion.sidebarSearch = ""
                             discussion.searchSide = .all; discussion.searchKind = .all
@@ -70,9 +82,9 @@ struct ChatSidebar<Model: ChatSettings>: View {
             }
             .padding(.horizontal, 10)
             // Other chats stay usable while one answers (Discussion.maxRunning at once).
-            .disabled(discussion.importingMaterials)
+            .disabled(state.importingMaterials)
             pinnedChats(SidebarProjects.pinned(grouped), projects: grouped.projects)
-            if !discussion.sidebarSearching {
+            if !state.sidebarSearching {
                 workingChats
                 unreadChats
             }
@@ -80,7 +92,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
             Divider().padding(.top, 6)
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    if discussion.sidebarSearching {
+                    if state.sidebarSearching {
                         searchResults(query, in: chats)
                     } else {
                         SidebarHeader(title: L("프로젝트", "Projects"), fold: "projects", badge: todos.waitingForUser) { addProjectMenu }
@@ -92,7 +104,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                                     .font(.system(size: 12)).foregroundColor(.secondary)
                                     .padding(.horizontal, 10).frame(height: 28, alignment: .leading)
                             }
-                            .buttonStyle(.plainHit).disabled(discussion.running || discussion.importingMaterials)
+                            .buttonStyle(.plainHit).disabled(state.running || state.importingMaterials)
                         } else {
                             ForEach(grouped.projects) { projectGroup($0, projects: grouped.projects) }
                         }
@@ -104,14 +116,14 @@ struct ChatSidebar<Model: ChatSettings>: View {
                             if !folds.isFolded("recents") {
                                 // The newest page (and the open chat, or the chat of the open meeting).
                                 let page = SidebarFold.recentsPage
-                                let open = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
-                                let listed = SidebarFold.listed(recents, limit: folds.limit("recents", page: page), open: open)
+                                let listed = SidebarFold.listed(recents, limit: folds.limit("recents", page: page), open: state.listedOpen)
                                 ForEach(listed) { chatGroup($0, projects: grouped.projects) }
                                 moreRow("recents", page: page, total: recents.count, listed: listed.count)
                             }
                         }
                     }
-                    if sync.settings.enabled { otherMacs }
+                    // Their "n min ago" tooltips count on with the clock.
+                    if sync.settings.enabled { TimelineView(.everyMinute) { _ in VStack(alignment: .leading, spacing: 1) { otherMacs } } }
                 }
                 .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 12)
             }
@@ -133,10 +145,10 @@ struct ChatSidebar<Model: ChatSettings>: View {
         .frame(width: ChatViewSize.sidebarWidth)
         .background(Color.primary.opacity(0.035))
         // Other words or filters start the list again at its first page.
-        .onChange(of: discussion.sidebarSearch) { _ in folds.showLess(Self.searchFold) }
-        .onChange(of: discussion.sidebarSearching) { _ in folds.showLess(Self.searchFold) }
-        .onChange(of: discussion.searchSide) { _ in folds.showLess(Self.searchFold) }
-        .onChange(of: discussion.searchKind) { _ in folds.showLess(Self.searchFold) }
+        .onChange(of: state.sidebarSearch) { _ in folds.showLess(Self.searchFold) }
+        .onChange(of: state.sidebarSearching) { _ in folds.showLess(Self.searchFold) }
+        .onChange(of: state.searchSide) { _ in folds.showLess(Self.searchFold) }
+        .onChange(of: state.searchKind) { _ in folds.showLess(Self.searchFold) }
     }
 
     // While searching: the newest chats before a word is typed, then the newest that have every word; a page at a time.
@@ -158,12 +170,12 @@ struct ChatSidebar<Model: ChatSettings>: View {
         ForEach(found.results) { result in
             let key = "search." + result.id.uuidString
             ChatSearchRow(result: result, conversation: chats.first { $0.id == result.id },
-                          selected: result.id == discussion.currentID && discussion.viewingRemote == nil,
+                          selected: result.id == feed.state.currentID && feed.state.remoteID == nil,
                           hover: sidebarHover, key: key)
                 .onTapGesture { discussion.openResult(result) }
                 .onHover { inside in sidebarHover.set(key, inside) }
                 .help(dateText(result.updatedAt))
-                .disabled(discussion.importingMaterials)
+                .disabled(feed.state.importingMaterials)
         }
         moreRow(Self.searchFold, page: page, total: found.total, listed: found.results.count)
     }
@@ -190,12 +202,13 @@ struct ChatSidebar<Model: ChatSettings>: View {
     // Shortcuts to the chats answering now; hidden when none.
     // Opening one selects it in its own list below too (the same currentID).
     @ViewBuilder private var workingChats: some View {
-        let working = WorkingChats.list(conversations: discussion.conversations, running: discussion.runningRooms,
-                                        stopping: discussion.stoppingRooms, todo: todos.snapshot, names: projectInfo.names)
+        let state = feed.state
+        let working = WorkingChats.list(conversations: discussion.conversations, running: state.runningRooms,
+                                        stopping: state.stoppingRooms, todo: todos.snapshot, names: projectInfo.names)
         if !working.isEmpty {
             VStack(alignment: .leading, spacing: 1) {
                 SidebarHeader(title: L("작업 중", "Working"), fold: "working") {
-                    Text("\(discussion.runningRooms.count)/\(Discussion.maxRunning)").font(.system(size: 10).monospacedDigit())
+                    Text("\(state.runningRooms.count)/\(Discussion.maxRunning)").font(.system(size: 10).monospacedDigit())
                         .foregroundColor(.secondary)
                         .help(L("동시에 \(Discussion.maxRunning)개 대화까지 답할 수 있어요", "Up to \(Discussion.maxRunning) chats can answer at once"))
                 }
@@ -211,7 +224,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                 }
             }
             .padding(.horizontal, 10)
-            .disabled(discussion.importingMaterials)
+            .disabled(state.importingMaterials)
         }
     }
 
@@ -219,7 +232,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
     // Keep the Unread header in view and limit the rows' height so projects still have room in a short window.
     @ViewBuilder private var unreadChats: some View {
         let chats = UnreadChats.list(conversations: discussion.conversations, unread: discussion.unreadRooms,
-                                    running: discussion.runningRooms, todo: todos.snapshot, names: projectInfo.names)
+                                    running: feed.state.runningRooms, todo: todos.snapshot, names: projectInfo.names)
         if !chats.isEmpty {
             let key = "unread", page = SidebarFold.topSectionPage
             VStack(alignment: .leading, spacing: 1) {
@@ -288,7 +301,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
             }
             .font(.system(size: 13))
             .padding(.horizontal, 10).frame(height: 30)
-            .background(SidebarHoverBackground(hover: sidebarHover, key: "row.inbox", selected: discussion.inboxShown, hoverOpacity: 0.06))
+            .background(SidebarHoverBackground(hover: sidebarHover, key: "row.inbox", selected: feed.state.inboxShown, hoverOpacity: 0.06))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plainHit)
@@ -301,7 +314,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
     private func workingRow(_ chat: WorkingChat) -> some View {
         let id = chat.conversation.id
         let key = "working." + id.uuidString
-        let selected = id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
+        let selected = feed.state.selected(id)
         let title = chat.conversation.title
         return HStack(spacing: 6) {
             if chat.stopping {
@@ -349,7 +362,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
         .foregroundColor(.secondary)
         .help(L("프로젝트 추가", "Add a project"))
         .accessibilityLabel(L("프로젝트 추가", "Add project"))
-        .disabled(discussion.running || discussion.importingMaterials)
+        .disabled(feed.state.running || feed.state.importingMaterials)
     }
 
     // The same items in the ⋯ menu and on right-click.
@@ -369,19 +382,20 @@ struct ChatSidebar<Model: ChatSettings>: View {
         }
         Divider()
         Button(L("대화 삭제…", "Delete chat…"), role: .destructive) { discussion.delete(conversation.id) }
-            .disabled(discussion.stoppingJobsForDeletion || discussion.runningRooms.contains(conversation.id))
+            .disabled(feed.state.stoppingJobsForDeletion || feed.state.runningRooms.contains(conversation.id))
     }
 
     // The same as dragging the chat onto a project folder: the projects it can go into.
     @ViewBuilder private func moveMenu(_ conversation: Conversation, projects: [ProjectGroup]) -> some View {
+        let mode = feed.state.row(conversation.id)?.mode ?? discussion.configuration(of: conversation.id).mode
         let targets = projects.filter {
-            SidebarProjects.moveRefusal(conversation, into: $0, todo: todos.snapshot, running: false, mode: discussion.configuration(of: conversation.id).mode) == nil
+            SidebarProjects.moveRefusal(conversation, into: $0, todo: todos.snapshot, running: false, mode: mode) == nil
         }
         if !targets.isEmpty {
             Menu(L("프로젝트로 옮기기", "Move to project")) {
                 ForEach(targets) { group in Button(group.name) { discussion.moveChat(conversation.id, into: group) } }
             }
-            .disabled(discussion.runningRooms.contains(conversation.id))
+            .disabled(feed.state.runningRooms.contains(conversation.id))
         }
     }
 
@@ -413,12 +427,13 @@ struct ChatSidebar<Model: ChatSettings>: View {
     // A project folder: click to open its TODO board, double-click or the chevron to fold or unfold, + for a new chat in it,
     // right-click to pin. Inside: answering chats, ongoing TODOs, regular chats, and any finished chat in view.
     @ViewBuilder private func projectGroup(_ group: ProjectGroup, projects: [ProjectGroup]) -> some View {
+        let state = feed.state
         let open = !folds.isFolded("project." + group.id)
-        let openTodo = discussion.openTodoChat
+        let openTodo = state.openTodoChat
         projectRow(group, open: open)
         if open || group.todoRooms.contains(where: { $0.id == openTodo }) {
             let todoIDs = Set(group.todoRooms.map(\.id))
-            let running = discussion.runningRooms.union(discussion.runningTodoRooms.intersection(todoIDs))
+            let running = state.runningRooms.union(state.runningTodoRooms.intersection(todoIDs))
             let rooms = SidebarProjects.runningFirst(group, todo: todos.snapshot, running: running,
                                                      groupPieces: true)
             if open {
@@ -429,8 +444,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                 ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id], projects: projects) }
                 // Its own chats: the newest page and the open chat.
                 let key = SidebarFold.projectChatsPrefix + group.id, page = folds.projectPage
-                let current = discussion.viewingRemote == nil && !discussion.viewingBoard ? discussion.current.meetingOf?.room ?? discussion.currentID : nil
-                let chats = SidebarFold.listedChats(rooms.chats, limit: folds.limit(key, page: page), open: current)
+                let chats = SidebarFold.listedChats(rooms.chats, limit: folds.limit(key, page: page), open: state.listedOpen)
                 ForEach(chats.rows) { chatGroup($0, depth: 1, projects: projects) }
                 moreRow(key, page: page, total: chats.total, listed: chats.listed, depth: 1)
             }
@@ -448,8 +462,8 @@ struct ChatSidebar<Model: ChatSettings>: View {
     }
 
     @ViewBuilder private func todoPieces(_ pieces: TodoPieceGroup, parent: UUID, contextOnly: Bool, projects: [ProjectGroup]) -> some View {
-        let current = discussion.openTodoChat
-        let running = discussion.runningTodoRooms
+        let current = feed.state.openTodoChat
+        let running = feed.state.runningTodoRooms
         let automatic = pieces.rows.contains { $0.id == current || running.contains($0.id) }
         let shown = !contextOnly && folds.piecesShown(parent, automatically: automatic)
         if !contextOnly {
@@ -476,7 +490,8 @@ struct ChatSidebar<Model: ChatSettings>: View {
         let key = "project." + group.id
         let rooms = Set((group.chats + group.todoRooms).map(\.id))
         let waiting = SidebarProjects.waiting(todos.snapshot, lists: group.lists)
-        let selected = discussion.viewingBoard && discussion.boardProject == group.id
+        let state = feed.state
+        let selected = state.viewingBoard && state.boardProject == group.id
         let todoCount = todos.snapshot.items.filter { group.lists.contains($0.listID) && $0.state != .done && $0.state != .cancelled }.count
         return HStack(spacing: 5) {
             Button(action: { folds.toggle(key) }) {
@@ -490,8 +505,8 @@ struct ChatSidebar<Model: ChatSettings>: View {
             // in the answering AI's color, or a neutral one when AIs of different kinds answer.
             HStack(spacing: 5) {
                 Text(group.name).lineLimit(1).truncationMode(.tail)
-                if !discussion.runningRooms.isDisjoint(with: rooms) {
-                    let kinds = Set(discussion.runningRooms.intersection(rooms).map { answering($0) })
+                if !state.runningRooms.isDisjoint(with: rooms) {
+                    let kinds = Set(state.runningRooms.intersection(rooms).map { answering($0) })
                     RunningRing(color: kinds.count == 1 ? kinds.first! : nil)
                         .help(L("이 프로젝트의 채팅이 답하는 중", "A chat of this project is answering"))
                 }
@@ -551,7 +566,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                     Button(L("안 잠긴 대화·TODO도 잠그기…", "Lock Its Unlocked Chats and TODOs…")) {
                         discussion.askToLockProject(group.id, name: group.name, organization: lock)
                     }
-                    .disabled(!discussion.runningRooms.isDisjoint(with: (group.chats + group.todoRooms).map(\.id)) || discussion.importingMaterials)
+                    .disabled(!state.runningRooms.isDisjoint(with: (group.chats + group.todoRooms).map(\.id)) || state.importingMaterials)
                 }
             } else {
                 EnterpriseLockButtons(discussion: discussion, room: nil, project: group)
@@ -564,9 +579,9 @@ struct ChatSidebar<Model: ChatSettings>: View {
                 Button(L("작업 폴더 연결 끊기…", "Disconnect Work Folder…")) { discussion.disconnectProjectFolder(group.id, name: group.name) }
             }
             Button(L("프로젝트 삭제…", "Delete Project…")) { discussion.deleteProject(group.id, name: group.name) }
-                .disabled(discussion.stoppingJobsForDeletion)
+                .disabled(state.stoppingJobsForDeletion)
         }
-        .disabled(discussion.importingMaterials)
+        .disabled(state.importingMaterials)
     }
 
     // The project's blank chat, or a new one linked to its newest root, locked like its chats or its TODO lists when
@@ -586,6 +601,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
 
     @ViewBuilder private func chatGroup<Below: View>(_ conversation: Conversation, depth: Int, todo: TodoItem.State?, pieceNumber: Int?,
                                                      projects: [ProjectGroup], @ViewBuilder below: () -> Below) -> some View {
+        let state = feed.state
         let attached = discussion.meetings(of: conversation.id)
         let subs = discussion.subRooms(of: conversation.id)
         let meetings = attached.filter { $0.subOf == nil && $0.agentOf == nil }
@@ -594,22 +610,22 @@ struct ChatSidebar<Model: ChatSettings>: View {
         let children = ChatChildren(subs: subs.count, meetings: meetings.count, agents: agents.count,
                                     working: attached.filter { discussion.childWorking($0) }.count)
         let shown = children.total > 0 && discussion.childrenShown(conversation.id)
-        let selectedChild = todo != nil && discussion.openTodoChat == conversation.id && discussion.currentID != conversation.id ? discussion.currentID : nil
+        let selectedChild = todo != nil && state.openTodoChat == conversation.id && state.currentID != conversation.id ? state.currentID : nil
         chatRow(conversation, children: children, shown: shown, depth: depth, todo: todo, pieceNumber: pieceNumber, projects: projects)
         below()
         if shown || selectedChild != nil {
-            ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, hover: sidebarHover, depth: depth) }
-            let all = discussion.meetingsAll.contains(conversation.id)
+            ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) }
+            let all = state.meetingsAll.contains(conversation.id)
             // The open meeting or record stays listed even when it is older than the newest 5 or 8.
-            let listed = all ? meetings : meetings.enumerated().filter { $0.offset < 5 || $0.element.id == discussion.currentID }.map(\.element)
+            let listed = all ? meetings : meetings.enumerated().filter { $0.offset < 5 || $0.element.id == state.currentID }.map(\.element)
             ForEach(shown ? listed : listed.filter { $0.id == selectedChild }) { meetingRow($0, depth: depth) }
             if shown && meetings.count > 5 && !all {
                 Button(L("회의 전체 보기 (\(meetings.count))", "Show all meetings (\(meetings.count))")) { discussion.meetingsAll.insert(conversation.id) }
                     .buttonStyle(.link).font(.system(size: 11)).padding(.leading, 47 + CGFloat(depth) * 12).frame(height: 22)
             }
-            ForEach(agents.enumerated().filter { (shown && ($0.offset < 8 || $0.element.id == discussion.currentID))
+            ForEach(agents.enumerated().filter { (shown && ($0.offset < 8 || $0.element.id == state.currentID))
                 || $0.element.id == selectedChild }.map(\.element)) {
-                AgentRoomRow(room: $0, discussion: discussion, hover: sidebarHover, depth: depth)
+                AgentRoomRow(room: $0, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth)
             }
         }
     }
@@ -617,7 +633,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
     // A meeting held for the chat above: its topic and when, or a spinner while it is held (its chat is read only).
     private func meetingRow(_ meeting: Conversation, depth: Int = 0) -> some View {
         ChildRoomRow(room: meeting, title: meeting.turns.first?.question ?? meeting.title, help: meeting.title,
-                     key: "meeting." + meeting.id.uuidString, discussion: discussion, hover: sidebarHover, depth: depth) {
+                     key: "meeting." + meeting.id.uuidString, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) {
             Image(systemName: "person.3").font(.system(size: 9)).foregroundColor(.secondary)
         } trailing: {
             if discussion.meetingRunning(meeting) {
@@ -642,13 +658,14 @@ struct ChatSidebar<Model: ChatSettings>: View {
 
     private func chatRow(_ conversation: Conversation, children: ChatChildren = ChatChildren(), shown: Bool = false, depth: Int = 0, todo: TodoItem.State? = nil,
                          pieceNumber: Int? = nil, projects: [ProjectGroup]) -> some View {
-        let selected = conversation.id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
+        let state = feed.state
+        let selected = state.selected(conversation.id)
         let key = conversation.id.uuidString
         let todoPrefix = "TODO · "
         let title = conversation.turns.isEmpty && todo == nil ? L("새 대화", "New chat")
             : todo != nil && conversation.title.hasPrefix(todoPrefix) ? String(conversation.title.dropFirst(todoPrefix.count)) : conversation.title
         let piecePrefix = pieceNumber.map { n in ((1...20).contains(n) ? String(UnicodeScalar(0x245F + n)!) : "(\(n))") + " " } ?? ""
-        let running = discussion.runningRooms.contains(conversation.id)
+        let running = state.runningRooms.contains(conversation.id)
         return HStack(spacing: ChatViewSize.sidebarChatSpacing) {
             // The leading slot: a ring in the answering AI's color while it answers, else the TODO or work chat
             // mark. Kept the same width either way, so the title never moves when an answer starts or ends.
@@ -717,13 +734,13 @@ struct ChatSidebar<Model: ChatSettings>: View {
             guard draggable(conversation, todo: todo) else { return NSItemProvider() }
             return NSItemProvider(object: (SidebarProjects.dragPrefix + conversation.id.uuidString) as NSString)
         }
-        .disabled(discussion.importingMaterials)
+        .disabled(state.importingMaterials)
     }
 
     // Your other Macs: one row per Mac with whether it can be opened now; clicking opens its phone page in the notes'
     // place (MacConnect.swift). Its read-only chat copies (for when it is off) unfold under the row.
     @ViewBuilder private var otherMacs: some View {
-        let search = discussion.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let search = feed.state.sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         SidebarHeader(title: L("다른 기기", "Other Macs"), fold: "devices") {
             Button(action: { sync.scan() }) { Image(systemName: "arrow.clockwise").font(.system(size: 10)) }
                 .buttonStyle(.plainHit).foregroundColor(.secondary)
@@ -745,7 +762,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                     // Each Mac shows its newest page (and the open chat); every match once words are typed.
                     let all = !search.isEmpty
                     let key = "device." + device.id, page = SidebarFold.devicePage
-                    let listed = all ? chats : SidebarFold.listed(chats, limit: folds.limit(key, page: page), open: discussion.viewingRemote?.chat.id)
+                    let listed = all ? chats : SidebarFold.listed(chats, limit: folds.limit(key, page: page), open: feed.state.remoteID)
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(listed) { remoteRow($0) }
                         if !all { moreRow(key, page: page, total: chats.count, listed: listed.count) }
@@ -796,7 +813,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
         }
         .help(device.connection == nil ? L("그 Mac에서 ‘다른 Mac에서 연결 허용’이 꺼져 있어요. 눌러서 저장된 사본 보기", "‘Let my other Macs connect’ is off on that Mac. Click for saved copies")
               : device.writtenAt.map { L("마지막으로 올린 시각 ", "Last written ") + DeviceSync.ago($0) } ?? "")
-        .disabled(discussion.importingMaterials)
+        .disabled(feed.state.importingMaterials)
     }
 
     // "Show more (n)" under a shortened list, and "Show less" once it was lengthened.
@@ -817,7 +834,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
     }
 
     private func remoteRow(_ chat: RemoteChat) -> some View {
-        let selected = discussion.viewingRemote?.chat.id == chat.id
+        let selected = feed.state.remoteID == chat.id
         let key = "remote." + chat.id
         return HStack(spacing: ChatViewSize.sidebarChatSpacing) {
             Image(systemName: chat.status == .ready ? "desktopcomputer" : chat.status == .downloading ? "icloud.and.arrow.down" : "exclamationmark.triangle")
@@ -833,7 +850,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
         .onTapGesture { discussion.openRemote(chat) }
         .onHover { inside in sidebarHover.set(key, inside) }
         .help(chat.updatedAt.map { L("내용 ", "Changed ") + DeviceSync.ago($0) } ?? "")
-        .disabled(discussion.importingMaterials)
+        .disabled(feed.state.importingMaterials)
     }
 
     // Shared folders: this Mac's folders first (plain chats' AIs read them as files), then each outside kind's rows
@@ -910,7 +927,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
             // Shown folded too: a kind's rows hide themselves under the fold but keep their sheets and refreshes.
             ForEach(folderSources.list, id: \.id) { source in source.rows() }
         }
-        .disabled(discussion.importingMaterials)
+        .disabled(feed.state.importingMaterials)
     }
 
     private func popUpAddShared() {

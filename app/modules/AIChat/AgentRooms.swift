@@ -94,7 +94,8 @@ extension Discussion {
 // A subagent record under its chat: "type · description", and on the right a spinner with its minutes, ✓ or ✗ (red).
 struct AgentRoomRow: View {
     let room: Conversation
-    @ObservedObject var discussion: Discussion
+    let discussion: Discussion   // whether it runs, read when feed (which summarizes it) changes
+    @ObservedObject var feed: SidebarFeed
     let hover: SidebarRowHover
     var depth = 0
     var body: some View {
@@ -103,7 +104,7 @@ struct AgentRoomRow: View {
         TimelineView(.periodic(from: Date(), by: 30)) { context in
             ChildRoomRow(room: room, title: [link?.type, link?.description ?? room.title].compactMap { $0 }.joined(separator: " · "),
                          help: room.title + "\n" + Self.state(room, running: running, now: context.date),
-                         key: "agent." + room.id.uuidString, discussion: discussion, hover: hover, depth: depth) {
+                         key: "agent." + room.id.uuidString, discussion: discussion, feed: feed, hover: hover, depth: depth) {
                 Image(systemName: "cpu").font(.system(size: 9)).foregroundColor(.secondary)
             } trailing: {
                 if running {

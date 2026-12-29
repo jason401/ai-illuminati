@@ -228,7 +228,7 @@ struct NotesPanel: View {
 }
 
 // Pictures an AI made: a row of thumbnails, each opening large over the chat (PhotoOverlay).
-struct PictureStrip: View {
+private struct PictureStrip: View {
     let images: [ChatImage]
     let size: CGFloat
     var body: some View {

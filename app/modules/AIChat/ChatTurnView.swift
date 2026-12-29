@@ -8,7 +8,7 @@ import AIWorkspace
 import AIProjects
 
 // Mode 4: the choices, and once everyone has voted, a bar per choice (the leading choice in the accent color).
-struct VoteResultView: View {
+private struct VoteResultView: View {
     let options: [String]
     let votes: [VoteBallot]?
 
@@ -210,7 +210,7 @@ struct TurnView: View, Equatable {
                      + (turn.turnsPerAI.map { L(" (AI마다 \($0)회)", " (\($0) each)") } ?? ""))
                     .font(.caption).foregroundColor(.secondary)
                 if let focus = turn.debateFocus { Text(L("다음 논점: ", "Next focus: ") + focus).font(.callout).lineLimit(2).foregroundColor(.secondary) }
-                if let reason = turn.endReason { Text(L("종료 이유: ", "End reason: ") + reason).font(.callout).lineLimit(2).foregroundColor(.secondary) }
+                if let reason = turn.endReason { Text(L("종료 이유: ", "End reason: ") + reason).font(.callout).foregroundColor(.secondary) }
             }
             if turn.modeVersion == 2 && turn.mode == 3, let coverage = turn.endReason {
                 Text(coverage).font(.caption).foregroundColor(.secondary)

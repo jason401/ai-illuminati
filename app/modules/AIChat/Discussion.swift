@@ -14,15 +14,12 @@ import AIProjects
 // 4) that AI updates the conversation's short summary, which is the context for the next question.
 // The chat rules from Settings go at the top of every message.
 public final class Discussion: ObservableObject, RunHost {
-    @Published public var conversations: [Conversation] {
-        didSet {
-            guard host == nil, conversations.count < oldValue.count else { return }
-            let known = Set(conversations.map(\.id))
-            navigation.pruneClosedNotesPanels(keeping: known)
-            if let room = ChatNotes.shared.room, !known.contains(room), oldValue.contains(where: { $0.id == room }) {
-                ChatNotes.shared.discard()
-            }
-        }
+    // Every chat (ConversationStore.swift).
+    let store = ConversationStore()
+    private var storeChange: AnyCancellable?
+    public var conversations: [Conversation] {
+        get { store.conversations }
+        set { store.conversations = newValue }
     }
     @Published public var currentID: UUID {
         // Coming back to a chat starts again from its latest turns.
@@ -563,9 +560,11 @@ public final class Discussion: ObservableObject, RunHost {
         let drafted = loaded.filter { !$0.hasContent && saved[$0.id] != nil }
             + saved.keys.filter { id in !loaded.contains { $0.id == id } }.sorted { $0.uuidString < $1.uuidString }.map { Conversation(id: $0) }
         let fresh = blanks.first ?? drafted.first ?? Conversation()
-        conversations = [fresh] + drafted.filter { $0.id != fresh.id } + loaded.filter(\.hasContent)
+        store.conversations = [fresh] + drafted.filter { $0.id != fresh.id } + loaded.filter(\.hasContent)
         currentID = fresh.id
         navigationChange = navigation.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        store.removed = { [weak self] before in self?.chatsRemoved(before) }
         navigation.restoreClosedNotesPanels(keeping: Set(conversations.map(\.id)))
         roomDrafts = saved
         unreadRooms = parts.unread.loadUnread(known: known)
@@ -587,10 +586,11 @@ public final class Discussion: ObservableObject, RunHost {
     // A worker for one message in one chat: same accounts, sessions and test hooks, only that chat.
     init(workerFor host: Discussion, room: UUID) {
         model = host.model
-        conversations = host.conversations.filter { $0.id == room }
+        store.conversations = host.conversations.filter { $0.id == room }
         currentID = room
         self.host = host
         _ = parts   // Bind while the weak host is alive.
+        storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         answer = host.answer; models = host.models; turn = TurnContext(models: host.models)   // startTurn replaces it; hidden meetings keep it
         routeJudge = host.routeJudge
         useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
@@ -844,6 +844,15 @@ public final class Discussion: ObservableObject, RunHost {
 
     public var current: Conversation { conversation(currentID) }
     public func conversation(_ room: UUID) -> Conversation { conversations.first { $0.id == room } ?? Conversation() }
+
+    // Chats went (deleted, moved to another Mac): the notes panels kept closed for them and the open notes of one go too.
+    private func chatsRemoved(_ before: [Conversation]) {
+        let known = Set(conversations.map(\.id))
+        navigation.pruneClosedNotesPanels(keeping: known)
+        if let room = ChatNotes.shared.room, !known.contains(room), before.contains(where: { $0.id == room }) {
+            ChatNotes.shared.discard()
+        }
+    }
 
     func showNotesPanel(_ shown: Bool, room: UUID) {
         guard room == currentID, showingChat else { return }

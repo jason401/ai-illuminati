@@ -1446,6 +1446,10 @@ Why the chat window went with it: with the views in the app, the app would need 
 (measured), which the roadmap rules out; ChatGPT (school) and Gemini, asked, said the same and advised against hiding them
 behind `@_spi`. In the module the views use the state directly, and the app reaches the chat through the names below.
 
+`Discussion.conversations` (2026-12-29, E4c) keeps its name and type but is a computed property over the chat's
+`ConversationStore`, so the S1 snapshot lost its `@Published` mark; Discussion passes the store's changes on, so observers
+redraw as before and no app file used the `$conversations` publisher.
+
 Direction: AIChat → AIProjects (and Workspace, Runtime, Spaces, Accounts, Localization). Projects names no chat type.
 What the chat gets from the app, set by the app (the chat side names none of these app parts; unset it runs plainly):
 - `ChatSettings` (protocol, `AppModel` conforms: `extension AppModel: ChatSettings {}`): the 15 settings the chat reads

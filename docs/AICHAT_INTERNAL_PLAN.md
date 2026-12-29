@@ -438,6 +438,12 @@ protocol RunHost: AnyObject {
   `MeetingRunner`도 여기서. Meeting.swift의 `extension Discussion` 안에 public `Discussion.meets(_:)`·`autoPicked(_:picks:)`(docs/api)가 있으니,
   I5를 지키려고 이 둘은 Discussion.swift 본체로 옮긴다(이름·인자 그대로, S1 변화 0). 회의는 `runDebate`를 부른다(Meeting 157행,
   KnowledgeReview 1068행, ProjectMemoryCleanup 75행): E5b에서는 `RunHost`의 `runDebate` 줄로 지금 함수를 부르고, E5c1이 그 줄을 `DebateRun`으로 바꾼다.
+  **E5b 끝(2026-12-29, `MeetingRun`·`MeetingRunner` `2d9f66be` → `HeldMeetingRun` `e05b3d2f`)**: `holdMeeting`(Discussion.swift 본체)은 팀·숨은 방·worker·
+  새 `TurnContext`(models·자식 토큰·heldBy)·brief·카드를 만들고 `HeldMeetingRun.run`을 그 worker에서 시작한다. run·`close`는 `TurnContext`와 `RunHost`
+  (`runDebate`·`changeTurn`)만 쓰고, RunHost는 그대로 11줄. 계산은 `MeetingRun` static(`turnsPerAI`·`source`·`most`·`autoTeam`·`brief`·`values`·
+  `finalPrompt`, 옛 `meeting*` 이름), `prepareMeeting`은 `MeetingRunner`가 `MeetingRun.values`로 직접. 채팅 상태 함수(`meetingMembers`·`autoAllowed`·
+  `openMeeting`·`meetings(of:)`·`meetingRunning`·`childrenShown`·`childWorking`·`toggleChildren`·`removeMeetings`·`heldTeam`)와 public `meets`·`autoPicked`는
+  Discussion.swift 본체("MARK: Meetings")로. Meeting.swift `extension Discussion` 2 → 0, 단어 `Discussion` 11 → 8, E2 `own` 줄 23 → 22.
 - **E5c1 Debate·Vote**: 같은 토론 틀(발언 순서, 발언 길이, adversarial)을 나눠 쓴다. **E5c2 Collaboration·Sequential·옛 mode 1**.
 - **E5d 위임 → `SplitScheduler`**: `openSubRoom`·`queueSub`·`drainSubs`·`checkJoin`·`splitTurnEnded`·`stopSplits`와 `splitRecords`·`splitPlans`.
   카드·사이드바 화면(SubRoomViews, AgentRooms)은 `discussion`을 받는 View로 바꾸거나, 길면 E2 목록에 남기고 7.1에 적는다.

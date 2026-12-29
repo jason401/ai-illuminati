@@ -57,7 +57,7 @@ struct MeetingRun: ChatRun {
     }
 
     // The app's own pick for a meeting (or for everyone's views) when the members are automatic: AIs picked for automatic
-    // teams (autoPicked) and allowed here, signed in and not out of usage (unknown usage counts as half left), the most left first; one of each kind before
+    // teams (Discussion.autoPicked) and allowed here, signed in and not out of usage (unknown usage counts as half left), the most left first; one of each kind before
     // a second account of a kind, so different kinds of AI meet; at most `most`.
     static func autoTeam(_ accounts: [Account], usage: [String: AIUsage], most: Int = MeetingRun.most, picks: [String: Bool] = [:],
                          now: Date = Date(), allowed: (Account) -> Bool) -> [Account] {

@@ -12,7 +12,7 @@ import AIProjects
 // their answer once, 3) one AI (the one with the most usage left) writes the final answer,
 // 4) that AI updates the conversation's short summary, which is the context for the next question.
 // The chat rules from Settings go at the top of every message.
-public final class Discussion: ObservableObject {
+public final class Discussion: ObservableObject, RunHost {
     @Published public var conversations: [Conversation] {
         didSet {
             guard host == nil, conversations.count < oldValue.count else { return }

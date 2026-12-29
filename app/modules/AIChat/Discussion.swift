@@ -593,14 +593,14 @@ public final class Discussion: ObservableObject, RunHost {
         useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
     }
 
-    // The app's hidden meeting takes a running slot and stops with the app's other workers.
-    func backgroundMeetingWorker(_ room: UUID, cancellation: DebateCancellation) -> Discussion {
-        let worker = Discussion(workerFor: self, room: room)
-        worker.runCancellation = cancellation
-        worker.turn = TurnContext(room: room, cancellation: cancellation, models: worker.models, answer: worker.answer)
+    // Takes one of the `maxRunning` slots for `worker` (main thread), enforcing the same `hasWorkSlot` cap as `startTurn`.
+    func registerWorker(_ worker: Discussion, for room: UUID) -> Bool {
+        precondition(Thread.isMainThread)
+        guard hasWorkSlot, !runningRooms.contains(room) else { return false }
         workers[room] = worker
         runningRooms.insert(room)
-        return worker
+        stoppingRooms.remove(room)
+        return true
     }
 
     // A worker finished (called on the main thread).
@@ -2086,53 +2086,21 @@ public final class Discussion: ObservableObject, RunHost {
     }
 
     // Claude, ChatGPT, Gemini and Illuminati (the models on this Mac as one AI) meet, vote and give views alike.
-    public static func meets(_ account: Account) -> Bool { account.isCloud || ModelHub.isLocalAI(account) }
+    public static func meets(_ account: Account) -> Bool { MeetingRunner.meets(account) }
 
     // Whether the app may pick this account for an automatic team: as set in Settings → Chat (`picks` holds only the
     // switches the user changed), else on.
-    public static func autoPicked(_ account: Account, picks: [String: Bool]) -> Bool {
-        guard meets(account) else { return false }
-        return picks[account.id] ?? true
-    }
+    public static func autoPicked(_ account: Account, picks: [String: Bool]) -> Bool { MeetingRunner.autoPicked(account, picks: picks) }
 
     // Allowed in chat `room` for an automatic team: the chat's lock, and Ollama only while it is on.
     func autoAllowed(_ account: Account, room: UUID) -> Bool {
         (account.isCloud || model.localEnabled) && permits(account, room: room)
     }
 
-    // Makes the meeting's hidden chat for `turn` of chat `id` (on the main thread), with the chat's lock and the
-    // whole chat so far in its folder. Returns its id.
-    // `topic`: a meeting an answering AI convened (holdMeeting): its agenda is the first message, the user's message the context.
+    // Makes the meeting's hidden chat (body lives in MeetingRunner.openRoom).
     func openMeeting(for id: UUID? = nil, turn: ChatTurn? = nil, history: [ChatTurn] = [], topic: String? = nil,
                      appLock: EnterpriseLock? = nil) -> UUID {
-        var room = Conversation()
-        let chat = id.map { conversation($0) }
-        let agenda = topic ?? turn?.question ?? ""
-        room.title = L("회의: ", "Meeting: ") + String(agenda.prefix(40))
-        // An app cleanup has no parent chat. It points to itself so it stays hidden and can be discarded on its own.
-        room.meetingOf = MeetingLink(room: id ?? room.id, turn: turn?.id ?? UUID())
-        room.enterpriseLock = turn == nil ? appLock : chat?.enterpriseLock
-        if turn == nil { room.shareToDevices = false }
-        var config = ChatConfiguration()
-        config.mode = 1; config.modeVersion = 2; config.turnsPerAI = MeetingRun.turnsPerAI
-        room.configuration = config
-        var first = ChatTurn(question: agenda)
-        first.mode = 1; first.modeVersion = 2; first.askedAt = Date(); first.turnsPerAI = MeetingRun.turnsPerAI
-        first.images = turn?.images
-        room.turns = [first]
-        let source: String
-        if let turn, let chat {
-            source = "# \(chat.title)\n\n" + Self.transcript(history)
-                + (topic.map { "\n\n[User — the message being answered]\n" + turn.question + "\n\n[The meeting's agenda]\n" + $0 }
-                   ?? "\n\n[User — the meeting's topic]\n" + turn.question) + "\n"
-        } else {
-            source = "[App — meeting agenda]\n" + agenda + "\n"
-        }
-        Self.saveText(source, to: Self.chatFolder(room.id).appendingPathComponent(MeetingRun.source))
-        conversations.append(room)
-        ChatStore.save(room)
-        if let id { navigation.childrenClosed.remove(id) }
-        return room.id
+        MeetingRunner.openRoom(in: self, for: id, turn: turn, history: history, topic: topic, appLock: appLock)
     }
 
     // The meeting chats held for chat `id`, newest first: the sidebar lists them under it.
@@ -2168,22 +2136,9 @@ public final class Discussion: ObservableObject, RunHost {
         else { navigation.childrenClosed.remove(id); navigation.childrenOpen.insert(id) }
     }
 
-    // Removes the hidden meeting chats of a deleted chat (files, sessions and backups too).
-    // Returns how many could not be deleted (kept in the list).
+    // Removes the hidden meeting chats of a deleted chat (body lives in MeetingRunner.removeMeetings).
     @discardableResult
-    func removeMeetings(of id: UUID) -> Int {
-        var failed = 0
-        for meeting in conversations where meeting.meetingOf?.room == id {
-            guard (try? ChatStore.delete(meeting)) != nil else { failed += 1; continue }
-            conversations.removeAll { $0.id == meeting.id }
-            if currentID == meeting.id {
-                let fresh = Conversation()
-                conversations.insert(fresh, at: 0)
-                currentID = fresh.id
-            }
-        }
-        return failed
-    }
+    func removeMeetings(of id: UUID) -> Int { MeetingRunner.removeMeetings(of: id, in: self) }
 
     // Who meets for `asker`: the AIs it names (that may meet here, signed in), else the app's pick as for automatic
     // meetings (MeetingRun.autoTeam), at most `MeetingRun.most`; with `join` (the tool's default) the caller meets too, last.

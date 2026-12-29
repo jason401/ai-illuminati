@@ -209,3 +209,189 @@ func testMeetingTool() {
            "closing the answer stops its meetings and takes no new one")
     print("PASS: convene_meeting (own worker, state kept, quick format, card, result to the caller, budget, depth 1, stop, no slot)")
 }
+
+// MeetingRunner.runBackgroundMeeting (E5b): errors, nil brief, nil debate result, callback throws, and stops always
+// call finish in defer so the running slot and hidden chat are freed for the next run; manual KnowledgeReviewLink.run
+// and MeetingRunner share Discussion's 5-slot cap (`hasWorkSlot`).
+func testMeetingRunnerSlot() {
+    let home = URL(fileURLWithPath: AccountStore.home, isDirectory: true)
+    expect(ProcessInfo.processInfo.environment["AI_ILLUMINATI_TEST_HOME"] == home.path, "slot test uses the isolated test home")
+    @discardableResult func spin(_ seconds: TimeInterval, until done: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+        return done()
+    }
+    func hiddenMeetings(_ chat: Discussion) -> [Conversation] {
+        chat.conversations.filter { $0.meetingOf?.room == $0.id }
+    }
+    enum SampleError: Error { case briefFailed, callbackFailed }
+
+    let claude = Account(id: "slot-claude", provider: .claude, name: "C")
+    let codex = Account(id: "slot-codex", provider: .codex, name: "G")
+    let team = [claude, codex]
+    let model = AppModel(persist: false)
+    model.accounts = team
+    let chat = Discussion(model: model)
+    chat.configure { $0.mode = 0 }
+    let okReplies: (Account, String, WorkspaceBinding, RunCancellation, ((RunProgress) -> Void)?) -> Result<String, ModelFailure> = { account, prompt, _, _, _ in
+        if prompt.contains("[MEETING RESULT]") { return .success("[]") }
+        if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"done"}"#) }
+        return .success("\(account.name): ok")
+    }
+    chat.fakeModels.onWorkspace = okReplies
+
+    func verifyNextRunStarts(_ label: String) {
+        var completed = false
+        expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Follow-up after \(label)", team: team,
+                                                  brief: { _ in "follow-up brief" },
+                                                  onResult: { outcome in
+                                                      if case .completed = outcome { recording { completed = true } }
+                                                      return nil
+                                                  }), "next background run starts after \(label)")
+        expect(spin(30) { !chat.anyRunning && recording { completed } }, "next background run completes after \(label)")
+        expect(chat.runningRooms.isEmpty && hiddenMeetings(chat).isEmpty, "slot and hidden chat stay clean after \(label)")
+        // Also verify a normal user chat turn can take a slot and complete (the app's other work is unblocked).
+        let beforeTurns = chat.current.turns.count
+        expect(chat.startTurn(room: chat.currentID, question: "normal chat after \(label)") == nil,
+               "normal chat turn starts after \(label)")
+        expect(spin(30) { !chat.anyRunning && chat.current.turns.count == beforeTurns + 1 && chat.current.turns.last?.final != nil },
+               "normal chat turn completes after \(label)")
+    }
+
+    // 1) brief throws: defer frees slot and hidden chat.
+    var sawFailed = false
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Brief throws", team: team,
+                                              brief: { _ in throw SampleError.briefFailed },
+                                              onResult: { outcome in
+                                                  if case .failed = outcome { recording { sawFailed = true } }
+                                                  return nil
+                                              }), "throwing brief starts")
+    expect(spin(30) { !chat.anyRunning && recording { sawFailed } }, "throwing brief finishes and frees slot")
+    expect(chat.runningRooms.isEmpty && hiddenMeetings(chat).isEmpty, "throwing brief leaves no slot or hidden room")
+    verifyNextRunStarts("throwing brief")
+
+    // 2) brief returns nil: defer frees slot and hidden chat.
+    var sawEmptyBrief = false
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Nil brief", team: team,
+                                              brief: { _ in nil },
+                                              onResult: { outcome in
+                                                  if case .empty = outcome { recording { sawEmptyBrief = true } }
+                                                  return nil
+                                              }), "nil brief starts")
+    expect(spin(30) { !chat.anyRunning && recording { sawEmptyBrief } }, "nil brief finishes and frees slot")
+    expect(chat.runningRooms.isEmpty && hiddenMeetings(chat).isEmpty, "nil brief leaves no slot or hidden room")
+    verifyNextRunStarts("nil brief")
+
+    // 3) hold returns nil (every AI fails): defer frees slot and hidden chat.
+    chat.fakeModels.onWorkspace = { _, _, _, _, _ in .failure(.failed("provider down")) }
+    var sawEmptyDebate = false
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Nil debate", team: team,
+                                              brief: { _ in "brief" },
+                                              onResult: { outcome in
+                                                  if case .empty = outcome { recording { sawEmptyDebate = true } }
+                                                  return "no result"
+                                              }), "failing debate starts")
+    expect(spin(30) { !chat.anyRunning && recording { sawEmptyDebate } }, "failing debate finishes and frees slot")
+    expect(chat.runningRooms.isEmpty && hiddenMeetings(chat).isEmpty, "failing debate leaves no slot or hidden room")
+    chat.fakeModels.onWorkspace = okReplies
+    verifyNextRunStarts("nil debate")
+
+    // 4) onResult throws after a completed debate: defer still frees slot and hidden chat.
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Callback throws", team: team,
+                                              brief: { _ in "brief" },
+                                              onResult: { _ in throw SampleError.callbackFailed }), "throwing callback starts")
+    expect(spin(30) { !chat.anyRunning }, "throwing callback finishes and frees slot")
+    expect(chat.runningRooms.isEmpty && hiddenMeetings(chat).isEmpty, "throwing callback leaves no slot or hidden room")
+    verifyNextRunStarts("throwing callback")
+
+    // 5) stopped mid-meeting (cancelAll): defer frees slot and hidden chat.
+    var entered = false, sawStopped = false
+    chat.fakeModels.onWorkspace = { _, _, _, token, _ in
+        recording { entered = true }
+        let deadline = Date().addingTimeInterval(20)
+        while !token.isCancelled && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        return .failure(.failed("Cancelled"))
+    }
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Stopped meeting", team: team,
+                                              brief: { _ in "brief" },
+                                              onResult: { outcome in
+                                                  if case .stopped = outcome { recording { sawStopped = true } }
+                                                  return nil
+                                              }), "stoppable meeting starts")
+    expect(spin(30) { recording { entered } && chat.runningRooms.count == 1 }, "stoppable meeting holds 1 slot")
+    chat.cancelAll()
+    expect(spin(30) { !chat.anyRunning && recording { sawStopped } }, "stopped meeting finishes and frees slot")
+    expect(chat.runningRooms.isEmpty && hiddenMeetings(chat).isEmpty, "stopped meeting leaves no slot or hidden room")
+    chat.fakeModels.onWorkspace = okReplies
+    verifyNextRunStarts("stopped meeting")
+
+    // 6) Concurrent cap of 5: MeetingRunner and manual KnowledgeReviewLink.run both enforce hasWorkSlot.
+    let fm = FileManager.default, memory = MemoryStore.shared, previousMemory = memory.snapshot
+    let aside = home.appendingPathComponent("slot-aside-\(UUID().uuidString.prefix(8))")
+    let moved = [SkillStore.folder, KnowledgeCandidates.file(nil), KnowledgeReview.file,
+                 KnowledgeReview.attemptFile, KnowledgeReview.logFile]
+    try? fm.createDirectory(at: aside, withIntermediateDirectories: true)
+    for (i, url) in moved.enumerated() where fm.fileExists(atPath: url.path) {
+        try! fm.moveItem(at: url, to: aside.appendingPathComponent("\(i)"))
+    }
+    defer {
+        chat.runningRooms = []
+        chat.subWaiting = []
+        chat.importingMaterials = false
+        memory.update { $0 = previousMemory }
+        for (i, url) in moved.enumerated() {
+            try? fm.removeItem(at: url)
+            if fm.fileExists(atPath: aside.appendingPathComponent("\(i)").path) { try? fm.moveItem(at: aside.appendingPathComponent("\(i)"), to: url) }
+        }
+        try? fm.removeItem(at: aside)
+    }
+    memory.update { $0 = MemoryData() }
+    let plain = Conversation(turns: [ChatTurn(question: "q")])
+    chat.conversations.append(plain)
+    let row = KnowledgeCandidate(kind: .skill, content: ["name": "slot-cap-skill", "description": "Use for slot test", "body": "Body.", "scope": "global"],
+                                 evidence: "ok", accountID: claude.id, accountName: "C", chatID: plain.id, turnID: UUID(), todoID: nil)
+    expect(KnowledgeCandidates.shared.submit(row, project: nil) == nil, "slot-cap candidate submitted")
+
+    let full = Set((0..<Discussion.maxRunning).map { _ in UUID() })
+    chat.runningRooms = full
+    expect(!chat.hasWorkSlot, "5 running chats fill all work slots")
+    expect(!MeetingRunner.runBackgroundMeeting(in: chat, topic: "Over cap", team: team, brief: { _ in "b" }),
+           "MeetingRunner refuses to open past the concurrent cap of \(Discussion.maxRunning)")
+    expect(chat.runningRooms == full && hiddenMeetings(chat).isEmpty, "refused MeetingRunner leaves runningRooms and conversations unchanged")
+    expect(!KnowledgeReviewLink.run(in: chat) && !KnowledgeReviewLink.running && chat.runningRooms == full && hiddenMeetings(chat).isEmpty,
+           "manual KnowledgeReviewLink.run cannot open past the concurrent cap of \(Discussion.maxRunning)")
+
+    let four = Set(Array(full).prefix(Discussion.maxRunning - 1))
+    chat.runningRooms = four
+    chat.subWaiting = [(UUID(), "waiting sub")]
+    expect(!KnowledgeReviewLink.run(in: chat) && !KnowledgeReviewLink.running && chat.runningRooms == four,
+           "manual KnowledgeReviewLink.run respects slots reserved for waiting sub-rooms")
+    chat.subWaiting = []
+    chat.runningRooms = []
+    chat.importingMaterials = true
+    expect(!KnowledgeReviewLink.run(in: chat) && !KnowledgeReviewLink.running,
+           "manual KnowledgeReviewLink.run waits while importing materials")
+    chat.importingMaterials = false
+
+    // With 4 chats running, a failing background meeting in the 5th slot frees it so a normal chat turn can take the 5th slot.
+    chat.runningRooms = four
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Fail in 5th slot", team: team,
+                                              brief: { _ in throw SampleError.briefFailed }),
+           "background meeting takes the 5th slot")
+    expect(chat.runningRooms.count == Discussion.maxRunning, "background meeting holds the 5th slot")
+    expect(spin(30) { chat.runningRooms == four }, "failing background meeting frees the 5th slot back to 4")
+    let turnsBeforeFifth = chat.current.turns.count
+    expect(chat.startTurn(room: chat.currentID, question: "normal chat in freed 5th slot") == nil,
+           "normal chat turn takes the freed 5th slot")
+    expect(spin(30) { chat.runningRooms == four && chat.current.turns.count == turnsBeforeFifth + 1 && chat.current.turns.last?.final != nil },
+           "normal chat turn completes in the freed 5th slot")
+
+    // With 4 chats running, manual review takes the 5th slot, finishes, and frees back to 4.
+    chat.fakeModels.onWorkspace = okReplies
+    chat.runningRooms = four
+    expect(KnowledgeReviewLink.run(in: chat), "manual review starts when 1 of \(Discussion.maxRunning) slots is free")
+    expect(chat.runningRooms.count == Discussion.maxRunning, "manual review holds the 5th slot immediately on start")
+    expect(spin(30) { !KnowledgeReviewLink.running && chat.runningRooms == four }, "manual review finishes and frees the 5th slot back to 4")
+    expect(hiddenMeetings(chat).isEmpty, "manual review cleaned up its hidden room")
+    print("PASS: MeetingRunner slot lifecycle (throw, nil brief, nil debate, callback throw, stop, 5th-slot recovery, 5-slot cap for manual KnowledgeReview)")
+}

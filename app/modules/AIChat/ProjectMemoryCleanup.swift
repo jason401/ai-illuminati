@@ -12,7 +12,7 @@ public enum ProjectMemoryCleanupLink {
     public static func runIfIdle(in discussion: Discussion, project: String? = nil, manual: Bool = false) -> Bool {
         precondition(Thread.isMainThread)
         let todo = TodoStore.shared.current
-        guard !discussion.anyRunning, !todo.items.contains(where: { $0.state == .running }) else { return false }
+        guard discussion.hasWorkSlot, !discussion.anyRunning, !todo.items.contains(where: { $0.state == .running }) else { return false }
         MeetingRunner.discardLeftovers(in: discussion)
         let groups = SidebarProjects.group(discussion.listedConversations.filter(\.hasContent), todo: todo, pinned: []).projects
         let now = Date()
@@ -43,45 +43,56 @@ public enum ProjectMemoryCleanupLink {
             guard ProjectMemoryCleanup.due(group.id, answers: answers, manual: manual, now: now,
                                            size: { ProjectMemory.line($0).count }) else { continue }
             guard ProjectMemory.allowsSaving(group.id, lock: enterpriseLock) else { continue }
+            // `hasWorkSlot` and `team.count >= 2` are already verified on the main thread, so `start` cannot be refused here;
+            // recording first ensures an unwritable attempt file stops the meeting from launching repeatedly.
             guard ProjectMemoryCleanup.recordAttempt(group.id, at: now) else { continue }
             let tasks = todo.items.filter { group.lists.contains($0.listID) }
-            start(in: discussion, group: group, chats: chats, tasks: tasks, lock: lock, team: team,
-                  since: since, now: now, manual: manual)
-            return true
+            if start(in: discussion, group: group, chats: chats, tasks: tasks, lock: lock, team: team,
+                     since: since, now: now, manual: manual) { return true }
         }
         return false
     }
 
     private static func start(in discussion: Discussion, group: ProjectGroup, chats: [Conversation], tasks: [TodoItem],
-                              lock: EnterpriseLock?, team: [Account], since: Date, now: Date, manual: Bool) {
+                              lock: EnterpriseLock?, team: [Account], since: Date, now: Date, manual: Bool) -> Bool {
         let topic = L("프로젝트 메모리 정리", "Project memory cleanup")
-        let meeting = MeetingRunner.open(in: discussion, topic: topic, appLock: lock)
-        let token = meeting.token
         let notes = ProjectMemoryStore.shared.notes(group.id), uses = ProjectMemoryStore.shared.usage(group.id)
-        DispatchQueue.global(qos: .utility).async {
-            var applied = false
-            defer {
-                if !applied { _ = ProjectMemoryCleanup.recordAttempt(group.id, at: Date()) }
+        let inputLock = NSLock()
+        var prepared: (text: String, chats: Set<UUID>, commits: [String])?
+        return MeetingRunner.runBackgroundMeeting(
+            in: discussion, topic: topic, appLock: lock, team: team,
+            brief: { token in
+                let input = material(group: group, notes: notes, uses: uses, chats: chats, tasks: tasks, since: since, now: now, token: token)
+                inputLock.lock(); prepared = input; inputLock.unlock()
+                guard !token.isCancelled else { return nil }
+                return MeetingRunner.projectBrief(input.text)
+            },
+            onResult: { outcome in
+                var applied = false
+                defer {
+                    if !applied { _ = ProjectMemoryCleanup.recordAttempt(group.id, at: Date()) }
+                }
+                guard case .completed(let result) = outcome else {
+                    if case .stopped = outcome { return nil }
+                    return L("정리 회의에서 유효한 변경 목록을 받지 못했어요.",
+                             "The cleanup meeting did not return a valid change list.")
+                }
+                let input = { inputLock.lock(); defer { inputLock.unlock() }; return prepared }()
+                guard let input, let edits = edits(from: result.text) else {
+                    return L("정리 회의에서 유효한 변경 목록을 받지 못했어요.",
+                             "The cleanup meeting did not return a valid change list.")
+                }
+                switch ProjectMemoryCleanup.apply(edits, meeting: result.room, attendees: result.attendees, chats: input.chats,
+                                                  commits: input.commits, project: group.id, manual: manual, now: now) {
+                case .applied(let record):
+                    applied = true
+                    if record.held?.isEmpty == false { KnowledgeInbox.shared.reload() }   // kind changes wait for the user
+                    return nil
+                case .refused(let reason):
+                    return L("메모리 정리를 적용하지 못했어요. ", "Could not apply the memory cleanup. ") + reason
+                }
             }
-            let input = material(group: group, notes: notes, uses: uses, chats: chats, tasks: tasks, since: since, now: now, token: token)
-            guard !token.isCancelled else { meeting.finish(); return }
-            let result = meeting.hold(topic, brief: MeetingRunner.projectBrief(input.text), team: team)
-            guard !token.isCancelled else { meeting.finish(); return }
-            guard let result, let edits = edits(from: result.text) else {
-                meeting.finish(error: L("정리 회의에서 유효한 변경 목록을 받지 못했어요.",
-                                               "The cleanup meeting did not return a valid change list."))
-                return
-            }
-            switch ProjectMemoryCleanup.apply(edits, meeting: meeting.room, attendees: result.attendees, chats: input.chats,
-                                              commits: input.commits, project: group.id, manual: manual, now: now) {
-            case .applied(let record):
-                applied = true
-                meeting.finish()
-                if record.held?.isEmpty == false { KnowledgeInbox.shared.reload() }   // kind changes wait for the user
-            case .refused(let reason):
-                meeting.finish(error: L("메모리 정리를 적용하지 못했어요. ", "Could not apply the memory cleanup. ") + reason)
-            }
-        }
+        )
     }
 
     private static func completed(_ turn: ChatTurn, since: Date, fallback: Date) -> Bool {

@@ -3696,7 +3696,9 @@ func testGoalAutoNext() {
     // One goal of two items: A starts (it answered last, B's pace is not twice its own), item 1 is done, then `after` sets the
     // readings the next pick sees. Returns who answered, in order, the turn's log and the line a move shows.
     // `members`: checked in the chat (A works, B reviews), with C outside them and the most left; `lead`: the lead set by hand.
+    var reviewedBy: [String] = []
     func run(_ label: String, user: Bool, after: [String: AIUsage], members: Bool = false, lead: String? = nil) -> (calls: [String], log: [String], line: String) {
+        reviewedBy = []
         let model = AppModel()
         model.accounts = members ? [a, b, c] : [a, b]
         model.latestUsage = [a.id: reading(five: 100, week: 50), b.id: reading(five: 100, week: 60), c.id: reading(five: 100, week: 100)]
@@ -3707,7 +3709,7 @@ func testGoalAutoNext() {
         let lock = NSLock()
         var calls: [String] = []
         chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
-            if prompt.hasPrefix("[REVIEW]") { return .success("No issues.") }
+            if prompt.hasPrefix("[REVIEW]") { lock.lock(); reviewedBy.append(account.id); lock.unlock(); return .success("No issues.") }
             lock.lock(); calls.append(account.id); let n = calls.count; lock.unlock()
             let context = ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account)
             if n == 1 {
@@ -3741,8 +3743,17 @@ func testGoalAutoNext() {
     // over (never C, though it has the most left); a lead set by hand goes on at 8% like an @.
     let crew = run("Crew", user: false, after: [a.id: reading(five: 8, week: 50), b.id: reading(five: 100, week: 60), c.id: reading(five: 100, week: 100)], members: true)
     expect(crew.calls == [a.id, b.id] && crew.log.contains(crew.line), "members, A at 8%: B starts item 2, not C: \(crew.calls) \(crew.log)")
+    expect(reviewedBy == [a.id], "members, B took over: A reviews B's work: \(reviewedBy)")
     let set = run("Set lead", user: false, after: [a.id: reading(five: 8, week: 50), b.id: reading(five: 100, week: 60), c.id: reading(five: 100, week: 100)], members: true, lead: a.id)
-    expect(set.calls == [a.id, a.id] && !set.log.contains(set.line), "members, lead A set by hand: it goes on at 8%: \(set.calls)")
+    expect(set.calls == [a.id, a.id] && !set.log.contains(set.line) && reviewedBy == [b.id], "members, lead A set by hand: it goes on at 8%, B reviews: \(set.calls) \(reviewedBy)")
+    // The app's lead for the user's new message may move for twice the pace; a goal's resume or a TODO's run keeps it.
+    let paceModel = AppModel()
+    paceModel.accounts = [a, b]
+    paceModel.latestUsage = [a.id: reading(five: 40, week: 20), b.id: reading(five: 100, week: 100)]
+    let paceChat = Discussion(model: paceModel)
+    paceChat.configure { $0.mode = 0; $0.memberIDs = [a.id, b.id]; $0.lastSoloAccountID = a.id }
+    expect(paceChat.crew(project: true)?.lead == b.id && paceChat.crew(project: true, room: paceChat.currentID, fresh: false)?.lead == a.id,
+           "the lead: B for a new message (over twice A's pace), A kept for a resume")
     print("PASS: goal's next item checks Auto's account against 10% (moves before a failure, keeps at 40%, @ named stays, an app-picked lead moves within the members)")
 }
 

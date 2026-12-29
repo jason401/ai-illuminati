@@ -456,6 +456,8 @@ extension Discussion {
         var preferredByUser = preferred != nil && pickedBy == .user
         let crew = pickedBy == .app ? Set(mentions + reviewers) : nil
         let pickedLocal = model.accounts.first { $0.id == preferred && $0.isLocal }
+        // After an app-picked lead handed over to a member, the lead it replaced reviews (requestedReview, reviewChanges skip the worker).
+        let reviewers = crew != nil && pickedLocal == nil ? mentions + reviewers.filter { !mentions.contains($0) } : reviewers
         let workers = TodoStore.shared.current.workers(room: id)
         if let pickedLocal {
             let name = label(pickedLocal)

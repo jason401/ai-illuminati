@@ -263,7 +263,8 @@ extension Discussion {
     // picks it like Auto (AccountRule: the one who worked last while it keeps 10%, else the best pace; PickSource.app).
     // nil: fewer than two members take part (or no lead in a project).
     func crew(project: Bool) -> (lead: String, others: [String])? { crew(project: project, room: currentID) }
-    func crew(project: Bool, room: UUID) -> (lead: String, others: [String])? {
+    // `fresh`: the user's own new message (AccountRule may move for twice the pace); a goal's resume or a TODO's run keeps the lead.
+    func crew(project: Bool, room: UUID, fresh: Bool = true) -> (lead: String, others: [String])? {
         let ready = standingMembers(room: room)
         let config = configuration(of: room)
         // In a project Illuminati works with hands like the others (it leads by the same ranking, AutoPick.choose) and reviews;
@@ -271,7 +272,7 @@ extension Discussion {
         let able = ready.compactMap { id in model.accounts.first { $0.id == id } }
             .filter { !project || $0.isCloud || (ModelHub.isLocalAI($0) || $0.id == config.leadID) && ModelHub.localTools($0) }
         guard let lead = able.first(where: { $0.id == config.leadID })
-                ?? AutoPick.choose(able, usage: model.latestUsage, lock: nil, current: config.lastSoloAccountID, rank: .resetPace, moment: .newMessage)
+                ?? AutoPick.choose(able, usage: model.latestUsage, lock: nil, current: config.lastSoloAccountID, rank: .resetPace, moment: fresh ? .newMessage : .continuing)
                 ?? able.first else { return nil }
         let others = (project ? able.map(\.id) : ready).filter { $0 != lead.id }
         if project && (others.isEmpty || lead.isLocal && !able.contains { $0.isCloud }) { return nil }
@@ -894,7 +895,7 @@ extension Discussion {
         var helper = ""
         if Self.asksAboutYouTube(question), let gemini = model.accounts.first(where: { ModelHub.info($0).abilities.contains(.youtube) }), !mentions.contains(gemini.id),
            mentions.isEmpty ? soloNext(room: id)?.id != gemini.id : true,   // Gemini answering itself searches on its own
-           model.latestUsage[gemini.id]?.needsLogin != true, permits(gemini, room: id),
+           model.latestUsage[gemini.id]?.needsLogin != true, AccountRule.spent(model.latestUsage[gemini.id]) == nil, permits(gemini, room: id),
            AICapabilities.rule(gemini, .web) != .off {
             changeTurn(id, index) { $0.status = L("Gemini가 유튜브를 찾는 중…", "Gemini is searching YouTube…") }
             let result = turn.models.answer(gemini, prompt: """

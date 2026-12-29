@@ -1435,7 +1435,7 @@ public final class Discussion: ObservableObject {
         let handLocal = plain && project ? Self.handPickedLocal(mentioned: mentioned, members: pickedMembers, leadID: leadID, accounts: model.accounts) : nil
         let todo = TodoStore.shared.current.items.first { $0.room == id && $0.state == .running }
         let todoRun = todo != nil
-        let crew = plain && mentioned.isEmpty ? self.crew(project: project, room: id) : nil
+        let crew = plain && mentioned.isEmpty ? self.crew(project: project, room: id, fresh: !todoRun && !ChatGoal.isResume(question)) : nil
         if let crew, configuration(of: id).lastSoloAccountID != crew.lead { configure(room: id) { $0.lastSoloAccountID = crew.lead } }
         let members = crew.map { project ? [$0.lead] : [$0.lead] + $0.others } ?? []
         let localChecker = handLocal == nil ? nil : Self.localReviewer(members: pickedMembers, accounts: model.accounts,

@@ -1646,6 +1646,69 @@ func testQueuedMessages() {
     print("PASS: queued messages (sent together, keeps its place, saved, Stop keeps them, Send now, batches by way, steering read and unread)")
 }
 
+// The reply so far saved while it is written (ConversationStore.changeWriting, known issue A4): timed per chat, the save
+// that waits for its time keeps the chat's time and place, and an answer's full save drops the one still waiting.
+func testPartialSaves() {
+    let every = ConversationStore.partialSaveEvery
+    ConversationStore.partialSaveEvery = 0.3
+    defer { ConversationStore.partialSaveEvery = every }
+    let host = ConversationStore()
+    func chat(_ title: String) -> Conversation { var c = Conversation(); c.title = title; c.turns = [ChatTurn(question: title)]; return c }
+    let a = chat("A"), b = chat("B"), c = chat("C"), d = chat("D")
+    host.conversations = [b, a]
+    let worker = ConversationStore(); worker.forward = host   // as an answer's worker (Discussion), so its saves go to the host
+    func ids() -> [UUID] { host.conversations.map(\.id) }
+    func updated(_ id: UUID) -> Date? { host.conversations.first { $0.id == id }?.updatedAt }
+    func saved(_ id: UUID) -> String? { ChatStore.loadAll().first { $0.id == id }?.turns.first?.partial }
+    func settle(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+    let file = URL(fileURLWithPath: ChatStore.dir).appendingPathComponent(a.id.uuidString + ".json")
+
+    // A writes; the user sends in B, which goes up; A's waiting save writes its text and leaves B on top.
+    worker.changeWriting(a.id, 0) { $0.partial = "x" }   // the first piece is due: saved and moved up
+    expect(saved(a.id) == "x" && ids() == [a.id, b.id], "the first piece is saved at once and its chat goes up")
+    host.change(b.id, save: true) { $0.turns.append(ChatTurn(question: "B2")) }
+    let written = updated(a.id)
+    worker.changeWriting(a.id, 0) { $0.partial = "x y" }   // too soon: waits for its time
+    expect(saved(a.id) == "x" && ids() == [b.id, a.id], "a piece that comes too soon waits")
+    settle(0.6)
+    expect(saved(a.id) == "x y", "the waiting save wrote the text so far: \(String(describing: saved(a.id)))")
+    expect(ids() == [b.id, a.id] && updated(a.id) == written, "the waiting save kept A's time and place")
+
+    // A writes once more and ends; B goes up again; the save A queued before it ended writes nothing and moves nothing.
+    settle(0.35)
+    worker.changeWriting(a.id, 0) { $0.partial = "x y z" }   // due again: up, as before
+    worker.changeWriting(a.id, 0) { $0.partial = "x y z w" }  // queued
+    worker.changeTurn(a.id, 0, save: true) { $0.partial = "done" }   // the answer's full save
+    let finished = updated(a.id)
+    expect(saved(a.id) == "done" && ids().first == a.id, "the ended answer is saved and up")
+    try? FileManager.default.removeItem(at: file)
+    host.change(b.id, save: true) { $0.turns.append(ChatTurn(question: "B3")) }
+    settle(0.6)
+    expect(ids() == [b.id, a.id] && updated(a.id) == finished, "A's dropped save did not move it back up or change its time")
+    expect(!FileManager.default.fileExists(atPath: file.path), "the dropped save wrote nothing")
+
+    // A piece written off the main thread is still on its way when a full save of the chat runs on main: it gets its own save.
+    settle(0.35)
+    let sent = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async { worker.changeWriting(a.id, 0) { $0.partial = "late" }; sent.signal() }
+    sent.wait()   // its edit now waits for main
+    host.change(a.id, save: true) { _ in }
+    settle(0.6)
+    expect(host.conversations.first { $0.id == a.id }?.turns.first?.partial == "late" && saved(a.id) == "late",
+           "a piece on its way during a full save is saved after it: \(String(describing: saved(a.id)))")
+
+    // Two chats answering at once in one store: each has its own time, so both are saved within the window.
+    host.conversations += [c, d]
+    host.changeWriting(c.id, 0) { $0.partial = "c1" }
+    host.changeWriting(d.id, 0) { $0.partial = "d1" }
+    expect(saved(c.id) == "c1" && saved(d.id) == "d1", "both chats' first pieces are saved at once")
+    host.changeWriting(c.id, 0) { $0.partial = "c2" }
+    host.changeWriting(d.id, 0) { $0.partial = "d2" }
+    settle(0.6)
+    expect(saved(c.id) == "c2" && saved(d.id) == "d2", "both chats' later pieces are saved within the window: \(String(describing: saved(c.id))) \(String(describing: saved(d.id)))")
+    print("PASS: partial saves (per chat, the waiting save keeps time and place, an ended answer drops it)")
+}
+
 // The way picked before sending (the chip, "/work ") and meetings (Meeting.swift), with fake answers.
 func testPickedRoute() {
     let offered = RouteChoice.offered(project: true)

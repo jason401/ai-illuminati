@@ -14,10 +14,11 @@ final class ConversationStore: ObservableObject {
     var removed: ((_ before: [Conversation]) -> Void)?
     // A worker's: the host's store, which every change goes to.
     weak var forward: ConversationStore?
-    // A worker: when the reply so far was last saved while it was written (changeWriting); each worker keeps its own,
-    // so two chats answering at once never hold back each other's saves.
-    private var partialSavedAt = Date.distantPast
-    private var partialSaveQueued = false
+    // The host's, per chat: when the reply so far was last saved while it was written (changeWriting) and the ticket of
+    // the save waiting for its time, so two chats answering at once never hold back each other's saves. A worker hands
+    // changeWriting on, so this lives where every save of the chat happens.
+    private var partialSaves: [UUID: (savedAt: Date, queued: Int?)] = [:]
+    private var partialSaveTicket = 0
     private let partialSaveLock = NSLock()
 
     // Changes chat `id` on the main thread (now when on it); `save` writes it and moves it to the top of the list.
@@ -27,6 +28,8 @@ final class ConversationStore: ObservableObject {
             guard let i = self.conversations.firstIndex(where: { $0.id == id }) else { return }
             edit(&self.conversations[i])
             if save {
+                // Saved now: a partial save still waiting has nothing left to keep and must not move the chat up later.
+                self.partialSaved(id)
                 self.conversations[i].updatedAt = Date()
                 ChatStore.save(self.conversations[i])
                 if i > 0 {
@@ -47,17 +50,36 @@ final class ConversationStore: ObservableObject {
     static var partialSaveEvery: TimeInterval = 2
     // Text that comes sooner is saved when the time is up, also when nothing more comes (a tool running, the network waiting).
     func changeWriting(_ id: UUID, _ index: Int, _ edit: @escaping (inout ChatTurn) -> Void) {
+        if let forward { return forward.changeWriting(id, index, edit) }
+        // On main with the edit, like every full save (change): a save never drops a ticket whose text is still on its way.
+        guard Thread.isMainThread else { return DispatchQueue.main.async { self.changeWriting(id, index, edit) } }
         partialSaveLock.lock()
-        let wait = Self.partialSaveEvery - Date().timeIntervalSince(partialSavedAt)
-        let due = wait <= 0, later = !due && !partialSaveQueued
-        if due { partialSavedAt = Date() }
-        if later { partialSaveQueued = true }
+        let last = partialSaves[id] ?? (Date.distantPast, nil)
+        let wait = Self.partialSaveEvery - Date().timeIntervalSince(last.savedAt)
+        let due = wait <= 0, later = !due && last.queued == nil
+        if later { partialSaveTicket += 1 }
+        let ticket = partialSaveTicket
+        if due { partialSaves[id] = (Date(), nil) }
+        if later { partialSaves[id] = (last.savedAt, ticket) }
         partialSaveLock.unlock()
         changeTurn(id, index, save: due, edit)
         guard later else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-            self.partialSaveLock.lock(); self.partialSavedAt = Date(); self.partialSaveQueued = false; self.partialSaveLock.unlock()
-            self.change(id, save: true) { _ in }
+            self.partialSaveLock.lock()
+            let mine = self.partialSaves[id]?.queued == ticket
+            if mine { self.partialSaves[id] = (Date(), nil) }
+            self.partialSaveLock.unlock()
+            // Only the text so far: the chat keeps its time and place. An answer that ended meanwhile was saved in full
+            // (change), which dropped this ticket.
+            guard mine, let c = self.conversations.first(where: { $0.id == id }) else { return }
+            ChatStore.save(c)
         }
+    }
+
+    // A full save of chat `id`: the partial save waiting for it (if any) is dropped and the next waits from now.
+    private func partialSaved(_ id: UUID) {
+        partialSaveLock.lock()
+        if partialSaves[id] != nil { partialSaves[id] = (Date(), nil) }
+        partialSaveLock.unlock()
     }
 }

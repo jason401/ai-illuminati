@@ -943,6 +943,9 @@ func testProjectMemoryCleanup() {
         }, "each note line ends with its use, or (never used), and every speaker is told it is only one sign")
         expect(prompts.contains { $0.1.contains("[MEETING RESULT]") && $0.1.contains("never a reason on its own to archive") },
                "the result prompt says use is only one sign")
+        expect(prompts.filter { $0.1.contains("[MEETING RESULT]") }.count == 1
+               && prompts.contains { $0.1.contains("\n" + ProjectMemoryCleanupLink.resultPrompt + "\n") },
+               "the cleanup brings its own result prompt, sent whole once (Debate names no cleanup)")
         expect(speeches.allSatisfy { _, prompt, _ in
             prompt.contains(staleText) && prompt.contains(staleTag) && prompt.contains("missing evidence alone never justifies removing")
                 && prompt.split(separator: "\n").filter { $0.contains("kept fixture note") }.allSatisfy { !$0.contains("(evidence missing:") }

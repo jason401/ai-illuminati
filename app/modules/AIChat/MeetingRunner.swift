@@ -41,7 +41,7 @@ struct MeetingRunner {
         topic: String,
         appLock: EnterpriseLock? = nil,
         team: [Account],
-        resultPrompt: String? = nil,
+        resultPrompt: String,
         minSpeakers: Int? = nil,
         prepare: ((DebateCancellation) throws -> Void)? = nil,
         briefOnMain: Bool = false,
@@ -249,7 +249,7 @@ struct MeetingRunner {
 
     // The meeting's discussion of `topic`, off the main thread: the first cloud AI hosts it; an AI alone speaks once.
     // nil when it could not write a result (or was stopped: `token`).
-    private func hold(_ topic: String, brief: String, team: [Account], resultPrompt: String? = nil,
+    private func hold(_ topic: String, brief: String, team: [Account], resultPrompt: String,
                       minSpeakers: Int? = nil) -> (text: String, images: [ChatImage], attendees: [String])? {
         let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
         let perAI = team.count == 1 ? 1 : MeetingRun.turnsPerAI

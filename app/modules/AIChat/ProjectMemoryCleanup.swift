@@ -60,7 +60,7 @@ public enum ProjectMemoryCleanupLink {
         let inputLock = NSLock()
         var prepared: (text: String, chats: Set<UUID>, commits: [String])?
         return MeetingRunner.runBackgroundMeeting(
-            in: discussion, topic: topic, appLock: lock, team: team,
+            in: discussion, topic: topic, appLock: lock, team: team, resultPrompt: resultPrompt,
             brief: { token in
                 let input = material(group: group, notes: notes, uses: uses, chats: chats, tasks: tasks, since: since, now: now, token: token)
                 inputLock.lock(); prepared = input; inputLock.unlock()

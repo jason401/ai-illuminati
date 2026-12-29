@@ -693,6 +693,19 @@ func testPhoneServer() {
            && call("POST", "/api/chat/\(named.id.uuidString)/pin", ["pinned": true]).0 == 200 && chat.conversation(named.id).pinned == true
            && call("POST", "/api/chat/\(named.id.uuidString)/pin", ["pinned": false]).0 == 200 && chat.conversation(named.id).pinned == nil,
            "phone server: pin sets the state the phone shows, so a second tap does not undo the first")
+    // Renaming and pinning are not new activity (ConversationStore): the chat keeps its time and place in the list.
+    let order = chat.conversations.map(\.id), stamp = chat.conversation(named.id).updatedAt
+    func onDisk() -> Conversation? { ChatStore.loadAll().first { $0.id == named.id } }
+    expect(chat.rename(named.id, to: "Kept place") && onDisk()?.title == "Kept place"
+           && chat.setPinned(named.id, true) && onDisk()?.pinned == true && chat.setPinned(named.id, false) && onDisk()?.pinned == nil
+           && chat.conversations.map(\.id) == order && chat.conversation(named.id).updatedAt == stamp,
+           "rename and pin are each saved and keep the order and updatedAt")
+    var meetingRoom = Conversation(); meetingRoom.turns = [ChatTurn(question: "Held")]; meetingRoom.meetingOf = MeetingLink(room: named.id, turn: named.turns[0].id)
+    chat.conversations.append(meetingRoom)
+    expect(!chat.rename(named.id, to: " \n ") && chat.conversation(named.id).title == "Kept place" && !chat.setPinned(meetingRoom.id, true)
+           && chat.conversation(meetingRoom.id).pinned == nil && !chat.setPinned(UUID(), true) && !chat.rename(UUID(), to: "x"),
+           "an empty name, a meeting's chat and a chat that is gone are refused")
+    chat.conversations.removeAll { $0.id == meetingRoom.id }
     chat.runningRooms.insert(named.id)
     expect(call("POST", "/api/chat/\(named.id.uuidString)/delete").0 == 409 && chat.conversations.contains { $0.id == named.id },
            "phone server: a chat answering is not deleted")

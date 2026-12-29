@@ -918,26 +918,15 @@ public final class Discussion: ObservableObject, RunHost {
         _ = rename(id, to: field.stringValue)
     }
 
-    // The new name itself (the phone's rename, and the window above): false for an empty name or a chat that is gone.
-    func rename(_ id: UUID, to text: String) -> Bool {
-        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let index = conversations.firstIndex(where: { $0.id == id }) else { return false }
-        conversations[index].title = String(name.prefix(80))
-        ChatStore.save(conversations[index])
-        return true
-    }
+    // The new name itself (the phone's rename, and the window above; ConversationStore.rename).
+    func rename(_ id: UUID, to text: String) -> Bool { store.rename(id, to: text) }
 
     func togglePin(_ id: UUID) {
         _ = setPinned(id, conversations.first { $0.id == id }?.pinned != true)
     }
 
     // Pinned or not as asked (the phone sends the state it shows, so a second tap from a stale list does not undo the first).
-    func setPinned(_ id: UUID, _ on: Bool) -> Bool {
-        guard let i = conversations.firstIndex(where: { $0.id == id }), conversations[i].hasContent, conversations[i].meetingOf == nil else { return false }
-        conversations[i].pinned = on ? true : nil
-        ChatStore.save(conversations[i])
-        return true
-    }
+    func setPinned(_ id: UUID, _ on: Bool) -> Bool { store.setPinned(id, on) }
 
     // Deletes every saved chat (or all but the pinned ones), each the same way as deleting one.
     public var canDeleteAll: Bool {

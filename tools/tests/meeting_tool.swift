@@ -229,6 +229,8 @@ func testMeetingRunnerSlot() {
     let claude = Account(id: "slot-claude", provider: .claude, name: "C")
     let codex = Account(id: "slot-codex", provider: .codex, name: "G")
     let team = [claude, codex]
+    // Every background meeting brings its own result format (MeetingRunner, E5b).
+    let resultPrompt = "[MEETING RESULT]\nReturn only a JSON array; [] when nothing changes."
     let model = AppModel(persist: false)
     model.accounts = team
     let chat = Discussion(model: model)
@@ -242,7 +244,7 @@ func testMeetingRunnerSlot() {
 
     func verifyNextRunStarts(_ label: String) {
         var completed = false
-        expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Follow-up after \(label)", team: team,
+        expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Follow-up after \(label)", team: team, resultPrompt: resultPrompt,
                                                   brief: { _ in "follow-up brief" },
                                                   onResult: { outcome in
                                                       if case .completed = outcome { recording { completed = true } }
@@ -260,7 +262,7 @@ func testMeetingRunnerSlot() {
 
     // 1) brief throws: defer frees slot and hidden chat.
     var sawFailed = false
-    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Brief throws", team: team,
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Brief throws", team: team, resultPrompt: resultPrompt,
                                               brief: { _ in throw SampleError.briefFailed },
                                               onResult: { outcome in
                                                   if case .failed = outcome { recording { sawFailed = true } }
@@ -272,7 +274,7 @@ func testMeetingRunnerSlot() {
 
     // 2) brief returns nil: defer frees slot and hidden chat.
     var sawEmptyBrief = false
-    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Nil brief", team: team,
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Nil brief", team: team, resultPrompt: resultPrompt,
                                               brief: { _ in nil },
                                               onResult: { outcome in
                                                   if case .empty = outcome { recording { sawEmptyBrief = true } }
@@ -285,7 +287,7 @@ func testMeetingRunnerSlot() {
     // 3) hold returns nil (every AI fails): defer frees slot and hidden chat.
     chat.fakeModels.onWorkspace = { _, _, _, _, _ in .failure(.failed("provider down")) }
     var sawEmptyDebate = false
-    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Nil debate", team: team,
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Nil debate", team: team, resultPrompt: resultPrompt,
                                               brief: { _ in "brief" },
                                               onResult: { outcome in
                                                   if case .empty = outcome { recording { sawEmptyDebate = true } }
@@ -297,7 +299,7 @@ func testMeetingRunnerSlot() {
     verifyNextRunStarts("nil debate")
 
     // 4) onResult throws after a completed debate: defer still frees slot and hidden chat.
-    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Callback throws", team: team,
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Callback throws", team: team, resultPrompt: resultPrompt,
                                               brief: { _ in "brief" },
                                               onResult: { _ in throw SampleError.callbackFailed }), "throwing callback starts")
     expect(spin(30) { !chat.anyRunning }, "throwing callback finishes and frees slot")
@@ -312,7 +314,7 @@ func testMeetingRunnerSlot() {
         while !token.isCancelled && Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
         return .failure(.failed("Cancelled"))
     }
-    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Stopped meeting", team: team,
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Stopped meeting", team: team, resultPrompt: resultPrompt,
                                               brief: { _ in "brief" },
                                               onResult: { outcome in
                                                   if case .stopped = outcome { recording { sawStopped = true } }
@@ -355,7 +357,7 @@ func testMeetingRunnerSlot() {
     let full = Set((0..<Discussion.maxRunning).map { _ in UUID() })
     chat.runningRooms = full
     expect(!chat.hasWorkSlot, "5 running chats fill all work slots")
-    expect(!MeetingRunner.runBackgroundMeeting(in: chat, topic: "Over cap", team: team, brief: { _ in "b" }),
+    expect(!MeetingRunner.runBackgroundMeeting(in: chat, topic: "Over cap", team: team, resultPrompt: resultPrompt, brief: { _ in "b" }),
            "MeetingRunner refuses to open past the concurrent cap of \(Discussion.maxRunning)")
     expect(chat.runningRooms == full && hiddenMeetings(chat).isEmpty, "refused MeetingRunner leaves runningRooms and conversations unchanged")
     expect(!KnowledgeReviewLink.run(in: chat) && !KnowledgeReviewLink.running && chat.runningRooms == full && hiddenMeetings(chat).isEmpty,
@@ -375,7 +377,7 @@ func testMeetingRunnerSlot() {
 
     // With 4 chats running, a failing background meeting in the 5th slot frees it so a normal chat turn can take the 5th slot.
     chat.runningRooms = four
-    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Fail in 5th slot", team: team,
+    expect(MeetingRunner.runBackgroundMeeting(in: chat, topic: "Fail in 5th slot", team: team, resultPrompt: resultPrompt,
                                               brief: { _ in throw SampleError.briefFailed }),
            "background meeting takes the 5th slot")
     expect(chat.runningRooms.count == Discussion.maxRunning, "background meeting holds the 5th slot")

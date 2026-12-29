@@ -143,7 +143,8 @@ extension Discussion {
 
     // The chat's worker holds the meeting in the hidden chat `room` and puts the result on turn `index` of chat `id`.
     // `by`: who judged that the message asks for a meeting (Route.swift); nil when it was asked for.
-    func runMeeting(question: String, history: [ChatTurn], rules: String, team: [Account], room: UUID,
+    // `turn`: the answer's values (the worker's); the speeches take them as a meeting's (meetingTurn).
+    func runMeeting(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, team: [Account], room: UUID,
                     cancellation: DebateCancellation, id: UUID, index: Int, by: String? = nil) {
         let names = team.map(label)
         let note = Self.routeNote(.meeting, by: by, names: names, forced: by == nil)
@@ -152,7 +153,8 @@ extension Discussion {
             t.status = L("회의 중… (\(names.joined(separator: ", "))) · 아래 \"회의 과정 보기\"에서 볼 수 있어요",
                          "Meeting… (\(names.joined(separator: ", "))) · see \"Show the meeting\" below")
         }
-        let folder = prepareMeeting(room: room, binding: soloBinding(id))
+        let (meeting, folder) = Self.meetingTurn(turn, room: room, binding: soloBinding(id))
+        self.turn = meeting   // runDebate reads the worker's values until it takes them as an argument (E3c2)
         let brief = Self.meetingBrief(state: Self.loadState(id), history: history, source: folder.appendingPathComponent(Self.meetingSource).path)
         let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
         let result = runDebate(question: question, history: [], rules: rules, team: team, leader: leader, perAI: Self.meetingTurnsPerAI,
@@ -173,19 +175,27 @@ extension Discussion {
         finish(id, index)
     }
 
-    // This worker holds a meeting in hidden chat `room`: its own sessions and lock (permits checks activeSessionRoom),
-    // the folders of `binding` read only and the meeting's folder for notes, no tools (no tool session; depth 1).
-    // Returns the meeting's folder.
-    @discardableResult
-    func prepareMeeting(room: UUID, binding: WorkspaceBinding, appCalled: Bool = false) -> URL {
-        let folder = Self.chatFolder(room)
+    // A meeting held in hidden chat `room` on `base`: its own sessions and lock (permits checks the session room), the
+    // folders of `binding` read only and the meeting's folder for notes, no tools (no tool session; depth 1).
+    // Returns those values and the meeting's folder.
+    static func meetingTurn(_ base: TurnContext, room: UUID, binding: WorkspaceBinding, appCalled: Bool = false) -> (TurnContext, URL) {
+        let folder = chatFolder(room)
         var view = binding.meeting(folder: folder.path)
         if appCalled { view.roots = [WorkspaceRoot(path: folder.path, directory: true)] }
-        activeSessionRoom = room
-        activeWorkspace = view
-        activeMeeting = true
-        activeAdversarial = false
-        activeDocumentText = "[Folders]\n" + view.roots.map { "- \($0.path)" + ($0.writable == true ? " (meeting notes — you may write here)" : " (read only)") }.joined(separator: "\n")
+        var turn = base
+        turn.sessionRoom = room
+        turn.workspace = view
+        turn.meeting = true
+        turn.adversarial = false
+        turn.documentText = "[Folders]\n" + view.roots.map { "- \($0.path)" + ($0.writable == true ? " (meeting notes — you may write here)" : " (read only)") }.joined(separator: "\n")
+        return (turn, folder)
+    }
+
+    // This worker holds a meeting in hidden chat `room` (the app's background meetings): meetingTurn on its own values.
+    @discardableResult
+    func prepareMeeting(room: UUID, binding: WorkspaceBinding, appCalled: Bool = false) -> URL {
+        let (meeting, folder) = Self.meetingTurn(turn, room: room, binding: binding, appCalled: appCalled)
+        turn = meeting
         return folder
     }
 
@@ -322,7 +332,7 @@ extension Discussion {
     }
 
     // convene_meeting, on the answer's own worker (from the tool's thread). Opens the hidden chat and a separate worker
-    // for it, so this worker's state (activeWorkspace, activeSessionRoom, activeMeeting) is never touched; the meeting
+    // for it, so this worker's values (its turn: workspace, session room, meeting) are never touched; the meeting
     // takes no running slot of its own and stops with the answer (a child of its token). Returns the meeting, not yet
     // started (ConveneLink starts it once registered), or why none could be held.
     func holdMeeting(_ request: HeldMeeting.Request, asker: Account?, id: UUID, index: Int, question: String,
@@ -346,8 +356,11 @@ extension Discussion {
         if Thread.isMainThread { open() } else { DispatchQueue.main.sync(execute: open) }
         guard let worker else { return (nil, "The chat is gone. Continue on your own.") }
         let token = cancellation.child()
-        let folder = worker.prepareMeeting(room: room, binding: binding)
-        worker.activeHeldBy = caller
+        // New values, not the answer's: no pictures, materials or speech length of the answer reach the meeting.
+        var held = TurnContext(room: room, cancellation: token, models: worker.models)
+        held.heldBy = caller
+        let (values, folder) = Self.meetingTurn(held, room: room, binding: binding)
+        worker.turn = values
         worker.runCancellation = token
         let history = savedConversation(id).map { Array($0.turns.prefix(index)) } ?? []
         let brief = Self.meetingBrief(state: Self.loadState(id), history: history, source: folder.appendingPathComponent(Self.meetingSource).path,

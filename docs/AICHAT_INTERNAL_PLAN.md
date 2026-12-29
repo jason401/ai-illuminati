@@ -271,6 +271,9 @@ final class TurnShared { … }           // lock으로 지키는 상자. 어느 
   picks 없음"이다. 인자로 바꿀 때 그 경로에는 지금과 같은 값(`false`, `(nil, nil)`)을 넘긴다. 새 테스트 한 개: 토론·투표·Solo 여러 명·그림 경로의 `answer`가
   받은 `hard`·`picks`가 지금과 같음(가짜가 기록, 기대값은 E3b 시작 때 옛 코드로 먼저 기록).
 - **E3c1 회의 실행이 인자로**: `runMeeting`·`holdMeeting`(새 TurnContext)이 `turn`을 받고 `self.active*`를 안 읽는다(Meeting).
+  **끝(2026-12-28)**: `runMeeting(_ turn:…)`, 회의 값은 `static meetingTurn(_:room:binding:appCalled:)`이 값으로 만든다. `runDebate`가 아직 worker의
+  `turn`을 읽어서 `runMeeting`이 `self.turn = meeting` 한 줄로 넘긴다(E3c2에서 인자로 바꾸면 지운다). `prepareMeeting`은 배경 회의(KnowledgeReview·
+  ProjectMemoryCleanup)용으로 남아 자기 `turn`에 `meetingTurn`을 적용한다. `holdMeeting`은 `TurnContext(room:cancellation: child, models: worker.models)`+`heldBy`.
 - **E3c2 토론 실행이 인자로**: `runDebate`·`runVote`·`runCollaboration`·`runSequential`·옛 mode 1 `run(question:summary:…)`(Debate·Vote·Collaboration·Discussion).
 - **E3d1 자료·판정 쪽**: Attachments(자료·그림 묻기), Route(`opinionView` 경로), ChatGoal의 1곳.
 - **E3d2 Solo 쪽**: `runSolo`와 그 아래(Solo, Peer의 `beginPeer`, ProjectChat의 Solo 경로). `activeWorkspace` 40곳 중 남은 것 전부.

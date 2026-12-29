@@ -1616,7 +1616,7 @@ public final class Discussion: ObservableObject {
                 catch { worker.finish(id, index, error: error.localizedDescription); return false }
             }
             if meeting {
-                worker.runMeeting(question: question, history: history, rules: rules, team: meetingTeam, room: meetingID,
+                worker.runMeeting(worker.turn, question: question, history: history, rules: rules, team: meetingTeam, room: meetingID,
                                   cancellation: cancellation, id: id, index: index)
             } else if pickedOpinion {
                 // Two or more picked with @ in a project chat: each gives an opinion, read only. "Run as work" sends it again without the @.
@@ -1648,7 +1648,7 @@ public final class Discussion: ObservableObject {
                 // Judged a meeting: the AIs found for it meet in a hidden chat of its own, as when asked for one.
                 if route == .meeting && !judgedMeeting.isEmpty && forced == nil {
                     let room = DispatchQueue.main.sync { self.openMeeting(for: id, turn: self.conversation(id).turns[index], history: history) }
-                    return worker.runMeeting(question: question, history: history, rules: rules, team: judgedMeeting, room: room,
+                    return worker.runMeeting(worker.turn, question: question, history: history, rules: rules, team: judgedMeeting, room: room,
                                              cancellation: cancellation, id: id, index: index, by: by)
                 }
                 if route == .meeting { route = .one }

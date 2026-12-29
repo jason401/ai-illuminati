@@ -595,3 +595,67 @@ E5b (권장 E5f) → E6a → E6b
 - (b) 위층·Discussion이 필요하면 그 부서의 `XxxDeps` struct에 좁은 closure로 받는다(Discussion 객체를 통째로 받지 않음).
 - (c) 서로 필요한 closure(순환)는 Late 방식: `make()`가 모든 부서를 층 순서대로 만든 뒤 마지막에 연결한다.
 - (d) 부서는 SwiftUI를 import하지 않는다(4층 화면 제외). 나중에 1~3층을 `AIChatCore`로 옮기기 위해서다.
+
+## 13. S3a 사이드바 표시값 대조
+
+기준 ea79bb7. 아래 숫자는 `ChatSidebar.swift` 줄 번호, R은 `ChatSidebarRows.swift`다.
+`discussion.` 128 + 7곳(같은 줄의 중복·바인딩·동작 포함)을 멤버별로 묶었다.
+`rows`는 listedConversations 순서이며 각 Row에는 해당 방의 Children이 딸린다.
+S3a에서는 기존 View의 관찰과 동작을 그대로 둔다.
+
+| Discussion 표시용 참조 | 줄 | SidebarState 또는 Row 필드 |
+|---|---|---|
+| listedConversations | 34 | rows (meetingOf 제외, 고정 우선), newestIDs (그룹·최근 순서) |
+| sidebarSearching | 35,37,39,53,75,83,137 | sidebarSearching |
+| sidebarSearch | 37,56,136,726 | sidebarSearch (56 입력 바인딩 포함) |
+| searchSide / searchKind | 각각 35,138 / 35,139 | searchSide / searchKind |
+| importingMaterials | 73,95,166,214,352,554,569,720,799,836,913,R151 | importingMaterials |
+| running | 95,352 | running |
+| viewingRemote | 107,161,304,432,645,748,820,R134 | remoteID (chat.id) |
+| viewingBoard | 107,304,432,479,645,R134 | viewingBoard |
+| viewingAssistant / viewingSpace | 각각 304,645,R134 | viewingAssistant / viewingSpace |
+| current.meetingOf?.room | 107,432 | currentParent |
+| currentID | 107,161,304,432,597×2,604,610,645,R134 | currentID |
+| conversations | 193,221,634 | rows, workingIDs, unreadAt, waitingForInput, failed, answering |
+| runningRooms | 193,198,222,372,384,421,493,494,554,651 | runningRooms (행별 running과 전체 개수) |
+| stoppingRooms | 194 | stoppingRooms |
+| unreadRooms | 221 | unreadAt (유무와 정렬) |
+| inboxShown | 291 | inboxShown |
+| stoppingJobsForDeletion | 372,567 | stoppingJobsForDeletion |
+| configuration(of:).mode | 378 | mode (이동 대상 메뉴) |
+| openTodoChat | 417,451,597 | openTodoChat |
+| runningTodoRooms | 421,452 | runningTodoRooms |
+| boardProject | 479 | boardProject |
+| unlockedParts | 549 | project, enterpriseLock, children.items의 enterpriseLock (목록 잠금은 todos) |
+| meetings / subRooms | 589,590 | children.items의 id·kind·createdAt·title, subs, meetings, agents |
+| agentRunning / childWorking / meetingRunning | 592,595,623 | 각 Child.working, children.working |
+| childrenShown | 596 | childrenOpen, childrenClosed, children.hasOpenSplit, currentID, children.working |
+| meetingsAll | 602 | meetingsAll |
+| splitBadge | 675 | splitBadge, waitingForApproval (677 직접 요청 포함) |
+
+| 간접 입력 | 줄 | 비교하는 값 |
+|---|---|---|
+| Conversation, SidebarProjects.group, ChatSearch.passes | 34–41,146,359,366,648–672,695,711 | id, title, pinned, project, hasContent, turnCount, enterpriseLock, shareToDevices, updatedMinute. 분 안에서 실제 순서가 바뀌면 newestIDs가 바뀐다. |
+| WorkingChats.list, UnreadChats.list | 193–194,221–222 | workingIDs는 askedAt 순서, unreadAt은 완료 시각. 대기·실패 여부도 구분한다. |
+| Inbox.of | 274 | waitingForInput, failed, jobFailed, stoppedSplits와 runningRooms. TODO·로그인·지식 등은 별도 관찰 영역이다. |
+| answering | 634–640 | answering은 partialBy → answerOrder의 단일 provider → status·마지막 speaker 순이다. |
+| SubRoomRow, meetingRow, AgentRoomRow | 601,605,612,619–627 | Child.kind에 하위방 번호·상태·시작·이름·목표, 회의 구분, 에이전트 종류·설명·종료 상태·도구를 둔다. |
+| discussion 객체 전달 | 47,52,65,87,99,557,601,612,620 | 하위 View의 독립 관찰은 유지한다. 검색 결과 본문과 회의 질문은 원본에서 표시한다. |
+
+| 동작 전용 (비교 제외) | 줄 |
+|---|---|
+| viewingAssistant 쓰기, newConversation | 49,50 |
+| sidebarSearching·sidebarSearch 초기화, searchSide·searchKind 초기화, 검색 열기 | 58×2,59×2,67 |
+| linkProjectFromSidebar, newEmptyProject, newProjectFromMenu | 90·344,342,343 |
+| openResult, markSeen, open, inboxShown.toggle | 163,227·269,246·333·709·R148,275 |
+| rename, togglePin, markTodoDone, openChatFolder, toggleShareToDevices, delete | 357,359,362,364,367,371 |
+| moveChat, openBoard | 382·407,533·536·542·543 |
+| askToLockProject, disconnectProjectFolder, deleteProject, openOrAddProjectChat | 552,564,566,576 |
+| meetingsAll.insert, toggleChildren, openRemote | 607,683·708,833 |
+
+### S3b 연결 시 유지할 관찰 범위
+
+- Feed는 Discussion 변경과 ProjectCenter의 행별 허가 표시를 합친다. 알림함의 허가 **건수**(같은 방의 여러 요청 포함)와 만료 건수는 기존 `@ObservedObject approvals`를 유지해 `Inbox.of`에서 읽는다. `ChatInputRequest.pending`은 meetingOf 또는 subOf가 있으면 nil이다.
+- `model` 관찰도 유지한다. 계정 변경만으로도 answerOrder의 provider가 달라질 수 있으므로 링은 현재 model로 해석한다. 요약의 answering은 Discussion에서 답하는 AI가 바뀌는 것을 감지하는 값이다.
+- 시간 경과 자체는 willChange를 보내지 않는다. S3b에서는 닫힌 split의 완료 배지 만료(마지막 종료 + Discussion.doneShown)와 날짜 툴팁의 자정 전환을 해당 View에서 시계에 따라 다시 평가한다. S3a는 다음 신호가 올 때 splitBadge를 다시 계산한다.
+- 회의 첫 질문은 openMeeting에서 생성과 함께 설정되고 스트리밍으로 바뀌지 않는다. 회의 줄은 원본 질문을 읽어 표시한다. 질문을 나중에 편집하는 기능이 생기면 그 줄에서 편집도 관찰해야 한다.

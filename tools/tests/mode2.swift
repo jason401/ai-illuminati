@@ -4125,6 +4125,94 @@ func testRoomDrafts() {
     print("PASS: room drafts (per chat, composed character, @ names and pictures kept, blank new chat kept and reopened, restart, stale entries, send, rerun, delete)")
 }
 
+func testSidebarFeed() {
+    let modes = Discussion.availableModes
+    Discussion.availableModes = [0]  // the app's modes, also for the timing below
+    defer { Discussion.availableModes = modes }
+    let model = AppModel()
+    model.accounts = [Account(id: "feed", provider: .claude, name: "Feed")]
+    let d = Discussion(model: model)
+    let id = d.currentID, minute = Date(timeIntervalSince1970: 1_800_000_000)
+    var turn = ChatTurn(question: "fixture")
+    turn.partialBy = "Claude (Feed)"
+    let other = Conversation(title: "Other", updatedAt: minute.addingTimeInterval(20), turns: [turn])
+    d.conversations = [other, Conversation(id: id, title: "Feed", updatedAt: minute, turns: [turn])]
+    var builds = 0, changes = 0
+    let feed = SidebarFeed(d) { builds += 1; return SidebarState($0) }
+    let token = feed.$state.dropFirst().sink { _ in changes += 1 }
+    defer { token.cancel() }
+    func row() -> SidebarState.Row { feed.state.rows.first { $0.id == id }! }
+    func check(_ count: Int, _ label: String, _ write: () -> Void) {
+        let before = changes, built = builds
+        write()
+        expect(builds == built, "willChange must not read the old value: " + label)
+        // A FIFO marker behind the scheduled refresh, including checks expecting zero publications.
+        var drained = false
+        DispatchQueue.main.async { drained = true }
+        let deadline = Date().addingTimeInterval(2)
+        while !drained && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
+        expect(drained && builds == built + 1, "one summary per burst: " + label)
+        expect(changes == before + count, "sidebar publications: " + label)
+    }
+    expect(builds == 1 && feed.state.rows.map(\.id) == [other.id, id], "initial sidebar order")
+    check(1, "start") { d.runningRooms.insert(id) }
+    expect(feed.state.running && row().answering == .claude, "reads the new running room and speaker")
+    for i in 1...5 {
+        check(0, "partial") { d.changeTurn(id, 0) { $0.partial = String(repeating: "x", count: i) } }
+    }
+    check(0, "draft") { d.draft = "typing" }
+    check(0, "five signals") { for _ in 0..<5 { d.objectWillChange.send() } }
+    check(1, "another provider") { d.changeTurn(id, 0) { $0.partialBy = "ChatGPT" } }
+    expect(row().answering == .codex, "provider changed")
+    check(0, "same provider") { d.changeTurn(id, 0) { $0.partialBy = "ChatGPT (other)" } }
+    check(1, "answer order") { d.changeTurn(id, 0) { $0.partialBy = nil; $0.answerOrder = ["feed"] } }
+    expect(row().answering == .claude, "order resolves through accounts")
+    check(1, "stopping") { d.stoppingRooms.insert(id) }
+    check(1, "finish") { d.runningRooms.remove(id); d.stoppingRooms.remove(id) }
+    expect(!feed.state.running && row().answering == nil, "finished")
+    check(1, "unread") { d.unreadRooms[id] = minute }
+    expect(row().unreadAt == minute, "forwarded unread signal")
+    check(1, "rename") { d.conversations[1].title = "Renamed" }
+    check(1, "pin") { d.conversations[1].pinned = true }
+    expect(feed.state.rows.first?.id == id && row().title == "Renamed", "pin reorders rows")
+    check(0, "same minute") { d.conversations[1].updatedAt = minute.addingTimeInterval(10) }
+    check(1, "same-minute reorder") { d.conversations[1].updatedAt = minute.addingTimeInterval(30) }
+    check(1, "next minute") { d.conversations[1].updatedAt = minute.addingTimeInterval(60) }
+    check(1, "input request") { d.changeTurn(id, 0) { $0.answeredAt = minute; $0.inputRequest = "choose" } }
+    expect(row().waitingForInput, "input badge")
+    check(1, "search filters") { d.sidebarSearching = true; d.sidebarSearch = "a"; d.searchKind = .work }
+    expect(feed.state.sidebarSearch == "a" && feed.state.searchKind == .work, "latest filter values")
+
+    let link = MeetingLink(room: id, turn: turn.id)
+    let meeting = Conversation(title: "Meeting", turns: [turn], meetingOf: link)
+    var sub = Conversation(title: "Sub", meetingOf: link)
+    sub.subOf = SubRoomLink(room: id, split: "fixture", n: 1)
+    check(1, "children") { d.conversations += [meeting, sub]; d.runningRooms.insert(sub.id) }
+    expect(feed.state.rows.count == 2 && row().children.subs == 1 && row().children.meetings == 1
+           && row().children.working == 1 && feed.state.runningTodoRooms.contains(id), "counts roll up to the parent")
+    check(1, "meeting starts") { d.runningRooms.insert(id) }
+    expect(row().children.working == 2, "meeting works with parent")
+    check(1, "meeting ends") { d.changeTurn(meeting.id, 0) { $0.answeredAt = minute } }
+    expect(row().children.working == 1, "meeting finished")
+    let center = ProjectCenter.shared
+    let request = ProjectApproval(room: sub.id, run: UUID(), title: "Test", detail: "")
+    check(1, "sub-room approval") { center.requests.append(request) }
+    expect(row().splitBadge == .waiting, "approval on parent")
+    check(1, "approval cleared") { center.requests.removeAll { $0.id == request.id } }
+
+    d.runningRooms = []
+    d.sidebarSearching = false
+    d.conversations = (0..<700).map { i in
+        Conversation(title: "Chat \(i)", updatedAt: minute.addingTimeInterval(Double(-i)), turns: [turn], pinned: i % 30 == 0)
+    }
+    d.currentID = d.conversations[0].id
+    let start = DispatchTime.now().uptimeNanoseconds
+    let summary = SidebarState(d)
+    let elapsed = DispatchTime.now().uptimeNanoseconds - start
+    expect(summary.rows.count == 700, "timed all rows")
+    print("SidebarState 700 chats: \(elapsed) ns")
+}
+
 // Unread under Working: a chat whose answer ended while it was not on screen stays listed until it is opened;
 // an answer seen as it ended, one you stopped and a meeting's chat are not listed. Kept in a file in the test home. Fake answers.
 func testUnreadChats() {
@@ -5017,6 +5105,7 @@ runTest("testTodoSplitTool", testTodoSplitTool)
 runTest("testTodoOrder", testTodoOrder)
 runTest("testSidebarProjects", testSidebarProjects)
 runTest("testSidebarPin", testSidebarPin)
+runTest("testSidebarFeed", testSidebarFeed)
 runTest("testWorkingChats", testWorkingChats)
 runTest("testFinishedTodoCleanup", testFinishedTodoCleanup)
 runTest("testMoveChatToProject", testMoveChatToProject)

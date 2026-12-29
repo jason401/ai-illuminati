@@ -142,7 +142,7 @@ func testChatThroughCLI() {
            && hidden?.meetingOf?.turn == met?.id && !meet.listedConversations.contains { $0.id == hidden?.id },
            "meeting: the result is the answer, the speeches stay in the hidden chat: \(met?.final ?? met?.error ?? "nothing")")
     expect(Set(meetCalls.map(\.who)) == ["claude", "codex"] && meetCalls.contains { $0.prompt.contains("[MEETING RESULT]") }
-           && meetCalls.contains { $0.prompt.contains(Discussion.meetingSource) },
+           && meetCalls.contains { $0.prompt.contains(MeetingRun.source) },
            "meeting: both members speak through their CLIs, knowing the chat, and one writes the result")
     expect(hidden?.turns.first?.entries.filter { !$0.failed }.isEmpty == false, "meeting: the speeches are kept in the hidden chat")
 

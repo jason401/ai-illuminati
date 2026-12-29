@@ -33,7 +33,6 @@ own	app/modules/AIChat/Debate.swift	Discussion	debate run mode and participant o
 own	app/modules/AIChat/Delegate.swift	Discussion	sub-room delegation, queuing and join checks (E2 ratchet)
 own	app/modules/AIChat/DeviceSync.swift	Discussion	cross-Mac chat sync hooks on Discussion (E2 ratchet)
 own	app/modules/AIChat/Enterprise.swift	Discussion	Enterprise lock checks and restricted actions (E2 ratchet)
-own	app/modules/AIChat/Meeting.swift	Discussion	meeting run mode and AI-held meetings (E2 ratchet)
 own	app/modules/AIChat/Peer.swift	Discussion	peer review and ask_ai session helpers (E2 ratchet)
 own	app/modules/AIChat/ProjectChat.swift	Discussion	project chat / TODO opening and project solo run (E2 ratchet)
 own	app/modules/AIChat/ProjectCreate.swift	Discussion	wiring project creation callbacks (E2 ratchet)

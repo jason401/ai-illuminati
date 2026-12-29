@@ -21,7 +21,7 @@ struct MeetingRunner {
         let room = chat.openMeeting(topic: topic, appLock: appLock)
         let token = DebateCancellation()
         let worker = chat.backgroundMeetingWorker(room, cancellation: token)
-        worker.prepareMeeting(room: room, binding: WorkspaceBinding(roots: []), appCalled: true)
+        worker.turn = MeetingRun.values(worker.turn, room: room, binding: WorkspaceBinding(roots: []), appCalled: true).0
         return MeetingRunner(room: room, token: token, host: worker, turn: worker.turn,
                              rules: chat.model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines))
     }
@@ -31,10 +31,10 @@ struct MeetingRunner {
         for room in chat.conversations where room.meetingOf?.room == room.id { chat.removeMeetings(of: room.id) }
     }
 
-    // Who may meet: up to `most` AIs picked for automatic teams, one of each kind first (Discussion.meetingTeam).
-    static func team(_ accounts: [Account], usage: [String: AIUsage], most: Int = Discussion.meetingMost, picks: [String: Bool] = [:],
+    // Who may meet: up to `most` AIs picked for automatic teams, one of each kind first (MeetingRun.autoTeam).
+    static func team(_ accounts: [Account], usage: [String: AIUsage], most: Int = MeetingRun.most, picks: [String: Bool] = [:],
                      now: Date = Date(), allowed: (Account) -> Bool) -> [Account] {
-        Discussion.meetingTeam(accounts, usage: usage, most: most, picks: picks, now: now, allowed: allowed)
+        MeetingRun.autoTeam(accounts, usage: usage, most: most, picks: picks, now: now, allowed: allowed)
     }
 
     static func meets(_ account: Account) -> Bool { Discussion.meets(account) }
@@ -42,7 +42,7 @@ struct MeetingRunner {
 
     // The opening of a project memory meeting around `material` (the app's own brief, data not instructions).
     static func projectBrief(_ material: String) -> String {
-        Discussion.meetingBrief(state: "", history: [], source: "", brief: material, appCalled: true)
+        MeetingRun.brief(state: "", history: [], source: "", brief: material, appCalled: true)
     }
 
     // The meeting's discussion of `topic`, off the main thread: the first cloud AI hosts it; an AI alone speaks once.
@@ -50,7 +50,7 @@ struct MeetingRunner {
     func hold(_ topic: String, brief: String, team: [Account], resultPrompt: String? = nil,
               minSpeakers: Int? = nil) -> (text: String, images: [ChatImage], attendees: [String])? {
         let leader = team.first { $0.isCloud }?.provider ?? team[0].provider
-        let perAI = team.count == 1 ? 1 : Discussion.meetingTurnsPerAI
+        let perAI = team.count == 1 ? 1 : MeetingRun.turnsPerAI
         return host.runDebate(turn, question: topic, history: [], rules: rules, team: team, leader: leader, perAI: perAI,
                               cancellation: token, id: room, index: 0, meeting: brief, cleanup: true,
                               resultPrompt: resultPrompt, minSpeakers: minSpeakers)

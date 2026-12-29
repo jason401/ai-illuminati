@@ -186,7 +186,7 @@ enum Route {
         let who = text[range].lowercased()
         for (n, words) in [(2, ["두", "2", "둘", "two"]), (3, ["세", "3", "셋", "three"]), (4, ["네", "4", "넷", "four"])]
             where words.contains(where: who.hasPrefix) { return n }
-        return Discussion.meetingMost
+        return MeetingRun.most
     }
 
     // Asks for a Space, a small app (Space.swift): "이번 주 실험 트래커 만들어 줘", "단어 퀴즈 게임 만들자", "make a habit

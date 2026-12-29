@@ -1072,7 +1072,7 @@ public enum SpacePatch {
         return (kept.trimmingCharacters(in: .whitespacesAndNewlines), raw)
     }
 
-    // A meeting's result (Discussion.meetingFinal headings) as the decision log template's data.
+    // A meeting's result (MeetingRun.finalPrompt headings) as the decision log template's data.
     public static func meetingState(_ result: String, title: String, source: String, chat: UUID?) -> [String: Any] {
         enum Part { case conclusion, reasons, agreed, disputed, decide, next }
         let heads: [(Part, [String])] = [

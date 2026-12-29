@@ -369,7 +369,7 @@ extension Discussion {
             let ran = AnswerModel()
             let missing = team.filter { !successful.contains($0.id) }.map(label)
             // An app meeting other than the memory cleanup (KnowledgeReview) brings its own result format.
-            let final = cleanup ? resultPrompt ?? ProjectMemoryCleanupLink.resultPrompt : Self.meetingFinal(missing: missing, caller: turn.heldBy)
+            let final = cleanup ? resultPrompt ?? ProjectMemoryCleanupLink.resultPrompt : MeetingRun.finalPrompt(missing: missing, caller: turn.heldBy)
             let result = meeting != nil ? requestDebate(turn, moderator, Self.debateContext(rules: rules, transcript: transcript) + "\n"
                 + (board.isEmpty ? "" : "Moderator board:\n" + board + "\n") + "End reason: \(ending)\n" + final
                 + "\n\(cleanup ? "" : pictureRule(moderator))\nDo not change files or execute commands.", 180, cancellation, hard: true, progress: ran.watch()) : requestDebate(turn, moderator, """

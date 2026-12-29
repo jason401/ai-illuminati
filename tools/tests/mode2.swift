@@ -4659,17 +4659,17 @@ func testIlluminati() {
     Illuminati.roomForTests = Illuminati.Room(total: 8, used: 4, freeable: 0)
     expect(Illuminati.choose([small, medium, large], need: .init(), room: Illuminati.Room(total: 8, used: 4, freeable: 0))?.id == "s" && !Illuminati.ready()
            && AutoPick.choose(list, usage: low, lock: nil, current: nil)?.id == claude.id
-           && !Discussion.meetingTeam(list, usage: [claude.id: usage(50), codex.id: usage(50)]) { _ in true }.contains(where: Illuminati.isIt),
+           && !MeetingRun.autoTeam(list, usage: [claude.id: usage(50), codex.id: usage(50)]) { _ in true }.contains(where: Illuminati.isIt),
            "only a small model fits: it takes no chat, meeting or ask_ai on its own (asked by name, or every cloud AI out, it still answers)")
     Illuminati.roomForTests = roomy
     let half = [claude.id: usage(50), codex.id: usage(50)]
-    expect(Discussion.meetingTeam(list, usage: half) { _ in true }.map(\.id) == [claude.id, codex.id, Illuminati.id]
+    expect(MeetingRun.autoTeam(list, usage: half) { _ in true }.map(\.id) == [claude.id, codex.id, Illuminati.id]
            && Discussion.autoPicked(illuminati, picks: [:]) && Discussion.meets(illuminati),
            "meetings: Illuminati takes a seat after one of each cloud kind, picked automatically by default")
     expect(Peer.pick(asker: claude, to: nil, count: 3, members: [], accounts: list, usage: half, lock: nil, label: { $0.name }).accounts.map(\.id) == [codex.id, Illuminati.id],
            "ask_ai reaches Illuminati too, after the cloud AIs")
     Illuminati.roomForTests = Illuminati.Room(total: 8, used: 7.5, freeable: 0)
-    expect(!Discussion.meetingTeam(list, usage: half) { _ in true }.contains(where: Illuminati.isIt), "no model fits: no seat")
+    expect(!MeetingRun.autoTeam(list, usage: half) { _ in true }.contains(where: Illuminati.isIt), "no model fits: no seat")
 
     // The sub-rooms' Done mark on a main room.
     let host = Discussion(model: AppModel(persist: false)), main = UUID()

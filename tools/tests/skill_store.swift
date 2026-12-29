@@ -2373,15 +2373,15 @@ private func testKnowledgeReviewIdleScheduling() {
     let logText = (try? String(contentsOf: KnowledgeReview.logFile, encoding: .utf8)) ?? ""
     expect(logText.contains(ISO8601DateFormatter().string(from: resetAt)), "wait log records next usage resetsAt")
 
-    // 2b) Under 10% left counts as out for reviews (like chats): ChatGPT with 5% left still shows up in `meetingTeam`
+    // 2b) Under 10% left counts as out for reviews (like chats): ChatGPT with 5% left still shows up in `MeetingRun.autoTeam`
     // (meetings the user opens are unchanged) but not in `reviewTeam`, so only Claude is left and the review waits.
     let lowReset = t0.addingTimeInterval(2 * 3_600 + 600)
     model.latestUsage[codex.id] = usage(codex, fiveHourUsed: 95, resetsAt: lowReset)
     let tLow = t0.addingTimeInterval(5_400)
-    let userTeam = Discussion.meetingTeam(model.accounts, usage: model.latestUsage, most: KnowledgeReviewLink.most,
-                                          picks: model.autoTeamPicks, now: tLow) { Discussion.meets($0) }
+    let userTeam = MeetingRun.autoTeam(model.accounts, usage: model.latestUsage, most: KnowledgeReviewLink.most,
+                                       picks: model.autoTeamPicks, now: tLow) { Discussion.meets($0) }
     let lowTeam = KnowledgeReviewLink.reviewTeam(in: discussion, now: tLow)
-    expect(userTeam.contains(where: { $0.id == codex.id }), "meetingTeam still takes an account with 5% left")
+    expect(userTeam.contains(where: { $0.id == codex.id }), "autoTeam still takes an account with 5% left")
     expect(!lowTeam.contains(where: { $0.id == codex.id }) && Set(lowTeam.map(\.provider)) == [.claude],
            "reviewTeam leaves out an account under 10%, leaving one company")
     expect(KnowledgeReviewLink.nextReset(accounts: model.accounts, usage: model.latestUsage, picks: model.autoTeamPicks,

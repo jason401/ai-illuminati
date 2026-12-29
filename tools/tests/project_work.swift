@@ -1822,7 +1822,7 @@ func testPickedRoute() {
            && Set(meetingPrompts.map(\.0)) == [claude.id, codex.id, gemini.id]
            && views[askedBefore...].allSatisfy { $0.project == nil && $0.roots.allSatisfy { $0.writable != true || $0.path.contains(meetingID!.uuidString) } },
            "meeting: everyone knows the chat, the folders read only except the meeting's own")
-    let source = try? String(contentsOf: Discussion.chatFolder(meetingID!).appendingPathComponent(Discussion.meetingSource), encoding: .utf8)
+    let source = try? String(contentsOf: Discussion.chatFolder(meetingID!).appendingPathComponent(MeetingRun.source), encoding: .utf8)
     expect(source?.contains("README 뭐라고 써 있어?") == true && source?.contains("README를 나눌까?") == true, "meeting: the chat so far is saved for it")
     let after = Discussion.transcript(chat.current.turns)
     expect(after.contains("결론: README는 그대로 두자.") && !after.contains("PM thinks so."), "later prompts carry the result only")
@@ -1875,27 +1875,27 @@ func testAutoMeeting() {
     Illuminati.roomForTests = Illuminati.Room(total: 64, used: 10, freeable: 0)
     defer { Illuminati.save(keptModels); Illuminati.roomForTests = nil }
     let all = [c1, x1, g, c2, x2, local]
-    expect(!Discussion.meetingTeam(all, usage: [:]) { _ in true }.contains(where: Illuminati.isIt), "auto team: a small model alone takes no seat")
+    expect(!MeetingRun.autoTeam(all, usage: [:]) { _ in true }.contains(where: Illuminati.isIt), "auto team: a small model alone takes no seat")
     Illuminati.save([Illuminati.Spec(id: "auto-mid", model: "mid:8b", title: "Mid", sizeGB: 5)])
-    expect(Discussion.meetingTeam(all, usage: [:]) { _ in true }.map(\.id) == [c1.id, x1.id, g.id, local.id],
+    expect(MeetingRun.autoTeam(all, usage: [:]) { _ in true }.map(\.id) == [c1.id, x1.id, g.id, local.id],
            "auto team: one of each kind first (Illuminati after the cloud kinds), then a second account, four at most")
-    expect(Discussion.meetingTeam([c1, local], usage: [:]) { _ in true }.map(\.id) == [c1.id, local.id], "auto team: whoever can come")
-    expect(Discussion.meetingTeam(all, usage: [:]) { $0.id != x1.id && $0.id != c2.id }.map(\.id) == [c1.id, g.id, x2.id, local.id], "auto team: only AIs allowed in the chat")
-    expect(Discussion.meetingTeam(all, usage: [:], picks: [x1.id: false, g.id: false, c2.id: false]) { _ in true }.map(\.id) == [c1.id, x2.id, local.id],
+    expect(MeetingRun.autoTeam([c1, local], usage: [:]) { _ in true }.map(\.id) == [c1.id, local.id], "auto team: whoever can come")
+    expect(MeetingRun.autoTeam(all, usage: [:]) { $0.id != x1.id && $0.id != c2.id }.map(\.id) == [c1.id, g.id, x2.id, local.id], "auto team: only AIs allowed in the chat")
+    expect(MeetingRun.autoTeam(all, usage: [:], picks: [x1.id: false, g.id: false, c2.id: false]) { _ in true }.map(\.id) == [c1.id, x2.id, local.id],
            "auto team: AIs switched off in Settings are left out, the others keep the default")
-    expect(Discussion.meetingTeam(all, usage: [:], picks: [local.id: false]) { _ in true }.map(\.id) == [c1.id, x1.id, g.id, c2.id],
+    expect(MeetingRun.autoTeam(all, usage: [:], picks: [local.id: false]) { _ in true }.map(\.id) == [c1.id, x1.id, g.id, c2.id],
            "auto team: Illuminati switched off is left out")
-    expect(Discussion.meetingTeam(all, usage: [:]) { $0.provider != .ollama }.map(\.id) == [c1.id, x1.id, g.id, c2.id],
+    expect(MeetingRun.autoTeam(all, usage: [:]) { $0.provider != .ollama }.map(\.id) == [c1.id, x1.id, g.id, c2.id],
            "auto team: Illuminati only while it is allowed (local models on)")
-    expect(Discussion.meetingTeam(all, usage: [:], picks: Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.id == local.id) })) { _ in true }.map(\.id) == [local.id],
+    expect(MeetingRun.autoTeam(all, usage: [:], picks: Dictionary(uniqueKeysWithValues: all.map { ($0.id, $0.id == local.id) })) { _ in true }.map(\.id) == [local.id],
            "auto team: only Illuminati")
     Illuminati.roomForTests = Illuminati.Room(total: 8, used: 7.5, freeable: 0)
-    expect(Discussion.meetingTeam([c1, local], usage: [:]) { _ in true }.map(\.id) == [c1.id], "auto team: no model fits in memory, no seat for Illuminati")
+    expect(MeetingRun.autoTeam([c1, local], usage: [:]) { _ in true }.map(\.id) == [c1.id], "auto team: no model fits in memory, no seat for Illuminati")
     Illuminati.roomForTests = Illuminati.Room(total: 64, used: 10, freeable: 0)
-    expect(Discussion.meetingTeam(all, usage: [:], picks: Dictionary(uniqueKeysWithValues: all.map { ($0.id, false) })) { _ in true }.isEmpty,
+    expect(MeetingRun.autoTeam(all, usage: [:], picks: Dictionary(uniqueKeysWithValues: all.map { ($0.id, false) })) { _ in true }.isEmpty,
            "auto team: everyone switched off, nobody")
     var signedOut = AIUsage(name: "X1"); signedOut.needsLogin = true
-    expect(Discussion.meetingTeam([c1, x1], usage: [x1.id: signedOut], picks: [c1.id: false]) { _ in true }.isEmpty,
+    expect(MeetingRun.autoTeam([c1, x1], usage: [x1.id: signedOut], picks: [c1.id: false]) { _ in true }.isEmpty,
            "auto team: the picked AI signed out, nobody else is called")
     let keys = Discussion.speakerKeys([c1, x1, c2])
     expect(keys == [c1.id: "claude1", x1.id: "codex", c2.id: "claude2"], "speaker keys: numbered when two of a kind meet: \(keys)")
@@ -1939,8 +1939,8 @@ func testAutoMeeting() {
            "auto members: asked in words, four AIs meet (two Claude accounts apart) and the second Claude speaks when named: \(speeches.map(\.speaker))")
     // Several views asked for in words, in a plain chat: as many as asked, read only; a bare opinion question is one answer.
     expect(Route.askedViewers("2명 의견 들려줘") == 2 && Route.askedViewers("셋이 각자 생각 말해봐") == 3 && Route.askedViewers("2~3명 의견 줘") == 3
-           && Route.askedViewers("다들 의견 줘") == Discussion.meetingMost && Route.askedViewers("What do two of you think?") == 2
-           && Route.askedViewers("너희 생각은 어때?") == Discussion.meetingMost && Route.askedViewers("네 명이 얘기해봐") == 4,
+           && Route.askedViewers("다들 의견 줘") == MeetingRun.most && Route.askedViewers("What do two of you think?") == 2
+           && Route.askedViewers("너희 생각은 어때?") == MeetingRun.most && Route.askedViewers("네 명이 얘기해봐") == 4,
            "asking several AIs for views: the number asked, or as many as can come")
     expect(Route.askedViewers("이거 어떻게 생각해?") == nil && Route.askedViewers("다들 이렇게 측정하던데 맞아?") == nil
            && Route.askedViewers("네 생각은 어때?") == nil && Route.askedViewers("저자 두 명이 쓴 논문 요약해줘") == nil

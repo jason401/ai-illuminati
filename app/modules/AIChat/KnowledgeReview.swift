@@ -904,9 +904,9 @@ public enum KnowledgeReviewLink {
     // is not downloaded yet, so global skills are held back from the unused review (UsageShare.swift).
     static var sharedUsage: () -> [UsageSummary]? = { [] }
 
-    // Who may meet for a review: the cloud AIs `meetingTeam` picks, but only those with enough left for a chat
+    // Who may meet for a review: the cloud AIs `MeetingRun.autoTeam` picks, but only those with enough left for a chat
     // (`AutoPick.enough(.chat)`), so a review the app opens on its own never takes the user's last 10%. Meetings the
-    // user opens keep `meetingTeam` as it is.
+    // user opens keep `MeetingRun.autoTeam` as it is.
     static func reviewTeam(in discussion: Discussion, now: Date) -> [Account] {
         let usage = discussion.model.latestUsage
         return MeetingRunner.team(discussion.model.accounts, usage: usage, most: most,

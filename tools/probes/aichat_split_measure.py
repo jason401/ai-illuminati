@@ -289,7 +289,7 @@ def main():
         a_n, b_n = len(r["a_int"]) + len(r["a_words"]), len(r["b_int"]) + len(r["b_words"])
         p(f"| {label} | {a_n} ({len(r['a_int'])} + {len(r['a_words'])}) / {len(r['a']) - len(r['a_int'])} | "
           f"{b_n} ({len(r['b_int'])} + {len(r['b_words'])}) / {len(r['b']) - len(r['b_int'])} | {len(r['ext'])} | "
-          f"{sum(r['disc'].values())} | {'yes' if r['a'] else 'no'} | {sum(1 for x in r['chat'] if '.' in x)} |")
+          f"{sum(r['disc'].values())} | {'yes' if r['a'] or r['a_words'] else 'no'} | {sum(1 for x in r['chat'] if '.' in x)} |")
 
 
 if __name__ == "__main__":

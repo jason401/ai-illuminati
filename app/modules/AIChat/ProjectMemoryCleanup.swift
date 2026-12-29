@@ -13,9 +13,7 @@ public enum ProjectMemoryCleanupLink {
         precondition(Thread.isMainThread)
         let todo = TodoStore.shared.current
         guard !discussion.anyRunning, !todo.items.contains(where: { $0.state == .running }) else { return false }
-        for room in discussion.conversations where room.meetingOf?.room == room.id {
-            discussion.removeMeetings(of: room.id)
-        }
+        MeetingRunner.discardLeftovers(in: discussion)
         let groups = SidebarProjects.group(discussion.listedConversations.filter(\.hasContent), todo: todo, pinned: []).projects
         let now = Date()
         for group in groups where project == nil || group.id == project {

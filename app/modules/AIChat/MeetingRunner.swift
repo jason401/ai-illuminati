@@ -26,6 +26,11 @@ struct MeetingRunner {
                              rules: chat.model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    // The hidden chats of the app's earlier meetings (they point to themselves), gone with their files. Nothing runs then.
+    static func discardLeftovers(in chat: Discussion) {
+        for room in chat.conversations where room.meetingOf?.room == room.id { chat.removeMeetings(of: room.id) }
+    }
+
     // Who may meet: up to `most` AIs picked for automatic teams, one of each kind first (Discussion.meetingTeam).
     static func team(_ accounts: [Account], usage: [String: AIUsage], most: Int = Discussion.meetingMost, picks: [String: Bool] = [:],
                      now: Date = Date(), allowed: (Account) -> Bool) -> [Account] {

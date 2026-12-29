@@ -227,7 +227,8 @@ struct ChatSearchRow: View {
     let result: ChatSearch.Result
     let conversation: Conversation?
     let selected: Bool
-    let hovered: Bool
+    let hover: SidebarRowHover
+    let key: String
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
@@ -249,7 +250,7 @@ struct ChatSearchRow: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(selected ? Color.primary.opacity(0.10) : hovered ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(SidebarHoverBackground(hover: hover, key: key, selected: selected))
         .contentShape(Rectangle())
     }
 }

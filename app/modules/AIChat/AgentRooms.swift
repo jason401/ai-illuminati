@@ -95,6 +95,7 @@ extension Discussion {
 struct AgentRoomRow: View {
     let room: Conversation
     @ObservedObject var discussion: Discussion
+    let hover: SidebarRowHover
     var depth = 0
     var body: some View {
         let link = room.agentOf
@@ -102,7 +103,7 @@ struct AgentRoomRow: View {
         TimelineView(.periodic(from: Date(), by: 30)) { context in
             ChildRoomRow(room: room, title: [link?.type, link?.description ?? room.title].compactMap { $0 }.joined(separator: " · "),
                          help: room.title + "\n" + Self.state(room, running: running, now: context.date),
-                         key: "agent." + room.id.uuidString, discussion: discussion, depth: depth) {
+                         key: "agent." + room.id.uuidString, discussion: discussion, hover: hover, depth: depth) {
                 Image(systemName: "cpu").font(.system(size: 9)).foregroundColor(.secondary)
             } trailing: {
                 if running {

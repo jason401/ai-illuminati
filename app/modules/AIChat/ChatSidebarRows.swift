@@ -33,15 +33,58 @@ struct CappedSidebarRows<Rows: View>: View {
     }
 }
 
+// Sidebar row hover state, kept out of Discussion so moving the pointer does not redraw the chat window or sidebar body.
+// Named SidebarRowHover because ChatToolbar.swift already owns the toolbar button's NSView wrapper SidebarHover.
+final class SidebarRowHover: ObservableObject {
+    @Published var key: String?
+    func set(_ key: String, _ inside: Bool) {
+        if inside {
+            if self.key != key { self.key = key }
+        } else if self.key == key {
+            self.key = nil
+        }
+    }
+}
+
+// Holds SidebarRowHover under @StateObject without subscribing ChatSidebar's body to hover changes.
+final class SidebarRowHoverOwner: ObservableObject {
+    let hover = SidebarRowHover()
+}
+
+// Leaf view observing SidebarRowHover so pointer moves redraw only the row's background.
+struct SidebarHoverBackground: View {
+    @ObservedObject var hover: SidebarRowHover
+    let key: String
+    var selected = false
+    var hoverOpacity: Double = 0.05
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 8)
+            .fill(selected ? Color.primary.opacity(0.10) : hover.key == key ? Color.primary.opacity(hoverOpacity) : .clear)
+    }
+}
+
+// Leaf view observing SidebarRowHover for hover-only trailing controls (ellipsis menu, new chat, saved copies).
+struct SidebarHoverOnly<Content: View>: View {
+    @ObservedObject var hover: SidebarRowHover
+    let key: String
+    var always = false
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        if always || hover.key == key { content() }
+    }
+}
+
 // One action row at the top of the sidebar (New chat, Search).
 struct SidebarRow: View {
-    @ObservedObject var discussion: Discussion
+    let hover: SidebarRowHover
     let title: String
     let symbol: String
     let action: () -> Void
-    private var hovered: Bool { discussion.hoverKey == "row." + symbol }
 
     var body: some View {
+        let key = "row." + symbol
         Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: symbol).frame(width: 18)
@@ -50,11 +93,11 @@ struct SidebarRow: View {
             }
             .font(.system(size: 13))
             .padding(.horizontal, 10).frame(height: 30)
-            .background(hovered ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .background(SidebarHoverBackground(hover: hover, key: key, hoverOpacity: 0.06))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plainHit)
-        .onHover { discussion.hover("row." + symbol, $0) }
+        .onHover { hover.set(key, $0) }
     }
 }
 
@@ -83,6 +126,7 @@ struct ChildRoomRow<Mark: View, Trailing: View>: View {
     let help: String
     let key: String
     @ObservedObject var discussion: Discussion
+    let hover: SidebarRowHover
     var depth = 0
     @ViewBuilder var mark: () -> Mark
     @ViewBuilder var trailing: () -> Trailing
@@ -95,15 +139,14 @@ struct ChildRoomRow<Mark: View, Trailing: View>: View {
         }
         .font(.system(size: 12))
         .padding(.leading, 24 + CGFloat(depth) * 12).padding(.trailing, 10).frame(height: 26)
-        .background(selected ? Color.primary.opacity(0.10) : discussion.hoverKey == key ? Color.primary.opacity(0.05) : .clear,
-                    in: RoundedRectangle(cornerRadius: 8))
+        .background(SidebarHoverBackground(hover: hover, key: key, selected: selected))
         // Under the chat row's leading mark; 1 pt longer each way so it runs on across the list's 1 pt gaps.
         .overlay(alignment: .leading) {
             Rectangle().fill(Color.primary.opacity(0.15)).frame(width: 1).padding(.vertical, -1).padding(.leading, 17 + CGFloat(depth) * 12)
         }
         .contentShape(Rectangle())
         .onTapGesture { discussion.open(room.id) }
-        .onHover { inside in discussion.hover(key, inside) }
+        .onHover { inside in hover.set(key, inside) }
         .help(help)
         .disabled(discussion.importingMaterials)
     }

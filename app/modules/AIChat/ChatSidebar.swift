@@ -23,7 +23,9 @@ struct ChatSidebar<Model: ChatSettings>: View {
     @ObservedObject private var folderSources = FolderSources.shared
     @ObservedObject private var todos = TodoStore.shared
     @ObservedObject private var projectInfo = ProjectInfoStore.shared
+    @StateObject private var hoverOwner = SidebarRowHoverOwner()
     @AppStorage(AIColors.revisionKey, store: .app) private var aiColorsRevision = 0   // an AI's color changed: redraw
+    private var sidebarHover: SidebarRowHover { hoverOwner.hover }
 
     var body: some View { sidebar() }
 
@@ -43,7 +45,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
             Color.clear.frame(height: 6)
             VStack(alignment: .leading, spacing: 1) {
                 ChatApp.screens.assistantRow(discussion)
-                SidebarRow(discussion: discussion, title: L("새 대화", "New chat"), symbol: "square.and.pencil") {
+                SidebarRow(hover: sidebarHover, title: L("새 대화", "New chat"), symbol: "square.and.pencil") {
                     discussion.viewingAssistant = false
                     discussion.newConversation()
                 }
@@ -62,7 +64,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                     ChatSearchFilters(discussion: discussion)
                 } else {
-                    SidebarRow(discussion: discussion, title: L("검색", "Search"), symbol: "magnifyingglass") { discussion.sidebarSearching = true }
+                    SidebarRow(hover: sidebarHover, title: L("검색", "Search"), symbol: "magnifyingglass") { discussion.sidebarSearching = true }
                 }
                 inboxRow
             }
@@ -154,11 +156,12 @@ struct ChatSidebar<Model: ChatSettings>: View {
                 .font(.system(size: 12)).foregroundColor(.secondary).padding(.horizontal, 10)
         }
         ForEach(found.results) { result in
+            let key = "search." + result.id.uuidString
             ChatSearchRow(result: result, conversation: chats.first { $0.id == result.id },
                           selected: result.id == discussion.currentID && discussion.viewingRemote == nil,
-                          hovered: discussion.hoverKey == "search." + result.id.uuidString)
+                          hover: sidebarHover, key: key)
                 .onTapGesture { discussion.openResult(result) }
-                .onHover { inside in discussion.hover("search." + result.id.uuidString, inside) }
+                .onHover { inside in sidebarHover.set(key, inside) }
                 .help(dateText(result.updatedAt))
                 .disabled(discussion.importingMaterials)
         }
@@ -257,11 +260,11 @@ struct ChatSidebar<Model: ChatSettings>: View {
                 }
             }
             .font(.system(size: 12)).padding(.horizontal, ChatViewSize.chatRowInset(depth: 0)).frame(height: ChatViewSize.sidebarCompactRowHeight)
-            .background(discussion.hoverKey == key ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .background(SidebarHoverBackground(hover: sidebarHover, key: key))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plainHit)
-        .onHover { discussion.hover(key, $0) }
+        .onHover { sidebarHover.set(key, $0) }
         .help(chat.failed ? L("작업 실패 · ", "Failed · ") + title : title)
         .contextMenu { Button(L("읽음으로 표시", "Mark as read")) { discussion.markSeen(chat.id) } }
     }
@@ -269,7 +272,6 @@ struct ChatSidebar<Model: ChatSettings>: View {
     // The red badge counts what blocks work, like the Dock. The second number counts requests and reviews.
     private var inboxRow: some View {
         let inbox = Inbox.of(discussion)
-        let hovered = discussion.hoverKey == "row.inbox"
         return Button(action: { discussion.inboxShown.toggle() }) {
             HStack(spacing: 8) {
                 Image(systemName: inbox.blocked.isEmpty ? "bell" : "bell.badge").frame(width: 18)
@@ -286,11 +288,11 @@ struct ChatSidebar<Model: ChatSettings>: View {
             }
             .font(.system(size: 13))
             .padding(.horizontal, 10).frame(height: 30)
-            .background(discussion.inboxShown ? Color.primary.opacity(0.10) : hovered ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .background(SidebarHoverBackground(hover: sidebarHover, key: "row.inbox", selected: discussion.inboxShown, hoverOpacity: 0.06))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plainHit)
-        .onHover { discussion.hover("row.inbox", $0) }
+        .onHover { sidebarHover.set("row.inbox", $0) }
         .help(L("알림함 · 막힘 \(inbox.blocked.count) · 응답·검토 필요 \(inbox.check.count)",
                 "Inbox · \(inbox.blocked.count) blocked · \(inbox.check.count) to reply to or review"))
         .accessibilityLabel(L("알림함", "Inbox"))
@@ -326,11 +328,10 @@ struct ChatSidebar<Model: ChatSettings>: View {
         }
         .font(.system(size: 12))
         .padding(.leading, 10).padding(.trailing, 10).frame(height: ChatViewSize.sidebarCompactRowHeight)
-        .background(selected ? Color.primary.opacity(0.10) : discussion.hoverKey == key ? Color.primary.opacity(0.05) : .clear,
-                    in: RoundedRectangle(cornerRadius: 8))
+        .background(SidebarHoverBackground(hover: sidebarHover, key: key, selected: selected))
         .contentShape(Rectangle())
         .onTapGesture { discussion.open(id) }
-        .onHover { inside in discussion.hover(key, inside) }
+        .onHover { inside in sidebarHover.set(key, inside) }
         .help(chat.stopping ? L("멈추는 중 · ", "Stopping · ") + title : L("답하는 중 · ", "Answering · ") + title)
         .accessibilityAddTraits(.isButton)
     }
@@ -473,7 +474,6 @@ struct ChatSidebar<Model: ChatSettings>: View {
 
     private func projectRow(_ group: ProjectGroup, open: Bool) -> some View {
         let key = "project." + group.id
-        let hovered = discussion.hoverKey == key
         let rooms = Set((group.chats + group.todoRooms).map(\.id))
         let waiting = SidebarProjects.waiting(todos.snapshot, lists: group.lists)
         let selected = discussion.viewingBoard && discussion.boardProject == group.id
@@ -510,18 +510,20 @@ struct ChatSidebar<Model: ChatSettings>: View {
                     Circle().fill(Color.orange).frame(width: 7, height: 7).help(L("허가를 기다려요", "Waiting for approval"))
                 }
             }
-            if hovered, let binding = group.bindings.first {
-                // Hit area 30x30 (the whole row height), laid out as 20pt like before so nothing moves;
-                // more on the left would cover the badge and pin.
-                Button(action: { newChat(in: group, binding) }) { Image(systemName: "square.and.pencil").font(.system(size: 11)).frame(width: 30, height: 30) }
-                    .buttonStyle(.plainHit).foregroundColor(.secondary)
-                    .padding(.leading, -4).padding(.trailing, -6)
-                    .help(L("이 프로젝트에 새 대화", "New chat in this project"))
+            if let binding = group.bindings.first {
+                SidebarHoverOnly(hover: sidebarHover, key: key) {
+                    // Hit area 30x30 (the whole row height), laid out as 20pt like before so nothing moves;
+                    // more on the left would cover the badge and pin.
+                    Button(action: { newChat(in: group, binding) }) { Image(systemName: "square.and.pencil").font(.system(size: 11)).frame(width: 30, height: 30) }
+                        .buttonStyle(.plainHit).foregroundColor(.secondary)
+                        .padding(.leading, -4).padding(.trailing, -6)
+                        .help(L("이 프로젝트에 새 대화", "New chat in this project"))
+                }
             }
         }
         .font(.system(size: 13, weight: .medium))
         .padding(.horizontal, 10).frame(height: 30)
-        .background(selected ? Color.primary.opacity(0.10) : hovered ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(SidebarHoverBackground(hover: sidebarHover, key: key, selected: selected))
         // A chat dragged over it: outlined; dropped, it joins this project.
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor, lineWidth: 2).opacity(folds.dropProject == group.id ? 1 : 0))
         .contentShape(Rectangle())
@@ -532,7 +534,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
             folds.toggle(key)
         }
         .onTapGesture { if !selected { discussion.openBoard(project: group.id) } }
-        .onHover { inside in discussion.hover(key, inside) }
+        .onHover { inside in sidebarHover.set(key, inside) }
         .help((group.bindings.map(\.root) + [todoCount > 0 ? L("눌러서 프로젝트 정보·할 일 보드 (할 일 \(todoCount))", "Click for the project info and TODO board (\(todoCount) TODOs)")
                                                              : L("눌러서 프로젝트 정보·할 일 보드", "Click for the project info and TODO board")]).joined(separator: "\n"))
         .contextMenu {
@@ -596,7 +598,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
         chatRow(conversation, children: children, shown: shown, depth: depth, todo: todo, pieceNumber: pieceNumber, projects: projects)
         below()
         if shown || selectedChild != nil {
-            ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, depth: depth) }
+            ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, hover: sidebarHover, depth: depth) }
             let all = discussion.meetingsAll.contains(conversation.id)
             // The open meeting or record stays listed even when it is older than the newest 5 or 8.
             let listed = all ? meetings : meetings.enumerated().filter { $0.offset < 5 || $0.element.id == discussion.currentID }.map(\.element)
@@ -607,7 +609,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
             }
             ForEach(agents.enumerated().filter { (shown && ($0.offset < 8 || $0.element.id == discussion.currentID))
                 || $0.element.id == selectedChild }.map(\.element)) {
-                AgentRoomRow(room: $0, discussion: discussion, depth: depth)
+                AgentRoomRow(room: $0, discussion: discussion, hover: sidebarHover, depth: depth)
             }
         }
     }
@@ -615,7 +617,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
     // A meeting held for the chat above: its topic and when, or a spinner while it is held (its chat is read only).
     private func meetingRow(_ meeting: Conversation, depth: Int = 0) -> some View {
         ChildRoomRow(room: meeting, title: meeting.turns.first?.question ?? meeting.title, help: meeting.title,
-                     key: "meeting." + meeting.id.uuidString, discussion: discussion, depth: depth) {
+                     key: "meeting." + meeting.id.uuidString, discussion: discussion, hover: sidebarHover, depth: depth) {
             Image(systemName: "person.3").font(.system(size: 9)).foregroundColor(.secondary)
         } trailing: {
             if discussion.meetingRunning(meeting) {
@@ -641,7 +643,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
     private func chatRow(_ conversation: Conversation, children: ChatChildren = ChatChildren(), shown: Bool = false, depth: Int = 0, todo: TodoItem.State? = nil,
                          pieceNumber: Int? = nil, projects: [ProjectGroup]) -> some View {
         let selected = conversation.id == discussion.currentID && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.viewingSpace == nil
-        let hovered = discussion.hoverKey == conversation.id.uuidString
+        let key = conversation.id.uuidString
         let todoPrefix = "TODO · "
         let title = conversation.turns.isEmpty && todo == nil ? L("새 대화", "New chat")
             : todo != nil && conversation.title.hasPrefix(todoPrefix) ? String(conversation.title.dropFirst(todoPrefix.count)) : conversation.title
@@ -690,21 +692,22 @@ struct ChatSidebar<Model: ChatSettings>: View {
                                                        : L("펼치기 (줄을 두 번 눌러도 돼요)", "Unfold (or double-click the row)")))
                 .accessibilityLabel(children.summary)
             }
-            if conversation.hasContent && (hovered || selected) {
-                Menu { chatMenu(conversation, projects: projects) } label: { Image(systemName: "ellipsis").frame(width: 18, height: 18) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .accessibilityLabel(L("대화 메뉴: ", "Chat options: ") + conversation.title)
+            if conversation.hasContent {
+                SidebarHoverOnly(hover: sidebarHover, key: key, always: selected) {
+                    Menu { chatMenu(conversation, projects: projects) } label: { Image(systemName: "ellipsis").frame(width: 18, height: 18) }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel(L("대화 메뉴: ", "Chat options: ") + conversation.title)
+                }
             }
         }
         .font(.system(size: 13))
         .padding(.leading, ChatViewSize.chatRowInset(depth: depth)).padding(.trailing, 10).frame(height: ChatViewSize.sidebarChatRowHeight)
-        .background(selected ? Color.primary.opacity(0.10) : hovered ? Color.primary.opacity(0.05) : .clear,
-                    in: RoundedRectangle(cornerRadius: 8))
+        .background(SidebarHoverBackground(hover: sidebarHover, key: key, selected: selected))
         .contentShape(Rectangle())
         // Double-click folds or unfolds the rooms under it. The single click runs alongside, so opening is not delayed.
         .onTapGesture(count: 2) { if children.total > 0 { discussion.toggleChildren(conversation.id) } }
         .simultaneousGesture(TapGesture().onEnded { discussion.open(conversation.id) })
-        .onHover { inside in discussion.hover(conversation.id.uuidString, inside) }
+        .onHover { inside in sidebarHover.set(key, inside) }
         .help(dateText(conversation.updatedAt))
         .contextMenu {
             if conversation.hasContent { chatMenu(conversation, projects: projects) }
@@ -759,14 +762,14 @@ struct ChatSidebar<Model: ChatSettings>: View {
 
     private func macRow(_ device: RemoteDevice) -> some View {
         let selected = connect.shown == device.id
-        let hovered = discussion.hoverKey == "mac." + device.id
+        let key = "mac." + device.id
         let copies = connect.copiesOpen.contains(device.id)
         return HStack(spacing: 6) {
             Image(systemName: "desktopcomputer").font(.system(size: 11)).foregroundColor(.secondary).frame(width: 14)
             Text(device.name).lineLimit(1).truncationMode(.tail)
             MacReachDot(reach: sync.reach(device))
             Spacer(minLength: 0)
-            if hovered || copies {
+            SidebarHoverOnly(hover: sidebarHover, key: key, always: copies) {
                 Button(action: { connect.toggleCopies(device.id) }) {
                     Image(systemName: copies ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
                         .frame(width: 22, height: 22)
@@ -777,12 +780,12 @@ struct ChatSidebar<Model: ChatSettings>: View {
         }
         .font(.system(size: 13))
         .padding(.horizontal, 10).frame(height: 30)
-        .background(selected ? Color.primary.opacity(0.10) : hovered ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(SidebarHoverBackground(hover: sidebarHover, key: key, selected: selected))
         .contentShape(Rectangle())
         .onTapGesture {
             if device.connection?.url != nil { connect.toggle(device) } else { connect.toggleCopies(device.id) }
         }
-        .onHover { inside in discussion.hover("mac." + device.id, inside) }
+        .onHover { inside in sidebarHover.set(key, inside) }
         .contextMenu {
             if device.connection?.url != nil {
                 Button(L("옆에 열기", "Open Beside")) { connect.shown = device.id }
@@ -815,7 +818,7 @@ struct ChatSidebar<Model: ChatSettings>: View {
 
     private func remoteRow(_ chat: RemoteChat) -> some View {
         let selected = discussion.viewingRemote?.chat.id == chat.id
-        let hovered = discussion.hoverKey == "remote." + chat.id
+        let key = "remote." + chat.id
         return HStack(spacing: ChatViewSize.sidebarChatSpacing) {
             Image(systemName: chat.status == .ready ? "desktopcomputer" : chat.status == .downloading ? "icloud.and.arrow.down" : "exclamationmark.triangle")
                 .font(.system(size: 10)).foregroundColor(.secondary).frame(width: ChatViewSize.sidebarChatIconWidth)
@@ -825,10 +828,10 @@ struct ChatSidebar<Model: ChatSettings>: View {
         }
         .font(.system(size: 13))
         .padding(.horizontal, ChatViewSize.chatRowInset(depth: 0)).frame(height: 30)
-        .background(selected ? Color.primary.opacity(0.10) : hovered ? Color.primary.opacity(0.05) : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(SidebarHoverBackground(hover: sidebarHover, key: key, selected: selected))
         .contentShape(Rectangle())
         .onTapGesture { discussion.openRemote(chat) }
-        .onHover { inside in discussion.hover("remote." + chat.id, inside) }
+        .onHover { inside in sidebarHover.set(key, inside) }
         .help(chat.updatedAt.map { L("내용 ", "Changed ") + DeviceSync.ago($0) } ?? "")
         .disabled(discussion.importingMaterials)
     }

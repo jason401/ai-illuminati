@@ -385,6 +385,7 @@ struct SplitBadgeView: View {
 struct SubRoomRow: View {
     let room: Conversation
     @ObservedObject var discussion: Discussion
+    let hover: SidebarRowHover
     var depth = 0
     var body: some View {
         let link = room.subOf
@@ -393,7 +394,7 @@ struct SubRoomRow: View {
         TimelineView(.periodic(from: Date(), by: 30)) { context in
             ChildRoomRow(room: room, title: L("작업 \(link?.n ?? 0) · ", "Part \(link?.n ?? 0) · ") + (part?.goal ?? room.title),
                          help: [room.title, part?.name, part?.stateText(context.date)].compactMap { $0 }.joined(separator: " · "),
-                         key: "sub." + room.id.uuidString, discussion: discussion, depth: depth) {
+                         key: "sub." + room.id.uuidString, discussion: discussion, hover: hover, depth: depth) {
                 Circle().fill(part?.color ?? .secondary).frame(width: 6, height: 6)
             } trailing: {
                 // The AI's name without its account ("Claude (School)" → "Claude").

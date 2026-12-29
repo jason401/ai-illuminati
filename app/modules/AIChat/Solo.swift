@@ -843,11 +843,16 @@ extension Discussion {
         var turn = turn
         var binding = turn.workspace ?? soloBinding(id)
         if binding.project != nil { return runProjectSolo(turn, question: question, history: history, rules: rules, config: config, mentions: mentions, reviewers: reviewers, cancellation: cancellation, id: id, index: index, binding: binding, fresh: freshTranscript, keepState: keepState, note: extra) }
-        // The one account picked by hand is out (a limit at 0%): nothing runs, nobody stands in; a note says when it resets (ChosenSpent.swift).
-        if mentions.isEmpty, let out = ChosenSpent.check(config.soloAccountID, accounts: model.accounts, usage: model.latestUsage, lock: conversation(id).enterpriseLock) {
-            let note = ChosenSpent.note(label(out.account), resets: out.resets, weekly: out.weekly)
+        // Accounts picked by hand (one checked, @, the members) that are out (a limit at 0%): they do not run and nobody stands in;
+        // a note says when each resets (ChosenSpent.swift). The others called still answer; with none left the turn ends on the notes.
+        let picks = mentions.isEmpty ? config.soloAccountID.map { [$0] } ?? [] : mentions
+        let spent = picks.compactMap { ChosenSpent.check($0, accounts: model.accounts, usage: model.latestUsage, lock: conversation(id).enterpriseLock) }
+        let spentNotes = spent.map { ChosenSpent.note(label($0.account), resets: $0.resets, weekly: $0.weekly) }
+        if !spent.isEmpty && spent.count == picks.count {
+            let note = spentNotes.joined(separator: "\n")
             changeTurn(id, index, save: true) { $0.orderNote = note }; return endSolo(turn, id, index)
         }
+        let mentions = mentions.filter { id in !spent.contains { $0.account.id == id } }
         let own = Self.chatFolder(id)
         let awake = binding.fullAccess == true ? ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "AI Illuminati full-access chat") : nil
         defer { if let awake { ProcessInfo.processInfo.endActivity(awake) } }
@@ -855,7 +860,7 @@ extension Discussion {
         // Linked folders may change: back them up first (APFS clones, so it is quick) for the Undo button.
         // If the backup fails, this answer reads them only.
         var backup: WorkspaceBackup?
-        var notes: [String] = []
+        var notes = spentNotes
         let linked = binding.roots.filter { $0.writable == true && $0.path != own.path && $0.path != SpaceStore.root.path }
         if !linked.isEmpty {
             changeTurn(id, index) { $0.status = L("연결 폴더를 백업하는 중…", "Backing up linked folders…") }

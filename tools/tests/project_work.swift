@@ -3710,13 +3710,14 @@ func testChosenSpent() {
         var u = AIUsage(name: "u"); u.fiveHour = UsageWindow(usedPercent: 10, resetsAt: Date().addingTimeInterval(3600))
         u.weekly = UsageWindow(usedPercent: 100 - week, resetsAt: reset); u.checkedAt = checked.map { Date().addingTimeInterval(-$0) }; return u
     }
-    func send(_ label: String, a usageA: AIUsage?) -> (calls: [String], turn: ChatTurn?, chat: Conversation) {
+    func send(_ label: String, a usageA: AIUsage?, mention: [Account]? = nil) -> (calls: [String], turn: ChatTurn?, chat: Conversation) {
         let model = AppModel()
         model.accounts = [a, b]
         model.latestUsage = [b.id: reading(week: 90)]
         if let usageA { model.latestUsage[a.id] = usageA }
         let chat = Discussion(model: model)
-        chat.configure { $0.mode = 0; $0.soloAccountID = a.id; $0.memberIDs = [a.id] }
+        chat.configure { $0.mode = 0; if mention == nil { $0.soloAccountID = a.id; $0.memberIDs = [a.id] } }
+        let label = (mention ?? []).map { "@" + chat.label($0) + " " }.joined() + label
         let lock = NSLock()
         var calls: [String] = []
         let answer: (Account) -> Result<String, ModelFailure> = { account in lock.lock(); calls.append(account.id); lock.unlock(); return .success("Answer from \(account.id).") }
@@ -3743,6 +3744,14 @@ func testChosenSpent() {
     expect(unread.calls == [a.id], "no reading: the picked account is tried: \(unread.calls)")
     let stale = send("stale", a: reading(week: 0, checked: 2 * 3600))
     expect(stale.calls == [a.id], "a 2-hour-old 0% reading: the picked account is tried: \(stale.calls)")
+    // @ in a plain chat is picked by hand too: alone and out, nothing runs; beside another, only the one out drops.
+    let called = send("0% @", a: reading(week: 0), mention: [a])
+    expect(called.calls.isEmpty && called.turn?.orderNote == note && called.turn?.error == nil && called.turn?.final == nil,
+           "@ at 0%: nothing runs, the reset note: \(called.calls) \(called.turn?.orderNote ?? called.turn?.error ?? "nothing")")
+    let two = send("0% @ @", a: reading(week: 0), mention: [a, b])
+    expect(two.calls == [b.id] && two.turn?.final == "Answer from \(b.id)." && two.turn?.orderNote?.contains(note) == true
+           && (two.turn?.moreAnswers ?? []).isEmpty,
+           "@A @B with A at 0%: B answers, A only the note: \(two.calls) \(two.turn?.orderNote ?? "no note")")
 
     // A goal with the user's @ account: item 1 done, then its weekly limit reads 0%: item 2 does not start, the turn says when it
     // resets (no error) and the goal goes on by itself at that reset.

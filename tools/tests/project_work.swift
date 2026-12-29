@@ -1626,8 +1626,8 @@ func testQueuedMessages() {
     lock.lock(); hold = true; lock.unlock()
     chat.draft = "sixth"; chat.send()
     // The answer starts on its worker: wait for its channel instead of reading it at once (a crash under load).
-    settle { chat.steers[room] != nil }
-    guard let channel = chat.steers[room] else { expect(false, "the turn has a steering channel"); return }
+    settle { chat.scheduler.steers[room] != nil }
+    guard let channel = chat.scheduler.steers[room] else { expect(false, "the turn has a steering channel"); return }
     expect(channel.attach(), "the turn has an open channel")
     var written: [String] = []
     channel.tools { written.append($0); return true }

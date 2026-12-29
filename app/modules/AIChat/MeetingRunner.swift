@@ -8,7 +8,7 @@ import AIWorkspace
 // The app's own background meetings (the skill and memory review, the project memory cleanup) in one place
 // (layer 2, execution; docs/AICHAT_INTERNAL_PLAN.md 7, E5b). Callers use `runBackgroundMeeting` and never handle
 // the hidden chat, its worker, its turn values or its running slot directly: a meeting holds one slot through
-// `Discussion.registerWorker` (`hasWorkSlot`, the same 5-slot cap as `startTurn`) from open until `defer { finish }`.
+// `RunScheduler.registerWorker` (`hasWorkSlot`, the same 5-slot cap as `startTurn`) from open until `defer { finish }`.
 struct MeetingRunner {
     struct BackgroundResult {
         let room: UUID
@@ -221,11 +221,11 @@ struct MeetingRunner {
         guard chat.hasWorkSlot else { return nil }
         let room = openRoom(in: chat, topic: topic, appLock: appLock)
         let token = DebateCancellation()
-        let worker = Discussion(workerFor: chat, room: room)
+        let worker = chat.scheduler.makeWorker(room: room)
         worker.runCancellation = token
         let base = TurnContext(room: room, cancellation: token, models: worker.models, answer: worker.answer)
         worker.turn = backgroundTurn(base, room: room)
-        guard chat.registerWorker(worker, for: room) else {
+        guard chat.scheduler.registerWorker(worker, for: room) else {
             removeMeetings(of: room, in: chat)
             return nil
         }

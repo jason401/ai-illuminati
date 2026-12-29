@@ -13,7 +13,7 @@ import AIProjects
 // their answer once, 3) one AI (the one with the most usage left) writes the final answer,
 // 4) that AI updates the conversation's short summary, which is the context for the next question.
 // The chat rules from Settings go at the top of every message.
-public final class Discussion: ObservableObject, RunHost {
+public final class Discussion: ObservableObject, RunSchedulerHost {
     // Every chat (ConversationStore.swift).
     let store = ConversationStore()
     private var storeChange: AnyCancellable?
@@ -51,9 +51,7 @@ public final class Discussion: ObservableObject, RunHost {
     // Messages sent while a chat answers (PendingInputs.swift): written into the running answer when it can read them
     // (steering, one Claude answering alone), else queued in the chat (Conversation.queued) and sent together at the end.
     var steer: SteerChannel?                        // a worker: its answer's channel (nil: nothing can be written into it)
-    var steers: [UUID: SteerChannel] = [:]          // the host: each running chat's channel
     @Published var steering: [UUID: [(message: QueuedMessage, text: String)]] = [:]   // offered to the answer, not read yet
-    private var sendAfterStop: Set<UUID> = []       // "Send now": the stopped answer's queue goes at once
     // Sub-rooms (Delegate.swift) approved but not answering yet, in order: their places are kept from other chats and TODOs.
     var subWaiting: [(room: UUID, question: String)] = []
     var joinWaiting: Set<UUID> = []                  // main rooms whose join turn found no free place yet
@@ -67,7 +65,12 @@ public final class Discussion: ObservableObject, RunHost {
     var wokenJobs: Set<String> = []   // job_start wake: sent once per job
     var jobWakeWaiting: Set<UUID> = [] // chats whose wake turn waited for a free work slot
     weak var host: Discussion?
-    private var workers: [UUID: Discussion] = [:]
+    // The host's workers, queue and run ends (RunScheduler.swift). Made on first use, so a worker never has one: its
+    // calls go to its host.
+    lazy var scheduler: RunScheduler = {
+        assert(host == nil, "a worker's scheduler calls go to its host")
+        return RunScheduler(host: self)
+    }()
     // For the open chat (a worker: always its own chat).
     var running: Bool {
         get { host != nil || runningRooms.contains(currentID) }
@@ -78,10 +81,10 @@ public final class Discussion: ObservableObject, RunHost {
         set { if newValue { stoppingRooms.insert(currentID) } else { stoppingRooms.remove(currentID) } }
     }
     public var anyRunning: Bool { !runningRooms.isEmpty }
-    // Kept on the worker for the host (runFinished, cancelAll, runToken, debateCancellation) until RunScheduler (E4d);
+    // The worker's stop token, read by its host's scheduler (runFinished, cancelAll, runToken) and debateCancellation;
     // always points to the same token as turn.cancellation.
     var runCancellation: DebateCancellation?
-    var debateCancellation: DebateCancellation? { host == nil ? workers[currentID]?.runCancellation : runCancellation }
+    var debateCancellation: DebateCancellation? { host == nil ? scheduler.runToken(currentID) : runCancellation }
     // Every model call of this chat (ChatModelAccess.swift); tests set a fake.
     var models: ChatModelAccess = ChatModels()
     // The open chat's message box; every other chat's unsent box waits in roomDrafts (RoomDrafts below).
@@ -290,13 +293,11 @@ public final class Discussion: ObservableObject, RunHost {
         let index = conversation(id).turns.count - 1
         let number = Pictures.nextNumber(conversation(id).turns)
         let cancellation = DebateCancellation()
-        let worker = Discussion(workerFor: self, room: id)
+        let worker = scheduler.makeWorker(room: id)
         worker.runCancellation = cancellation
         let context = TurnContext(room: id, cancellation: cancellation, models: worker.models)
         worker.turn = context
-        workers[id] = worker
-        runningRooms.insert(id)
-        stoppingRooms.remove(id)
+        scheduler.register(worker, room: id)
         let speaker = L("이 Mac", "This Mac") + (drawer.map { " · " + $0.title } ?? "")
         worker.work.async {
             let steps: (Int, Int) -> Void = { step, of in
@@ -593,58 +594,8 @@ public final class Discussion: ObservableObject, RunHost {
         useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
     }
 
-    // Takes one of the `maxRunning` slots for `worker` (main thread), enforcing the same `hasWorkSlot` cap as `startTurn`.
-    func registerWorker(_ worker: Discussion, for room: UUID) -> Bool {
-        precondition(Thread.isMainThread)
-        guard hasWorkSlot, !runningRooms.contains(room) else { return false }
-        workers[room] = worker
-        runningRooms.insert(room)
-        stoppingRooms.remove(room)
-        return true
-    }
-
-    // A worker finished (called on the main thread).
-    private func runFinished(_ room: UUID) {
-        let stopped = stoppingRooms.contains(room)
-        let cancelled = workers[room]?.runCancellation?.isCancelled == true   // also a TODO's stop, which marks no stopping
-        // Who stopped it, kept with the turn (an unexplained stop was a guess before): the user, or the app (a TODO's stop).
-        if stopped || cancelled {
-            change(room, save: true) { c in
-                if let i = c.turns.indices.last, c.turns[i].stoppedBy == nil { c.turns[i].stoppedBy = stopped ? "user" : "app" }
-            }
-        }
-        goalAfterRun(room, stopped: stopped && !sendAfterStop.contains(room))
-        runningRooms.remove(room)
-        stoppingRooms.remove(room)
-        workers[room] = nil
-        model.onAccountsChange?()   // refresh the usage numbers after the answer
-        if conversations.first(where: { $0.id == room })?.meetingOf?.room == room {
-            removeMeetings(of: room)
-        } else {
-            ChatStore.links.finished(conversations.first { $0.id == room })
-        }
-        noteFinished(room, stopped: stopped)
-        afterRun(room, stopped: stopped)
-        splitTurnEnded(room, stopped: stopped || cancelled)
-        drainJobWakes()
-    }
-
-    // An answer ended (main thread, right after its chat left runningRooms): what it did not read goes back to the front
-    // of the queue, and the queue starts the next turn here, in the same main-thread block, so no other chat takes the free
-    // place in between. After Stop the queue waits (shown in the message box) unless "Send now" stopped it.
-    private func afterRun(_ room: UUID, stopped: Bool) {
-        if let channel = steers.removeValue(forKey: room) {
-            var left = channel.close()
-            let back = (steering[room] ?? []).filter { pair in
-                guard let i = left.firstIndex(of: pair.text) else { return false }
-                left.remove(at: i); return true
-            }.map(\.message)
-            if !back.isEmpty { change(room, save: true) { $0.queued = back + ($0.queued ?? []) } }
-        }
-        steering[room] = nil
-        if stopped && sendAfterStop.remove(room) == nil { return }
-        if let reason = flushQueue(room), room == currentID { attachmentError = reason }
-    }
+    // A new worker for `room`: same accounts, sessions and test hooks, only that chat (RunScheduler.makeWorker).
+    func workerCopy(room: UUID) -> Discussion { Discussion(workerFor: self, room: room) }
 
     // A queued message read the way the message box is read: "/way " at the start, @ names (picked or typed).
     func prepare(_ message: QueuedMessage, room: UUID, forced: Bool = false) -> PendingInputs.Ready {
@@ -675,25 +626,8 @@ public final class Discussion: ObservableObject, RunHost {
         return .init(question: question, mentioned: mentioned, picked: picked, images: images)
     }
 
-    // Sent while the chat answers: into the running answer when nothing waits before it and it picks no way of its own,
-    // else at the end of the queue.
-    func enqueue(_ message: QueuedMessage, room: UUID) {
-        let ready = prepare(message, room: room)
-        if (conversation(room).queued ?? []).isEmpty, !ready.ownWay, ready.images.isEmpty, let channel = steers[room] {
-            let text = PendingInputs.steerText(ready.question)
-            if channel.offer(text) { steering[room, default: []].append((message, text)); return }
-        }
-        change(room, save: true) { $0.queued = ($0.queued ?? []) + [message] }
-    }
-
-    // The running answer read a message (background thread): it belongs to that turn now.
-    private func steerRead(_ text: String, room: UUID, index: Int) {
-        DispatchQueue.main.async {
-            guard let i = self.steering[room]?.firstIndex(where: { $0.text == text }), let pair = self.steering[room]?.remove(at: i) else { return }
-            let question = self.prepare(pair.message, room: room).question
-            self.changeTurn(room, index, save: true) { $0.followUps = ($0.followUps ?? []) + [question] }
-        }
-    }
+    // Sent while the chat answers (RunScheduler.enqueue).
+    func enqueue(_ message: QueuedMessage, room: UUID) { scheduler.enqueue(message, room: room) }
 
     // A call's run conditions with the turn's channel (requestDebate, project work); the runtime uses it only for Claude.
     static func steered(_ run: RunConditions, _ channel: SteerChannel?) -> RunConditions { var run = run; run.steering = channel; return run }
@@ -710,30 +644,9 @@ public final class Discussion: ObservableObject, RunHost {
     }
     static let effortMark = " · "
 
-    // Starts the next batch of a chat's queue. Returns why nothing started (the queue stays), nil when it started or was empty.
+    // Starts the next batch of a chat's queue (RunScheduler.flushQueue). Returns why nothing started, nil when it started or was empty.
     @discardableResult
-    func flushQueue(_ room: UUID) -> String? {
-        guard host == nil, !runningRooms.contains(room), let queue = conversations.first(where: { $0.id == room })?.queued, !queue.isEmpty else { return nil }
-        let ready = queue.map { prepare($0, room: room) }
-        let batch = Array(ready.prefix(PendingInputs.batchSize(ready)))
-        let sent = Set(queue.prefix(batch.count).map(\.id))
-        let questions = batch.map(\.question).filter { !$0.isEmpty }
-        let merged = PendingInputs.merged(questions.isEmpty ? [L("첨부한 이미지를 설명해줘.", "Describe the attached images.")] : questions)
-        // Pictures added while answering could not switch the leader then (addImage).
-        if batch.contains(where: { !$0.images.isEmpty }) { selectImageLeader(room: room) }
-        var note: String?
-        switch sendToTodo(.init(question: merged, mentioned: batch[0].mentioned, picked: batch[0].picked, images: batch.flatMap(\.images)), room: room) {
-        case .failed(let reason): return reason
-        case .sent(let why): note = why
-        case .notTodo:
-            if let reason = startTurn(room: room, question: merged, mentioned: batch[0].mentioned, images: batch.flatMap(\.images), forced: batch[0].picked) { return reason }
-        }
-        change(room, save: true) { c in
-            c.queued = (c.queued ?? []).filter { !sent.contains($0.id) }
-            if c.queued?.isEmpty == true { c.queued = nil }
-        }
-        return note
-    }
+    func flushQueue(_ room: UUID) -> String? { host == nil ? scheduler.flushQueue(room) : nil }
 
     // [Mark as done] on the board, the sidebar's ⋯ or a card, from any state: a running TODO asks once, as its work stops.
     public func markTodoDone(_ id: UUID) {
@@ -785,7 +698,7 @@ public final class Discussion: ObservableObject, RunHost {
     func sendQueueNow() {
         let room = currentID
         if running, let cancellation = debateCancellation {
-            sendAfterStop.insert(room); stopping = true; cancellation.cancel()
+            scheduler.sendQueueAfterStop(room); stopping = true; cancellation.cancel()
         } else if !running {
             attachmentError = flushQueue(room)
         }
@@ -802,7 +715,7 @@ public final class Discussion: ObservableObject, RunHost {
         // Nothing waits any more (sent or removed since the phone looked): the answer goes on.
         guard conversations.first(where: { $0.id == room })?.queued?.isEmpty == false else { return nil }
         if let reason = stop(room: room) { return reason }
-        sendAfterStop.insert(room)
+        scheduler.sendQueueAfterStop(room)
         return nil
     }
 
@@ -825,11 +738,11 @@ public final class Discussion: ObservableObject, RunHost {
     // before the app ends; the next launch finds the turn unfinished (recoverInterrupted).
     public func cancelAll() {
         for room in runningRooms { change(room) { c in if let i = c.turns.indices.last { c.turns[i].stoppedBy = "quit" } } }
-        for worker in workers.values { worker.runCancellation?.cancel() }
+        if host == nil { scheduler.cancelAll() }
         for room in runningRooms { if let chat = conversations.first(where: { $0.id == room }) { ChatStore.save(chat) } }
     }
     // The stop button of the chat that is answering now (create_project waits on it).
-    func runToken(_ room: UUID) -> DebateCancellation? { workers[room]?.runCancellation }
+    func runToken(_ room: UUID) -> DebateCancellation? { host == nil ? scheduler.runToken(room) : nil }
 
     // Leaving a blank chat: drop it from the list and remove its settings-only file.
     // One with an unsent message box (hasDraft) stays: leaving it keeps what was typed.
@@ -1486,19 +1399,13 @@ public final class Discussion: ObservableObject, RunHost {
         let index = conversation(id).turns.count - 1
         let meetingID = meeting ? openMeeting(for: id, turn: turn, history: history) : UUID()
         let cancellation = DebateCancellation()
-        let worker = Discussion(workerFor: self, room: id)
+        let worker = scheduler.makeWorker(room: id)
         worker.runCancellation = (Self.modernModes || config.mode == 3) ? cancellation : nil
         // Steering for a plain chat's answer (not a meeting or a TODO's run); only one AI answering alone uses it (Solo).
-        if plain && !meeting && !todoRun {
-            let channel = SteerChannel()
-            channel.onRead = { [weak self] text in self?.steerRead(text, room: id, index: index) }
-            worker.steer = channel; steers[id] = channel
-        }
+        if plain && !meeting && !todoRun { worker.steer = scheduler.steerChannel(room: id, index: index) }
         // The values prepared above, its pictures in a new box (TurnPictures.copy).
         worker.turn = self.turn.forWorker(room: id, cancellation: worker.runCancellation, steer: worker.steer, models: worker.models, answer: worker.answer)
-        workers[id] = worker
-        runningRooms.insert(id)
-        stoppingRooms.remove(id)
+        scheduler.register(worker, room: id)
         let usage = model.latestUsage
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         // Work in a project chat while another chat or TODO is changing the project does not wait: the plan is answered read
@@ -2018,13 +1925,13 @@ public final class Discussion: ObservableObject, RunHost {
         }
         let room = currentID
         DispatchQueue.main.async {
-            if let host = self.host { return host.runFinished(room) }
+            if let host = self.host { return host.scheduler.runFinished(room) }
             let stopped = self.stoppingRooms.contains(room)
             self.runningRooms.remove(room)
             self.stoppingRooms.remove(room)
             self.model.onAccountsChange?()   // refresh the usage numbers after the discussion
             ChatStore.links.finished(self.conversations.first { $0.id == room })
-            self.afterRun(room, stopped: stopped)
+            self.scheduler.afterRun(room, stopped: stopped)
             self.splitTurnEnded(room, stopped: stopped)
             self.drainJobWakes()
         }
@@ -2176,7 +2083,7 @@ public final class Discussion: ObservableObject, RunHost {
         let open = {
             guard let chat = host.conversations.first(where: { $0.id == id }), chat.turns.indices.contains(index) else { return }
             room = host.openMeeting(for: id, turn: chat.turns[index], history: Array(chat.turns.prefix(index)), topic: topic)
-            worker = Discussion(workerFor: host, room: room)
+            worker = host.scheduler.makeWorker(room: room)
         }
         if Thread.isMainThread { open() } else { DispatchQueue.main.sync(execute: open) }
         guard let worker else { return (nil, "The chat is gone. Continue on your own.") }

@@ -1,0 +1,162 @@
+import Foundation
+import AIChatRecords
+import AILocalization
+import AIRuntime
+
+// Which answers run (docs/AICHAT_INTERNAL_PLAN.md 6, E4d): the workers, what each running chat's answer can still read
+// (steers), the queue and what happens when a run ends. Only the host Discussion has one (`scheduler`, made on first use);
+// a worker's calls go to its host as before. `runningRooms`, `stoppingRooms` and `hasWorkSlot` stay on Discussion (public,
+// the window and the app observe them); the scheduler reaches them and the rest of the chat through `RunSchedulerHost`.
+protocol RunSchedulerHost: RunHost {
+    var conversations: [Conversation] { get }
+    var currentID: UUID { get }
+    var runningRooms: Set<UUID> { get set }
+    var stoppingRooms: Set<UUID> { get set }
+    var hasWorkSlot: Bool { get }
+    var attachmentError: String? { get set }
+    var steering: [UUID: [(message: QueuedMessage, text: String)]] { get set }   // the message box shows it
+    // A new worker for `room` (Discussion(workerFor:)); only RunScheduler.makeWorker calls it.
+    func workerCopy(room: UUID) -> Discussion
+    func prepare(_ message: QueuedMessage, room: UUID, forced: Bool) -> PendingInputs.Ready
+    func sendToTodo(_ ready: PendingInputs.Ready, room: UUID) -> Discussion.TodoSend
+    func startTurn(room id: UUID, question: String, mentioned: [String], images: [ChatImage], forced: RouteChoice?, extra: String) -> String?
+    func selectImageLeader(room: UUID)
+    // A run ended: the goal, hidden meetings, unread mark, splits and job wakes (each where it lives now).
+    func goalAfterRun(_ room: UUID, stopped: Bool)
+    func removeMeetings(of id: UUID) -> Int
+    func noteFinished(_ room: UUID, stopped: Bool)
+    func splitTurnEnded(_ room: UUID, stopped: Bool)
+    func drainJobWakes()
+}
+
+final class RunScheduler {
+    private unowned let host: any RunSchedulerHost
+    private var workers: [UUID: Discussion] = [:]
+    var steers: [UUID: SteerChannel] = [:]          // each running chat's channel
+    private var sendAfterStop: Set<UUID> = []       // "Send now": the stopped answer's queue goes at once
+
+    init(host: any RunSchedulerHost) { self.host = host }
+
+    // A worker for one message in `room` (every worker is made here); `register` or `registerWorker` gives it a place.
+    func makeWorker(room: UUID) -> Discussion { host.workerCopy(room: room) }
+
+    // `room` answers on `worker` now (startTurn and the direct picture, which checked the free place themselves).
+    func register(_ worker: Discussion, room id: UUID) {
+        workers[id] = worker
+        host.runningRooms.insert(id)
+        host.stoppingRooms.remove(id)
+    }
+
+    // Takes one of the `maxRunning` slots for `worker` (main thread), enforcing the same `hasWorkSlot` cap as `startTurn`.
+    func registerWorker(_ worker: Discussion, for room: UUID) -> Bool {
+        precondition(Thread.isMainThread)
+        guard host.hasWorkSlot, !host.runningRooms.contains(room) else { return false }
+        workers[room] = worker
+        host.runningRooms.insert(room)
+        host.stoppingRooms.remove(room)
+        return true
+    }
+
+    // The channel a plain chat's answer reads messages from while it runs (enqueue offers them).
+    func steerChannel(room id: UUID, index: Int) -> SteerChannel {
+        let channel = SteerChannel()
+        channel.onRead = { [weak self] text in self?.steerRead(text, room: id, index: index) }
+        steers[id] = channel
+        return channel
+    }
+
+    // The stop button of the chat that is answering now (create_project waits on it).
+    func runToken(_ room: UUID) -> DebateCancellation? { workers[room]?.runCancellation }
+    // The app is quitting: every worker's answer stops.
+    func cancelAll() { for worker in workers.values { worker.runCancellation?.cancel() } }
+    // "Send now" stopped `room`'s answer: its queue goes when it ends.
+    func sendQueueAfterStop(_ room: UUID) { sendAfterStop.insert(room) }
+
+    // A worker finished (called on the main thread).
+    func runFinished(_ room: UUID) {
+        let stopped = host.stoppingRooms.contains(room)
+        let cancelled = workers[room]?.runCancellation?.isCancelled == true   // also a TODO's stop, which marks no stopping
+        // Who stopped it, kept with the turn (an unexplained stop was a guess before): the user, or the app (a TODO's stop).
+        if stopped || cancelled {
+            host.change(room, save: true) { c in
+                if let i = c.turns.indices.last, c.turns[i].stoppedBy == nil { c.turns[i].stoppedBy = stopped ? "user" : "app" }
+            }
+        }
+        host.goalAfterRun(room, stopped: stopped && !sendAfterStop.contains(room))
+        host.runningRooms.remove(room)
+        host.stoppingRooms.remove(room)
+        workers[room] = nil
+        host.model.onAccountsChange?()   // refresh the usage numbers after the answer
+        if host.conversations.first(where: { $0.id == room })?.meetingOf?.room == room {
+            _ = host.removeMeetings(of: room)
+        } else {
+            ChatStore.links.finished(host.conversations.first { $0.id == room })
+        }
+        host.noteFinished(room, stopped: stopped)
+        afterRun(room, stopped: stopped)
+        host.splitTurnEnded(room, stopped: stopped || cancelled)
+        host.drainJobWakes()
+    }
+
+    // An answer ended (main thread, right after its chat left runningRooms): what it did not read goes back to the front
+    // of the queue, and the queue starts the next turn here, in the same main-thread block, so no other chat takes the free
+    // place in between. After Stop the queue waits (shown in the message box) unless "Send now" stopped it.
+    func afterRun(_ room: UUID, stopped: Bool) {
+        if let channel = steers.removeValue(forKey: room) {
+            var left = channel.close()
+            let back = (host.steering[room] ?? []).filter { pair in
+                guard let i = left.firstIndex(of: pair.text) else { return false }
+                left.remove(at: i); return true
+            }.map(\.message)
+            if !back.isEmpty { host.change(room, save: true) { $0.queued = back + ($0.queued ?? []) } }
+        }
+        host.steering[room] = nil
+        if stopped && sendAfterStop.remove(room) == nil { return }
+        if let reason = flushQueue(room), room == host.currentID { host.attachmentError = reason }
+    }
+
+    // Sent while the chat answers: into the running answer when nothing waits before it and it picks no way of its own,
+    // else at the end of the queue.
+    func enqueue(_ message: QueuedMessage, room: UUID) {
+        let ready = host.prepare(message, room: room, forced: false)
+        if (host.conversation(room).queued ?? []).isEmpty, !ready.ownWay, ready.images.isEmpty, let channel = steers[room] {
+            let text = PendingInputs.steerText(ready.question)
+            if channel.offer(text) { host.steering[room, default: []].append((message, text)); return }
+        }
+        host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [message] }
+    }
+
+    // The running answer read a message (background thread): it belongs to that turn now.
+    private func steerRead(_ text: String, room: UUID, index: Int) {
+        DispatchQueue.main.async {
+            guard let i = self.host.steering[room]?.firstIndex(where: { $0.text == text }), let pair = self.host.steering[room]?.remove(at: i) else { return }
+            let question = self.host.prepare(pair.message, room: room, forced: false).question
+            self.host.changeTurn(room, index, save: true) { $0.followUps = ($0.followUps ?? []) + [question] }
+        }
+    }
+
+    // Starts the next batch of a chat's queue. Returns why nothing started (the queue stays), nil when it started or was empty.
+    @discardableResult
+    func flushQueue(_ room: UUID) -> String? {
+        guard !host.runningRooms.contains(room), let queue = host.conversations.first(where: { $0.id == room })?.queued, !queue.isEmpty else { return nil }
+        let ready = queue.map { host.prepare($0, room: room, forced: false) }
+        let batch = Array(ready.prefix(PendingInputs.batchSize(ready)))
+        let sent = Set(queue.prefix(batch.count).map(\.id))
+        let questions = batch.map(\.question).filter { !$0.isEmpty }
+        let merged = PendingInputs.merged(questions.isEmpty ? [L("첨부한 이미지를 설명해줘.", "Describe the attached images.")] : questions)
+        // Pictures added while answering could not switch the leader then (addImage).
+        if batch.contains(where: { !$0.images.isEmpty }) { host.selectImageLeader(room: room) }
+        var note: String?
+        switch host.sendToTodo(.init(question: merged, mentioned: batch[0].mentioned, picked: batch[0].picked, images: batch.flatMap(\.images)), room: room) {
+        case .failed(let reason): return reason
+        case .sent(let why): note = why
+        case .notTodo:
+            if let reason = host.startTurn(room: room, question: merged, mentioned: batch[0].mentioned, images: batch.flatMap(\.images), forced: batch[0].picked, extra: "") { return reason }
+        }
+        host.change(room, save: true) { c in
+            c.queued = (c.queued ?? []).filter { !sent.contains($0.id) }
+            if c.queued?.isEmpty == true { c.queued = nil }
+        }
+        return note
+    }
+}

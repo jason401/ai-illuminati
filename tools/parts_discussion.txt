@@ -9,5 +9,5 @@
 # - Count > allowed_count -> failure (cannot increase Discussion coupling).
 # - Count < allowed_count -> failure (ratchet: lower allowed_count here; counts only go down).
 # - Listed file missing -> failure (remove its line).
-# - Currently empty: no part files exist yet (first parts land in AIChat round 3 P1/P2).
 # This file is guarded in `tools/module_guard.sha256` (G7).
+app/modules/AIChat/Parts/ChatParts.swift	0	part wiring and rules

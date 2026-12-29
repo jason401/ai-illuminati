@@ -525,3 +525,13 @@ E5b (권장 E5f) → E6a → E6b
 | E5f | [E5f] Goal → GoalScheduler, I2·I4·I6 확인 | E5e2 | `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal` → `GoalScheduler`, ChatGoal.swift own 줄 삭제 | ChatGoal.swift에 `extension Discussion` 0, E2 목록 ≤ 17(아니면 남은 줄의 이유), Discussion.swift ≤ 1,500이면 예외 줄 삭제(아니면 남은 덩어리 기록), `testChatGoal`·`testTodoGoal`·`testTodoRunModes` 통과 |
 | E6a | [E6a] Knowledge 묶음 재측정 probe | E5b (권장 E5f) | `tools/probes/aichat_split_measure.py`(three_part_measure 함수 재사용, `KEEP`에 AIChat, `--bundle knowledge`, `--with UsageShare`, 입구 포함/제외 두 줄), 실행, `docs/aichat-split-measure.md`에 "재측정 (E6)" 절 | 같은 HEAD에서 두 번 실행한 출력이 같음, (a)~(e) 숫자가 문서에 있음, three_part_measure.py를 고쳤으면 그 출력이 전과 같음 |
 | E6b | [E6b] AIKnowledge GO/NO-GO 판정 | E6a | 8절 K1~K6을 하나씩 판정해 표로, GO면 옮길 파일·새 public 이름·seam·snapshot struct 목록과 모듈 만들기 TODO 초안, NO-GO면 실패 기준과 바꿀 일 | `docs/aichat-split-measure.md`에 판정 표와 결론(GO/NO-GO), 이 문서 0.1 I7 확인, THREE_PART_PLAN E절에 결과 한 줄 |
+
+---
+
+## 12. Part 규칙 (라운드 3, P1)
+
+- 위치·조립: `app/modules/AIChat/Parts/ChatParts.swift` (`struct ChatParts`, `static func make() -> ChatParts`). 4층: 1 기반(저장·초안·안읽음·그림), 2 실행(턴·회의·실행), 3 협업(위임·목표·ask_ai), 4 화면.
+- (a) 부서는 아래층만 직접 부른다.
+- (b) 위층·Discussion이 필요하면 그 부서의 `XxxDeps` struct에 좁은 closure로 받는다(Discussion 객체를 통째로 받지 않음).
+- (c) 서로 필요한 closure(순환)는 Late 방식: `make()`가 모든 부서를 층 순서대로 만든 뒤 마지막에 연결한다.
+- (d) 부서는 SwiftUI를 import하지 않는다(4층 화면 제외). 나중에 1~3층을 `AIChatCore`로 옮기기 위해서다.

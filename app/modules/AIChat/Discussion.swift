@@ -601,10 +601,11 @@ public final class Discussion: ObservableObject {
     }
 
     public let model: any ChatSettings
+    let parts: ChatParts   // per host via init(model:); workers use a separate init and copy host.parts (see ChatParts.swift; drafts/unread persist on host == nil only)
     fileprivate let work = DispatchQueue(label: "discussion")
 
     public init(model: any ChatSettings) {
-        self.model = model
+        self.model = model; parts = ChatParts.make()
         // The newest blank chat (settings only) becomes the new chat, so its settings are kept;
         // older blank ones hold nothing and are removed.
         // A blank chat with an unsent message box stays, also one never saved (a new chat typed into before quitting).
@@ -640,14 +641,13 @@ public final class Discussion: ObservableObject {
         }
     }
 
-    // A worker for one message in one chat: same accounts, sessions and test hooks, only that chat.
+    // A worker for one message in one chat: same accounts, sessions and test hooks, only that chat (separate init; copies host.parts).
     init(workerFor host: Discussion, room: UUID) {
-        model = host.model
+        model = host.model; parts = host.parts
         conversations = host.conversations.filter { $0.id == room }
         currentID = room
         self.host = host
-        answer = host.answer
-        models = host.models
+        answer = host.answer; models = host.models
         routeJudge = host.routeJudge
         useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
     }

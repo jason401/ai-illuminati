@@ -81,10 +81,6 @@ public final class Discussion: ObservableObject, RunHost {
     // Kept on the worker for the host (runFinished, cancelAll, runToken, debateCancellation) until RunScheduler (E4d);
     // always points to the same token as turn.cancellation.
     var runCancellation: DebateCancellation?
-    // A worker: when the reply so far was last saved while it was written (changeWriting).
-    private var partialSavedAt = Date.distantPast
-    private var partialSaveQueued = false
-    private let partialSaveLock = NSLock()
     var debateCancellation: DebateCancellation? { host == nil ? workers[currentID]?.runCancellation : runCancellation }
     // Every model call of this chat (ChatModelAccess.swift); tests set a fake.
     var models: ChatModelAccess = ChatModels()
@@ -589,6 +585,7 @@ public final class Discussion: ObservableObject, RunHost {
         store.conversations = host.conversations.filter { $0.id == room }
         currentID = room
         self.host = host
+        store.forward = host.store
         _ = parts   // Bind while the weak host is alive.
         storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         answer = host.answer; models = host.models; turn = TurnContext(models: host.models)   // startTurn replaces it; hidden meetings keep it
@@ -1735,45 +1732,10 @@ public final class Discussion: ObservableObject, RunHost {
     }
 
     // Changes a conversation (on the main thread), saves it and moves it to the top of the list.
-    func change(_ id: UUID, save: Bool = false, _ edit: @escaping (inout Conversation) -> Void) {
-        if let host { return host.change(id, save: save, edit) }
-        let apply = {
-            guard let i = self.conversations.firstIndex(where: { $0.id == id }) else { return }
-            edit(&self.conversations[i])
-            if save {
-                self.conversations[i].updatedAt = Date()
-                ChatStore.save(self.conversations[i])
-                if i > 0 {
-                    // Publish the reorder together so observers never see the moved chat as removed.
-                    let reordered = [self.conversations[i]] + self.conversations[..<i]
-                    self.conversations.replaceSubrange(0...i, with: reordered)
-                }
-            }
-        }
-        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
-    }
-
-    func changeTurn(_ id: UUID, _ index: Int, save: Bool = false, _ edit: @escaping (inout ChatTurn) -> Void) {
-        change(id, save: save) { c in if c.turns.indices.contains(index) { edit(&c.turns[index]) } }
-    }
-
-    // The reply so far as it is written: saved every few seconds too, so a crash keeps most of it (a quit keeps all, cancelAll).
-    static var partialSaveEvery: TimeInterval = 2
-    // Text that comes sooner is saved when the time is up, also when nothing more comes (a tool running, the network waiting).
-    func changeWriting(_ id: UUID, _ index: Int, _ edit: @escaping (inout ChatTurn) -> Void) {
-        partialSaveLock.lock()
-        let wait = Self.partialSaveEvery - Date().timeIntervalSince(partialSavedAt)
-        let due = wait <= 0, later = !due && !partialSaveQueued
-        if due { partialSavedAt = Date() }
-        if later { partialSaveQueued = true }
-        partialSaveLock.unlock()
-        changeTurn(id, index, save: due, edit)
-        guard later else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
-            self.partialSaveLock.lock(); self.partialSavedAt = Date(); self.partialSaveQueued = false; self.partialSaveLock.unlock()
-            self.change(id, save: true) { _ in }
-        }
-    }
+    // Every change to a chat goes through the store (a worker's hands it to the host's).
+    func change(_ id: UUID, save: Bool = false, _ edit: @escaping (inout Conversation) -> Void) { store.change(id, save: save, edit) }
+    func changeTurn(_ id: UUID, _ index: Int, save: Bool = false, _ edit: @escaping (inout ChatTurn) -> Void) { store.changeTurn(id, index, save: save, edit) }
+    func changeWriting(_ id: UUID, _ index: Int, _ edit: @escaping (inout ChatTurn) -> Void) { store.changeWriting(id, index, edit) }
 
     // Said after a failure: Try again (under the answer) sends the message again and continues the reply so far.
     static func tryAgainNote(cut: Bool) -> String {

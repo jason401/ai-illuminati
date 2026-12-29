@@ -126,7 +126,11 @@ def api(module):
 
 
 def sources(folder):
-    return sorted(rel(str(p)) for p in (ROOT / folder).glob("*.swift"))
+    base = ROOT / folder
+    return sorted(
+        rel(str(p)) for p in base.rglob("*.swift")
+        if p.is_file() and not any(part.startswith(".") for part in p.relative_to(base).parts)
+    )
 
 
 def read(path):

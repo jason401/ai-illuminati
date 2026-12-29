@@ -1,5 +1,5 @@
 # Size limits (S3, docs/MODULES.md "Guards"): tab-separated, one reason each. Lines are counted like `wc -l`.
-#   cap<TAB>file-lines<TAB>N<TAB>reason      every app/macos/*.swift and app/modules/*/*.swift has at most N lines
+#   cap<TAB>file-lines<TAB>N<TAB>reason      every app/macos/*.swift and app/modules/<Name>/**/*.swift has at most N lines
 #   file<TAB>path<TAB>N<TAB>reason           a file already over the cap: its ceiling, which only goes down
 # Over a cap or ceiling FAILS: split the file (a new file in the same module is enough).
 # No module share cap (user decision 2026-12-27): a module that grows is split later, when it is optimized.

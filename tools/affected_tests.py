@@ -121,7 +121,7 @@ def pick(paths):
             return f"{path} is outside the project"
         if rel in ALWAYS_ALL or rel.startswith((".githooks/", "app/resources/", "docs/api/")):
             return f"{rel} is a guard device or shared by every test"
-        match = re.fullmatch(r"app/modules/(\w+)/[^/]+\.swift", rel)
+        match = re.fullmatch(r"app/modules/(\w+)/(?:.+/)?[^/]+\.swift", rel)
         key = f"app/modules/{match.group(1)}/" if match else rel
         if key in entries:
             tests = entries[key]

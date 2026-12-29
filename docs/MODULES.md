@@ -1,7 +1,8 @@
 # Modules: one Swift module per part, checked by promise → user → test
 
 The app is one Swift program built from `app/macos/*.swift`: in it, every file can use every other file's
-`internal` names, so a folder alone draws no line. A part in `app/modules/<Name>/` is its own Swift module:
+`internal` names, so a folder alone draws no line. A part in `app/modules/<Name>/` (all `.swift` files under
+`app/modules/<Name>/`, including subfolders and excluding dot-prefixed hidden folders) is its own Swift module:
 it builds alone, and the app sees only its `public` names. Nine modules (2026-11-11 to 2026-11-13): `AILocalization`,
 `AIAccounts`, `AISpaces`, `AIRuntime`, `AIWorkspace`, `AIProjects`, `AIChatRecords` (T4), `AIChat`, `AIIntegrations`.
 Size (2026-11-15; count: `git ls-files 'app/*.swift' | xargs wc -l`, 85 files): 33,333 lines; AIChat 13,846 (41.5%),
@@ -52,7 +53,7 @@ A failing check means the code changes, not the check. If a check must change, w
 | G9 part `Discussion` ratchet (fast, **fail**) | counts `\bDiscussion\b` in Swift code (comments and strings ignored, including `\(...)` interpolation — check by hand like G5/G8) for every `.swift` file under `app/modules/AIChat/Parts/` (non-`.swift` files ignored) against `tools/parts_discussion.txt` (`file<TAB>count<TAB>memo`): unlisted part files, counts over the listed number, counts under it (ratchet: lower the number), and missing listed files all **fail** | extracted AIChat part files regaining direct `Discussion` coupling before `AIChatCore` split |
 | S1 API snapshots (slow) | each module's public declarations (`swift-symbolgraph-extract`, public and open, no synthesized members, sorted text) equal `docs/api/<Name>.txt`; update with `zsh tools/check_modules.sh snapshot` | bulk `public` slipping by unseen |
 | S2 boundaries (slow) | each `boundary` line (`code<TAB>name[<TAB>hidden]`) compiled outside the module must fail with exactly the "inaccessible due to 'internal'" (or, hidden, "cannot find … in scope" for a type that exists inside) error and no other | boundary checks that pass for another reason |
-| S3 sizes (fast and slow, no compiler) | every `app/macos/*.swift` and `app/modules/*/*.swift` ≤ 1,500 lines (`tools/size_limits.txt`, a reason per line); a file already over keeps its size of 2026-12-22 as a ceiling that only goes down; over the cap or a ceiling **fails**. Modules have no share cap (2026-12-27): a big module is split when it is optimized. `python3 tools/check_modules.py sizes` lists files and module shares; after code shrinks (S3 warns) `sizes --lower` lowers the ceilings and its own hash line; a higher ceiling, a new exception or a cap is a guard change (hashed, G7) | one file becoming where everything goes; a size warning nobody acts on |
+| S3 sizes (fast and slow, no compiler) | every `app/macos/*.swift` and every `.swift` under `app/modules/<Name>/` (including subfolders) ≤ 1,500 lines (`tools/size_limits.txt`, a reason per line); a file already over keeps its size of 2026-12-22 as a ceiling that only goes down; over the cap or a ceiling **fails**. Modules have no share cap (2026-12-27): a big module is split when it is optimized. `python3 tools/check_modules.py sizes` lists files and module shares; after code shrinks (S3 warns) `sizes --lower` lowers the ceilings and its own hash line; a higher ceiling, a new exception or a cap is a guard change (hashed, G7) | one file becoming where everything goes; a size warning nobody acts on |
 
 G4 stays a warning (T5, 2026-11-13). It becomes a failure (a guard change: the user approves) only when all hold, not after
 a time or a number of commits: (1) no false hit on correct code: a full `check_modules.sh` run warns 0 times, and an
@@ -62,8 +63,8 @@ module, `extension AIChat.Discussion` with the module name, a nested `extension 
 plain `@attribute`) warns; (3) `tools/module_extensions.txt` still has its 17 outside-module lines (excluding `own` ratchet lines), none added to make it pass; (4) the
 limits are written here. Known limits of the outside-module G4 warning (not caught, regex not a parser): an attribute
 with arguments before `extension` (`@available(...) extension X`), a constrained extension of a standard type
-(`extension Array where Element == X`), types declared public only inside an extension or a nested type, `tools/tests/`
-files and folders below a module's top level. (The `own` ratchet check uses `rglob` and matches attributes with
+(`extension Array where Element == X`), types declared public only inside an extension or a nested type, and `tools/tests/`
+files. (Both outside-module G4 and the `own` ratchet scan module subfolders with `rglob`; `own` also matches attributes with
 arguments and multiline `extension` headers.)
 
 Hooks: `.githooks/pre-commit` (fast) and `.githooks/pre-push` (`run_mode2.sh --modules`: stages 1-2), installed by
@@ -348,7 +349,8 @@ A does not relocate it or alter AutoGuard, permissions, signing, install or rele
 
 
 ### How a module is built and used
-- `zsh tools/build_modules.sh <out> [swiftc options]` builds every `app/modules/<Name>/` alone into
+- `zsh tools/build_modules.sh <out> [swiftc options]` builds every `app/modules/<Name>/` (all `.swift` files under
+  `app/modules/<Name>/`, including subfolders and excluding dot-prefixed hidden folders) alone into
   `<out>/<Name>.swiftmodule` + `<out>/lib<Name>.a` (static: nothing new in the app bundle, signing unchanged).
 - A module may use only the modules named in its `dependencies` file (one per line; an empty file: none), and only
   edges allowed by `tools/module_graph.txt` (G1). They are built

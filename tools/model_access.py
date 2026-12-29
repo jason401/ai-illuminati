@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from check_module_dependencies import code_only
+from check_module_dependencies import code_only, module_swift_files
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,12 +29,15 @@ def model_rules(root=ROOT):
 def model_matches(root=ROOT):
     """scope -> {file: (all references, references to locked rows)}."""
     for scope, rules in model_rules(root).items():
-        files = (root / scope).glob("*.swift") if (root / scope).is_dir() else root.glob(scope)
+        base = root / scope
+        is_dir = base.is_dir()
+        files = module_swift_files(base) if is_dir else sorted(p for p in root.glob(scope) if p.is_file())
         counts = {}
-        for path in sorted(files):
+        for path in files:
             code = code_only(path.read_text())
             found = [(locked, sum(1 for _ in regex.finditer(code))) for regex, locked in rules]
-            counts[path.name] = (sum(n for _, n in found), sum(n for locked, n in found if locked))
+            key = path.relative_to(base).as_posix() if is_dir else path.name
+            counts[key] = (sum(n for _, n in found), sum(n for locked, n in found if locked))
         yield scope, counts
 
 

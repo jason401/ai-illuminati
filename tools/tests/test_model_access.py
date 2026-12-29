@@ -103,6 +103,15 @@ class ModelAccess(unittest.TestCase):
         self.assertEqual(report[-1], "G8 total: 19")
         self.assertEqual(len(locked), 6)  # every scope still matching; not ToolHub (now 0)
 
+    def test_subfolder_files_scanned_without_name_collision(self):
+        self.write("app/modules/AIChat/Chat.swift", "let pick = ModelHub.pick(.chatJudge, ask)")
+        self.write("app/modules/AIChat/Parts/Chat.swift", "let pick = CloudPick.best()")
+        with patch.multiple(guards, ROOT=self.root, warnings=[], failures=[]):
+            guards.g8_model_access()
+            self.assertEqual(len(guards.failures), 1, guards.failures)
+            self.assertIn("Parts/Chat.swift=1", guards.failures[0])
+            self.assertIn("G8 total: 1", guards.warnings)
+
 
 if __name__ == "__main__":
     unittest.main()

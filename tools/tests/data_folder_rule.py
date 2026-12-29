@@ -30,8 +30,15 @@ def blocks(text):
     return out
 # C1: the blocks live in AIChat now (with Discussion's state); the app adds none (it sees only public names).
 assert not [f for f in glob.glob('app/macos/*.swift') if blocks(Path(f).read_text())], 'the app has no extension Discussion (C1)'
-found = {Path(f).stem: blocks(Path(f).read_text()) for f in sorted(glob.glob('app/modules/AIChat/*.swift'))}
-found = {k: v for k, v in found.items() if v}
+def swift_files(folder):
+    base = Path(folder)
+    return sorted(p for p in base.rglob('*.swift') if p.is_file() and not any(part.startswith('.') for part in p.relative_to(base).parts))
+found = {}
+for f in swift_files('app/modules/AIChat'):
+    b = blocks(f.read_text())
+    if b:
+        key = f.stem if f.parent == Path('app/modules/AIChat') else f.relative_to('app/modules/AIChat').with_suffix('').as_posix()
+        found[key] = b
 assert {k: len(v) for k, v in found.items()} == {k: len(v) for k, v in expected.items()}, ({k: len(v) for k, v in found.items()}, 'classify new extension Discussion blocks in docs/MODULES.md')
 assert sum(len(v) for v in found.values()) == 28, 'the C0 table has 28 rows'
 # The chat side calls none of these by name: the app connects them (ChatLinksApp.swift) or the module reads them.
@@ -46,10 +53,10 @@ assert call < screens < start and s.count('ChatScreensApp.connect()') == 1, 'mai
 # I: Integrations (outside MCP, Mac control) holds no tool provider: ToolHub's providers are the app's or a feature
 # module's. Only the app imports it; it depends on lower modules only.
 import os
-integ = sorted(glob.glob('app/modules/AIIntegrations/*.swift'))
-assert integ and not [f for f in integ if re.search(r'\bToolProvider\b|\bToolHub\b|\bToolContext\b', Path(f).read_text())], 'no tool provider in AIIntegrations'
+integ = swift_files('app/modules/AIIntegrations')
+assert integ and not [f for f in integ if re.search(r'\bToolProvider\b|\bToolHub\b|\bToolContext\b', f.read_text())], 'no tool provider in AIIntegrations'
 assert Path('app/modules/AIIntegrations/dependencies').read_text().split() == ['AIAccounts', 'AILocalization', 'AIRuntime', 'AIWorkspace', 'AIModels']  # AIModels: AIRuntime's interface
-assert [f for f in glob.glob('app/modules/*/*.swift') if re.search(r'^import AIIntegrations', Path(f).read_text(), re.M)] == [], 'feature modules do not import AIIntegrations'
+assert [str(f) for f in swift_files('app/modules') if re.search(r'^import AIIntegrations', f.read_text(), re.M)] == [], 'feature modules do not import AIIntegrations'
 assert 'extension ExternalMCP: @retroactive ToolProvider' in Path('app/macos/ExternalMCPTools.swift').read_text(), 'the app makes the outside servers a provider'
 # AI Face is one of the outside servers (the user adds it), started after the bridge's socket; no link or socket of its own.
 assert s.find('ToolHub.shared.start()') < s.find('ExternalMCP.shared.start()') and 'FaceLink' not in s and not Path('app/modules/AIIntegrations/FaceLink.swift').exists()

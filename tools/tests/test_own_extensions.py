@@ -122,6 +122,17 @@ class OwnExtensions(unittest.TestCase):
             self.assertEqual(len(guards.failures), 1, guards.failures)
             self.assertIn("app/modules/AIChat/Extra.swift:1: extension Discussion in AIChat", guards.failures[0])
 
+    def test_g4_scans_module_subfolders(self):
+        self.write("app/modules/AIOther/Parts/SubType.swift", "public struct SubType {}\n")
+        self.write("app/modules/AIChat/Parts/UseSub.swift", "extension SubType {}\n")
+        self.write("app/modules/AIChat/Parts/BadOwn.swift", "extension Discussion {}\n")
+        with patch.multiple(guards, ROOT=self.root, MODULES=self.root / "app/modules", warnings=[], failures=[]):
+            guards.g4_extensions()
+            self.assertTrue(any("app/modules/AIChat/Parts/UseSub.swift:1: extension of SubType (AIOther)" in w
+                                for w in guards.warnings), guards.warnings)
+            self.assertTrue(any("app/modules/AIChat/Parts/BadOwn.swift:1: extension Discussion in AIChat" in f
+                                for f in guards.failures), guards.failures)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """Falsify dependency rules in disposable source trees, never the real app home."""
 import importlib.util
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-spec = importlib.util.spec_from_file_location("module_dependencies", Path(__file__).resolve().parents[1] / "check_module_dependencies.py")
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+import affected_tests  # noqa: E402
+
+spec = importlib.util.spec_from_file_location("module_dependencies", TOOLS / "check_module_dependencies.py")
 rules = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rules)
 
@@ -66,6 +73,51 @@ class DependencyRules(unittest.TestCase):
         file = self.root / "app/modules/AIRuntime/dependencies"
         file.write_text(file.read_text() + "AIAccounts\n")
         self.assertTrue(any("repeated dependency" in e for e in rules.check(self.root)))
+
+    def test_subfolder_forbidden_import_and_usage(self):
+        sub = self.root / "app/modules/AIChat/Parts/SubPart.swift"
+        sub.parent.mkdir(parents=True)
+        sub.write_text("import AIIntegrations\n")
+        errors = rules.check(self.root)
+        self.assertTrue(any("app/modules/AIChat/Parts/SubPart.swift: undeclared import AIIntegrations" in e for e in errors), errors)
+        self.assertTrue(any("app/modules/AIChat/Parts/SubPart.swift: forbidden import AIIntegrations" in e for e in errors), errors)
+        sub.unlink()
+        # Dot-prefixed hidden folders are skipped by both build_modules.sh (zsh glob) and Python checks.
+        hidden = self.root / "app/modules/AIChat/.hidden/Ignored.swift"
+        hidden.parent.mkdir(parents=True)
+        hidden.write_text("import AIIntegrations\n")
+        # A declared dependency used only inside a subfolder file counts as used.
+        ws_top = self.root / "app/modules/AIWorkspace/Value.swift"
+        ws_top.write_text(ws_top.read_text().replace("import AIRuntime\n", ""))
+        ws_sub = self.root / "app/modules/AIWorkspace/Parts/Sub.swift"
+        ws_sub.parent.mkdir(parents=True)
+        ws_sub.write_text("import AIRuntime\n")
+        self.assertEqual(rules.check(self.root), [])
+
+    def test_build_modules_compiles_subfolder_swift(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tree = Path(tmpdir)
+            (tree / "tools").mkdir()
+            shutil.copy2(TOOLS / "build_modules.sh", tree / "tools/build_modules.sh")
+            mod = tree / "app/modules/AIMini"
+            (mod / "Parts").mkdir(parents=True)
+            (mod / "dependencies").write_text("")
+            (mod / "Top.swift").write_text("public func topValue() -> Int { partValue() }\n")
+            (mod / "Parts/Sub.swift").write_text("func partValue() -> Int { 42 }\n")
+            out = tree / "out"
+            run = subprocess.run(
+                ["zsh", str(tree / "tools/build_modules.sh"), str(out)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertTrue((out / "AIMini.swiftmodule").is_file())
+            self.assertTrue((out / "libAIMini.a").is_file())
+
+    def test_affected_tests_matches_module_subfolder(self):
+        top = affected_tests.pick(["app/modules/AISpaces/Space.swift"])
+        sub = affected_tests.pick(["app/modules/AISpaces/Parts/Sub.swift"])
+        self.assertIsInstance(sub, list)
+        self.assertEqual(sub, top)
 
 
 if __name__ == "__main__":

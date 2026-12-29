@@ -42,6 +42,12 @@ class SizeLimits(unittest.TestCase):
         self.write("app/macos/Grown.swift", 11)
         self.assertTrue(any("app/macos/Grown.swift: 11 lines, over its cap 10" in f for f in self.failures()), self.failures())
 
+    def test_subfolder_file_over_cap_fails(self):
+        self.write("app/modules/AIB/Parts/TooBig.swift", 11)
+        failed = self.failures()
+        self.assertEqual(len(failed), 1, failed)
+        self.assertIn("app/modules/AIB/Parts/TooBig.swift: 11 lines, over its cap 10", failed[0])
+
     def test_file_over_its_ceiling_fails(self):
         self.write("app/modules/AIB/Big.swift", 15)
         failed = self.failures()

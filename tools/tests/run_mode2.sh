@@ -386,7 +386,8 @@ late_stages() {
   limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -o "$TEST_DIR/usage-panel-check" \
       app/macos/UsagePanelRules.swift tools/tests/usage_panel_rules.swift
   limit 60 "$TEST_DIR/usage-panel-check"
-  # Web Push internals (RFC 8291 vectors, VAPID, endpoint rules): AIRemote's own files with the check, so it sees them.
+  # Web Push internals (RFC 8291 vectors, VAPID, endpoint rules): AIRemote's own files with the check, so it sees them
+  # (top-level glob only; switch to **/*.swift(N) if AIRemote ever adds subfolders).
   limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -I "$MODULES" -D WEB_PUSH_INTERNAL -parse-as-library \
       -module-name WebPushCheck -o "$TEST_DIR/web-push-check" app/modules/AIRemote/*.swift tools/tests/web_push.swift "$MODULES/libAILocalization.a"
   limit 60 "$TEST_DIR/web-push-check"

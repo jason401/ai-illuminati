@@ -104,7 +104,8 @@ def module_test(tree, name, folder, test):
     run(["xcrun", "swiftc", "-swift-version", "5", "-parse-as-library", "-module-name", name,
          "-emit-module", "-emit-module-path", folder / (name + ".swiftmodule"), "-emit-library", "-static",
          "-o", folder / ("lib" + name + ".a"), "-module-cache-path", folder / "cache",
-         *sorted(module.glob("*.swift"))])
+         *sorted(p for p in module.rglob("*.swift")
+                 if p.is_file() and not any(part.startswith(".") for part in p.relative_to(module).parts))])
     run(["xcrun", "swiftc", "-swift-version", "5", "-module-cache-path", folder / "cache",
          "-I", folder, "-o", folder / "run", folder / "main.swift", folder / ("lib" + name + ".a")])
     return run([folder / "run"], env=test_env(folder / "home"))
@@ -143,8 +144,12 @@ print("PASS: localization trial")
         relative, before, after = changes[name]
         file = tree / relative
         file.parent.mkdir(parents=True)
-        for source in (ROOT / "app/modules" / name).glob("*.swift"):
-            shutil.copy2(source, file.parent / source.name)
+        src_mod = ROOT / "app/modules" / name
+        for source in src_mod.rglob("*.swift"):
+            if source.is_file() and not any(part.startswith(".") for part in source.relative_to(src_mod).parts):
+                dest = tree / "app/modules" / name / source.relative_to(src_mod)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, dest)
         barrier.wait(timeout=30)
         start = time.monotonic()
         original = file.read_text()
@@ -177,8 +182,12 @@ print("PASS: localization trial")
         source = base / name / relative
         dest = combined / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
-        for file in source.parent.glob("*.swift"):
-            shutil.copy2(file, dest.parent / file.name)
+        src_mod = base / name / "app/modules" / name
+        for file in src_mod.rglob("*.swift"):
+            if file.is_file() and not any(part.startswith(".") for part in file.relative_to(src_mod).parts):
+                target = combined / "app/modules" / name / file.relative_to(src_mod)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(file, target)
         print(module_test(combined, name, combined / ("test-" + name), result["test"]), end="", flush=True)
     # Persist the experiment before consumer validation, including a negative result.
     ARTIFACTS.mkdir(parents=True, exist_ok=True)

@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from check_module_dependencies import code_only  # noqa: E402
+from check_module_dependencies import code_only, module_swift_files  # noqa: E402
 from model_access import model_report  # noqa: E402
 from affected_tests import check as test_map_problems  # noqa: E402
 
@@ -128,21 +128,20 @@ def own_extension_problems(root):
         allowed_here = {rel for rel, t in own_allowed if t == typ and rel.split("/")[2] == mod}
         found_files = set()
         mod_dir = root / "app/modules" / mod
-        if mod_dir.is_dir():
-            for path in sorted(mod_dir.rglob("*.swift")):
-                rel = str(path.relative_to(root))
-                text = code_only(path.read_text())
-                matches = list(pattern.finditer(text))
-                if not matches:
-                    continue
-                found_files.add(rel)
-                if rel not in allowed_here:
-                    for match in matches:
-                        line = text.count("\n", 0, match.start()) + 1
-                        failed.append(
-                            f"G4 {rel}:{line}: extension {typ} in {mod} is outside the own allowlist in "
-                            "tools/module_extensions.txt; put new logic in its own type instead of extending it"
-                        )
+        for path in module_swift_files(mod_dir):
+            rel = str(path.relative_to(root))
+            text = code_only(path.read_text())
+            matches = list(pattern.finditer(text))
+            if not matches:
+                continue
+            found_files.add(rel)
+            if rel not in allowed_here:
+                for match in matches:
+                    line = text.count("\n", 0, match.start()) + 1
+                    failed.append(
+                        f"G4 {rel}:{line}: extension {typ} in {mod} is outside the own allowlist in "
+                        "tools/module_extensions.txt; put new logic in its own type instead of extending it"
+                    )
         for rel in sorted(allowed_here - found_files):
             if not (root / rel).is_file():
                 failed.append(f"G4 tools/module_extensions.txt: own {rel} ({typ}) is listed but missing; remove its line")
@@ -155,7 +154,7 @@ def g4_extensions():
     """Another module's type extended outside it (warning), plus own-module extension ratchets (failure)."""
     owner = {}
     for name in modules():
-        for file in (MODULES / name).glob("*.swift"):
+        for file in module_swift_files(MODULES / name):
             for typ in OWNED.findall(code_only(file.read_text())):
                 owner.setdefault(typ, set()).add(name)
     allowed = set()
@@ -166,7 +165,11 @@ def g4_extensions():
         if len(parts) < 3 or not parts[2].strip():
             failures.append(f"G4 tools/module_extensions.txt: `{line}` needs file<TAB>type<TAB>reason")
         allowed.add(tuple(parts[:2]))
-    files = sorted(glob.glob(str(ROOT / "app/macos/*.swift")) + glob.glob(str(MODULES / "*/*.swift")))
+    app_dir = ROOT / "app/macos"
+    files = sorted(
+        ([p for p in app_dir.glob("*.swift") if p.is_file()] if app_dir.is_dir() else [])
+        + [p for name in modules() for p in module_swift_files(MODULES / name)]
+    )
     for path in files:
         rel = str(Path(path).relative_to(ROOT))
         mine = rel.split("/")[2] if rel.startswith("app/modules/") else None
@@ -278,25 +281,22 @@ def parts_discussion_problems(root):
         expected[rel] = int(count_str)
     found = set()
     parts_dir = root / PARTS_DIR
-    if parts_dir.is_dir():
-        for path in sorted(parts_dir.rglob("*.swift")):
-            if not path.is_file():
-                continue
-            rel = str(path.relative_to(root))
-            found.add(rel)
-            count = len(DISCUSSION_WORD.findall(code_only(path.read_text())))
-            if rel not in expected:
-                failed.append(f"G9 {rel}: unlisted part file ({count} Discussion); add it to {PARTS_LIST}")
-            elif count > expected[rel]:
-                failed.append(
-                    f"G9 {rel}: {count} Discussion references, over allowed {expected[rel]} ({PARTS_LIST}); "
-                    "reduce Discussion coupling"
-                )
-            elif count < expected[rel]:
-                failed.append(
-                    f"G9 {rel}: {count} Discussion references, under allowed {expected[rel]} ({PARTS_LIST}); "
-                    f"lower the number to {count} (ratchet)"
-                )
+    for path in module_swift_files(parts_dir):
+        rel = str(path.relative_to(root))
+        found.add(rel)
+        count = len(DISCUSSION_WORD.findall(code_only(path.read_text())))
+        if rel not in expected:
+            failed.append(f"G9 {rel}: unlisted part file ({count} Discussion); add it to {PARTS_LIST}")
+        elif count > expected[rel]:
+            failed.append(
+                f"G9 {rel}: {count} Discussion references, over allowed {expected[rel]} ({PARTS_LIST}); "
+                "reduce Discussion coupling"
+            )
+        elif count < expected[rel]:
+            failed.append(
+                f"G9 {rel}: {count} Discussion references, under allowed {expected[rel]} ({PARTS_LIST}); "
+                f"lower the number to {count} (ratchet)"
+            )
     for rel in sorted(set(expected) - found):
         failed.append(f"G9 {PARTS_LIST}: {rel} is listed but missing; remove its line")
     return failed
@@ -355,7 +355,7 @@ def s2_boundaries(built, tmp, cache):
                 continue
             if len(parts) == 3:
                 # A hidden name must exist inside, or a typo would pass as "cannot find".
-                source = "".join(code_only(f.read_text()) for f in (MODULES / name).glob("*.swift"))
+                source = "".join(code_only(f.read_text()) for f in module_swift_files(MODULES / name))
                 if not re.search(r"\b(?:class|struct|enum|protocol|actor|typealias)\s+" + re.escape(parts[1]) + r"\b", source):
                     failures.append(f"S2 {name}/boundary: hidden {parts[1]} is not a type of {name}")
                 expected.append(f"cannot find '{parts[1]}' in scope")
@@ -402,8 +402,11 @@ def read_limits(root):
 
 def measure_sizes(root):
     """Lines per file, and each module's share of all module lines (reported only; no module cap)."""
-    files = {str(Path(p).relative_to(root)): len(Path(p).read_text().splitlines())
-             for p in glob.glob(str(root / "app/macos/*.swift")) + glob.glob(str(root / "app/modules/*/*.swift"))}
+    app_dir, mod_root = root / "app/macos", root / "app/modules"
+    app_files = [p for p in app_dir.glob("*.swift") if p.is_file()] if app_dir.is_dir() else []
+    mod_files = ([p for d in sorted(mod_root.iterdir()) if d.is_dir() for p in module_swift_files(d)]
+                 if mod_root.is_dir() else [])
+    files = {str(p.relative_to(root)): len(p.read_text().splitlines()) for p in sorted(app_files + mod_files)}
     lines = {}
     for rel, count in files.items():
         if rel.startswith("app/modules/"):

@@ -69,6 +69,16 @@ def imports(source):
     return set(re.findall(pattern, code_only(source)))
 
 
+def module_swift_files(folder):
+    """Swift source files under a module folder, skipping dot-prefixed hidden entries like zsh **/*.swift."""
+    if not folder.is_dir():
+        return []
+    return sorted(
+        p for p in folder.rglob("*.swift")
+        if p.is_file() and not any(part.startswith(".") for part in p.relative_to(folder).parts)
+    )
+
+
 def check(root):
     errors, graph = [], {}
     modules = root / "app/modules"
@@ -86,7 +96,7 @@ def check(root):
             if dep not in ALLOWED.get(name, set()):
                 errors.append(f"{name}: forbidden dependency {dep} (reverse or unknown edge)")
         used = set()
-        for file in sorted(folder.glob("*.swift")):
+        for file in module_swift_files(folder):
             for dep in imports(file.read_text()):
                 if dep in found or dep.startswith("AI"):
                     used.add(dep)

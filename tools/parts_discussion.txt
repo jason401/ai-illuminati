@@ -14,3 +14,4 @@
 app/modules/AIChat/Parts/ChatParts.swift	0	part wiring and rules
 app/modules/AIChat/Parts/RoomDrafts.swift	0	local unsent message boxes
 app/modules/AIChat/Parts/UnreadRooms.swift	0	local unread state and input requests
+app/modules/AIChat/Parts/TurnContext.swift	0	one answer's values (E3)

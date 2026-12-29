@@ -116,31 +116,33 @@ public final class Discussion: ObservableObject {
         // A worker's notes show only while its chat is the open one.
         didSet { if let host, host.currentID == currentID { host.sessionNote = sessionNote } }
     }
-    var activeSessionRoom: UUID?
-    var activeDocumentText = ""
-    var activeMaterials: [RoomDocument] = []
-    var activeWorkspace: WorkspaceBinding?
-    var activePeerSession: PeerLink.Session?   // mode 0: this message's ask_ai (Peer.swift)
-    var activeWorkspaceBackupPath: String?
-    var activeAdversarial = false
-    var activeMeeting = false   // this answer is a meeting (Meeting.swift): the AIs may read the folders
-    var activeHeldBy: String?   // a meeting an answering AI convened (convene_meeting): its name; quick format, result for it
+    // One answer's values (Parts/TurnContext.swift): a worker's come from the host's in startTurn. The names below
+    // forward to them until each run takes the value as an argument (docs/AICHAT_INTERNAL_PLAN.md 5, E3c~E3e).
+    var turn = TurnContext()
+    var activeSessionRoom: UUID? { get { turn.sessionRoom } set { turn.sessionRoom = newValue } }
+    var activeDocumentText: String { get { turn.documentText } set { turn.documentText = newValue } }
+    var activeMaterials: [RoomDocument] { get { turn.materials } set { turn.materials = newValue } }
+    var activeWorkspace: WorkspaceBinding? { get { turn.workspace } set { turn.workspace = newValue } }
+    var activePeerSession: PeerLink.Session? { get { turn.shared.peerSession } set { turn.shared.peerSession = newValue } }   // mode 0: this message's ask_ai (Peer.swift)
+    var activeWorkspaceBackupPath: String? { get { turn.shared.workspaceBackupPath } set { turn.shared.workspaceBackupPath = newValue } }
+    var activeAdversarial: Bool { get { turn.adversarial } set { turn.adversarial = newValue } }
+    var activeMeeting: Bool { get { turn.meeting } set { turn.meeting = newValue } }   // Meeting.swift
+    var activeHeldBy: String? { get { turn.heldBy } set { turn.heldBy = newValue } }   // quick format, result for it
     var activeHeld: Bool { activeHeldBy != nil }
-    var activeSpeechLength = SpeechLength.unlimited
-    var activeImages: [URL] = []
-    var digestViews = false   // a worker answering in opinion mode: several answers are summed up (Route.swift, digestOpinions)
+    var activeSpeechLength: Int { get { turn.speechLength } set { turn.speechLength = newValue } }
+    var activeImages: [URL] { get { turn.pictures.images } set { turn.pictures.images = newValue } }
+    var digestViews: Bool { get { turn.digestViews } set { turn.digestViews = newValue } }   // Route.swift, digestOpinions
     // Tests only: sorts a project chat's message (Route.swift) without calling an AI.
     var routeJudge: ((String) -> (route: RouteChoice, by: String?))?
     // Tests only, every chat: the picked judge's reply to the prompt (nil: no clear verdict), instead of calling it.
     static var judgeReplyForTests: ((RouteJudge, String) -> String?)?
     var forcedRoute: RouteChoice?   // "Run as work / opinion" under the last answer, for the next send only
     @Published var pickedRoute: RouteChoice?   // the way picked in the message box for the next message (nil: the app decides)
-    var imageContext = ""
-    var imageNumber = 0   // pictures in the numbered list (activeImages holds only the ones sent)
-    // Pictures made during a turn are added to activeImages/imageContext while other calls may be
-    // reading them, so both go through this lock; nextPicture numbers pictures across the chat.
-    let pictureLock = NSLock()
-    var nextPicture = 1
+    // Pictures made during a turn are added while other calls may read them, so they go through pictureLock (TurnPictures).
+    var imageContext: String { get { turn.pictures.context } set { turn.pictures.context = newValue } }
+    var imageNumber: Int { get { turn.pictures.number } set { turn.pictures.number = newValue } }
+    var pictureLock: NSLock { turn.pictures.lock }
+    var nextPicture: Int { get { turn.pictures.next } set { turn.pictures.next = newValue } }
 
     // The picture makers that draw for `account` (Settings by AI), best first. Empty when
     // none is checked or `account` is one of them (it draws itself). In an Enterprise chat only makers of its organization.
@@ -1586,22 +1588,15 @@ public final class Discussion: ObservableObject {
         let cancellation = DebateCancellation()
         let worker = Discussion(workerFor: self, room: id)
         worker.runCancellation = (Self.modernModes || config.mode == 3) ? cancellation : nil
-        worker.activeSessionRoom = activeSessionRoom
-        worker.activeMaterials = activeMaterials
-        worker.activeWorkspace = activeWorkspace
-        worker.activeAdversarial = activeAdversarial
-        worker.activeSpeechLength = activeSpeechLength
-        worker.activeDocumentText = activeDocumentText
-        pictureLock.lock()
-        worker.activeImages = activeImages; worker.imageContext = imageContext; worker.imageNumber = imageNumber; worker.nextPicture = nextPicture
-        pictureLock.unlock()
-        workers[id] = worker
         // Steering for a plain chat's answer (not a meeting or a TODO's run); only one AI answering alone uses it (Solo).
         if plain && !meeting && !todoRun {
             let channel = SteerChannel()
             channel.onRead = { [weak self] text in self?.steerRead(text, room: id, index: index) }
             worker.steer = channel; steers[id] = channel
         }
+        // The values prepared above, its pictures in a new box (TurnPictures.copy).
+        worker.turn = self.turn.forWorker(room: id, cancellation: worker.runCancellation, steer: worker.steer, models: worker.models, answer: worker.answer)
+        workers[id] = worker
         runningRooms.insert(id)
         stoppingRooms.remove(id)
         let usage = model.latestUsage

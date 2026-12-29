@@ -3749,6 +3749,13 @@ func testImageEngine() {
     expect((harvest.text.contains("[그림 ") || harvest.text.contains("[Picture ")) && harvest.text.contains("Not enough memory") && !harvest.text.contains("```picture"),
            "the picture replaces its block; a failure keeps the request with its reason: \(harvest.text)")
     chat.fakeModels.onPictures = nil
+    // A worker's pictures are its own box (TurnPictures.copy): numbering pictures in its answer leaves the host's count.
+    let numbering = Discussion(workerFor: chat, room: room)
+    numbering.turn = chat.turn.forWorker(room: room, cancellation: nil, steer: nil, models: chat.models, answer: chat.answer)
+    let (hostNext, hostNumber) = (chat.nextPicture, chat.imageNumber)
+    numbering.nextPicture += 3; numbering.sharePictures(harvest.images, by: "Claude")
+    expect(chat.nextPicture == hostNext && chat.imageNumber == hostNumber && numbering.nextPicture == hostNext + 3
+           && numbering.imageNumber == hostNumber + 1 && numbering.pictureLock !== chat.pictureLock, "a worker numbering pictures leaves the host's count")
 
     // Last: the cloud makers with enough usage first; out of usage, this Mac draws for them and says so. A request that
     // starts from a chat picture stays here; a maker running low comes after this Mac. First: this Mac before them all.

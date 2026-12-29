@@ -87,6 +87,7 @@ Discussion.swift 114~138행. worker(`Discussion(workerFor:room:)`, 642행)가 �
 | 그림 번호 `imageContext`·`imageNumber`·`nextPicture`(+`pictureLock`) | Discussion 22, Attachments 2, Solo 1 | 25 |
 | `digestViews`, `runCancellation`, `steer` | Discussion·Solo·Meeting·ProjectChat·Delegate·SubRoomViews | 4 / 11 / 8 |
 
+(3b9d648에서 이미 없음: 아래 스레드 사전은 `RunConditions.thinkingHard(_:)`/`picking(...)`(AIRuntime/Answerer.swift)와 `ChatCall.effort`로 값이 되었다. 5절 E3b.)
 숨은 답 상태가 하나 더 있다: `Discussion.thinkingHard`/`picking`(766~790행)이 **스레드 사전**(`Thread.current.threadDictionary`)에
 표시하고 `ChatModels.answer`(ChatModelAccess.swift 51~52행)가 `thinkingHardHere`와 `picksHere`(model·effort)를 읽는다. 표시하는 곳은
 Attachments.swift 112행 하나다. 이 값은 **턴이 아니라 호출마다** 다르다: `hard`는 호출하는 쪽이 정하고(토론·투표 true, Solo는 여러 명일 때,
@@ -254,15 +255,17 @@ final class TurnShared { … }           // lock으로 지키는 상자. 어느 
 - `holdMeeting`(Meeting.swift 344~351행)은 **새 `TurnContext`**를 만든다: `models`, 자식 취소 토큰(`cancellation.child()`), `heldBy`만.
   `turn.forWorker()`로 부모 값을 넘기면 지금 받지 않는 그림·자료·발언 길이를 받게 되어 동작이 바뀐다.
 - 테스트가 바꾸는 `Discussion.models`는 그대로 둔다. 새 턴이 그 값을 `TurnContext.models`로 가져가서 테스트 46곳은 안 바뀐다.
-- `thinkingHard`/`picking`(스레드 사전)은 **`TurnContext`에 넣지 않는다**: 호출마다 다르다(1.3). `ChatModelAccess.answer`가 호출 인자로 받는다:
+- `thinkingHard`/`picking`(스레드 사전, 3b9d648에서 이미 값 인자: E3b 참고)은 **`TurnContext`에 넣지 않는다**: 호출마다 다르다(1.3). `ChatModelAccess.answer`가 호출 인자로 받는다:
   `answer(_:prompt:timeout:cancel:web:hard:picks:)`, 기본값 `hard: false, picks: (nil, nil)`(지금 표시가 없을 때와 같음). 가짜 구현은 인자만 늘어난다.
 
 **단계**
-- **E3a 값 도입, 호출부 그대로**: `TurnContext`·`TurnPictures`·`TurnShared` 추가, Discussion에 `var turn: TurnContext?`. 지금의 `active*`·그림 변수는
+- **E3a 값 도입, 호출부 그대로**: `TurnContext`·`TurnPictures`·`TurnShared` 추가, Discussion에 `var turn: TurnContext?`(실제로는 항상 있는 값: 아래 "E3a 결과"). 지금의 `active*`·그림 변수는
   `turn`으로 읽고 쓰는 계산 속성(forwarding)으로 바꾼다. 1603~1612행의 복사는 `worker.turn = turn.forWorker()` 한 줄. 동작 변화 0.
   여기서 두 목록을 이 문서 5절에 적는다: (1) 답 밖에서 `active*`·그림 변수를 읽고 쓰는 곳(host가 답 전에 채우는 `prepare`·`startTurn`,
   `startDirectPicture`, `reloadPictures`), (2) 답 중간에 closure 안에서 바꾸는 필드(→ `TurnShared`).
-- **E3b 스레드 사전 없애기 + `models` 경로**: `ChatModelAccess.answer`에 `hard`·`picks` 인자, Attachments 112행이 인자로 넘김, ChatModels가 인자를 읽음
+- **E3b: 할 일 없음(2026-12-28 확인, 3b9d648)**. 스레드 사전은 이미 코드에 없고 hard·picks는 `RunConditions.thinkingHard(_:)`/`picking(...)`와
+  `ChatCall.effort`(ChatModelAccess.swift)로 값으로 간다. 실행 함수의 `models.` → `turn.models.`는 E3c1~E3d2에서 파일마다 한다. 아래는 옛 계획(기록):
+- ~~E3b 스레드 사전 없애기 + `models` 경로~~: `ChatModelAccess.answer`에 `hard`·`picks` 인자, Attachments 112행이 인자로 넘김, ChatModels가 인자를 읽음
   (51~52행). 실행 함수의 `models.` 호출 → `turn.models.`.
   **주의**: 스레드 사전은 같은 스레드에서만 보인다. 지금 표시한 스레드와 다른 스레드에서 `models.answer`에 닿는 경로가 있으면 그 경로는 지금 "hard 아님,
   picks 없음"이다. 인자로 바꿀 때 그 경로에는 지금과 같은 값(`false`, `(nil, nil)`)을 넘긴다. 새 테스트 한 개: 토론·투표·Solo 여러 명·그림 경로의 `answer`가
@@ -275,6 +278,42 @@ final class TurnShared { … }           // lock으로 지키는 상자. 어느 
   `finish(_:_:error:)`(2165행~)가 `endPeer(activePeerSession)`와 `runCancellation?.isCancelled`를 읽음 → `finish`가 `turn`을 받는다(E5의 `RunHost.finish`도).
   host의 `runFinished`·`cancelAll`·`runToken`(662·899~903행)과 `startDirectPicture`(328행, TurnContext 없이 worker를 만듦)는 `worker.runCancellation`을 읽는다 →
   `runCancellation`은 E3e에서는 worker의 저장 변수로 남기고(host가 멈춤 토큰을 읽는 길), `TurnContext.cancellation`과 같은 토큰을 가리키게 한다. 정리는 E4d(RunScheduler).
+
+**E3a 결과 (2026-12-28, bdab56c 다음 commit, 줄 번호는 E3a 뒤 기준)**
+`Parts/TurnContext.swift`에 세 값이 있고, Discussion은 `var turn = TurnContext()`(**항상 있는 값**, Optional 아님: forwarding하는 옛
+저장 변수에 늘 값이 있었고 host도 답 밖에서 쓴다. `room`이 nil이면 답 밖의 값)를 가진다. `active*`·`digestViews`·그림 변수
+(`activeImages`·`imageContext`·`imageNumber`·`nextPicture`·`pictureLock`)는 `turn`을 읽고 쓰는 계산 속성이다(Discussion.swift 119~145).
+worker 복사는 `startTurn`의 `worker.turn = self.turn.forWorker(room:cancellation:steer:models:answer:)` 한 줄(1598행)이다:
+옛 복사와 같은 6개(sessionRoom·materials·workspace·adversarial·speechLength·documentText) + `pictures.copy()`, `TurnShared`는 새 상자,
+meeting·heldBy·digestViews는 기본값. 이를 위해 steer 채널 만드는 블록을 복사 위로 올렸다(main thread, 순서만 바뀜).
+`turn.models`·`turn.answer`·`turn.cancellation`·`turn.steer`는 아직 아무도 안 읽는다(E3c부터). host의 기본 `turn.models`는 `ChatModels()`다.
+테스트: `testImageEngine`에서 worker가 그림 번호를 늘려도 host의 `nextPicture`·`imageNumber`가 그대로이고 lock이 다른 상자임.
+
+목록 (1) **답 밖에서** `active*`·그림 변수를 읽고 쓰는 곳 (E3e 때 `turn`을 받거나 host 값으로 남는 곳)
+| 곳 | 읽기·쓰기 | 누구의 `turn` |
+|---|---|---|
+| `startTurn` 준비(Discussion.swift 1536~1550) | sessionRoom·materials·workspace(1540·1545 project는 읽기 전용으로)·adversarial·speechLength·documentText 씀 | host. 답마다 덮어쓰고 1598행에서 worker로 복사 |
+| `startTurn` 그림(1561~1568, `pictureLock` 안) | activeImages·imageNumber·imageContext·`nextPicture = Pictures.nextNumber(history)` 씀 | host 상자. worker는 `copy()` |
+| `startTurn` worker 복사(1598) | 위 값 전부 읽음 | host → worker |
+| `startTurn`의 `worker.work.async` 안, 실행 함수 부르기 전(1615 `ProjectWork.acquire(worker.activeWorkspace)`, 1626~1629·1691~1695 의견 경로: digestViews·workspace = `Route.opinionView` 씀, 1721) | workspace 읽기·쓰기, digestViews 씀 | worker. 실행 함수에 인자로 넘기면 되는 값(지역 var) |
+| `startDirectPicture`(292~) | **안 씀**: 번호는 지역 `number = Pictures.nextNumber(...)`이고 worker에는 `runCancellation`만 넣는다 | — |
+| `reloadPictures`(407~, 448행) | `owner = host ?? self`의 `pictureLock`·`nextPicture`를 main에서 올림 | host 상자(답 중인 worker의 번호는 안 바뀜, 지금과 같음) |
+| `prepareMeeting`(Meeting.swift 180~188) | sessionRoom·workspace·meeting·adversarial·documentText 씀 | 부르는 쪽: `runMeeting`(155, 답의 worker), `holdMeeting`(349, 새 worker), KnowledgeReview 1070·ProjectMemoryCleanup 63(`backgroundMeetingWorker` 684의 새 worker) |
+| `holdMeeting`(Meeting.swift 340~351) | 새 worker에 `activeHeldBy` 씀 | 새 worker의 기본 `turn`(부모 값 안 받음, 5절대로) |
+| `finish`(Discussion.swift 2141~, 2144 `endPeer(activePeerSession)`) | peerSession 읽고 nil로 | 답 끝(worker) |
+| 테스트: runtime_app.swift 141(activeSessionRoom), run_conditions.swift 546(activeImages), meeting_tool.swift 79~92(workspace·sessionRoom·meeting·heldBy) | 씀·읽음 | E3e에서 `turn.` 필드로 바꿀 곳 |
+
+목록 (2) **답 중간에** 한 closure가 바꾸고 뒤의 closure·코드가 새 값을 봐야 하는 필드 → `TurnShared`(lock)로 옮겼다
+- `activePeerSession` → `turn.shared.peerSession`: `beginPeer`(Peer.swift 580)가 답 시작 때 넣고, ask_ai·request_review 도구 처리
+  (`requestedReview` 698, `reviewChanges` 641, `markReview` 772, `peerInstruction` 620, `notePeerOutcome` 587, ProjectChat 671)가 **다른 스레드에서
+  호출 시점에** 읽고, `endPeer`(607)가 nil로 만든다. Route 564·Discussion 의견 경로의 `endPeer(peer)` 뒤 `finish`(2144)는 nil을 봐야 두 번 닫지 않는다.
+- `activeWorkspaceBackupPath` → `turn.shared.workspaceBackupPath`: Collaboration 85·89(시작)·103(`finishRun`, 비동기 끝에서 nil), ProjectChat 552에서 쓰고,
+  `ChatCall.run` closure(Collaboration 67, ProjectChat 748)가 **CLI가 시작할 때** 읽는다. 쓰기가 closure 생성 전이라 대부분 복사로도 맞지만,
+  멈춤 뒤 늦게 시작한 CLI가 nil을 보는 지금 동작을 지키려고 상자에 둔다.
+- 그림(`activeImages`·`imageContext`·`imageNumber`·`nextPicture`)은 이미 `TurnPictures` 상자(`sharePictures` 463, `collectPictures` 258~261).
+- 상자가 **필요 없는** 것: `activeWorkspace`(쓰기 ProjectChat 710·857·902·965, Solo 883, Route 560, Meeting 185, Discussion 1628·1693 모두 한 실행
+  흐름 안에서 바꾸고 그 뒤 같은 흐름이 읽음 → 지역 `var`나 인자), sessionRoom·documentText·materials·adversarial·meeting·heldBy·speechLength·digestViews
+  (실행 함수 시작 전에만 씀).
 
 **테스트**: 전체 run_mode2. 특히 mode2.swift 위쪽 토론·투표·순서 사례(mode 2·3·4, 248~1670행), `testStartTurn`, `testAutoMeeting`,
 `testMeetingTool`, `testMeetingFold`, `testCollabLog`, `testOpinionDigest`, `testPeerReview`, `testSoloContextGrows`,

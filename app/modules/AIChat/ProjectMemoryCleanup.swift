@@ -72,7 +72,7 @@ public enum ProjectMemoryCleanupLink {
             let input = material(group: group, notes: notes, uses: uses, chats: chats, tasks: tasks, since: since, now: now, token: token)
             guard !token.isCancelled else { worker.finish(room, 0); return }
             let brief = Discussion.meetingBrief(state: "", history: [], source: "", brief: input.text, appCalled: true)
-            let result = worker.runDebate(question: topic, history: [], rules: rules, team: team, leader: leader,
+            let result = worker.runDebate(worker.turn, question: topic, history: [], rules: rules, team: team, leader: leader,
                                           perAI: Discussion.meetingTurnsPerAI, cancellation: token, id: room, index: 0,
                                           meeting: brief, cleanup: true)
             guard !token.isCancelled else { worker.finish(room, 0); return }

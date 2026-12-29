@@ -68,10 +68,12 @@ extension Discussion {
         draft = ""
     }
 
-    func request(_ account: Account, prompt: String, timeout: TimeInterval = 240) -> Result<String, ModelFailure> {
+    // Old modes 1 and 2: `turn.answer` is the chat's `answer` the worker took (tests set it).
+    func request(_ turn: TurnContext, _ account: Account, prompt: String, timeout: TimeInterval = 240) -> Result<String, ModelFailure> {
         guard permits(account, room: currentID) else { return .failure(Enterprise.blocked(account)) }
-        if activeImages.isEmpty { return answer(account, activeDocumentText + "\n" + prompt, timeout) }
-        return ModelHub.ask(account, ModelRequest(prompt: activeDocumentText + "\n" + imageContext + "\n" + prompt, images: activeImages, timeout: timeout,
+        let images = turn.pictures.images
+        if images.isEmpty { return (turn.answer ?? answer)(account, turn.documentText + "\n" + prompt, timeout) }
+        return ModelHub.ask(account, ModelRequest(prompt: turn.documentText + "\n" + turn.pictures.context + "\n" + prompt, images: images, timeout: timeout,
                                                   run: .app(account).tagged("attachment")), cancel: nil, progress: nil)
     }
 

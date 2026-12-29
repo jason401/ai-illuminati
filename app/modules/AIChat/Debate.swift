@@ -153,7 +153,7 @@ extension Discussion {
                                    + "\n[End of discussion]\n\n[MODE3 SPEECH]\n" + task, for: account)
     }
 
-    private func debateSpeech(_ account: Account, rules: String, focus: String, transcript: String, opening: Bool, cleanup: Bool) -> String {
+    private func debateSpeech(_ turn: TurnContext, _ account: Account, rules: String, focus: String, transcript: String, opening: Bool, cleanup: Bool) -> String {
         if account.isLocal && ModelHub.localModel(account).tier != .large {
             return localSpeech(account, focus: focus, transcript: transcript, opening: opening, cleanup: cleanup)
         }
@@ -163,10 +163,10 @@ extension Discussion {
         You are \(label(account)). The AIs here are one team. The shared goal is the best possible answer to the
         \(cleanup ? "app's cleanup agenda" : "latest user question"), not winning an argument.
         Speak only as yourself. Never write, imagine, or quote a statement on another AI's behalf.
-        \(SpeechLength.rule(activeSpeechLength)) (this overrides other length rules).
+        \(SpeechLength.rule(turn.speechLength)) (this overrides other length rules).
         Speak in \(cleanup ? L("Korean", "English") : "the language of the latest user message unless they request another language").
         \(cleanup ? "" : account.isLocal ? Self.localSearchRule : Self.searchRule)
-        \(activeAdversarial ? "This is a critical debate: identify the strongest opposing interpretation, concrete failure cases and missing controls in other claims. Defend claims with evidence, rebut ideas rigorously, never attack people or invent disagreement. Do not agree merely to end the discussion." : "")
+        \(turn.adversarial ? "This is a critical debate: identify the strongest opposing interpretation, concrete failure cases and missing controls in other claims. Defend claims with evidence, rebut ideas rigorously, never attack people or invent disagreement. Do not agree merely to end the discussion." : "")
         \(opening
             ? "This is the opening round: every AI answers at the same time without seeing the others. Give your best answer to the question with its main reason."
             : """
@@ -177,8 +177,8 @@ extension Discussion {
               No attacks, no repeating, no separate summary.
               """)
         \(cleanup ? "Use only the project material supplied above. Do not change files or run commands." : account.isLocal
-            ? (activeMeeting ? "This is a meeting: you may read the folders listed above (read only). Do not change files or run commands." : "Do not change files or run commands.")
-            : activeMeeting ? "This is a meeting: you may read the folders listed above (read only) and search the web. Do not change files or run commands."
+            ? (turn.meeting ? "This is a meeting: you may read the folders listed above (read only). Do not change files or run commands." : "Do not change files or run commands.")
+            : turn.meeting ? "This is a meeting: you may read the folders listed above (read only) and search the web. Do not change files or run commands."
             : "Use only web search and reading web pages. Do not change files or run commands.")
         \(cleanup ? "" : pictureRule(account))
         \(Self.headlineRule)
@@ -190,7 +190,7 @@ extension Discussion {
     // meeting: a meeting's brief in place of the chat's history (Meeting.swift). Then the result is written for the
     // user, it is returned and the turn is left running for the meeting to finish; nil when there is none.
     @discardableResult
-    func runDebate(question: String, history: [ChatTurn], rules: String, team: [Account],
+    func runDebate(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, team: [Account],
                    leader: Account.Provider, perAI: Int, cancellation: DebateCancellation, id: UUID, index: Int,
                    meeting: String? = nil, cleanup: Bool = false,
                    resultPrompt: String? = nil, minSpeakers: Int? = nil) -> (text: String, images: [ChatImage], attendees: [String])? {
@@ -223,7 +223,7 @@ extension Discussion {
         var openingPictures: [String: [ChatImage]] = [:]
         let group = DispatchGroup()
         for account in team {
-            let prompt = debateSpeech(account, rules: rules, focus: "", transcript: opening, opening: true, cleanup: cleanup)
+            let prompt = debateSpeech(turn, account, rules: rules, focus: "", transcript: opening, opening: true, cleanup: cleanup)
             group.enter()
             DispatchQueue.global().async {
                 let started = Date()
@@ -278,8 +278,8 @@ extension Discussion {
             [MODE3 MODERATION]
             You are the neutral moderator. The goal is the best possible answer to the \(cleanup ? "app's cleanup agenda" : "latest user question").
             Do not favor your own earlier statements.
-            \(activeAdversarial ? "Critical debate: actively assign unresolved opposing hypotheses, rebuttals, stress tests and missing controls; resolve material disagreements with evidence. No personal attacks or fabricated objections." : "")
-            \(activeHeld || cleanup ? "Quick meeting: if the opening views agree, finish now. Give a turn only to settle a real disagreement that changes the decision; then finish." : "")
+            \(turn.adversarial ? "Critical debate: actively assign unresolved opposing hypotheses, rebuttals, stress tests and missing controls; resolve material disagreements with evidence. No personal attacks or fabricated objections." : "")
+            \(turn.heldBy != nil || cleanup ? "Quick meeting: if the opening views agree, finish now. Give a turn only to settle a real disagreement that changes the decision; then finish." : "")
             1. Update the board: what is agreed, what needs checking, and what is still open. A claim backed by a URL that no one has
                contradicted with another source counts as verified. Saying "unverified" without searching does not make it unverified.
             2. Find the most important thing the answer still lacks: missing evidence or data, an unchecked number, an unanswered part of
@@ -305,7 +305,7 @@ extension Discussion {
                 reason = L("대표의 진행 판단을 받지 못해 토론을 종료했습니다.", "Moderator decision failed. Debate ended."); break
             }
             if let notes = decision.board { board = notes }
-            let criticalPending = activeAdversarial ? available.filter { (used[$0.id] ?? 0) < 2 } : []
+            let criticalPending = turn.adversarial ? available.filter { (used[$0.id] ?? 0) < 2 } : []
             if decision.action == "finish" && criticalPending.isEmpty { reason = decision.reason!; break }
             if decision.action == "finish", let critic = criticalPending.first {
                 next = critic
@@ -329,7 +329,7 @@ extension Discussion {
             }
             let started = Date()
             let ran = AnswerModel()
-            let speech = requestDebate(account, debateSpeech(account, rules: rules, focus: focus, transcript: transcript, opening: false, cleanup: cleanup),
+            let speech = requestDebate(account, debateSpeech(turn, account, rules: rules, focus: focus, transcript: transcript, opening: false, cleanup: cleanup),
                                        300, cancellation, hard: true, web: !cleanup, progress: ran.watch())
             if cancellation.isCancelled { break }
             count += 1 // Failed attempts count too, so the loop is always bounded.
@@ -356,7 +356,7 @@ extension Discussion {
         }
         if cancellation.isCancelled { reason = L("사용자가 중지했습니다.", "Stopped by you.") }
         let ending = reason
-        if activeSessionRoom != nil {
+        if turn.sessionRoom != nil {
             let raw = String(transcript.dropFirst(prefix.count))
             changeTurn(id, index, save: true) { $0.sessionTranscript = raw }
         }
@@ -369,7 +369,7 @@ extension Discussion {
             let ran = AnswerModel()
             let missing = team.filter { !successful.contains($0.id) }.map(label)
             // An app meeting other than the memory cleanup (KnowledgeReview) brings its own result format.
-            let final = cleanup ? resultPrompt ?? ProjectMemoryCleanupLink.resultPrompt : Self.meetingFinal(missing: missing, caller: activeHeldBy)
+            let final = cleanup ? resultPrompt ?? ProjectMemoryCleanupLink.resultPrompt : Self.meetingFinal(missing: missing, caller: turn.heldBy)
             let result = meeting != nil ? requestDebate(moderator, Self.debateContext(rules: rules, transcript: transcript) + "\n"
                 + (board.isEmpty ? "" : "Moderator board:\n" + board + "\n") + "End reason: \(ending)\n" + final
                 + "\n\(cleanup ? "" : pictureRule(moderator))\nDo not change files or execute commands.", 180, cancellation, hard: true, progress: ran.watch()) : requestDebate(moderator, """

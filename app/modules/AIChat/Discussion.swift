@@ -1727,21 +1727,21 @@ public final class Discussion: ObservableObject {
             } else if !lock() {
                 return
             } else if Self.modernModes && config.mode == 4 {
-                worker.runVote(question: question, history: history, rules: rules, team: team,
+                worker.runVote(worker.turn, question: question, history: history, rules: rules, team: team,
                              leader: team.first { $0.id == config.leaderAccountID } ?? team.first { $0.provider == config.leader } ?? team[0],
                              cancellation: cancellation, id: id, index: index)
             } else if Self.modernModes && config.mode == 3 {
-                worker.runCollaboration(question: question, history: history, rules: rules, team: team,
+                worker.runCollaboration(worker.turn, question: question, history: history, rules: rules, team: team,
                                       leader: config.leaderAccountID, fallbackLeader: config.leader,
                                       cancellation: cancellation, id: id, index: index)
             } else if Self.modernModes || config.mode == 3 {
-                worker.runDebate(question: question, history: history, rules: rules, team: team, leader: debateLeader,
+                worker.runDebate(worker.turn, question: question, history: history, rules: rules, team: team, leader: debateLeader,
                                perAI: perAI, cancellation: cancellation, id: id, index: index)
             } else if config.mode == 2 {
-                worker.runSequential(question: question, history: history, rules: rules, team: team,
+                worker.runSequential(worker.turn, question: question, history: history, rules: rules, team: team,
                                    leader: config.leader, id: id, index: index)
             } else {
-                worker.run(question: question, summary: summary, rules: rules, team: team, usage: usage, id: id, index: index)
+                worker.run(worker.turn, question: question, summary: summary, rules: rules, team: team, usage: usage, id: id, index: index)
             }
         }
         return nil
@@ -1905,7 +1905,7 @@ public final class Discussion: ObservableObject {
     }
 
     // Asks everyone at once and waits for all answers.
-    private func askAll(_ team: [Account], round: Int, prompt: (Account) -> String, id: UUID, index: Int) -> [(Account, String)] {
+    private func askAll(_ turn: TurnContext, _ team: [Account], round: Int, prompt: (Account) -> String, id: UUID, index: Int) -> [(Account, String)] {
         let lock = NSLock()
         var answers: [(Account, String)] = []
         let group = DispatchGroup()
@@ -1913,7 +1913,7 @@ public final class Discussion: ObservableObject {
             let text = prompt(account)
             group.enter()
             DispatchQueue.global().async {
-                let result = self.request(account, prompt: text)
+                let result = self.request(turn, account, prompt: text)
                 let entry: ChatTurn.Entry
                 switch result {
                 case .success(let answer):
@@ -1931,14 +1931,14 @@ public final class Discussion: ObservableObject {
         return team.compactMap { account in answers.first { $0.0.id == account.id } }
     }
 
-    private func run(question: String, summary: String, rules: String, team: [Account],
+    private func run(_ turn: TurnContext, question: String, summary: String, rules: String, team: [Account],
                      usage: [String: AIUsage], id: UUID, index: Int) {
         let names = team.map(label).joined(separator: ", ")
         let head = (rules.isEmpty ? "" : "[규칙 — 반드시 지킬 것]\n\(rules)\n\n")
             + (summary.isEmpty ? "" : "[지금까지의 대화 요약]\n\(summary)\n\n")
 
         changeTurn(id, index) { $0.status = L("1/3 각자 답하는 중… (\(names))", "1/3 Getting initial answers… (\(names))") }
-        let first = askAll(team, round: 1, prompt: { account in
+        let first = askAll(turn, team, round: 1, prompt: { account in
             """
             \(head)당신은 \(self.label(account))입니다. 여러 AI(\(names))가 함께 사용자의 질문에 답하는 토론의 1단계입니다.
             다른 AI를 신경 쓰지 말고 당신의 가장 좋은 답을 사용자의 이번 질문 언어로 쓰세요. 사용자가 특정 언어를 요청하면 그 요청을 따르세요. 파일을 만들거나 명령을 실행하지 마세요.
@@ -1954,7 +1954,7 @@ public final class Discussion: ObservableObject {
         if first.count > 1 {
             changeTurn(id, index) { $0.status = L("2/3 서로 답을 검토하는 중…", "2/3 Reviewing each other's answers…") }
             let answersText = first.map { "### \(label($0.0))\n\($0.1)" }.joined(separator: "\n\n")
-            let second = askAll(first.map(\.0), round: 2, prompt: { account in
+            let second = askAll(turn, first.map(\.0), round: 2, prompt: { account in
                 """
                 \(head)당신은 \(self.label(account))입니다. 토론의 2단계입니다. 아래는 같은 질문에 대한 1단계 답들입니다(당신의 답 포함).
                 다른 답과 비교해 틀린 점, 빠진 점만 짧게 짚고, 그걸 반영해 고친 당신의 답을 사용자의 이번 질문 언어로 쓰세요. 사용자가 특정 언어를 요청하면 그 요청을 따르세요.
@@ -1990,7 +1990,7 @@ public final class Discussion: ObservableObject {
             [고친 답들]
             \(current.map { "### \(label($0.0))\n\($0.1)" }.joined(separator: "\n\n"))
             """
-            switch request(writer, prompt: finalPrompt) {
+            switch request(turn, writer, prompt: finalPrompt) {
             case .success(let text):
                 final = text
             case .failure:
@@ -2019,7 +2019,7 @@ public final class Discussion: ObservableObject {
         \(final)
         """
         let newSummary: String
-        switch request(writer, prompt: summaryPrompt, timeout: 120) {
+        switch request(turn, writer, prompt: summaryPrompt, timeout: 120) {
         case .success(let text): newSummary = text
         case .failure: newSummary = (summary.isEmpty ? "" : summary + "\n") + "- 질문: \(question.prefix(80)) → 답: \(final.prefix(160))"
         }
@@ -2075,7 +2075,7 @@ public final class Discussion: ObservableObject {
         return order
     }
 
-    private func runSequential(question: String, history: [ChatTurn], rules: String,
+    private func runSequential(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String,
                                team: [Account], leader: Account.Provider, id: UUID, index: Int) {
         var transcript = Self.transcript(history)
         transcript += "\n\n[사용자]\n" + question
@@ -2096,7 +2096,7 @@ public final class Discussion: ObservableObject {
             \(transcript)
             """
             let entry: ChatTurn.Entry
-            switch request(account, prompt: prompt) {
+            switch request(turn, account, prompt: prompt) {
             case .success(let text):
                 entry = .reply(round: 1, speaker: label(account), text: text)
                 successful.append(account)
@@ -2120,7 +2120,7 @@ public final class Discussion: ObservableObject {
             [전체 대화 원문]
             \(transcript)
             """
-            if case .success(let text) = request(moderator, prompt: schedulePrompt, timeout: 120),
+            if case .success(let text) = request(turn, moderator, prompt: schedulePrompt, timeout: 120),
                let order = Self.proposedOrder(text, team: team) {
                 change(id, save: true) { c in
                     var config = c.configuration ?? ChatConfiguration()

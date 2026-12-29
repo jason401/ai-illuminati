@@ -84,7 +84,7 @@ enum VoteCount {
 }
 
 extension Discussion {
-    func runVote(question: String, history: [ChatTurn], rules: String, team: [Account],
+    func runVote(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, team: [Account],
                  leader moderator: Account, cancellation: DebateCancellation, id: UUID, index: Int) {
         let previous = Self.transcript(history)
         let prefix = previous.isEmpty ? "" : previous + "\n\n"
@@ -133,7 +133,7 @@ extension Discussion {
                 You are \(label(account)). Vote on the latest user message by choosing exactly one of the [Vote options].
                 Vote on your own judgment; you cannot see the other AIs' votes. If facts matter, search the web first and cite
                 what you found as [source: URL]; never invent a source.
-                Give your reason: \(SpeechLength.rule(activeSpeechLength)). If none of the options is good, still choose the
+                Give your reason: \(SpeechLength.rule(turn.speechLength)). If none of the options is good, still choose the
                 least bad one and say what you would do instead in the reason. \(language)
                 Return ONLY JSON: {"choice":<option number>,"headline":"your main reason in one short sentence, at most 60 characters","reason":"…"}
                 Use only web search and reading web pages. Do not change files or run commands.
@@ -174,7 +174,7 @@ extension Discussion {
         for (ballot, text) in ordered where ballot.choice != nil { transcript += "\n\n[\(ballot.speaker)]\n" + text }
         let final = VoteCount.summary(options: list, ballots: ordered.map(\.0))
         let raw = String(transcript.dropFirst(prefix.count))
-        let sessions = activeSessionRoom != nil
+        let sessions = turn.sessionRoom != nil
         changeTurn(id, index, save: true) { t in
             t.votes = ordered.map(\.0)
             t.final = final

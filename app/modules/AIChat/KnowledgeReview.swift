@@ -1078,7 +1078,7 @@ public enum KnowledgeReviewLink {
         let notes = snapshot.enabled ? openProjects(discussion).flatMap { key in ProjectMemoryStore.shared.notes(key).map { (project: key, note: $0) } } : []
         let perAI = team.count == 1 ? 1 : Discussion.meetingTurnsPerAI
         func debate(_ brief: String, _ conflicts: [KnowledgeReview.Conflict]) {
-            let result = worker.runDebate(question: topic, history: [], rules: rules, team: team, leader: leader,
+            let result = worker.runDebate(worker.turn, question: topic, history: [], rules: rules, team: team, leader: leader,
                                           perAI: perAI, cancellation: token, id: room, index: 0,
                                           meeting: brief, cleanup: true, resultPrompt: KnowledgeReview.resultPrompt,
                                           minSpeakers: minSpeakers)

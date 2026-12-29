@@ -490,6 +490,24 @@ protocol RunHost: AnyObject {
   `briefPrompt`·`soloContext`·`soloPrevious`·`soloAsked`·`historyNote`·`memoryRule`·`projectMemoryRule`·`lastQuestion`·`smallLocal`·
   `asksAboutYouTube`·`localWorkNote`·`localCheckNote`·`fullAccessNote`·`soloTimeout`·`stamps`·`changes`): ProjectChat의 Solo 경로·토론·Route도
   부르는 것이 있어 E5e2(`SoloRun`)가 함께 정한다.
+  **E5e2 끝(2026-12-29)**: `struct SoloRun: ChatRun`(Solo.swift; 필드 config·mentions·pickedBy·reviewers·cancellation·id·index·extra). `run`은
+  옛 `runSolo` 본문 그대로이고 `TurnContext`와 `RunHost`만 쓴다. `cancellation`은 필드로 남김: 옛 모드에서는 `worker.runCancellation`
+  (= `turn.cancellation`)이 nil이라 Stop 토큰을 따로 받는다. `endSolo` → `SoloRun.end(…, host:)`(static, startTurn·Route.answerBusy도),
+  Solo만 쓰던 `syncSpaces`는 SpaceView에서 SoloRun private static으로. 계산만 하는 것은 SoloRun static: `previous`·`asked`·`context`·
+  `timeout`(옛 `soloPrevious`·`soloAsked`·`soloContext`·`soloTimeout`), `briefPrompt`(짧은 prompt 계산)·`historyNote`·`composeInstruction`·
+  `ProjectPart`·`stamps`·`changes`·`asksAboutYouTube`·`localWorkNote`·`localCheckNote`·`fullAccessNote`(ProjectChat·테스트는 `SoloRun.`으로).
+  계정 고르기의 계산은 Discussion static으로(동작 그대로, 인스턴스 함수는 그것을 부름): `configuration(of: Conversation)`·
+  `soloNext(_:model:)`·`autoOff(_:)`·`lastResort(_:usage:excluded:)`·`canRequestInput(_:room:)`, `saveState`는 `static …(host:)`.
+  startTurn의 Solo 가지 넷(@ 의견, 판정한 의견·작업, @·한 명)은 if 사슬 순서 그대로 `SoloRun(…).run(turn, …, host: worker)`.
+  **RunHost 15 → 24**(목표 ≤ 25): `runProjectSolo`·`digestOpinions`(ProjectChat·Route는 7.1, SoloRun이 부르는 함수로 남음),
+  `soloInstruction`·`briefPrompt`(채팅 상태: 폴더·멤버·picks·Space·메모리·ask_ai를 읽음, ProjectChat도 부름), `agentProgress`·
+  `screenAnswer`·`notePeerOutcome`·`deliverSpaceBuild`(host 채팅의 기록·Mac 제어 Stop·ask_ai 결과·Space 카드), `lock(of:)`(지금 저장된
+  잠금, 없는 채팅은 아무에게도 안 잠김). Solo.swift에는 `extension Discussion`이 하나 남는다: 실행이 아닌 지시 만들기(`soloInstruction`·
+  `briefPrompt`·`smallLocal`·`lastQuestion`·`memoryRule`·`projectMemoryRule`). 채팅 상태를 넓게 읽고 ProjectChat·테스트가 채팅에서 부르므로
+  `own` 줄은 유지(이유 글은 가드 hash 대상이라 그대로; 바꾸려면 사용자 승인). E2 `own` 줄 19 그대로, 단어 `Discussion` 2 → 25(static 참조만).
+- **라운드 7 상태(2026-12-29)**: 끝. E5b·E5c1·E5c2·E5e1·E5e2로 `startTurn`의 모든 가지가 `ChatRun` 값이다(MeetingRun·DebateRun·VoteRun·
+  CollaborationRun·SequentialRun·LegacyRun·SoloRun, HeldMeetingRun). 다음은 **라운드 8**: E5d `SplitScheduler`(위임), E5f `GoalScheduler`(Goal).
+  RunHost 여유는 1줄이라, 둘은 `RunSchedulerHost`(E4d) 위의 조정자로 두고 RunHost 줄을 늘리지 않는 쪽을 먼저 본다.
 - **E5f Goal → `GoalScheduler`**: `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal`. Goal은 Solo 위에서 도는 루프라 Solo 뒤.
 - 각 단계 끝: 그 파일의 E2 `own` 줄 삭제.
 

@@ -40,6 +40,23 @@ protocol RunHost: AnyObject {
     // the chat's Enterprise gate before each call, and the session line a collaboration session writes under the toolbar.
     func permits(_ account: Account, room: UUID) -> Bool
     var sessionNote: String { get set }
+    // SoloRun: a linked project's answer and the summary of several views go on in ProjectChat and Route (outside this plan,
+    // 7.1); the instruction and a local model's short prompt read the chat's state (folders, members, Spaces, memory, ask_ai;
+    // ProjectChat builds them too); agent records, a Mac control grant's Stop, ask_ai outcomes and the Space card belong to
+    // the host's chat; the lock as saved now (a chat that is gone is locked to nobody).
+    func runProjectSolo(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, config: ChatConfiguration,
+                        mentions: [String], pickedBy: PickSource, reviewers: [String], cancellation: DebateCancellation, id: UUID, index: Int,
+                        binding: WorkspaceBinding, fresh: String?, keepState: Bool, note: String)
+    func digestOpinions(_ turn: TurnContext, question: String, answers: [(Account, String)], rules: String, binding: WorkspaceBinding,
+                        cancellation: DebateCancellation, id: UUID, index: Int)
+    func soloInstruction(_ turn: TurnContext, _ account: Account, binding: WorkspaceBinding, helper: String, project: SoloRun.ProjectPart?,
+                         chat id: UUID?, spaceRule: Bool, toolsBinding: WorkspaceBinding?) -> String
+    func briefPrompt(_ account: Account, chat id: UUID?, history: [ChatTurn], question: String) -> String?
+    func agentProgress(_ event: AgentProgress, room: UUID, index: Int)
+    func screenAnswer(_ account: Account, room: UUID, index: Int) -> ChatApp.ScreenAnswer
+    func notePeerOutcome(_ turn: TurnContext, _ account: Account, reply: String)
+    func deliverSpaceBuild(_ turn: TurnContext, _ reply: String, room: UUID, turn index: Int, cancellation: DebateCancellation?)
+    func lock(of room: UUID) -> EnterpriseLock?
 }
 
 // The defaults Discussion's own functions have (a protocol requirement cannot have them).

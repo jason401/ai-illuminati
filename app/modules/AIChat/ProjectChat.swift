@@ -563,7 +563,7 @@ extension Discussion {
         // A paper project (paper plan ⑥): PAPER.md's status, current stage and next steps with the rules, so a new chat starts where the paper is.
         let paperBrief = selected.isDocuments || selected.isFolderless ? nil : PaperProject.brief(selected.root)
         let projectRules = ProjectRules.read(root: selected.root).prompt + (paperBrief ?? "")
-        let transcript = Self.soloAsked(previous: Self.soloPrevious(origin: conversations.first { $0.id == id }?.origin, history: history), question: question)
+        let transcript = SoloRun.asked(previous: SoloRun.previous(origin: conversations.first { $0.id == id }?.origin, history: history), question: question)
         let chatLock = self.lock(of: id)
         var excluded = Set<String>(), checkpoint = run.checkpoint("Project turn started")
         // Picked by hand (@ or one account checked): that one. Otherwise the same rule as a plain chat: the last
@@ -759,16 +759,16 @@ extension Discussion {
                 let account = worker ?? lead
                 let speaker = label(account)
                 var instruction = soloInstruction(turn, account, binding: workspace, helper: "",
-                                                  project: ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments), chat: id)
+                                                  project: SoloRun.ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments), chat: id)
                 if offersRequest { instruction += ChatInputRequest.rule }
                 if !extraNote.isEmpty { instruction += "\n" + extraNote }
-                if account.isLocal { instruction += "\n" + Self.localWorkNote }
+                if account.isLocal { instruction += "\n" + SoloRun.localWorkNote }
                 if keepState { instruction += "\n" + ChatStateFiles.rule(current: ChatStateFiles.load(id)) }
                 if goalOn { instruction += "\n" + ChatGoal.note(GoalLink.shared.goal(run: run.id), fullAuto: fullAuto, todo: todo != nil) }
                 instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
-                let brief = self.briefPrompt(account, chat: id, history: history, question: question).map { account.isLocal ? $0 + "\n\n" + Self.localWorkNote : $0 }
-                let prompt = brief ?? Self.soloContext(rules: rules, transcript: transcript) + "\n[SOLO TURN]\n" + instruction
-                let freshPrompt = brief == nil ? fresh.map { Self.soloContext(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil
+                let brief = self.briefPrompt(account, chat: id, history: history, question: question).map { account.isLocal ? $0 + "\n\n" + SoloRun.localWorkNote : $0 }
+                let prompt = brief ?? SoloRun.context(rules: rules, transcript: transcript) + "\n[SOLO TURN]\n" + instruction
+                let freshPrompt = brief == nil ? fresh.map { SoloRun.context(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil
                 let generation = run.generation
                 let progress: (AnswerProgress) -> Void = { update in
                     switch update {
@@ -809,7 +809,7 @@ extension Discussion {
                 let (body, newState) = ChatStateFiles.extract(raw)
                 let (reply, request) = ChatInputRequest.extract(body)
                 notePeerOutcome(turn, account, reply: raw)
-                if let newState { self.saveState(newState, room: id, index: index) }
+                if let newState { Self.saveState(newState, room: id, index: index, host: self) }
                 deliverSpaceBuild(turn, raw, room: id, turn: index, cancellation: cancellation)
                 // Findings from request_review: the reply ends with the lead's count, which goes to the review card.
                 var kept = reply
@@ -901,7 +901,7 @@ extension Discussion {
                     checkpoint = run.checkpoint("Local work done by " + speaker + "; " + name + " checks it and commits.")
                     changeTurn(id, index) { $0.status = name + L(" · 로컬 모델 작업 검수 중", " · checking the local model's work") }
                     let after = transcript + "\n[" + speaker + "]\n" + text
-                    let checked = attempt("\n" + Self.localCheckNote(speaker, report: text), transcript: after, fresh: fresh.map { $0 + "\n[" + speaker + "]\n" + text }, as: finisher)
+                    let checked = attempt("\n" + SoloRun.localCheckNote(speaker, report: text), transcript: after, fresh: fresh.map { $0 + "\n[" + speaker + "]\n" + text }, as: finisher)
                     run.endAttempt()
                     switch cancellation.isCancelled ? nil : checked {
                     case nil:
@@ -910,7 +910,7 @@ extension Discussion {
                         let (body, newState) = ChatStateFiles.extract(raw)
                         let (reply, request) = ChatInputRequest.extract(body)
                         notePeerOutcome(turn, finisher, reply: raw)
-                        if let newState { self.saveState(newState, room: id, index: index) }
+                        if let newState { Self.saveState(newState, room: id, index: index, host: self) }
                         run.setAppStep(0, L("검수·commit: \(name)", "Check and commit: \(name)"), .done)
                         let combined = text + "\n\n---\n\n**" + L("검수", "Check") + " · " + name + "**\n\n" + reply
                         changeTurn(id, index, save: true) {
@@ -955,7 +955,7 @@ extension Discussion {
                                 let (body, newState) = ChatStateFiles.extract(raw)
                                 let (reply, request) = ChatInputRequest.extract(body)
                                 notePeerOutcome(turn, account, reply: raw)
-                                if let newState { self.saveState(newState, room: id, index: index) }
+                                if let newState { Self.saveState(newState, room: id, index: index, host: self) }
                                 run.setAppStep(1, L("검토 반영", "Apply the review"), .done)
                                 let (shown, counts) = Peer.tally(reply, points: findings.points)
                                 markReview(turn, id: id, index: index, findings, counts: counts)
@@ -980,7 +980,7 @@ extension Discussion {
                     view.level = .view; view.project = nil; view.projectRunID = nil; view.projectGeneration = nil
                     view.allowsSkillEdits = false
                     view.roots = workspace.roots.map { WorkspaceRoot(path: $0.path, directory: $0.directory, writable: $0.path == ChatFolders.folder(id).path ? true : nil) }
-                    let reviewPrompt = Self.soloContext(rules: rules, transcript: transcript + "\n[Writer result]\n" + text) + "\n[SOLO TURN]\nReview the linked project read-only. Do not edit the project or run Git writes.\n" + run.checkpoint("Read-only review")
+                    let reviewPrompt = SoloRun.context(rules: rules, transcript: transcript + "\n[Writer result]\n" + text) + "\n[SOLO TURN]\nReview the linked project read-only. Do not edit the project or run Git writes.\n" + run.checkpoint("Read-only review")
                     let reviewed = AnswerModel()
                     let reviewResult = !permits(reviewer, room: id) ? .failure(Enterprise.blocked(reviewer))
                         : turn.models.ask(reviewer, ChatCall(kind: .workspace(view), prompt: reviewPrompt, timeout: min(900, run.deadline.timeIntervalSinceNow),
@@ -1017,7 +1017,7 @@ extension Discussion {
                         run.endAttempt()
                         if case .success(let raw) = fixed, !cancellation.isCancelled {
                             let (body, newState) = ChatStateFiles.extract(raw)
-                            if let newState { self.saveState(newState, room: id, index: index) }
+                            if let newState { Self.saveState(newState, room: id, index: index, host: self) }
                             let (reply, request) = ChatInputRequest.extract(body)
                             changeTurn(id, index, save: true) {
                                 $0.final = shown + "\n\n---\n\n**" + L("paper_check 반영", "After paper_check") + "**\n\n" + reply

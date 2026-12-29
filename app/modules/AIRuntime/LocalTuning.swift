@@ -4,7 +4,7 @@ import AIAccounts
 // How a model on this Mac is run for its size. A small model follows a long app instruction badly: it answers the
 // instruction's protocols instead of the question (Raon-1 nano returned {"workspace_reads":[]} for "what's your
 // name"), and following falls as instructions and input grow (IFScale, arXiv 2507.11538; Chroma "Context Rot"). So
-// each size gets its own prompt (AIChat's Discussion.briefPrompt for small and medium, the app's full one for large),
+// each size gets its own prompt (AIChat's SoloRun.briefPrompt for small and medium, the app's full one for large),
 // conversation length, answer limit and sampling.
 extension LocalModel {
     public enum Tier: String, CaseIterable { case small, medium, large

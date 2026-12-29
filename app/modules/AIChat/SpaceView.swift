@@ -320,17 +320,6 @@ extension Discussion {
         }
     }
 
-    // The Spaces folder checked after an answer that could write in it (SpaceLibrary.sync); what changed shows under it.
-    func syncSpaces(room: UUID, turn index: Int) {
-        let run = { () -> [SpaceSyncNote] in
-            guard !SpaceLibrary.busy else { return [] }   // another answer is still writing there: the last one to end checks
-            return SpaceStore.shared.syncLibrary()
-        }
-        let notes = Thread.isMainThread ? run() : DispatchQueue.main.sync(execute: run)
-        guard !notes.isEmpty else { return }
-        changeTurn(room, index, save: true) { $0.spaceEdits = ($0.spaceEdits ?? []) + notes }
-    }
-
     // The accounts that paint a chat's Space pictures, best first: the picture makers with an image tool (ChatGPT, Gemini;
     // Settings by AI), else any ChatGPT account; those whose usage is not known yet last. In an Enterprise chat only those
     // of its organization.

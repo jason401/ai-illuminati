@@ -2391,7 +2391,7 @@ do {
     expect(prompts.last?.1.contains("[Chat state]") == true, "a long chat asks the AI to keep the chat state")
     expect(chat.current.turns[0].final == "Answer 1" && chat.current.turns[0].partial == nil, "the state block is not shown")
     expect(ChatStateFiles.load(chat.currentID).hasPrefix("Goal: summarise lenses 1"), "the chat state is saved")
-    expect(!Discussion.stamps(ChatFolders.folder(chat.currentID)).keys.contains { $0.contains(".illuminati") }, "the state file is not listed as a written file")
+    expect(!SoloRun.stamps(ChatFolders.folder(chat.currentID)).keys.contains { $0.contains(".illuminati") }, "the state file is not listed as a written file")
     chat.draft = "SECOND " + long
     chat.send(); waitFor(chat)
     chat.draft = "THIRD question"
@@ -2647,7 +2647,7 @@ do {
            "a column without text yet says it is writing")
     let side = Discussion(model: m)
     side.change(side.currentID) { $0.turns = [stopped] }
-    side.endSolo(answerTurn(side), side.currentID, 0, stopped: true)
+    SoloRun.end(answerTurn(side), side.currentID, 0, stopped: true, host: side)
     let kept = side.current.turns[0]
     expect(kept.final == "half of B" && kept.finalAccountID == "b" && kept.moreAnswers?.map(\.text) == ["half of C"] && kept.partials == nil
            && kept.columns(["a", "b", "c"]).map(\.done) == [false, true, true] && !kept.columns(["a", "b", "c"])[0].writing,
@@ -3025,7 +3025,7 @@ do {
     var said = ChatTurn(question: "old question"); said.final = "old answer"
     let unanswered = ChatTurn(question: "no reply")
     let earlier = (0..<8).map { n -> ChatTurn in var t = ChatTurn(question: "q\(n)"); t.final = String(repeating: "a", count: 3000); return t }
-    let lean = LocalChat.messages(Discussion.briefPrompt(nano, history: [said] + earlier + [unanswered], question: "야 이름 뭐야"))
+    let lean = LocalChat.messages(SoloRun.briefPrompt(nano, history: [said] + earlier + [unanswered], question: "야 이름 뭐야"))
     let roles = lean.messages.map { $0["role"] ?? "" }
     expect(lean.structured && roles.first == "system" && roles.last == "user" && roles.count == 1 + 2 * 5 + 1
            && zip(roles.dropFirst(), roles.dropFirst(2)).allSatisfy { $0 != $1 }
@@ -3033,13 +3033,13 @@ do {
            && !lean.messages.contains { $0["content"] == "old question" || $0["content"] == "no reply" }
            && lean.messages[2]["content"]?.count ?? 0 < 1600 && !lean.messages.contains { ($0["content"] ?? "").contains("workspace_reads") },
            "a short prompt: system, the last 6 turns that were answered as user/assistant turns cut short, the message last, no app protocols")
-    let system = { (hands: Bool, web: Bool) in LocalChat.messages(Discussion.briefPrompt(nano, history: [], question: "날씨", hands: hands, web: web)).messages[0]["content"] ?? "" }
+    let system = { (hands: Bool, web: Bool) in LocalChat.messages(SoloRun.briefPrompt(nano, history: [], question: "날씨", hands: hands, web: web)).messages[0]["content"] ?? "" }
     expect(system(false, false).contains("no tools, files or web access") && system(true, false).contains("tools for the chat's folders and no web access")
            && system(true, true).contains("searching and reading the web") && !system(true, true).contains("no web"),
            "a short prompt says what the loop has: no tools, folders only, or folders and the web (never 'no web' when web_search is offered)")
-    let medium = LocalChat.messages(Discussion.briefPrompt(nano, history: earlier, question: "hi", tier: .medium)).messages
+    let medium = LocalChat.messages(SoloRun.briefPrompt(nano, history: earlier, question: "hi", tier: .medium)).messages
     expect(medium.count == 1 + 2 * 8 + 1, "a medium model keeps 10 turns")
-    let known = LocalChat.messages(Discussion.briefPrompt(nano, history: [said], question: "점심 뭐 먹지", facts: (["반말로 답함"], ["고수 싫어함"]))).messages
+    let known = LocalChat.messages(SoloRun.briefPrompt(nano, history: [said], question: "점심 뭐 먹지", facts: (["반말로 답함"], ["고수 싫어함"]))).messages
     expect(known[0]["content"]?.hasSuffix("About the user (not about you):\n- 반말로 답함") == true && known[1]["content"] == "old question"
            && known.last?["content"] == "Facts about the user that may help (not about you):\n- 고수 싫어함\n\n점심 뭐 먹지\n\n(Reply in the language of this message.)",
            "short + facts: the fixed facts in the system message, the matching ones with the message, the language line last")
@@ -4716,7 +4716,7 @@ func testIlluminatiFallback() {
     }
     var weather = ChatTurn(question: "여기는 날씨 어때 stanford")
     weather.final = "Stanford is 11°C."
-    let prompt = Discussion.briefPrompt(account, history: [weather],
+    let prompt = SoloRun.briefPrompt(account, history: [weather],
                                         question: "비 온데?", hands: true, web: true)
     let answer = Answerer.ask(account, prompt: prompt, run: run)
     let text = (try? answer.get()) ?? "\(answer)"
@@ -9136,7 +9136,7 @@ func testChatNotes() {
     expect(notes.text.isEmpty && ChatNotes.load(room) == "논문 마감 11월 20일", "each chat has its own notes")
     let rule = ChatNotes.rule(ChatNotes.load(room))
     expect(rule.contains("논문 마감 11월 20일") && rule.contains("never change"), "the AI gets the notes to read, not to edit")
-    let instruction = Discussion.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
+    let instruction = SoloRun.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
                                                     picture: "", helper: "", project: nil, notes: rule)
     expect(instruction.contains("[User's notes for this chat]"), "the notes reach the instructions")
     let long = ChatNotes.rule(String(repeating: "a", count: ChatNotes.promptLimit + 50))
@@ -9153,7 +9153,7 @@ runTest("testChatNotes", testChatNotes)
 func testOpinionInstructionOpening() {
     // An opinion in a project chat has no project part (Route.opinionView) but must still open as a Git project chat.
     let compose = { (linked: ProjectBinding?) in
-        Discussion.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
+        SoloRun.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
                                       picture: "", helper: "", project: nil, linked: linked)
     }
     let git = compose(ProjectBinding(root: "/tmp/repo", common: "/tmp/repo/.git", remote: "origin", remoteURL: ""))
@@ -9163,10 +9163,10 @@ func testOpinionInstructionOpening() {
     let docs = compose(ProjectBinding(root: "/tmp/docs", common: "", remote: "", remoteURL: "", kind: ProjectBinding.documentsKind))
     expect(docs.contains("linked to a documents project"), "an opinion in a documents project chat opens as a documents project")
     expect(compose(nil).contains("(documents, papers, research and\nsummaries, not code)"), "a plain chat keeps its own opening")
-    let note = Discussion.historyNote("/tmp/history.md", project: false)
+    let note = SoloRun.historyNote("/tmp/history.md", project: false)
     expect(note.contains("/tmp/history.md") && note.contains("search that file first") && !note.contains("search_chats"),
            "a new session is told to search the full record first")
-    let project = Discussion.historyNote("/tmp/history.md", project: true)
+    let project = SoloRun.historyNote("/tmp/history.md", project: true)
     expect(project.contains("search_chats") && project.contains("read_chat") && project.contains("this chat is never among their results"),
            "a project chat is told where its other chats are")
     print("PASS: opinion instructions open by the linked project; new sessions search the record first")
@@ -9178,8 +9178,8 @@ runTest("testOpinionInstructionOpening", testOpinionInstructionOpening)
 // session was dropped after one or two turns (docs/PERF_BASELINE.md).
 func testSoloContextGrows() {
     func context(_ turns: [ChatTurn], _ question: String) -> String {
-        let asked = Discussion.soloAsked(previous: Discussion.soloPrevious(origin: nil, history: turns), question: question)
-        return Discussion.soloContext(rules: "r", transcript: asked).trimmingCharacters(in: .newlines)
+        let asked = SoloRun.asked(previous: SoloRun.previous(origin: nil, history: turns), question: question)
+        return SoloRun.context(rules: "r", transcript: asked).trimmingCharacters(in: .newlines)
     }
     var turns: [ChatTurn] = [], last = ""
     for i in 0..<4 {
@@ -9211,14 +9211,14 @@ func instructionSizes(files: Int = 400) -> (plain: Int, project: Int) {
                                                                        WorkspaceRoot(path: shared, directory: true)]), shared: [shared])
     let question = "파이썬에서 리스트를 정렬하는 방법 알려줘"
     let needs = InstructionNeeds(question: question)
-    let plain = Discussion.composeInstruction(name: "Claude (학교)", provider: .claude, folders: plainFolders, fullAccess: false,
+    let plain = SoloRun.composeInstruction(name: "Claude (학교)", provider: .claude, folders: plainFolders, fullAccess: false,
                                               picture: picture, helper: "", project: nil,
                                               peer: needs.peer ? Peer.rule(peers: names, meeting: names) : Peer.briefRule(peers: names, meeting: true),
                                               needs: needs)
     let projectFolders = ChatFolders.listing(WorkspaceBinding(roots: [WorkspaceRoot(path: chat, directory: true, writable: true),
                                                                          WorkspaceRoot(path: shared, directory: true),
                                                                          WorkspaceRoot(path: repo, directory: true, writable: true)]), shared: [shared], project: repo)
-    let project = Discussion.composeInstruction(name: "Claude (학교)", provider: .claude, folders: projectFolders, fullAccess: false,
+    let project = SoloRun.composeInstruction(name: "Claude (학교)", provider: .claude, folders: projectFolders, fullAccess: false,
                                                 picture: picture, helper: "",
                                                 project: .init(root: repo, fullAuto: true, rules: String(repeating: "Project rule line. ", count: 300)),
                                                 peer: Peer.rule(peers: names, reviewer: names[0], meeting: names),
@@ -9238,9 +9238,9 @@ runTest("testInstructionSize", testInstructionSize)
 func testInstructionLayers() {
     let names = ["ChatGPT", "Gemini"]
     let picture = Pictures.rule(for: .claude, delegate: true), full = Peer.rule(peers: names, meeting: names)
-    func compose(_ question: String, images: Bool = false, files: String = "[Folders]", project: Discussion.ProjectPart? = nil) -> String {
+    func compose(_ question: String, images: Bool = false, files: String = "[Folders]", project: SoloRun.ProjectPart? = nil) -> String {
         let needs = InstructionNeeds(question: question, images: images, project: project != nil, documents: project?.documents == true)
-        return Discussion.composeInstruction(name: "Claude", provider: .claude, folders: files, fullAccess: false,
+        return SoloRun.composeInstruction(name: "Claude", provider: .claude, folders: files, fullAccess: false,
                                              picture: picture, helper: "", project: project, notes: "[User's notes]",
                                              peer: needs.peer ? full : Peer.briefRule(peers: names, meeting: true), memory: "[Memory]", needs: needs)
     }
@@ -9269,7 +9269,7 @@ func testInstructionLayers() {
     // Chat state (summary): added by the caller for long chats, whatever the message (InstructionNeeds has no say in it).
     expect(ChatStateFiles.rule(current: "").contains("<chat-state>"), "the chat state rule is unchanged")
     // Everything is in when nothing is decided (.all).
-    let all = Discussion.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
+    let all = SoloRun.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
                                             picture: picture, helper: "", project: nil, peer: full)
     expect(all.contains("```picture") && all.contains("[Meetings]"), "InstructionNeeds.all keeps every rule")
 

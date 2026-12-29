@@ -940,7 +940,7 @@ public final class MemoryStore: ObservableObject {
         return line.count > limit ? String(line.prefix(limit)) + "…" : line
     }
 
-    // The facts for a model on this Mac on a short prompt (Discussion.briefPrompt): the fixed ones that shape every reply
+    // The facts for a model on this Mac on a short prompt (SoloRun.briefPrompt): the fixed ones that shape every reply
     // (the profile, how to answer), which go in its system message, and at most `limit` that match the message, which go with
     // it. `short` (a small model): only the first sentence of the profile and of each how-to-answer fact ("답변은 반말 한국어 +
     // 기술 용어 영어"), as other apps give a small model a line of style and no facts: with "직설적·기술적으로 엄밀하게" whole,

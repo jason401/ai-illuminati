@@ -554,15 +554,16 @@ extension Discussion {
                 t.busyChoice = Self.busyChoice(holder: holder, question: ask, plan: source?.digest ?? source?.final, room: id)
                 t.inputRequest = Self.busyAsk
             }
-            return endSolo(turn, id, index, stopped: false)
+            return SoloRun.end(turn, id, index, stopped: false, host: self)
         }
         changeTurn(id, index, save: true) { $0.route = RouteChoice.one.route; $0.routeOne = true; $0.routeNote = shown }
         var turn = turn
         let binding = turn.workspace ?? soloBinding(id)
         turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
         let peer = beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
-        runSolo(turn, question: question, history: history, rules: rules, config: config, mentions: answering, cancellation: cancellation,
-                id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder))
+        SoloRun(config: config, mentions: answering, cancellation: cancellation, id: id, index: index,
+                extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder))
+            .run(turn, question: question, history: history, rules: rules, host: self)
         endPeer(turn, peer)
         guard !cancellation.isCancelled else { return }
         // The AI wrote the TODOs the user asked for (todo_add/todo_edit): the card would add the whole answer once more.

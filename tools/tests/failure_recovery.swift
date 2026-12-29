@@ -113,8 +113,8 @@ func testFailureRecovery() {
     let b = Account(id: "fail-b", provider: .claude, name: "Claude B", dir: AccountStore.accountsDir + "/fail-b")
     let model = AppModel()
     model.sharedFolders = []
-    let savedTimeout = Discussion.soloTimeout
-    defer { Discussion.soloTimeout = savedTimeout }
+    let savedTimeout = SoloRun.timeout
+    defer { SoloRun.timeout = savedTimeout }
     // Every finding at once, so a run before the fixes lists them all.
     var problems: [String] = []
     func check(_ ok: Bool, _ what: String) { if !ok { problems.append(what) } }
@@ -158,14 +158,14 @@ func testFailureRecovery() {
         send(net, "Network drops now.")
         let dropped = failedKeeping(net, "Net part.", "network")
         check(dropped?.error?.contains("Connection error") == true, "network: the reason is not shown: \(dropped?.error ?? "nil")")
-        Discussion.soloTimeout = 4
+        SoloRun.timeout = 4
         let slow = Discussion(model: model)
         slow.configure { $0.mode = 0; $0.soloAccountID = a.id }
         fake.rules([["if": "Time out", "chunks": ["Slow part."], "end": "hang"]])
         send(slow, "Time out please.")
         let late = failedKeeping(slow, "Slow part.", "time-out")
         check(late?.error?.contains(L("시간 안에", "timed out")) == true, "time-out: the reason is not shown: \(late?.error ?? "nil")")
-        Discussion.soloTimeout = savedTimeout
+        SoloRun.timeout = savedTimeout
 
         // 4. Out of usage: another account continues from the reply so far; with none left the reply so far stays.
         model.accounts = [a, b]

@@ -470,9 +470,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     static var modernModes = true
 
     var configuration: ChatConfiguration { configuration(of: currentID) }
-    func configuration(of room: UUID) -> ChatConfiguration {
+    func configuration(of room: UUID) -> ChatConfiguration { Self.configuration(of: conversation(room)) }
+    static func configuration(of chat: Conversation) -> ChatConfiguration {
         // A new chat starts as a plain chat with one AI (mode 0).
-        var config = conversation(room).configuration ?? ChatConfiguration(mode: Self.availableModes.contains(0) ? 0 : 1, modeVersion: Self.modernModes ? 2 : nil)
+        var config = chat.configuration ?? ChatConfiguration(mode: Self.availableModes.contains(0) ? 0 : 1, modeVersion: Self.modernModes ? 2 : nil)
         if Self.modernModes && config.modeVersion != 2 {
             config.mode = 1
             config.modeVersion = 2
@@ -1441,9 +1442,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                 let binding = turn.workspace ?? worker.soloBinding(id)
                 turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
                 let peer = worker.beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
-                worker.runSolo(turn, question: question, history: history, rules: rules, config: config, mentions: mentioned,
-                               cancellation: cancellation, id: id, index: index,
-                               extra: Route.opinionNote(project: binding.project?.root ?? "", alone: false))
+                SoloRun(config: config, mentions: mentioned, cancellation: cancellation, id: id, index: index,
+                        extra: Route.opinionNote(project: binding.project?.root ?? "", alone: false))
+                    .run(turn, question: question, history: history, rules: rules, host: worker)
                 worker.endPeer(turn, peer)
             } else if solo && sorting {
                 var route = forced ?? (autoViews ? .all : .one), by: String? = autoViews ? L("규칙", "rule") : nil, waited = false
@@ -1455,7 +1456,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                         guard let judge else { return }
                         worker.changeTurn(id, index) { $0.status = L("\(worker.judgeName(judge))가 어떻게 답할지 판정하는 중…", "\(worker.judgeName(judge)) is deciding how to answer…") }
                     }, cancellation: cancellation)
-                    if cancellation.isCancelled { return worker.endSolo(worker.turn, id, index, stopped: true) }
+                    if cancellation.isCancelled { return SoloRun.end(worker.turn, id, index, stopped: true, host: worker) }
                     if by != nil && by != L("규칙", "rule") { judgedBy = by }
                 }
                 let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
@@ -1469,7 +1470,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                 // Work while another writer holds the project: no waiting (only a goal waits), the plan and the card instead.
                 if route == .work {
                     do {
-                        guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(worker.turn, id, index, stopped: true) }
+                        guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return SoloRun.end(worker.turn, id, index, stopped: true, host: worker) }
                         projectLocks = got.locks; waited = got.waited
                     } catch where ProjectWork.isBusy(error.localizedDescription) && !todoRun {
                         let lead = Array((handLocal.map { [$0] } ?? (opinionMembers.isEmpty ? team.map(\.id) : opinionMembers)).prefix(1))
@@ -1487,7 +1488,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                         $0.error = L("의견을 줄 AI가 없어요. 설정 → 채팅 → AI별 설정의 \"자동으로 부르기\"에서 로그인된 AI를 켜 주세요.",
                                      "No AI can give a view. Turn on a signed-in AI under \"Picked automatically\" in Settings → Chat → Settings by AI.")
                     }
-                    return worker.endSolo(worker.turn, id, index, stopped: false)
+                    return SoloRun.end(worker.turn, id, index, stopped: false, host: worker)
                 }
                 let viewers = picked ? autoTeam : opinionMembers
                 if route == .all && viewers.count < 2 { route = .one }
@@ -1495,7 +1496,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                 let answering = route == .one ? Array((handLocal.map { [$0] } ?? (picked ? autoTeam : opinionMembers.isEmpty ? team.map(\.id) : opinionMembers)).prefix(1)) : viewers
                 guard route == .work || !answering.isEmpty else {
                     worker.changeTurn(id, index, save: true) { $0.error = L("답할 수 있는 AI가 없어요.", "No AI is available.") }
-                    return worker.endSolo(worker.turn, id, index, stopped: false)
+                    return SoloRun.end(worker.turn, id, index, stopped: false, host: worker)
                 }
                 let note = route == .work
                     ? localNote ?? Self.routeNote(.work, by: by, names: doers.isEmpty ? team.map(worker.label) : doers.map(name),
@@ -1507,21 +1508,23 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                     var turn = worker.turn; turn.digestViews = route == .all; turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
                     let peer = worker.beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
                     // Whoever answers this chat now (Auto, or the one checked): no name, so Solo picks it as for any message (AccountRule, kept, noted).
-                    worker.runSolo(turn, question: question, history: history, rules: rules, config: config, mentions: handLocal == nil && !picked
-                                   && opinionMembers.isEmpty && called.isEmpty ? [] : answering, cancellation: cancellation, id: id, index: index,
-                                   extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1))
+                    SoloRun(config: config, mentions: handLocal == nil && !picked && opinionMembers.isEmpty && called.isEmpty ? [] : answering,
+                            cancellation: cancellation, id: id, index: index,
+                            extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1))
+                        .run(turn, question: question, history: history, rules: rules, host: worker)
                     worker.endPeer(turn, peer)
                 } else {
                     let peer = worker.beginPeer(worker.turn, id: id, index: index, question: question, reviewers: checkers, binding: binding, cancellation: cancellation)
-                    worker.runSolo(worker.turn, question: question, history: history, rules: rules, config: config, mentions: doers,
-                                   pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: checkers, cancellation: cancellation, id: id, index: index,
-                                   extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra)
+                    SoloRun(config: config, mentions: doers, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: checkers,
+                            cancellation: cancellation, id: id, index: index,
+                            extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra)
+                        .run(worker.turn, question: question, history: history, rules: rules, host: worker)
                     worker.endPeer(worker.turn, peer)
                 }
             } else if solo {
                 var waited = false
                 do {
-                    guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return worker.endSolo(worker.turn, id, index, stopped: true) }
+                    guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return SoloRun.end(worker.turn, id, index, stopped: true, host: worker) }
                     projectLocks = got.locks; waited = got.waited
                 } catch where project && !todoRun && ProjectWork.isBusy(error.localizedDescription) {
                     // Work picked with @ while another job writes the project: the plan and the card, as above.
@@ -1535,8 +1538,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                 let binding = worker.turn.workspace ?? worker.soloBinding(id)
                 if let localNote { worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.work.route; $0.routeNote = localNote } }
                 let peer = worker.beginPeer(worker.turn, id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
-                worker.runSolo(worker.turn, question: question, history: history, rules: rules, config: config, mentions: called,
-                             pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: reviewers, cancellation: cancellation, id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra)
+                SoloRun(config: config, mentions: called, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: reviewers,
+                        cancellation: cancellation, id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra)
+                    .run(worker.turn, question: question, history: history, rules: rules, host: worker)
                 worker.endPeer(worker.turn, peer)
             } else if !lock() {
                 return
@@ -1851,14 +1855,16 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     // Who answers the next message if it were sent now (shown under the message box). In an Enterprise chat
     // only accounts of its organization (Enterprise.swift).
     var soloNext: Account? { soloNext(room: currentID) }
-    func soloNext(room: UUID) -> Account? {
-        let config = configuration(of: room), lock = conversation(room).enterpriseLock
+    func soloNext(room: UUID) -> Account? { Self.soloNext(conversation(room), model: model) }
+    // From the chat's values alone, so SoloRun asks it through RunHost's `conversation` and `model`.
+    static func soloNext(_ chat: Conversation, model: any ChatSettings) -> Account? {
+        let config = configuration(of: chat), lock = chat.enterpriseLock, off = autoOff(model)
         if let id = config.soloAccountID, let chosen = model.accounts.first(where: { $0.id == id }), Enterprise.permits(chosen, lock: lock) { return chosen }
         // Every cloud AI switched off in Settings: Gemma on this Mac, as when they are all out of usage. A new message's pick,
         // so it is the account the answer loop takes first.
-        return AutoPick.choose(model.accounts, usage: model.latestUsage, lock: lock, current: config.lastSoloAccountID, excluded: autoOff,
+        return AutoPick.choose(model.accounts, usage: model.latestUsage, lock: lock, current: config.lastSoloAccountID, excluded: off,
                                rank: .resetPace, moment: .newMessage)
-            ?? (autoOff.isEmpty ? nil : lastResort(usage: model.latestUsage, excluded: []))
+            ?? (off.isEmpty ? nil : lastResort(model, usage: model.latestUsage, excluded: []))
     }
 
     // The chat's members, in order: memberIDs, else what an older chat picked (see ChatMembers.migrated).
@@ -1879,7 +1885,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     }
 
     // Accounts the app may not pick by itself (Settings by AI, "Picked automatically"); picking one by hand still works.
-    var autoOff: Set<String> { Set(model.accounts.filter { !Self.autoPicked($0, picks: model.autoTeamPicks) }.map(\.id)) }
+    var autoOff: Set<String> { Self.autoOff(model) }
+    static func autoOff(_ model: any ChatSettings) -> Set<String> { Set(model.accounts.filter { !autoPicked($0, picks: model.autoTeamPicks) }.map(\.id)) }
 
     // Members who take part in the next message: only when two or more are checked, skipping accounts that need
     // sign-in or have no usage left (if fewer than two remain, the usual single answer runs).
@@ -1980,7 +1987,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     // Illuminati when every cloud account is out, even when no model fits now (it answers with its smallest).
     // An entry of the old kind (one model) still answers: the one in memory, else the first. A two-Mac MLX model starts only
     // when it is asked by name, never on its own (ModelHub.localFallback).
-    func lastResort(usage: [String: AIUsage], excluded: Set<String>) -> Account? {
+    func lastResort(usage: [String: AIUsage], excluded: Set<String>) -> Account? { Self.lastResort(model, usage: usage, excluded: excluded) }
+    static func lastResort(_ model: any ChatSettings, usage: [String: AIUsage], excluded: Set<String>) -> Account? {
         ModelHub.localFallback(model.accounts.filter { $0.isLocal && model.localEnabled && !excluded.contains($0.id)
             && usage[$0.id]?.needsLogin != true })
     }
@@ -2217,9 +2225,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     // The open chat is on screen (not the board, a Space or another Mac's chat).
     var showingChat: Bool { !viewingAssistant && viewingRemote == nil && !viewingBoard && navigation.viewingSpace == nil }
 
-    func canRequestInput(_ room: UUID) -> Bool {
-        let chat = conversation(room)
-        return chat.meetingOf == nil && chat.subOf == nil && !TodoStore.shared.current.items.contains { $0.room == room }
+    func canRequestInput(_ room: UUID) -> Bool { Self.canRequestInput(conversation(room), room: room) }
+    static func canRequestInput(_ chat: Conversation, room: UUID) -> Bool {
+        chat.meetingOf == nil && chat.subOf == nil && !TodoStore.shared.current.items.contains { $0.room == room }
     }
 
     func noteFinished(_ room: UUID, stopped: Bool) { parts.unread.noteFinished(room, stopped: stopped) }

@@ -338,7 +338,7 @@ struct DebateRun: ChatRun {
     }
 
     // A model on this Mac that is not on the full instruction (Auto for small and medium models, ModelHub.localModel)
-    // speaks from a short prompt, as in a chat (Discussion.briefPrompt): the start and end of the discussion and its
+    // speaks from a short prompt, as in a chat (SoloRun.briefPrompt): the start and end of the discussion and its
     // task, as chat messages (ModelHub.encodeChat). The full speech prompt (team, search and headline rules) is what a small
     // model answers instead of the question.
     private func localSpeech(_ account: Account, focus: String, transcript: String, opening: Bool, host: RunHost) -> String {

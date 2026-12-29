@@ -70,7 +70,7 @@ public enum LocalModel {
     }
     // What a model on this Mac gets. A small model copies the full instruction's JSON and tags into its reply (measured on
     // Raon-1 nano and Gemma 4 E4B), so by size (LocalTuning.swift) small and medium get a short chat prompt with the saved
-    // facts (AIChat's Discussion.briefPrompt) and then no file-reading protocol either; large gets the full one.
+    // facts (AIChat's SoloRun.briefPrompt) and then no file-reading protocol either; large gets the full one.
     // Since Illuminati (2026-12-03) there is no choice per model; the old `localPrompt` key is no longer read.
     public enum Prompt: String, CaseIterable { case auto, full, facts, brief }
     public static func prompt(_ account: Account) -> Prompt { account.isLocal ? .auto : .full }

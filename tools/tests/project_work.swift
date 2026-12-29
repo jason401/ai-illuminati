@@ -468,8 +468,8 @@ func testFullAuto() {
                                                                   WorkspaceRoot(path: "/shared", directory: true),
                                                                   WorkspaceRoot(path: "/repo", directory: true, writable: true)]),
                                          shared: ["/shared"], project: "/repo")
-    func compose(_ project: Discussion.ProjectPart?) -> String {
-        Discussion.composeInstruction(name: "Claude", provider: .claude, folders: folders, fullAccess: false,
+    func compose(_ project: SoloRun.ProjectPart?) -> String {
+        SoloRun.composeInstruction(name: "Claude", provider: .claude, folders: folders, fullAccess: false,
                                       picture: "[Picture rule]", helper: "", project: project, peer: "[Peer rule]")
     }
     let plain = compose(nil)
@@ -2186,7 +2186,7 @@ func testDocumentsProject() {
            && empty.root != empty2.root && decoded == empty
            && (try? ProjectProcess.current(empty)) == empty,
            "folderless projects are distinct, persist and validate without linked folders")
-    let folderlessPrompt = Discussion.composeInstruction(name: "AI", provider: .codex, folders: "", fullAccess: false, picture: "", helper: "", project: Discussion.ProjectPart(root: empty.root, fullAuto: false, rules: "", folderless: true, documents: true))
+    let folderlessPrompt = SoloRun.composeInstruction(name: "AI", provider: .codex, folders: "", fullAccess: false, picture: "", helper: "", project: SoloRun.ProjectPart(root: empty.root, fullAuto: false, rules: "", folderless: true, documents: true))
     expect(folderlessPrompt.contains("[Folderless project]") && !folderlessPrompt.contains(empty.root),
            "folderless instructions do not expose an internal directory as a linked folder")
     let workspace = SidebarProjects.moved(nil, to: empty)

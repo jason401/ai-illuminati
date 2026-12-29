@@ -527,10 +527,10 @@ extension Discussion {
         (try? String(contentsOf: stateTurnFile(room), encoding: .utf8)).flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
     // Saves the chat state and which turn it covers (so a new session knows which later turns to read in full).
-    func saveState(_ state: String, room: UUID, index: Int) {
+    static func saveState(_ state: String, room: UUID, index: Int, host: RunHost) {
         ChatStateFiles.save(state, to: ChatStateFiles.stateFile(room))
         // Read on the main thread (the host's list), where the turn's ID is current.
-        change(room) { chat in
+        host.change(room, save: false) { chat in
             if chat.turns.indices.contains(index) { ChatStateFiles.save(chat.turns[index].id.uuidString, to: Self.stateTurnFile(room)) }
         }
     }

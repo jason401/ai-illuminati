@@ -4076,6 +4076,54 @@ func testRoomDrafts() {
     print("PASS: room drafts (per chat, composed character, @ names and pictures kept, blank new chat kept and reopened, restart, stale entries, send, rerun, delete)")
 }
 
+// An empty new chat is only in the list: nothing goes to the chats folder until its first message (dropBlanks drops it
+// unsent). Covers the five places that start one: the new-chat button, deleting the open chat (Mac and phone), removing
+// the open meeting chat and a phone chat whose first message could not go.
+func testBlankNewChatsNotSaved() {
+    expect(ChatStore.dir.hasPrefix(AccountStore.home), "the chats folder is in the test home")
+    func onDisk(_ id: UUID) -> Bool { FileManager.default.fileExists(atPath: ChatStore.dir + "/\(id.uuidString).json") }
+    let chat = Discussion(model: AppModel())
+    func blankOpen(_ what: String) {
+        let id = chat.currentID
+        expect(chat.current.turns.isEmpty && chat.conversations.first?.id == id, "\(what): a blank chat opens at the top")
+        expect(!onDisk(id), "\(what): the blank chat is not saved")
+    }
+    func withMessage() -> UUID {
+        let id = chat.currentID
+        chat.change(id, save: true) { $0.turns = [ChatTurn(question: "hi")] }
+        expect(onDisk(id), "a chat with a message is saved")
+        return id
+    }
+
+    _ = withMessage()
+    chat.newConversation()
+    blankOpen("new chat")
+
+    let deleted = withMessage()
+    expect(chat.removeChats([chat.current]) == 0 && !onDisk(deleted), "the open chat is deleted")
+    blankOpen("after deleting the open chat")
+
+    let asked = withMessage()
+    expect(chat.deleteAsked(asked) == nil && !onDisk(asked), "the phone deletes the open chat")
+    blankOpen("after the phone's delete")
+
+    let parent = withMessage()
+    let meeting = chat.openMeeting(for: parent, topic: "Blank test")
+    chat.open(meeting)
+    expect(chat.currentID == meeting, "the meeting chat is open")
+    expect(chat.removeMeetings(of: parent) == 0 && !chat.conversations.contains { $0.id == meeting }, "the meeting chat is removed")
+    blankOpen("after removing the open meeting chat")
+
+    // The phone's new chat is added before its first message; one that cannot go leaves nothing behind.
+    let before = Set(chat.conversations.map(\.id))
+    let files = Set((try? FileManager.default.contentsOfDirectory(atPath: ChatStore.dir)) ?? [])
+    let made = RemoteChats.create(chat, project: nil, text: "hi", photos: [])
+    expect(made.id == nil && made.reason != nil, "the phone's chat cannot send without an AI")
+    expect(Set(chat.conversations.map(\.id)) == before, "the phone's unsent chat is not kept in the list")
+    expect(Set((try? FileManager.default.contentsOfDirectory(atPath: ChatStore.dir)) ?? []) == files, "the phone's unsent chat left no file")
+    print("PASS: blank new chats are not saved (new chat, delete open chat, phone delete, removed meeting, phone new chat)")
+}
+
 func testSidebarFeed() {
     let modes = Discussion.availableModes
     Discussion.availableModes = [0]  // the app's modes, also for the timing below
@@ -5141,6 +5189,7 @@ runTest("testSortedPlan", testSortedPlan)
 runTest("testQueuedMessages", testQueuedMessages)
 runTest("testPartialSaves", testPartialSaves)
 runTest("testRoomDrafts", testRoomDrafts)
+runTest("testBlankNewChatsNotSaved", testBlankNewChatsNotSaved)
 runTest("testUnreadChats", testUnreadChats)
 runTest("testInbox", testInbox)
 runTest("testTodoStore", testTodoStore)

@@ -65,10 +65,11 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     var wokenJobs: Set<String> = []   // job_start wake: sent once per job
     var jobWakeWaiting: Set<UUID> = [] // chats whose wake turn waited for a free work slot
     weak var host: Discussion?
+    private(set) var isWorker = false   // made by init(workerFor:): stays true when its weak host is gone
     // The host's workers, queue and run ends (RunScheduler.swift). Made on first use, so a worker never has one: its
     // calls go to its host.
     lazy var scheduler: RunScheduler = {
-        assert(host == nil, "a worker's scheduler calls go to its host")
+        precondition(host == nil, "a worker's scheduler calls go to its host")
         return RunScheduler(host: self)
     }()
     // For the open chat (a worker: always its own chat).
@@ -586,7 +587,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         model = host.model
         store.conversations = host.conversations.filter { $0.id == room }
         currentID = room
-        self.host = host
+        self.host = host; isWorker = true
         store.forward = host.store
         _ = parts   // Bind while the weak host is alive.
         storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
@@ -651,7 +652,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
 
     // [Mark as done] on the board, the sidebar's ⋯ or a card, from any state: a running TODO asks once, as its work stops.
     public func markTodoDone(_ id: UUID) {
-        guard let item = TodoStore.shared.current.item(id), item.state != .done, let scheduler = TodoScheduler.shared else { return }
+        guard let item = TodoStore.shared.current.item(id), item.state != .done, let todos = TodoScheduler.shared else { return }
         if item.state == .running {
             let alert = NSAlert()
             alert.messageText = L("작업을 멈추고 완료로 표시할까요?", "Stop the work and mark it as done?")
@@ -660,7 +661,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
             alert.addButton(withTitle: L("취소", "Cancel"))
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
-        do { try scheduler.markDone(id) } catch {
+        do { try todos.markDone(id) } catch {
             let failure = NSAlert()
             failure.messageText = L("완료로 표시하지 못했어요", "Could not mark it as done")
             failure.informativeText = error.localizedDescription
@@ -677,15 +678,15 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     // and the TODO never stays ready after the chat finished it. A read-only way picked (one, all, meeting) is a plain answer.
     enum TodoSend: Equatable { case notTodo, sent(String?), failed(String) }
     func sendToTodo(_ ready: PendingInputs.Ready, room: UUID) -> TodoSend {
-        guard host == nil, ready.picked == nil || ready.picked == .work, !ready.direct, let scheduler = TodoScheduler.shared else { return .notTodo }
+        guard host == nil, ready.picked == nil || ready.picked == .work, !ready.direct, let todos = TodoScheduler.shared else { return .notTodo }
         do {
-            guard try scheduler.chatMessage(room: room, text: ready.question, files: ready.images.map(\.url)) else { return .notTodo }
+            guard try todos.chatMessage(room: room, text: ready.question, files: ready.images.map(\.url)) else { return .notTodo }
         } catch { return .failed(error.localizedDescription) }
         for image in ready.images { try? ImageStore.remove(image) }   // copied into the TODO's attachments
         if runningRooms.contains(room) { return .sent(nil) }
         // It may not start yet (another TODO, its list paused, no account free): the message waits on the TODO and stays
         // in the chat as a saved turn of its own, answered by that note.
-        let note = L("TODO에 전했어요. ", "Sent to the TODO. ") + (scheduler.waiting ?? L("차례가 오면 이 채팅에서 이어서 해요.", "It goes on in this chat when its turn comes."))
+        let note = L("TODO에 전했어요. ", "Sent to the TODO. ") + (todos.waiting ?? L("차례가 오면 이 채팅에서 이어서 해요.", "It goes on in this chat when its turn comes."))
         var turn = ChatTurn(question: ready.question)
         turn.askedAt = Date(); turn.answeredAt = turn.askedAt
         turn.mode = configuration(of: room).mode; turn.modeVersion = Self.modernModes ? 2 : nil
@@ -1421,7 +1422,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         // (acquireWaiting, naming who it waits for). A TODO's own run still fails as busy: its scheduler tries again without counting.
         let waitBusy = project && !todoRun && goalLive
         let debateLeader = Self.modernModes && !team.isEmpty && !team.contains(where: { $0.provider == config.leader }) ? team[0].provider : config.leader
-        worker.work.async {
+        runAnswer(on: worker, id, index) {
             // Only work that may write takes the repository lock, once its route is known: meetings, opinions and
             // one-member answers read the project, so other chats can talk while a TODO or chat is changing it.
             var projectLocks: [String] = []
@@ -1723,6 +1724,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     }
 
     func finish(_ turn: TurnContext, _ id: UUID, _ index: Int, error: String? = nil) {
+        // Once per answer: a second end would take the chat out of runningRooms again, maybe while its next turn runs.
+        guard turn.shared.end() else { return }
         // The message's ask_ai and meeting tools close before the chat shows it ended (the caller's endPeer after this
         // finds nothing left): closed after, an AI could still convene for an answer that looked done.
         endPeer(turn, turn.shared.peerSession)
@@ -1735,17 +1738,23 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
             if t.askedAt != nil { t.answeredAt = Date() }
             if cancelled || t.error != nil { t.inputRequest = nil }
         }
-        let room = currentID
+        // The chat this answer ran in (a worker has only its own, so it is currentID there).
+        assert(host == nil || id == currentID, "a worker ends only its own chat")
+        let room = id
         DispatchQueue.main.async {
-            if let host = self.host { return host.scheduler.runFinished(room) }
-            let stopped = self.stoppingRooms.contains(room)
-            self.runningRooms.remove(room)
-            self.stoppingRooms.remove(room)
-            self.model.onAccountsChange?()   // refresh the usage numbers after the discussion
-            ChatStore.links.finished(self.conversations.first { $0.id == room })
-            self.scheduler.afterRun(room, stopped: stopped)
-            self.splitTurnEnded(room, stopped: stopped)
-            self.drainJobWakes()
+            // Only the host has a scheduler; a worker whose host is gone ends nothing.
+            guard let owner = self.isWorker ? self.host : self else { return }
+            owner.scheduler.runFinished(room)
+        }
+    }
+
+    // startTurn's answer on its worker's queue. A run that returned without finish (none known now) is ended here, after
+    // the run's own cleanup (the project lock), so its chat does not keep a work slot in runningRooms. Every run returns
+    // only after its end (they wait for their own threads), so this never ends one too early.
+    func runAnswer(on worker: Discussion, _ id: UUID, _ index: Int, _ run: @escaping () -> Void) {
+        worker.work.async {
+            run()
+            if !worker.turn.shared.hasEnded { worker.finish(worker.turn, id, index) }
         }
     }
 

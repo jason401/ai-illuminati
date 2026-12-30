@@ -1564,7 +1564,29 @@ func testStartTurn() {
     let asked = chat.current.turns.count
     expect(chat.startTurn(room: chat.currentID, question: "both", mentioned: [gemma.id, qwen.id]) != nil && chat.current.turns.count == asked,
            "@ two local models in one message is refused")
-    print("PASS: startTurn (background chat, own settings, open chat and draft untouched, busy and full refused, Ask again keeps the draft, one local model)")
+    // A run that returns without finish still frees its chat (startTurn's runAnswer(on:) after the run), and a second
+    // finish of that answer leaves the chat's next answer running.
+    struct Unfinished: ChatRun { func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {} }
+    let quiet = chat.currentID
+    var asking = ChatTurn(question: "no end"); asking.askedAt = Date()
+    chat.change(quiet, save: true) { $0.turns.append(asking) }
+    let unfinished = chat.scheduler.makeWorker(room: quiet), last = chat.conversation(quiet).turns.count - 1
+    unfinished.turn = TurnContext(room: quiet, models: unfinished.models)
+    chat.scheduler.register(unfinished, room: quiet)
+    chat.runAnswer(on: unfinished, quiet, last) { Unfinished().run(unfinished.turn, question: "no end", history: [], rules: "", host: unfinished) }
+    let freed = Date().addingTimeInterval(5)
+    while Date() < freed && chat.runningRooms.contains(quiet) { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    expect(!chat.runningRooms.contains(quiet) && chat.conversation(quiet).turns[last].answeredAt != nil, "a run that never calls finish still leaves runningRooms")
+    let next = chat.scheduler.makeWorker(room: quiet)
+    next.turn = TurnContext(room: quiet, models: next.models)
+    chat.scheduler.register(next, room: quiet)
+    var again = false   // set on the main queue after the second finish, behind any end it would have queued
+    DispatchQueue.global().async { unfinished.finish(unfinished.turn, quiet, last); DispatchQueue.main.async { again = true } }
+    while Date() < freed.addingTimeInterval(5) && !again { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    expect(chat.runningRooms.contains(quiet), "finishing an ended answer again does not end the chat's next one")
+    DispatchQueue.global().async { next.finish(next.turn, quiet, last) }
+    while Date() < freed.addingTimeInterval(5) && chat.runningRooms.contains(quiet) { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    print("PASS: startTurn (background chat, own settings, open chat and draft untouched, busy and full refused, Ask again keeps the draft, one local model, a run's end once)")
 }
 
 // Messages sent while a chat answers (PendingInputs.swift): queued and sent together when the answer ends (also when the

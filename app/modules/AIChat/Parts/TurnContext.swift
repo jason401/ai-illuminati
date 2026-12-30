@@ -59,11 +59,16 @@ final class TurnPictures {
     }
 }
 
-// Fields one closure changes mid-answer that a later closure must read new (ask_ai's session, the backup path).
+// Fields one closure changes mid-answer that a later closure must read new (ask_ai's session, the backup path, its end).
 final class TurnShared {
     private let lock = NSLock()
     private var peer: PeerLink.Session?
     private var backup: String?
+    private var ended = false
+
+    // finish ran for this answer: it marks it (true only the first time), and startTurn ends a run that returned without it.
+    func end() -> Bool { lock.lock(); defer { lock.unlock() }; let first = !ended; ended = true; return first }
+    var hasEnded: Bool { lock.lock(); defer { lock.unlock() }; return ended }
 
     var peerSession: PeerLink.Session? {
         get { lock.lock(); defer { lock.unlock() }; return peer }

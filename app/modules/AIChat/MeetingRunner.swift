@@ -186,8 +186,7 @@ struct MeetingRunner {
             source = "[App — meeting agenda]\n" + agenda + "\n"
         }
         ChatStateFiles.save(source, to: ChatFolders.folder(room.id).appendingPathComponent(MeetingRun.source))
-        chat.conversations.append(room)
-        ChatStore.save(room)
+        chat.store.add(room)
         if let id { chat.navigation.childrenClosed.remove(id) }
         return room.id
     }

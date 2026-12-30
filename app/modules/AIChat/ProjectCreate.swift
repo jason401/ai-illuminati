@@ -21,8 +21,7 @@ extension Discussion {
         chat.title = String(title.prefix(80))
         chat.enterpriseLock = lock   // locked before anything is sent (a TODO of an Enterprise project)
         chat.workspace = WorkspaceBinding(roots: project.linkedRoots, project: project)
-        conversations.insert(chat, at: 0)
-        ChatStore.save(chat)
+        store.add(chat, atTop: true)
         if open { self.open(chat.id); navigation.focusRequest += 1 }
         return chat.id
     }

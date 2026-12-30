@@ -823,6 +823,10 @@ protocol RunHost: AnyObject {
      AgentRooms:43)만 기본값. 목록 순서는 사이드바 순서라 각 TODO가 순서를 확인.
    - 12-1 지금 저장하는 4곳 → `store.add`: ProjectCreate:24(`atTop: true`), MeetingRunner:189(숨은 회의 방, 기본값), AgentRooms:43(기본값),
      DeviceSync:597(`atTop: true`, 앞의 `ChatStore.save`를 지워 두 번 저장하지 않음). 각 곳의 뒤 동작(currentID·알림)은 그대로.
+
+     **끝(12-1)**. 네 곳 모두 넣자마자 저장하고 있었고 모두 host에서 불린다(AgentRooms는 `host ?? self`, `openMeeting`은 host 또는
+     `host.openMeeting`, 프로젝트 만들기·이어가기는 화면에서). DeviceSync는 `dropBlanks` 뒤에 `add`가 저장한다. `dropBlanks`는 목록에 있는
+     빈 채팅만 지우는데, 새 채팅은 아직 목록에 없어서 저장 순서가 바뀌어도 결과는 같다. 남은 직접 추가는 12-2의 5곳뿐이다.
    - 12-2 빈 새 채팅 5곳(Discussion:807·984·1200, MeetingRunner:205, RemoteChats:772)은 일부러 저장하지 않는다(빈 채팅은 `dropBlanks`가
      버림). `ConversationStore.add(_:atTop:save:)`(기본 true)에 `save: false`. Discussion 세 곳의 같은 꼴(fresh → insert → currentID →
      restoreDraft)은 함수 하나로. 테스트 먼저: 새 채팅을 만들기만 하면 chats 폴더에 파일이 생기지 않는다.

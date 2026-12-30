@@ -40,8 +40,7 @@ extension Discussion {
             turn.mode = 0; turn.modeVersion = 2; turn.askedAt = Date()
             turn.finalBy = name.isEmpty ? L("에이전트", "Agent") : L("에이전트 · ", "Agent · ") + name
             record.turns = [turn]
-            conversations.append(record)
-            ChatStore.save(record)
+            store.add(record)
             return
         }
         guard let i = conversations.firstIndex(where: { $0.agentOf?.toolUseID == event.toolUseID }),

@@ -592,9 +592,8 @@ extension Discussion {
             ChatStateFiles.save(state, to: ChatStateFiles.stateFile(chat.id))
             if let turn = snap.stateTurn { ChatStateFiles.save(turn.uuidString, to: Self.stateTurnFile(chat.id)) }
         }
-        ChatStore.save(chat)
         dropBlanks(except: nil)
-        conversations.insert(chat, at: 0)
+        store.add(chat, atTop: true)
         viewingRemote = nil
         currentID = chat.id
         restoreDraft()

@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import Darwin
 import CryptoKit
 import AIAccounts
@@ -688,6 +689,15 @@ func testPeerReview() {
     let busyTodos = TodoStore(url: URL(fileURLWithPath: AccountStore.home).appendingPathComponent("busy-todos-\(UUID().uuidString).json"))
     TodoStore.shared = busyTodos
     defer { TodoStore.shared = savedTodos }
+    // The turn as it is the moment its chat leaves runningRooms (willSet: before the queue starts the next message and the
+    // screen or the phone sees it end): the card or the TODO note must already be there, not written after the end.
+    var wasRunning = chat.runningRooms, endedTurns: [ChatTurn] = []
+    let runningWatch = chat.$runningRooms.sink { now in
+        for left in wasRunning.subtracting(now) { if let t = chat.conversations.first(where: { $0.id == left })?.turns.last { endedTurns.append(t) } }
+        wasRunning = now
+    }
+    defer { runningWatch.cancel() }
+    func atEnd(_ turn: ChatTurn?) -> ChatTurn? { endedTurns.last { $0.id == turn?.id } }
     let writing = chat.soloBinding(chat.currentID), held = try! ProjectWork.acquire(writing)
     expect(!held.isEmpty && ProjectWork.busy(writing), "a held project is seen as busy")
     nextRoute = .work; step = 7
@@ -702,6 +712,8 @@ func testPeerReview() {
            && git(["rev-parse", "HEAD"]) == busyHead && Date().timeIntervalSince(started) < 10 && ProjectWork.busy(writing)
            && planned?.routeNote?.contains(L("계획만", "plan only")) == true,
            "busy project: judged work answers the plan read only at once, with the card: \(planned?.final ?? planned?.error ?? "-")")
+    expect(atEnd(planned)?.busyChoice?.state == .pending && atEnd(planned)?.inputRequest == Discussion.busyAsk,
+           "busy project: the card is on the plan before the chat ends: \(atEnd(planned).map { "\($0.busyChoice == nil ? "no card" : "card")" } ?? "never ended")")
     let plannedID = planned?.id ?? UUID()
     chat.busyLater(room: room, turn: plannedID)
     expect(chat.current.turns.last?.busyChoice?.state == .later && chat.current.turns.last?.inputRequest == nil && busyTodos.current.items.isEmpty,
@@ -724,6 +736,7 @@ func testPeerReview() {
     let cardOnly = chat.current.turns.last
     expect(cardOnly?.busyChoice?.state == .pending && cardOnly?.finalBy == "AI Illuminati" && opinionViews.count == cardViews && busyAsked == cardAsked
            && cardOnly?.busyChoice?.detail.contains("Summary of the views.") == true, "Run as work while busy: the answer it was pressed on goes to the card, no AI asked")
+    expect(atEnd(cardOnly)?.busyChoice?.state == .pending, "Run as work while busy: the card is there before the chat ends")
     ProjectWork.release(held)
     expect(chat.busyRunNow(room: room, turn: plannedID) == nil, "run now once the project is free")
     let runDeadline = Date().addingTimeInterval(30)
@@ -737,6 +750,7 @@ func testPeerReview() {
     send("/w Change README to eight.")
     expect(chat.current.turns.last?.busyChoice?.state == .pending && busyAsked == slashAsked + 1 && chat.current.turns.last?.error == nil,
            "busy project: work picked with /w gets the plan and the card too")
+    expect(atEnd(chat.current.turns.last)?.busyChoice?.state == .pending, "busy project, /w: the card is there before the chat ends")
     // Asked for TODOs while busy: the AI adds them itself (the board is not the work tree), and no card offers the answer again.
     let busyNote = Route.busyNote(holder: "chat 'x'"), viewNote = Route.opinionNote(project: root.path, alone: true)
     expect(busyNote.contains("todo_add") && busyNote.contains("cannot edit its files") && busyNote.contains("shows no card")
@@ -753,10 +767,13 @@ func testPeerReview() {
            && wroteTurn?.busyChoice == nil && wroteTurn?.inputRequest == nil && wroteTurn?.routeNote?.contains(L("TODO 2개 반영", "2 TODOs written")) == true
            && ProjectWork.busy(writing),
            "busy project, TODOs asked for: written by the AI, no card, no inbox ask: \(String(describing: busyWrote)) \(wroteTurn?.routeNote ?? "-")")
+    expect(atEnd(wroteTurn)?.routeNote?.contains(L("TODO 2개 반영", "2 TODOs written")) == true && atEnd(wroteTurn)?.busyChoice == nil,
+           "busy project, TODOs written: the note is there before the chat ends: \(atEnd(wroteTurn)?.routeNote ?? "never ended")")
     step = 12
     send("/w Change README to twelve.")
     expect(chat.current.turns.last?.busyChoice?.state == .pending && chat.current.turns.last?.inputRequest == Discussion.busyAsk
            && busyTodos.current.items.count == boardBefore + 2, "busy project, the plan only: the card still comes")
+    expect(atEnd(chat.current.turns.last)?.busyChoice?.state == .pending, "busy project, the plan only: the card is there before the chat ends")
     ProjectWork.release(heldAgain)
     expect(!ProjectWork.busy(writing), "free again after release")
     nextRoute = .one

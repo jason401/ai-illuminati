@@ -1073,7 +1073,7 @@ do {
            "agy in a linked folder must be told commands are blocked, before the prompt")
     let edits = try invocation.arguments(provider: .gemini, original: ["-p","test","--sandbox"], directory: dir, web: true, tools: ToolHub.workspaceLink)
     expect(edits.contains("accept-edits") && edits[1].contains("허락된 명령만") && !edits[1].contains("만들거나 고칠 수 없어요"), "agy note must follow the level")
-    let denied = Discussion.describe(.failed(#"jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied."#))
+    let denied = ModelFailures.describe(.failed(#"jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied."#))
     expect(denied.contains(L("터미널 명령", "terminal command")) && !denied.contains("dangerously"), "a denied tool must be named, without the CLI's bypass advice")
     print("PASS: explicit resume sandbox, linked write roots, no temporary roots and read-only review")
 }

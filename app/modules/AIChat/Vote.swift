@@ -165,7 +165,7 @@ struct VoteRun: ChatRun {
                                       text: L("투표 형식을 읽지 못해 무효로 셌어요.", "Unreadable vote, counted as invalid.") + "\n\n" + text, failed: true)
                     }
                 case .failure(let failure):
-                    entry = .init(round: 1, speaker: ballot.speaker, text: Discussion.describe(failure), failed: true)
+                    entry = .init(round: 1, speaker: ballot.speaker, text: ModelFailures.describe(failure), failed: true)
                 }
                 lock.lock(); ballots[account.id] = (ballot, entry.text); lock.unlock()
                 host.changeTurn(id, index, save: true) { $0.entries.append(entry) }

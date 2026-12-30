@@ -654,7 +654,7 @@ public enum RemoteChats {
         let mentions = Mentions.offered(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).map { account -> [String: Any] in
             let label = d.label(account)
             var row: [String: Any] = ["id": account.id, "label": label, "keys": [label.lowercased(), account.name.lowercased()],
-                                      "names": Discussion.aiNames[account.provider] ?? [], "usage": AutoPick.describe(d.model.latestUsage[account.id])]
+                                      "names": Discussion.aiNames[account.provider] ?? [], "usage": AutoPick.usageLine(d.model.latestUsage[account.id])]
             if let c = colors(account.provider) { row["color"] = c }
             return row
         }

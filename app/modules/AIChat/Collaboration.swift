@@ -142,7 +142,7 @@ struct CollaborationRun: ChatRun {
             } else {
                 task.state = "failed"
                 if case .failure(let failure) = result {
-                    task.state += ": " + Discussion.describe(failure)
+                    task.state += ": " + ModelFailures.describe(failure)
                     taskLock.lock(); failedAccounts.insert(account.id); taskLock.unlock()
                 }
             }

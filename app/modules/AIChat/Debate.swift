@@ -166,7 +166,7 @@ struct DebateRun: ChatRun {
                     var entry: ChatTurn.Entry
                     switch result {
                     case .success(let text): entry = .reply(round: 1, speaker: host.label(account), text: text); entry.images = pictures.isEmpty ? nil : pictures; entry.model = ran.name
-                    case .failure(let failure): entry = .init(round: 1, speaker: host.label(account), text: Discussion.describe(failure), failed: true)
+                    case .failure(let failure): entry = .init(round: 1, speaker: host.label(account), text: ModelFailures.describe(failure), failed: true)
                     }
                     host.changeTurn(id, index, save: true) { $0.entries.append(entry) }
                 }
@@ -183,7 +183,7 @@ struct DebateRun: ChatRun {
                     successful.insert(account.id)
                     transcript += "\n\n[\(host.label(account))]\n" + ChatTurn.Entry.reply(round: 1, speaker: "", text: text).text
                     host.sharePictures(turn, openingPictures[account.id] ?? [], by: host.label(account))
-                case .failure(let failure) where Discussion.isOutOfUsage(failure):
+                case .failure(let failure) where ModelFailures.isOutOfUsage(failure):
                     used[account.id] = perAI  // out of usage: leave it out of the rest of the debate
                 default: break
                 }
@@ -275,8 +275,8 @@ struct DebateRun: ChatRun {
                 transcript += "\n\n[Moderator focus]\n" + focus
                 transcript += "\n\n[\(host.label(account))]\n" + entry.text
             case .failure(let failure):
-                entry = .init(round: 1, speaker: host.label(account), text: Discussion.describe(failure), failed: true)
-                if Discussion.isOutOfUsage(failure) { used[account.id] = perAI }
+                entry = .init(round: 1, speaker: host.label(account), text: ModelFailures.describe(failure), failed: true)
+                if ModelFailures.isOutOfUsage(failure) { used[account.id] = perAI }
             }
             entry.focus = focus
             host.changeTurn(id, index, save: true) { $0.entries.append(entry) }

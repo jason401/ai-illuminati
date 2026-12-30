@@ -848,6 +848,11 @@ protocol RunHost: AnyObject {
      통째로 컴파일되므로 run_mode2.sh 파일 목록은 바꾸지 않는다.
    - 13-2 실패 분류: `describe(ModelFailure)`, `isOutOfUsage`, `errorTriage`, `errorHandoffs` → `enum ModelFailures`(이름은 TODO가 기존 이름과
      겹치지 않게 고름). Solo.swift:139 `describe(AIUsage?)`는 같은 이름 다른 뜻이라 `usageLine` 등으로 이름을 바꾼다.
+
+     **끝(13-2)**. 네 이름을 `app/modules/AIChat/ModelFailures.swift`(internal `enum ModelFailures`, `FailureText`·`ModelFailures` 둘 다
+     기존 이름 없음)로 주석과 몸통 그대로 옮겼다. ModelFailure는 AIRuntime 타입이라 extension으로 넣지 않았다. 호출부는 `Discussion.` 앱
+     25곳(Solo·ProjectChat·Debate·Vote·Collaboration)과 `Self.` 5곳(Peer 3, SpaceView 2), 테스트 5곳이다. AutoPick의 `describe(AIUsage?)`는
+     `usageLine`으로 바꿨다(ChatComposer 2, Solo 2, RemoteChats 1). Discussion에 전달 함수는 없다.
    - 13-3 상태 턴과 busy 문구: DeviceSync `saveState`·`loadStateTurn`·`recentCount`·`originNote` → `enum ChatStateTurn`, Route
      `busyChoice`·`busyAsk` → `BusyPlanRun` static(쓰는 곳이 BusyPlanRun과 Route의 busy 카드 함수).
    - 계정 고르기 static(`soloNext`·`autoOff`·`lastResort`)은 14에서(두 번 옮기지 않게). `maxRunning`은 설정 상수라 그대로.

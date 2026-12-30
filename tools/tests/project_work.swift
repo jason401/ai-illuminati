@@ -282,10 +282,10 @@ func testProjectHandoff() {
 
     // Claude's own wording for its limits is a usage limit too; a refused permission is not handed over.
     expect(["You've hit your session limit · resets 1:40am (America/Los_Angeles)", "5-hour limit reached ∙ resets 3pm", "You've hit your weekly limit"]
-            .allSatisfy { Discussion.isOutOfUsage(.failed($0)) } && !Discussion.isOutOfUsage(.failed("socket closed")), "Claude's session and weekly limits count as usage limits")
-    let triage = Discussion.errorTriage(by: "Fixture Claude", error: "tool auto-denied", todo: true)
+            .allSatisfy { ModelFailures.isOutOfUsage(.failed($0)) } && !ModelFailures.isOutOfUsage(.failed("socket closed")), "Claude's session and weekly limits count as usage limits")
+    let triage = ModelFailures.errorTriage(by: "Fixture Claude", error: "tool auto-denied", todo: true)
     expect(triage.contains("tool auto-denied") && triage.contains("Before you continue") && triage.contains("task_ask")
-           && !Discussion.errorTriage(by: "x", error: "y", todo: false).contains("task_ask"), "the next AI judges the error first; in a TODO it stops with task_ask")
+           && !ModelFailures.errorTriage(by: "x", error: "y", todo: false).contains("task_ask"), "the next AI judges the error first; in a TODO it stops with task_ask")
     // Any other failure (a crash, the network) hands the work over as well, with what the AI wrote before it stopped.
     accounts = []
     chat.fakeModels.onWorkspace = { account, prompt, _, _, progress in

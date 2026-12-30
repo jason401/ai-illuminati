@@ -182,7 +182,7 @@ struct ChatComposer<Model: ChatSettings>: View {
                         Circle().fill(account.provider.color).frame(width: 7, height: 7)
                         Text(discussion.label(account)).font(.system(size: 13))
                         Spacer()
-                        Text(AutoPick.describe(usage))
+                        Text(AutoPick.usageLine(usage))
                             .font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     .padding(.horizontal, 8).frame(height: 28)
@@ -625,7 +625,7 @@ struct ChatComposer<Model: ChatSettings>: View {
             // Accounts switched off in Settings are not picked automatically, but may be checked here.
             ForEach(discussion.model.accounts, id: \.id) { account in
                 Button((members.contains(account.id) ? "✓ " : "") + discussion.label(account) + " · "
-                       + AutoPick.describe(discussion.model.latestUsage[account.id])) {
+                       + AutoPick.usageLine(discussion.model.latestUsage[account.id])) {
                     discussion.toggleMember(account.id, room: discussion.currentID)
                 }
                 .disabled(!Enterprise.permits(account, lock: lock))   // an Enterprise chat: personal accounts cannot take part

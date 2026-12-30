@@ -205,7 +205,7 @@ extension Discussion {
         guard !request.isEmpty, refiner.busy[id] == nil, let manifest = SpaceStore.shared.manifest(id) else { return }
         guard let account = refineAccount(manifest) else { refiner.notes[id] = L("답할 계정이 없어요", "No account can answer"); return }
         // Checked again right before the Space's code is sent, as a chat checks before each request (Attachments.swift).
-        guard Enterprise.permits(account, lock: spaceLock(manifest)) else { refiner.notes[id] = Self.describe(Enterprise.blocked(account)); return }
+        guard Enterprise.permits(account, lock: spaceLock(manifest)) else { refiner.notes[id] = ModelFailures.describe(Enterprise.blocked(account)); return }
         let folder = SpaceStore.folder(id)
         let html = SpacePictures.hide(SpaceStore.html(folder)), state = SpaceStore.state(folder), history = SpaceStore.refineLog(id)
         let draws = ModelHub.paintsByDefault(account.provider)
@@ -220,7 +220,7 @@ extension Discussion {
             let outcome = SpaceBuilder.refine(prompt: prompt, kept: html.kept, ask: { prompt in
                 started = Date()
                 return ModelHub.ask(account, ModelRequest(prompt: prompt, timeout: 600, run: .app(account).tagged("space")), cancel: cancel, progress: nil)
-                    .mapError { SpaceBad(reason: Self.describe($0)) }
+                    .mapError { SpaceBad(reason: ModelFailures.describe($0)) }
             }, made: {
                 // Pictures ChatGPT made in this answer and those already in the page go in for their markers.
                 draws ? Pictures.newImages(account, since: started).prefix(SpacePictures.perAnswer).compactMap { Pictures.spaceDataURL($0) } : []

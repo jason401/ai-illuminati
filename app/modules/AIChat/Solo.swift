@@ -136,7 +136,7 @@ public enum AutoPick {
         L("\(name)가 여유가 훨씬 많아 바꿨어요", "Switched: \(name) has much more left")
     }
 
-    static func describe(_ usage: AIUsage?) -> String {
+    static func usageLine(_ usage: AIUsage?) -> String {
         L("5시간 \(Int(fiveHour(usage).rounded()))% · 주간 \(Int(weekly(usage).rounded()))%",
           "5-hour \(Int(fiveHour(usage).rounded()))% · weekly \(Int(weekly(usage).rounded()))%")
     }
@@ -303,7 +303,7 @@ struct SoloRun {
                 helper = text
                 entry = .reply(round: 1, speaker: L("Gemini · 유튜브 찾기", "Gemini · YouTube search"), text: text)
             case .failure(let failure):
-                entry = .init(round: 1, speaker: L("Gemini · 유튜브 찾기", "Gemini · YouTube search"), text: Discussion.describe(failure), failed: true)
+                entry = .init(round: 1, speaker: L("Gemini · 유튜브 찾기", "Gemini · YouTube search"), text: ModelFailures.describe(failure), failed: true)
             }
             host.changeTurn(id, index, save: true) { $0.entries.append(entry) }
         }
@@ -389,7 +389,7 @@ struct SoloRun {
                         doneLock.lock(); answered.append((k, account, harvest.text)); doneLock.unlock()
                     case .failure(let failure):
                         request = nil
-                        entry = .init(round: 1, speaker: speaker, text: Discussion.describe(failure), failed: true)
+                        entry = .init(round: 1, speaker: speaker, text: ModelFailures.describe(failure), failed: true)
                     }
                     if together { entry.accountID = accountID }
                     let failedEntry = entry
@@ -467,8 +467,8 @@ struct SoloRun {
             if let previousID = last, previousID != account.id, !handedOver,
                let previous = host.model.accounts.first(where: { $0.id == previousID }) {
                 handedOver = true
-                notes.append(L("\(host.label(previous)) \(AutoPick.describe(usage[previousID])) 남음 → \(host.label(account))가 이어받음",
-                               "\(host.label(previous)) has \(AutoPick.describe(usage[previousID])) left → \(host.label(account)) continues"))
+                notes.append(L("\(host.label(previous)) \(AutoPick.usageLine(usage[previousID])) 남음 → \(host.label(account))가 이어받음",
+                               "\(host.label(previous)) has \(AutoPick.usageLine(usage[previousID])) left → \(host.label(account)) continues"))
             }
             let note = notes.joined(separator: "\n")
             host.changeTurn(id, index) { t in
@@ -488,7 +488,7 @@ struct SoloRun {
                     Write the complete reply to the latest user message, keeping what is right in the unfinished one.
                     """ + (failed == nil ? "\nDo not mention the interruption." : "")
             }
-            if let failed { solo.instruction += "\n" + Discussion.errorTriage(by: failed.by, error: failed.error, todo: false) }
+            if let failed { solo.instruction += "\n" + ModelFailures.errorTriage(by: failed.by, error: failed.error, todo: false) }
             if keepState { solo.keepState(id) }
             let brief = SoloPrompt.brief(account, chat: id, input: input, history: history, question: question)
             let prompt = solo.text(asked, brief: brief)
@@ -541,12 +541,12 @@ struct SoloRun {
                     if sessions { c.turns[index].sessionTranscript = "[User]\n" + question }
                 }
                 return Self.end(turn, id, index, host: host)
-            case .failure(let failure) where Discussion.isOutOfUsage(failure) || errorHandoffs < Discussion.errorHandoffs:
+            case .failure(let failure) where ModelFailures.isOutOfUsage(failure) || errorHandoffs < ModelFailures.errorHandoffs:
                 // A usage limit: another account continues the reply. Any other failure (at most errorHandoffs times): it first
                 // decides from the error whether to continue or to stop and say why (errorTriage).
-                let limit = Discussion.isOutOfUsage(failure)
+                let limit = ModelFailures.isOutOfUsage(failure)
                 if limit { lastError = nil; failed = nil } else {
-                    errorHandoffs += 1; lastError = host.label(account) + ": " + Discussion.describe(failure); failed = (speaker, Discussion.describe(failure))
+                    errorHandoffs += 1; lastError = host.label(account) + ": " + ModelFailures.describe(failure); failed = (speaker, ModelFailures.describe(failure))
                 }
                 partialLock.lock(); let cut = ChatInputRequest.extract(ChatStateFiles.extract(partialText).reply).reply; partialLock.unlock()
                 if !cut.isEmpty { unfinished = (speaker, cut) }
@@ -558,7 +558,7 @@ struct SoloRun {
                                    : L("\(host.label(account)) 오류 → 다른 계정이 이어받음", "\(host.label(account)) failed → another account continues"))
             case .failure(let failure):
                 // Its own reply so far, else the one an account out of usage left before it took over.
-                let error = host.label(account) + ": " + Discussion.describe(failure), earlier = unfinished
+                let error = host.label(account) + ": " + ModelFailures.describe(failure), earlier = unfinished
                 host.changeTurn(id, index, save: true) { t in
                     let own = t.partialBy == speaker ? t.partial.flatMap { $0.isEmpty ? nil : $0 } : nil
                     ChatText.keepCutOff(&t, own ?? earlier?.text, by: own != nil ? speaker : earlier?.by, error: error)

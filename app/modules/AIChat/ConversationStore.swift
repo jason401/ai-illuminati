@@ -21,10 +21,11 @@ final class ConversationStore: ObservableObject {
     private var partialSaveTicket = 0
     private let partialSaveLock = NSLock()
 
-    func add(_ chat: Conversation, atTop: Bool = false) {
-        if let forward { return forward.add(chat, atTop: atTop) }
+    // `save: false` for an empty new chat: it is saved with its first message, and dropped unsent (Discussion.dropBlanks).
+    func add(_ chat: Conversation, atTop: Bool = false, save: Bool = true) {
+        if let forward { return forward.add(chat, atTop: atTop, save: save) }
         if atTop { conversations.insert(chat, at: 0) } else { conversations.append(chat) }
-        ChatStore.save(chat)
+        if save { ChatStore.save(chat) }
     }
 
     // Changes chat `id` on the main thread (now when on it); `save` writes it and moves it to the top of the list.

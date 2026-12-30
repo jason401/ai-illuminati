@@ -201,7 +201,7 @@ struct MeetingRunner {
             chat.conversations.removeAll { $0.id == meeting.id }
             if chat.currentID == meeting.id {
                 let fresh = Conversation()
-                chat.conversations.insert(fresh, at: 0)
+                chat.store.add(fresh, atTop: true, save: false)
                 chat.currentID = fresh.id
             }
         }

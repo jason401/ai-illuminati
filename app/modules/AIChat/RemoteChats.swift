@@ -769,7 +769,7 @@ public enum RemoteChats {
             room = d.addProjectChat(binding, title: L("새 대화", "New chat"), open: false, lock: SidebarProjects.lock(of: group, todo: todo))
         } else {
             let fresh = Conversation()
-            d.conversations.insert(fresh, at: 0)
+            d.store.add(fresh, atTop: true, save: false)
             room = fresh.id
         }
         let picks = ["account", "model", "effort"].compactMap { key in config[key].flatMap { $0.isEmpty ? nil : [key: $0] } }

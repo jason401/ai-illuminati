@@ -805,7 +805,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         viewingRemote = nil
         dropBlanks(except: nil)
         let fresh = Conversation()
-        conversations.insert(fresh, at: 0)
+        store.add(fresh, atTop: true, save: false)
         currentID = fresh.id
         restoreDraft()
     }
@@ -979,13 +979,16 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         }
         // Leave exactly one empty "new chat": the open one if it is empty, else a fresh one.
         dropBlanks(except: currentID)
-        if !conversations.contains(where: { $0.id == currentID }) {
-            pendingImages = []; attachmentError = nil; draft = ""; draftMentions = []
-            let fresh = Conversation()
-            conversations.insert(fresh, at: 0)
-            currentID = fresh.id
-        }
+        if !conversations.contains(where: { $0.id == currentID }) { openBlankForDeleted() }
         return failed
+    }
+
+    // The open chat was deleted: an empty new chat with an empty box takes its place, saved with its first message.
+    private func openBlankForDeleted() {
+        pendingImages = []; attachmentError = nil; draft = ""; draftMentions = []
+        let fresh = Conversation()
+        store.add(fresh, atTop: true, save: false)
+        currentID = fresh.id
     }
 
     var runningTodoRooms: Set<UUID> {
@@ -1192,15 +1195,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         conversations.removeAll { $0.id == id }
         roomDrafts[id] = nil
         removeMeetings(of: id)
-        if currentID == id {
-            pendingImages = []
-            attachmentError = nil
-            draft = ""
-            draftMentions = []
-            let fresh = Conversation()
-            conversations.insert(fresh, at: 0)
-            currentID = fresh.id
-        }
+        if currentID == id { openBlankForDeleted() }
     }
 
     func send() {

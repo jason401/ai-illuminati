@@ -4117,11 +4117,22 @@ func testBlankNewChatsNotSaved() {
     // The phone's new chat is added before its first message; one that cannot go leaves nothing behind.
     let before = Set(chat.conversations.map(\.id))
     let files = Set((try? FileManager.default.contentsOfDirectory(atPath: ChatStore.dir)) ?? [])
-    let made = RemoteChats.create(chat, project: nil, text: "hi", photos: [])
-    expect(made.id == nil && made.reason != nil, "the phone's chat cannot send without an AI")
+    let made = RemoteChats.create(chat, project: nil, text: "hi", photos: [], config: ["account": "no-such-account-\(UUID().uuidString)"])
+    expect(made.id == nil && made.reason != nil, "the phone's chat with an unknown account does not go")
     expect(Set(chat.conversations.map(\.id)) == before, "the phone's unsent chat is not kept in the list")
     expect(Set((try? FileManager.default.contentsOfDirectory(atPath: ChatStore.dir)) ?? []) == files, "the phone's unsent chat left no file")
-    print("PASS: blank new chats are not saved (new chat, delete open chat, phone delete, removed meeting, phone new chat)")
+
+    // ChatStore.save skips a chat with nothing in it anyway; `save: false` keeps even a configured one off the disk,
+    // also through a worker's store, which hands the add to the host's.
+    let host = ConversationStore(), worker = ConversationStore()
+    worker.forward = host
+    let kept = Conversation(configuration: ChatConfiguration()), unsaved = Conversation(configuration: ChatConfiguration())
+    host.add(kept)
+    worker.add(unsaved, atTop: true, save: false)
+    expect(onDisk(kept.id) && !onDisk(unsaved.id), "add saves by default and not with save: false")
+    expect(host.conversations.map(\.id) == [unsaved.id, kept.id] && worker.conversations.isEmpty, "a worker's add goes to the host's store, at the top")
+    try? ChatStore.delete(kept)
+    print("PASS: blank new chats are not saved (new chat, delete open chat, phone delete, removed meeting, phone new chat, add save: false)")
 }
 
 func testSidebarFeed() {

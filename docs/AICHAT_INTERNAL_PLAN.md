@@ -830,6 +830,13 @@ protocol RunHost: AnyObject {
    - 12-2 빈 새 채팅 5곳(Discussion:807·984·1200, MeetingRunner:205, RemoteChats:772)은 일부러 저장하지 않는다(빈 채팅은 `dropBlanks`가
      버림). `ConversationStore.add(_:atTop:save:)`(기본 true)에 `save: false`. Discussion 세 곳의 같은 꼴(fresh → insert → currentID →
      restoreDraft)은 함수 하나로. 테스트 먼저: 새 채팅을 만들기만 하면 chats 폴더에 파일이 생기지 않는다.
+
+     **끝(12-2)**. 다섯 곳 모두 `store.add(fresh, atTop: true, save: false)`. Discussion 세 곳은 꼴이 달랐다: `newConversation`만 앞 채팅의
+     box를 `stashDraft`하고 새 채팅에서 `restoreDraft`한다. 열린 채팅을 지우는 두 곳(`removeChats`, `remove`)은 지운 채팅의 box를 비우고 새
+     채팅을 연다. 두 곳은 같아서 `openBlankForDeleted()`로 모았고 `newConversation`은 그대로 뒀다. `ChatStore.save`는 원래 아무것도 없는 채팅을
+     쓰지 않는다. 그래서 `save: false`는 이 다섯 곳의 동작을 바꾸지 않고 뜻만 드러낸다. 빠지는 것은 넣을 때의 저장뿐이다. 그 뒤의 저장하는
+     변경(첫 메시지, 휴대폰 새 채팅의 계정·모델 설정 등)은 전처럼 저장한다.
+     테스트 `testBlankNewChatsNotSaved`(다섯 경로 + store의 `save: false`·worker forward).
    - 끝: G2.
 3. **13 계산 static을 값 타입으로** (7.2 후보 B4, TODO 3). 정의는 새 타입으로 옮기고 Discussion에 같은 이름 전달은 남기지 않는다(public 아님,
    호출부를 모두 고침, tools/tests 포함).

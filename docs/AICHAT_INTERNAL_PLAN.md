@@ -802,7 +802,7 @@ protocol RunHost: AnyObject {
 |---|---|---|
 | G1 | Discussion의 host/worker 판정이 한 가지 | `rg "host [!=]= nil" app/modules/AIChat`에 Discussion 판정 없음(남아도 되는 것: Delegate.swift `DelegateLink.shared.host`, SpaceView URL, KnowledgeMerge·KnowledgeSync의 `remote.host`, ProjectChat:572 `DelegateLink.shared.host`) |
 | G2 | 채팅을 목록에 넣는 곳은 Store 한 곳 | `rg "conversations\.(insert\|append)\(" app/modules/AIChat`이 `ConversationStore.swift`뿐 |
-| G3 | run 파일이 옮긴 계산 static을 `Discussion.` 이름으로 부르지 않음 | 13·14에서 옮긴 이름으로 `rg "Discussion\.(transcript\|keepCutOff\|describe\|isOutOfUsage\|errorTriage\|errorHandoffs\|saveState\|loadStateTurn\|recentCount\|originNote\|busyChoice\|busyAsk\|oneLine\|soloNext\|autoOff\|lastResort)\b" app/modules/AIChat tools/tests` = 0 |
+| G3 | run 파일이 옮긴 계산 static을 `Discussion.` 이름으로 부르지 않음 | 13·14에서 옮긴 이름으로 `rg "Discussion\.(transcript\|keepCutOff\|recoverInterrupted\|describe\|isOutOfUsage\|errorTriage\|errorHandoffs\|saveState\|loadStateTurn\|recentCount\|originNote\|busyChoice\|busyAsk\|oneLine\|soloNext\|autoOff\|lastResort)\b" app/modules/AIChat tools/tests` = 0 |
 | G4 | 멤버·picks와 리뷰 실행에 각자 주인 | Discussion.swift MARK picks 부분과 Peer.swift `extension Discussion`에 몸통 없이 넘기는 줄만 |
 | G5 | 남은 `extension Discussion` 파일마다 남는 이유가 문서에 | 7.1 표 갱신(16-2) |
 | G6 | 동작이 그대로 | 매 TODO 전체 테스트(`zsh tools/tests/run_mode2.sh`) 통과 |
@@ -814,8 +814,10 @@ protocol RunHost: AnyObject {
    - `TurnShared.beforeEnd`: 안 쓰는 getter를 지우고 `setBeforeEnd(_:)` 하나. 이미 들어 있으면 `precondition`(한 답에 한 단계). `takeBeforeEnd`는 그대로.
    - 끝: G1.
 2. **12 채팅 추가는 Store 한 곳** (라운드 9 A3 범위 밖, TODO 2)
-   - 12-1 지금 저장하는 4곳 → `store.add`: ProjectCreate:24, MeetingRunner:189(숨은 회의 방, `append` → `atTop: false`), AgentRooms:43,
-     DeviceSync:597(앞의 `ChatStore.save`를 지워 두 번 저장하지 않음). 각 곳의 뒤 동작(currentID·알림)은 그대로.
+   - `add`의 `atTop` 기본값은 false(끝에 붙임): 지금 `insert(at: 0)`인 곳은 모두 `atTop: true`, `append`인 곳(MeetingRunner:189,
+     AgentRooms:43)만 기본값. 목록 순서는 사이드바 순서라 각 TODO가 순서를 확인.
+   - 12-1 지금 저장하는 4곳 → `store.add`: ProjectCreate:24(`atTop: true`), MeetingRunner:189(숨은 회의 방, 기본값), AgentRooms:43(기본값),
+     DeviceSync:597(`atTop: true`, 앞의 `ChatStore.save`를 지워 두 번 저장하지 않음). 각 곳의 뒤 동작(currentID·알림)은 그대로.
    - 12-2 빈 새 채팅 5곳(Discussion:807·984·1200, MeetingRunner:205, RemoteChats:772)은 일부러 저장하지 않는다(빈 채팅은 `dropBlanks`가
      버림). `ConversationStore.add(_:atTop:save:)`(기본 true)에 `save: false`. Discussion 세 곳의 같은 꼴(fresh → insert → currentID →
      restoreDraft)은 함수 하나로. 테스트 먼저: 새 채팅을 만들기만 하면 chats 폴더에 파일이 생기지 않는다.
@@ -845,7 +847,9 @@ protocol RunHost: AnyObject {
    - 끝: Peer.swift `extension Discussion`에 몸통 없이 넘기는 줄만(G4 뒤 절반).
 6. **16 남은 extension 판정과 마감** (TODO 2)
    - 16-1 SplitBoard: `splitRecords`·`splitPlans`(`@Published`)와 `splitWatch`를 화면용 `final class SplitBoard: ObservableObject`로. Discussion은
-     `splitBoard`를 갖고 같은 이름의 전달 속성을 둔다(`store`·`navigation`처럼). SubRoomViews 읽기 함수는 SplitBoard로, `allowForSplit`
+     `splitBoard`를 갖고 같은 이름의 전달 속성을 둔다. 전달 속성만으로는 Discussion 관찰자에게 바뀜이 안 가므로
+     `splitBoard.objectWillChange`를 Discussion의 `objectWillChange`로 넘긴다(`store`·`navigation`과 같은 방식). 위임 상태가 바뀔 때 사이드바·하위방 카드가
+     실제로 다시 그려지는지 테스트나 미리보기로 확인. SubRoomViews 읽기 함수는 SplitBoard로, `allowForSplit`
      등 Discussion이 필요한 줄은 남겨 E2 줄 유지. `GoalSchedulerHost.splitPlans`는 그대로 이름 유지. 사이드바 회귀: `zsh tools/tests/sidebar_redraws.sh`의
      숫자가 S4 기록(스트리밍 2–3, 타이핑 0, hover 0)과 같은지.
    - 16-2 job wake와 마감: ChatTools `jobWakeWaiting`과 깨우기를 주인 하나(예: `JobWakes`, host 전용)로. 남은 `extension Discussion`

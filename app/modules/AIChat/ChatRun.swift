@@ -6,8 +6,8 @@ import AIWorkspace
 import AIProjects
 
 // How one answer runs (layer 2, execution; docs/AICHAT_INTERNAL_PLAN.md 7, E5). A way of answering is a value: it
-// gets the answer's values (TurnContext) and the narrow `RunHost` (SoloRun: `SoloHost`), never the whole Discussion. `startTurn` keeps
-// choosing the way as before and hands it to its worker.
+// gets the answer's values (TurnContext) and a narrow host, never the whole Discussion. The common ChatRun gets `RunHost`;
+// SoloRun (Solo.swift) is a value of its own that gets `SoloHost`. `startTurn` keeps choosing the way and hands it to its worker.
 protocol ChatRun {
     func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost)
 }
@@ -48,6 +48,9 @@ protocol RunHost: AnyObject {
 // now (a chat that is gone is locked to nobody).
 protocol SoloHost: RunHost {
     func changeWriting(_ id: UUID, _ index: Int, _ edit: @escaping (inout ChatTurn) -> Void)
+    // ask_ai (and the reviewers' session) beside the answer, opened by SoloRun before it starts; `finish` closes it (Peer.swift).
+    func beginPeer(_ turn: TurnContext, id: UUID, index: Int, question: String, reviewers: [String], binding: WorkspaceBinding,
+                   cancellation: DebateCancellation) -> PeerLink.Session?
     // ProjectSoloRun: the chat as the host keeps it now (read on the main thread; the goal), the chat's own model and thinking for
     // a call, whether a project memory note may name the worker, the members' review of the changes (after the answer, or asked
     // with request_review during it) and its card. OpinionDigest: one read-only call beside the other answers (ask_ai's call).

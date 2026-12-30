@@ -1428,12 +1428,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                 do { projectLocks = try ProjectWork.acquire(worker.turn.workspace); return true }
                 catch { worker.finish(worker.turn, id, index, error: error.localizedDescription); return false }
             }
-            // One AI's answer (SoloRun) with ask_ai and its reviewers beside it (Peer.swift): opened before, closed after.
-            func withPeer(_ turn: TurnContext, reviewers: [String] = [], binding: WorkspaceBinding, _ run: SoloRun) {
-                let peer = worker.beginPeer(turn, id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
-                run.run(turn, question: question, history: history, rules: rules, solo: worker)
-                worker.endPeer(turn, peer)
-            }
+            // One AI's answer (SoloRun) opens ask_ai and its reviewers beside it (`peer`, Peer.swift); the turn's finish closes them.
             let choice = Self.runChoice(meeting: meeting, pickedOpinion: pickedOpinion, solo: solo, sorting: sorting, mode: config.mode)
             // The team modes take the lock before they start; one AI's answer takes it once its route is known (RunScheduler.acquireWaiting).
             if [.vote, .collaboration, .debate].contains(choice) && !lock() { return }
@@ -1449,8 +1444,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                 var turn = worker.turn; turn.digestViews = true
                 let binding = turn.workspace ?? worker.soloBinding(id)
                 turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
-                withPeer(turn, binding: turn.workspace ?? binding, SoloRun(config: config, mentions: mentioned, id: id, index: index,
-                                                                         extra: Route.opinionNote(project: binding.project?.root ?? "", alone: false)))
+                SoloRun(config: config, mentions: mentioned, id: id, index: index,
+                        extra: Route.opinionNote(project: binding.project?.root ?? "", alone: false), peer: ([], turn.workspace ?? binding))
+                    .run(turn, question: question, history: history, rules: rules, solo: worker)
             case .sorted:
                 var route = forced ?? (autoViews ? .all : .one), by: String? = autoViews ? L("규칙", "rule") : nil, waited = false
                 var judgedBy: String?
@@ -1512,13 +1508,15 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                 if route != .work {
                     var turn = worker.turn; turn.digestViews = route == .all; turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
                     // Whoever answers this chat now (Auto, or the one checked): no name, so Solo picks it as for any message (AccountRule, kept, noted).
-                    withPeer(turn, binding: turn.workspace ?? binding,
-                             SoloRun(config: config, mentions: handLocal == nil && !picked && opinionMembers.isEmpty && called.isEmpty ? [] : answering,
-                                     id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1)))
+                    SoloRun(config: config, mentions: handLocal == nil && !picked && opinionMembers.isEmpty && called.isEmpty ? [] : answering,
+                            id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1),
+                            peer: ([], turn.workspace ?? binding))
+                        .run(turn, question: question, history: history, rules: rules, solo: worker)
                 } else {
-                    withPeer(worker.turn, reviewers: checkers, binding: binding,
-                             SoloRun(config: config, mentions: doers, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: checkers,
-                                     id: id, index: index, extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra))
+                    SoloRun(config: config, mentions: doers, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: checkers,
+                            id: id, index: index, extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra,
+                            peer: (checkers, binding))
+                        .run(worker.turn, question: question, history: history, rules: rules, solo: worker)
                 }
             case .solo:
                 var waited = false
@@ -1536,9 +1534,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                 // a review of what changed, and the lead fixes what is right.
                 let binding = worker.turn.workspace ?? worker.soloBinding(id)
                 if let localNote { worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.work.route; $0.routeNote = localNote } }
-                withPeer(worker.turn, reviewers: reviewers, binding: binding,
-                         SoloRun(config: config, mentions: called, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: reviewers,
-                                 id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra))
+                SoloRun(config: config, mentions: called, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: reviewers,
+                        id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra, peer: (reviewers, binding))
+                    .run(worker.turn, question: question, history: history, rules: rules, solo: worker)
             case .vote:
                 VoteRun(team: team, leader: team.first { $0.id == config.leaderAccountID } ?? team.first { $0.provider == config.leader } ?? team[0],
                         id: id, index: index).run(worker.turn, question: question, history: history, rules: rules, host: worker)
@@ -1724,8 +1722,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     func finish(_ turn: TurnContext, _ id: UUID, _ index: Int, error: String? = nil) {
         // Once per answer: a second end would take the chat out of runningRooms again, maybe while its next turn runs.
         guard turn.shared.end() else { return }
-        // The message's ask_ai and meeting tools close before the chat shows it ended (the caller's endPeer after this
-        // finds nothing left): closed after, an AI could still convene for an answer that looked done.
+        // The message's ask_ai and meeting tools (opened by SoloRun) close here, before the chat shows it ended:
+        // closed after, an AI could still convene for an answer that looked done.
         endPeer(turn, turn.shared.peerSession)
         let cancelled = turn.cancellation?.isCancelled == true
         changeTurn(id, index, save: true) { t in

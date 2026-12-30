@@ -179,8 +179,9 @@ extension ChatTurn {
 // The single-AI answer as a run value (docs/AICHAT_INTERNAL_PLAN.md 7, E5e2): one AI, or the AIs called with @ side by side,
 // with the account rules (AccountRule, ChosenSpent, hand-overs). It uses only its TurnContext and SoloHost; a linked project
 // goes on in the run value ProjectSoloRun (ProjectChat.swift) and several views are summed up by OpinionDigest (Route.swift).
-// Its Stop token is the turn's own (`turn.cancellation`, the worker's run token).
-struct SoloRun: ChatRun {
+// Its Stop token is the turn's own (`turn.cancellation`, the worker's run token). Not a ChatRun: it needs a SoloHost, so its
+// callers (startTurn, answerBusy) call `run(…, solo:)` with their chat.
+struct SoloRun {
     let config: ChatConfiguration
     var mentions: [String] = []
     var pickedBy: PickSource = .user
@@ -188,22 +189,20 @@ struct SoloRun: ChatRun {
     let id: UUID
     let index: Int
     var extra = ""
+    // ask_ai beside the answer (Peer.swift): the reviewers of project work and the folders the asked AIs read; nil: none.
+    var peer: (reviewers: [String], binding: WorkspaceBinding)?
 
     // mentions: accounts called with @. They answer at the same time without seeing each other's replies;
     // nobody is picked automatically and the next message is automatic again. `pickedBy`: who put the first of them there
     // (project work only: a lead the app picked goes on like Auto's account, PickSource).
-    // As a ChatRun: only a SoloHost can run it (startTurn and Route call `run(…, solo:)` with their chat).
-    func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {
-        guard let solo = host as? SoloHost else {
-            return host.finish(turn, id, index, error: L("이 채팅에서는 한 AI의 답을 시작할 수 없어요.", "This chat cannot start a single AI's answer."))
-        }
-        run(turn, question: question, history: history, rules: rules, solo: solo)
-    }
-
     func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, solo host: SoloHost) {
         // Every worker's turn has the run's Stop token (startTurn); without it Stop could not reach this answer.
         guard let cancellation = turn.cancellation else {
             return host.finish(turn, id, index, error: L("멈춤 버튼과 이어지지 않은 답이라 시작하지 않았어요.", "This answer has no Stop token, so it did not start."))
+        }
+        // Opened before anything else; the turn's `finish` closes it (also when ProjectSoloRun or OpinionDigest ends the answer).
+        if let peer {
+            _ = host.beginPeer(turn, id: id, index: index, question: question, reviewers: peer.reviewers, binding: peer.binding, cancellation: cancellation)
         }
         let origin = host.conversation(id).origin
         let offersRequest = Discussion.canRequestInput(host.conversation(id), room: id)

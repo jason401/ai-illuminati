@@ -511,17 +511,12 @@ extension Discussion {
         guard let root = conversation(room).workspace?.project?.root else { return L("다른 작업", "another job") }
         let data = TodoStore.shared.current
         if let todo = data.items.first(where: { item in item.state == .running && data.lists.contains { $0.id == item.listID && $0.project?.root == root } }) {
-            return L("TODO \"\(Self.oneLine(todo.title, 40))\"", "TODO \"\(Self.oneLine(todo.title, 40))\"")
+            return L("TODO \"\(ChatText.oneLine(todo.title, 40))\"", "TODO \"\(ChatText.oneLine(todo.title, 40))\"")
         }
         if let chat = conversations.first(where: { $0.id != room && $0.meetingOf == nil && runningRooms.contains($0.id) && $0.workspace?.project?.root == root }) {
-            return L("채팅 '\(Self.oneLine(chat.title, 30))'", "chat '\(Self.oneLine(chat.title, 30))'")
+            return L("채팅 '\(ChatText.oneLine(chat.title, 30))'", "chat '\(ChatText.oneLine(chat.title, 30))'")
         }
         return L("다른 작업", "another job")
-    }
-
-    static func oneLine(_ text: String, _ limit: Int) -> String {
-        let line = text.split(whereSeparator: \.isNewline).first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
-        return line.count <= limit ? line : String(line.prefix(limit - 1)) + "…"
     }
 
     // The TODO the card would make: the asked work as its title, the message, the plan and the chat it came from as detail,
@@ -529,7 +524,7 @@ extension Discussion {
     static func busyChoice(holder: String, question: String, plan: String?, room: UUID) -> BusyChoice {
         let detail = "[Asked in chat \(room.uuidString)]\n" + question
             + (plan.map { "\n\n[Plan answered in the chat while the project was busy]\n" + $0 } ?? "")
-        return BusyChoice(holder: holder, title: oneLine(question, 60), detail: detail)
+        return BusyChoice(holder: holder, title: ChatText.oneLine(question, 60), detail: detail)
     }
     static let busyAsk = L("다른 작업이 프로젝트를 쓰는 중이라 이 작업을 TODO에 넣을지, 나중에 다시 말할지 골라 주세요.",
                            "Another job is using the project: put this work on the TODO list, or ask again later.")
@@ -715,7 +710,7 @@ enum OpinionDigest {
     // Opinion mode, summed up: several AIs answered one message at the same time, each in its own column. With two or
     // more good answers, the one of them with the most usage left (the same pick as mode 1's final answer) sums them up; the
     // chat shows that summary first and folds the answers under it, and the next message's context carries the summary
-    // instead of every answer (Discussion.transcript). Without a summary the answers stay open. The route note says why
+    // instead of every answer (ChatText.transcript). Without a summary the answers stay open. The route note says why
     // unless summaries are off, no answers succeeded or the user stopped the turn. Only SoloRun calls it, with its SoloHost.
     static let timeout: TimeInterval = 300
 

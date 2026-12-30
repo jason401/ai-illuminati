@@ -1924,7 +1924,7 @@ func testPickedRoute() {
            "meeting: everyone knows the chat, the folders read only except the meeting's own")
     let source = try? String(contentsOf: ChatFolders.folder(meetingID!).appendingPathComponent(MeetingRun.source), encoding: .utf8)
     expect(source?.contains("README 뭐라고 써 있어?") == true && source?.contains("README를 나눌까?") == true, "meeting: the chat so far is saved for it")
-    let after = Discussion.transcript(chat.current.turns)
+    let after = ChatText.transcript(chat.current.turns)
     expect(after.contains("결론: README는 그대로 두자.") && !after.contains("PM thinks so."), "later prompts carry the result only")
     expect(Route.rule(question: "가자", previous: met) == .work, "the result's offer makes 가자 work")
     let old = try? JSONDecoder().decode(ChatTurn.self, from: JSONEncoder().encode(met!))
@@ -2638,7 +2638,7 @@ func testOpinionDigest() {
            "the answers stay as they were, folded, and the note names who summed up")
 
     // The next message reads the summary instead of every answer.
-    let context = Discussion.transcript([two!])
+    let context = ChatText.transcript([two!])
     expect(context.contains("결론: B가 낫다.") && !context.contains("DC says A") && !context.contains("DX says B") && !context.contains("[stances]"),
            "context: the summary, not the answers nor the stances")
     asked = []
@@ -2686,7 +2686,7 @@ func testOpinionDigest() {
     let failed = hold("2명 의견 줘: E냐 F냐")
     expect(digests.count == 1 && failed?.digest == nil && failed?.error == nil && failed?.moreAnswers?.count == 1
            && failed?.routeNote == note + L(" · 정리 안 함: 시간 초과", " · not summed up: timed out") && failed?.status == "", "summary timeout")
-    expect(Discussion.transcript([failed!]).contains("DC says A"), "no summary: the context keeps the answers")
+    expect(ChatText.transcript([failed!]).contains("DC says A"), "no summary: the context keeps the answers")
     let failureNote = note + L(" · 정리 안 함: 정리하던 AI 오류", " · not summed up: the summarizing AI failed")
     digestFailure = .failed("down")
     let error = hold("2명 의견 줘: M냐 N냐")
@@ -2733,7 +2733,7 @@ func testOpinionDigest() {
         + #""moreAnswers":[{"id":"33333333-0000-4000-8000-000000000001","round":1,"speaker":"ChatGPT","text":"B view","failed":false,"accountID":"b"}]}"#
     let older = try? JSONDecoder().decode(ChatTurn.self, from: Data(old.utf8))
     expect(older?.digest == nil && older?.answersOpen == nil && older?.columns(["a", "b"]).map(\.text) == ["A view", "B view"]
-           && Discussion.transcript([older!]).contains("B view"), "an older opinion turn: both answers, side by side, in the context")
+           && ChatText.transcript([older!]).contains("B view"), "an older opinion turn: both answers, side by side, in the context")
     // A synced copy keeps the summary and the fold.
     var synced = two!; synced.answersOpen = true
     let copy = try? JSONDecoder().decode(ChatTurn.self, from: JSONEncoder().encode(synced))

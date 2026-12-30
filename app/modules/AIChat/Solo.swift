@@ -214,7 +214,7 @@ struct SoloRun {
             ChatStateFiles.save(previous, to: ChatStateFiles.historyFile(id))
             let linked = host.conversation(id).workspace?.project != nil
             // Every turn after the one the state last covered, so nothing between them is lost.
-            let recent = Discussion.transcript(Array(history.suffix(Discussion.recentCount(history, stateTurn: Discussion.loadStateTurn(id)))))
+            let recent = ChatText.transcript(Array(history.suffix(Discussion.recentCount(history, stateTurn: Discussion.loadStateTurn(id)))))
             freshTranscript = (Discussion.originNote(origin).map { $0 + "\n\n" } ?? "") + """
                 [Chat state — a summary of the earlier turns, kept by the AIs of this chat]
                 \(state)
@@ -402,7 +402,7 @@ struct SoloRun {
                         t.partials?[accountID] = nil
                         if t.partials?.isEmpty == true { t.partials = nil }
                         if let cut, !cut.isEmpty {
-                            if !together { return Discussion.keepCutOff(&t, cut, by: speaker, error: speaker + ": " + finished.text) }
+                            if !together { return ChatText.keepCutOff(&t, cut, by: speaker, error: speaker + ": " + finished.text) }
                             finished.text = cut + "\n\n_" + L("(답이 중간에 끊겼어요: ", "(Cut off: ") + finished.text + ")_"
                             finished.failed = false
                             t.moreAnswers = (t.moreAnswers ?? []) + [finished]
@@ -460,7 +460,7 @@ struct SoloRun {
                     : L("이어받을 계정이 없어요. 모두 한도에 걸렸거나 로그인이 필요해요.", "No account can continue: all are out of usage or signed out.")
                 // After a failure that nobody could take over: that failure, as before.
                 let cut = unfinished, shown = lastError ?? error
-                host.changeTurn(id, index, save: true) { Discussion.keepCutOff(&$0, cut?.text, by: cut?.by, error: shown) }
+                host.changeTurn(id, index, save: true) { ChatText.keepCutOff(&$0, cut?.text, by: cut?.by, error: shown) }
                 break
             }
             manual = nil
@@ -561,7 +561,7 @@ struct SoloRun {
                 let error = host.label(account) + ": " + Discussion.describe(failure), earlier = unfinished
                 host.changeTurn(id, index, save: true) { t in
                     let own = t.partialBy == speaker ? t.partial.flatMap { $0.isEmpty ? nil : $0 } : nil
-                    Discussion.keepCutOff(&t, own ?? earlier?.text, by: own != nil ? speaker : earlier?.by, error: error)
+                    ChatText.keepCutOff(&t, own ?? earlier?.text, by: own != nil ? speaker : earlier?.by, error: error)
                 }
                 break answering
             }
@@ -616,7 +616,7 @@ struct SoloRun {
     // Plain and project turns build the transcript the same way: a resumed session keeps going only while each
     // turn's context starts with the previous one (NativeSessions.ask), so one different separator starts a new session.
     static func previous(origin: SyncOrigin?, history: [ChatTurn]) -> String {
-        [Discussion.originNote(origin), Discussion.transcript(history)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        [Discussion.originNote(origin), ChatText.transcript(history)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
     static func asked(previous: String, question: String) -> String {
         (previous.isEmpty ? "" : previous + "\n\n") + "[User]\n" + question

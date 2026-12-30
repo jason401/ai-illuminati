@@ -841,6 +841,11 @@ protocol RunHost: AnyObject {
 3. **13 계산 static을 값 타입으로** (7.2 후보 B4, TODO 3). 정의는 새 타입으로 옮기고 Discussion에 같은 이름 전달은 남기지 않는다(public 아님,
    호출부를 모두 고침, tools/tests 포함).
    - 13-1 대화 글: `transcript`, `keepCutOff`, `recoverInterrupted`, Route `oneLine` → `enum ChatText`.
+
+     **끝(13-1)**. 네 함수를 `app/modules/AIChat/ChatText.swift`(internal `enum ChatText`)로 몸통 그대로 옮겼다. `keepCutOff`·`recoverInterrupted`가
+     부르는 `tryAgainNote`는 Discussion의 다른 실패 문구 곁에 남아 `Discussion.tryAgainNote`로 부른다. `headlineRule`도 그대로 둔다.
+     호출부는 Route의 `busyChoice` 안 맨 이름 `oneLine(…)`과 `.map(Self.recoverInterrupted)`를 포함한 앱 18곳, 테스트 5곳이다. 모듈 폴더는
+     통째로 컴파일되므로 run_mode2.sh 파일 목록은 바꾸지 않는다.
    - 13-2 실패 분류: `describe(ModelFailure)`, `isOutOfUsage`, `errorTriage`, `errorHandoffs` → `enum ModelFailures`(이름은 TODO가 기존 이름과
      겹치지 않게 고름). Solo.swift:139 `describe(AIUsage?)`는 같은 이름 다른 뜻이라 `usageLine` 등으로 이름을 바꾼다.
    - 13-3 상태 턴과 busy 문구: DeviceSync `saveState`·`loadStateTurn`·`recentCount`·`originNote` → `enum ChatStateTurn`, Route

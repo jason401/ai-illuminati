@@ -87,7 +87,7 @@ struct BusyChoiceCard: View {
                     }
                 }
                 if let result = item?.result, item?.state == .done, !result.isEmpty {
-                    Text(Discussion.oneLine(result, 160)).font(.system(size: 12)).foregroundColor(.secondary).textSelection(.enabled)
+                    Text(ChatText.oneLine(result, 160)).font(.system(size: 12)).foregroundColor(.secondary).textSelection(.enabled)
                 }
             case .started:
                 Label(L("이 채팅에서 작업을 시작했어요", "The work started in this chat"), systemImage: "hammer")

@@ -472,7 +472,7 @@ imageConversation.turns = [imageTurn]
 ChatStore.save(imageConversation)
 let restored = ChatStore.loadAll().first { $0.id == imageConversation.id }!
 expect(restored.turns[0].images == [attached], "attachment metadata must survive reload")
-expect(Discussion.transcript(restored.turns).contains(attached.id.uuidString), "transcript must link image to its user message")
+expect(ChatText.transcript(restored.turns).contains(attached.id.uuidString), "transcript must link image to its user message")
 try ChatStore.delete(imageConversation)
 expect(!FileManager.default.fileExists(atPath: attached.url.path), "deleting chat must remove copied images")
 expect(!ChatStore.loadAll().contains { $0.id == imageConversation.id }, "deleted image chat must not reload")

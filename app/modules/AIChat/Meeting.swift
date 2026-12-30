@@ -64,7 +64,7 @@ struct MeetingRun: ChatRun {
     // What every speech starts with instead of the whole chat: the chat's state, its last turns and where the rest is.
     // `caller`: an answering AI convened it (convene_meeting) with `brief`; the result goes back to that AI.
     static func brief(state: String, history: [ChatTurn], source: String, caller: String? = nil, brief: String = "") -> String {
-        let recent = Discussion.transcript(Array(history.suffix(ChatStateFiles.recentTurns)))
+        let recent = ChatText.transcript(Array(history.suffix(ChatStateFiles.recentTurns)))
         let opening = caller.map { caller in
             "[Meeting] \(caller), an AI answering the user in another chat, called the AIs below to a short meeting about the agenda"
             + " below and will continue its answer with the result. Read its brief and that chat's context first."

@@ -591,7 +591,7 @@ struct ProjectSoloRun {
         defer {
             if let ended {
                 // On the main thread after the cleanup below, which kept the reply so far (cutOff): the failure says Try again.
-                if let error = ended { host.changeTurn(id, index) { Discussion.keepCutOff(&$0, nil, by: nil, error: error) } }
+                if let error = ended { host.changeTurn(id, index) { ChatText.keepCutOff(&$0, nil, by: nil, error: error) } }
                 host.finish(turn, id, index)
             }
         }

@@ -149,7 +149,7 @@ struct CollaborationRun: ChatRun {
             taskLock.lock(); if let i = tasks.firstIndex(where: { $0.id == task.id }) { tasks[i] = task }; taskLock.unlock(); persist(); return nil
         }
         let roster = team.map { "\($0.id): \(host.label($0))" }.joined(separator: "\n")
-        let recent = String(Discussion.transcript(history).suffix(18000))
+        let recent = String(ChatText.transcript(history).suffix(18000))
         let base = """
         User request: \(question)
         Prior conversation (recent excerpt): \(recent)

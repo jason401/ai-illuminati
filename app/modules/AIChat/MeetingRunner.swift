@@ -179,7 +179,7 @@ struct MeetingRunner {
         room.turns = [first]
         let source: String
         if let turn, let parent {
-            source = "# \(parent.title)\n\n" + Discussion.transcript(history)
+            source = "# \(parent.title)\n\n" + ChatText.transcript(history)
                 + (topic.map { "\n\n[User — the message being answered]\n" + turn.question + "\n\n[The meeting's agenda]\n" + $0 }
                    ?? "\n\n[User — the meeting's topic]\n" + turn.question) + "\n"
         } else {

@@ -122,7 +122,7 @@ struct DebateRun: ChatRun {
     func discuss(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) -> Outcome? {
         let cancellation = turn.cancellation ?? DebateCancellation()   // none: nothing can stop this answer
         let limit = perAI * team.count
-        let previous = meeting ?? Discussion.transcript(history)
+        let previous = meeting ?? ChatText.transcript(history)
         var outcome: Outcome?
         let prefix = previous.isEmpty ? "" : previous + "\n\n"
         var transcript = prefix + (cleanup ? "[App agenda]\n" : "[User]\n") + question

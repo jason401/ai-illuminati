@@ -91,7 +91,7 @@ struct VoteRun: ChatRun {
     func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {
         let moderator = leader
         let cancellation = turn.cancellation ?? DebateCancellation()   // none: nothing can stop this answer
-        let previous = Discussion.transcript(history)
+        let previous = ChatText.transcript(history)
         let prefix = previous.isEmpty ? "" : previous + "\n\n"
         var transcript = prefix + "[User]\n" + question
         let language = "Write in the language of the latest user message unless they request another language."

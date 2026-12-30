@@ -684,20 +684,33 @@ extension Discussion {
         return nil
     }
 
+    // The user folded or unfolded a summed-up turn's answers: kept with the turn, like a pin (the chat does not move
+    // up). A synced copy from another device is not here, so there it only changes the view.
+    func setAnswersOpen(_ turnID: UUID, _ open: Bool) {
+        guard let c = conversations.firstIndex(where: { $0.turns.contains { $0.id == turnID } }),
+              let i = conversations[c].turns.firstIndex(where: { $0.id == turnID }),
+              (conversations[c].turns[i].answersOpen == true) != open else { return }
+        conversations[c].turns[i].answersOpen = open ? true : nil
+        ChatStore.save(conversations[c])
+    }
+}
+
+// Several views summed up by one of the AIs that answered (Route.swift opinion mode, docs/AICHAT_INTERNAL_PLAN.md 7.2 5, 8-7).
+enum OpinionDigest {
     // Opinion mode, summed up: several AIs answered one message at the same time, each in its own column. With two or
     // more good answers, the one of them with the most usage left (the same pick as mode 1's final answer) sums them up; the
     // chat shows that summary first and folds the answers under it, and the next message's context carries the summary
     // instead of every answer (Discussion.transcript). Without a summary the answers stay open. The route note says why
-    // unless summaries are off, no answers succeeded or the user stopped the turn.
-    static let digestTimeout: TimeInterval = 300
+    // unless summaries are off, no answers succeeded or the user stopped the turn. Only SoloRun calls it, with its SoloHost.
+    static let timeout: TimeInterval = 300
 
     // The answerer with the most usage left; a model on this Mac and accounts signed out or out of usage do not sum up.
-    static func digestWriter(_ answered: [Account], usage: [String: AIUsage]) -> Account? {
+    static func writer(_ answered: [Account], usage: [String: AIUsage]) -> Account? {
         answered.filter { $0.isCloud && usage[$0.id]?.needsLogin != true && (usage[$0.id]?.leftNow ?? 50) > 0 }
             .max { (usage[$0.id]?.leftNow ?? 50) < (usage[$1.id]?.leftNow ?? 50) }
     }
 
-    static func digestPrompt(question: String, answers: [(name: String, text: String)], rules: String) -> String {
+    static func prompt(question: String, answers: [(name: String, text: String)], rules: String) -> String {
         (rules.isEmpty ? "" : "[Rules — follow them]\n\(rules)\n\n") + """
         [VIEWS SUMMARY]
         Several AIs answered the user's message below at the same time, without seeing each other's replies. Sum their
@@ -727,7 +740,7 @@ extension Discussion {
         """
     }
 
-    // The summary's closing "[stances]" block (digestPrompt) taken off the text, so neither the chat nor the next context
+    // The summary's closing "[stances]" block (prompt) taken off the text, so neither the chat nor the next context
     // shows it, and read into name → stance for the answer chips. Only the names asked about count, spaces evened out; a
     // stance over 20 characters is dropped. A broken or missing block quietly gives nil: the chips then show names only.
     static func splitStances(_ raw: String, names: [String]) -> (text: String, stances: [String: String]?) {
@@ -758,36 +771,36 @@ extension Discussion {
     }
 
     // On the worker's queue after every answer is in; `answers` are the good ones in the order they were called.
-    func digestOpinions(_ turn: TurnContext, question: String, answers: [(Account, String)], rules: String, binding: WorkspaceBinding,
-                        cancellation: DebateCancellation, id: UUID, index: Int) {
-        guard model.opinionDigest, !answers.isEmpty, !cancellation.isCancelled else { return }
+    static func run(_ turn: TurnContext, question: String, answers: [(Account, String)], rules: String, binding: WorkspaceBinding,
+                    cancellation: DebateCancellation, id: UUID, index: Int, host: SoloHost) {
+        guard host.model.opinionDigest, !answers.isEmpty, !cancellation.isCancelled else { return }
         func skipped(_ reason: String) {
-            changeTurn(id, index, save: true) { t in
+            host.changeTurn(id, index, save: true) { t in
                 guard !cancellation.isCancelled, let note = t.routeNote else { return }
                 t.routeNote = note + L(" · 정리 안 함: \(reason)", " · not summed up: \(reason)")
             }
         }
         guard answers.count >= 2 else { return skipped(L("쓸 만한 답이 1개뿐", "only one usable answer")) }
-        guard let writer = Self.digestWriter(answers.map(\.0), usage: model.latestUsage) else {
+        guard let writer = Self.writer(answers.map(\.0), usage: host.model.latestUsage) else {
             return skipped(L("사용량 남은 AI 없음", "no AI with usage left"))
         }
-        let name = label(writer)
-        changeTurn(id, index) { $0.status = L("\(name)가 의견을 정리하는 중…", "\(name) is summing up the views…") }
-        let names = answers.map { label($0.0) }
-        let prompt = Self.digestPrompt(question: question, answers: zip(names, answers).map { ($0, $1.1) }, rules: rules)
+        let name = host.label(writer)
+        host.changeTurn(id, index) { $0.status = L("\(name)가 의견을 정리하는 중…", "\(name) is summing up the views…") }
+        let names = answers.map { host.label($0.0) }
+        let prompt = Self.prompt(question: question, answers: zip(names, answers).map { ($0, $1.1) }, rules: rules)
         let ran = AnswerModel()
-        let result = peerAnswer(turn, writer, prompt: prompt, view: Self.sideView(binding), room: id, timeout: Self.digestTimeout,
-                                token: cancellation, ran: ran)
+        let result = host.peerAnswer(turn, writer, prompt: prompt, view: Discussion.sideView(binding), room: id, timeout: timeout,
+                                     token: cancellation, ran: ran)
         guard !cancellation.isCancelled else { return }
         let failed = L("정리하던 AI 오류", "the summarizing AI failed")
         if case .failure(.timedOut) = result { return skipped(L("시간 초과", "timed out")) }
         guard case .success(let raw) = result else { return skipped(failed) }
-        let split = Self.splitStances(ChatStateFiles.extract(raw).reply, names: names)
+        let split = splitStances(ChatStateFiles.extract(raw).reply, names: names)
         let text = split.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return skipped(failed) }
         let model = ran.name
         let ids = answers.map(\.0.id)
-        changeTurn(id, index, save: true) { t in
+        host.changeTurn(id, index, save: true) { t in
             // The chips look stances up by the column's name (answerNames, saved when the AIs were called): keyed by that.
             t.digestStances = split.stances.map { stances in
                 Dictionary(zip(ids, names).compactMap { id, asked -> (String, String)? in
@@ -799,15 +812,5 @@ extension Discussion {
             t.digest = text; t.digestBy = name; t.digestAccountID = writer.id; t.digestModel = model
             if let note = t.routeNote { t.routeNote = note + L(" · \(name)가 정리", " · summed up by \(name)") }
         }
-    }
-
-    // The user folded or unfolded a summed-up turn's answers: kept with the turn, like a pin (the chat does not move
-    // up). A synced copy from another device is not here, so there it only changes the view.
-    func setAnswersOpen(_ turnID: UUID, _ open: Bool) {
-        guard let c = conversations.firstIndex(where: { $0.turns.contains { $0.id == turnID } }),
-              let i = conversations[c].turns.firstIndex(where: { $0.id == turnID }),
-              (conversations[c].turns[i].answersOpen == true) != open else { return }
-        conversations[c].turns[i].answersOpen = open ? true : nil
-        ChatStore.save(conversations[c])
     }
 }

@@ -231,7 +231,7 @@ struct AnswerColumnView: View {
     }
 }
 
-// Several views summed up by one AI (Route.swift, digestOpinions): the summary reads like a plain answer, under who wrote it, then
+// Several views summed up by one AI (Route.swift, OpinionDigest): the summary reads like a plain answer, under who wrote it, then
 // one chip per AI (DigestChips), and "Show all" unfolds the answers as they were. Folded by default; the choice is kept with the turn, and a
 // synced copy (read only) keeps it for as long as it is open. ⌘F unfolds matching answers only when the panel is unavailable.
 private final class DigestFold: ObservableObject { @Published var open: Bool?   /* nil: as saved */ }

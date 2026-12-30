@@ -178,7 +178,7 @@ extension ChatTurn {
 
 // The single-AI answer as a run value (docs/AICHAT_INTERNAL_PLAN.md 7, E5e2): one AI, or the AIs called with @ side by side,
 // with the account rules (AccountRule, ChosenSpent, hand-overs). It uses only its TurnContext and SoloHost; a linked project
-// goes on in ProjectChat's `runProjectSolo` and several views in `Route.digestOpinions`, both through SoloHost.
+// goes on in the run value ProjectSoloRun (ProjectChat.swift) and several views are summed up by OpinionDigest (Route.swift).
 // Its Stop token is the turn's own (`turn.cancellation`, the worker's run token).
 struct SoloRun: ChatRun {
     let config: ChatConfiguration
@@ -232,7 +232,11 @@ struct SoloRun: ChatRun {
         let keepState = previous.count + question.count > ChatStateFiles.stateFrom
         var turn = turn
         var binding = turn.workspace ?? host.soloBinding(id)
-        if binding.project != nil { return host.runProjectSolo(turn, question: question, history: history, rules: rules, config: config, mentions: self.mentions, pickedBy: pickedBy, reviewers: reviewers, cancellation: cancellation, id: id, index: index, binding: binding, fresh: freshTranscript, keepState: keepState, note: extra) }
+        if binding.project != nil {
+            return ProjectSoloRun(config: config, mentions: self.mentions, pickedBy: pickedBy, reviewers: reviewers, id: id, index: index, binding: binding,
+                                  fresh: freshTranscript, keepState: keepState, note: extra)
+                .run(turn, question: question, history: history, rules: rules, cancellation: cancellation, host: host)
+        }
         // Accounts picked by hand (one checked, @, the members) that are out (a limit at 0%): they do not run and nobody stands in;
         // a note says when each resets (ChosenSpent.swift). The others called still answer; with none left the turn ends on the notes.
         let picks = self.mentions.isEmpty ? config.soloAccountID.map { [$0] } ?? [] : self.mentions
@@ -418,8 +422,8 @@ struct SoloRun: ChatRun {
             let found = changes
             host.changeTurn(id, index, save: true) { $0.workspaceChanges = found.isEmpty ? nil : found }
             if turn.digestViews && together {
-                host.digestOpinions(turn, question: question, answers: answered.sorted { $0.k < $1.k }.map { ($0.account, $0.text) }, rules: rules,
-                               binding: binding, cancellation: cancellation, id: id, index: index)
+                OpinionDigest.run(turn, question: question, answers: answered.sorted { $0.k < $1.k }.map { ($0.account, $0.text) }, rules: rules,
+                                  binding: binding, cancellation: cancellation, id: id, index: index, host: host)
             }
             return Self.end(turn, id, index, stopped: cancellation.isCancelled, host: host)
         }

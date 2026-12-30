@@ -562,6 +562,12 @@ protocol RunHost: AnyObject {
 - worker Discussion을 `TurnContext` + `ChatRun` 실행자로 바꾸기(`Discussion(workerFor:)` 없애기).
 - 실행이 아닌 `extension Discussion`(Route, ProjectChat, Peer, Attachments, Enterprise, ChatTools, ChatFind, ChatSearch, SidebarProjects,
   ProjectCreate, SpaceView, RoomDocuments, TodoChatsApp, DeviceSync)을 자기 타입으로. DeviceSync는 aichat-split-measure "Sync" 3번과 같다.
+  Route·ProjectChat(8-7 뒤): 실행은 값으로 나갔다(`ProjectSoloRun`·`OpinionDigest`, 7.2 5번). 남은 것은 실행이 아니다. ProjectChat은 TODO 열기,
+  승인 채팅 이름, 프로젝트·문서 프로젝트 연결, 채팅 옮기기, full auto 켜기, 메모리 범위 확인(`projectWorkMemoryScope`, SoloHost로 부름)과
+  static(`usableAgain`, 지시 글 넷). Route는 판정(`routeJudgeFor`·`judgeName`·`decideRoute`·`routeNote`), busy 카드(`answerBusy`는 읽기 전용
+  계획 답 하나를 SoloRun으로 돌리고 카드를 붙임, `busyToTodo`·`busyLater`·`busyRunNow`·`busyCancelTodo`), 다시 하기(`rerun`·`retry`·
+  `retryAnswer`), 요약 접기(`setAnswersOpen`). 모두 채팅 목록·화면·판정을 읽어서 `own` 줄 둘은 남긴다(이유 글은 가드 hash 대상이라 그대로:
+  "project solo run", "opinion digest helpers"는 8-7 전 이름).
 - 위임 화면(E5d 뒤): SubRoomViews.swift의 `extension Discussion`(위임 기록을 읽는 화면 함수와 `allowForSplit`)과 AgentRooms.swift(Claude의 subagent
   기록). `splitRecords`·`splitPlans`를 화면용 ObservableObject(예: `SplitBoard`)로 따로 두면 SubRoomViews의 읽기 함수가 그 타입으로 갈 수 있다.
   `DelegateLink.host`(Discussion)를 좁히는 것도 그때 같이 본다(이유는 7 E5d (2/2)).
@@ -604,7 +610,7 @@ protocol RunHost: AnyObject {
    | `sessionNote` → `noteSession(_:)` | Collab만 | RunHost(애매): 화면 한 줄 쓰기 함수 하나라 CollaborationHost를 따로 두지 않음. C5: 쓰기는 함수로, 실행은 읽지 않아 읽기 속성 없음 |
    | `models` | 없음(실행은 `turn.models`, E3) | 삭제: Discussion의 속성은 그대로 |
    | `changeWriting` | Solo만 | SoloHost(9줄 목록 밖이던 10번째: 쓰는 중인 답 저장은 Solo만) |
-   | `runProjectSolo`, `digestOpinions`, `soloInstruction`, `briefPrompt`, `agentProgress`, `screenAnswer`, `notePeerOutcome`, `deliverSpaceBuild`, `lock(of:)` | Solo만 | SoloHost |
+   | `runProjectSolo`, `digestOpinions`, `soloInstruction`, `briefPrompt`, `agentProgress`, `screenAnswer`, `notePeerOutcome`, `deliverSpaceBuild`, `lock(of:)` | Solo만 | SoloHost(8-6에서 앞의 둘 → `promptInput`, 8-7에서 `runProjectSolo`·`digestOpinions` 삭제, 5번) |
 
    RunHost 기본 구현(`changeTurn` save 없음, `finish` error 없음, `requestDebate`·`pictureRule` 짧은 꼴)은 모두 공통 줄의 것이라 그대로.
    SoloRun은 `run(…, solo: SoloHost)`가 본체이고 startTurn(`withPeer`)·`Route.answerBusy`가 Discussion으로 부른다. ChatRun의 `run(…, host: RunHost)`는
@@ -645,6 +651,16 @@ protocol RunHost: AnyObject {
    prompt 비교: `testSoloPrompts`(project_work.swift, 가짜 모델이 받은 prompt: 일반 채팅 두 턴, @ 둘, 프로젝트 full auto 켬·끔, 로컬 모델의 짧은
    prompt, 로컬 모델 프로젝트 작업과 클라우드 검사, 상태가 있는 긴 채팅의 한 AI·@ 둘·프로젝트와 새 세션 prompt)가 바꾸기 전 코드로 쓴 `tools/tests/solo_prompts.golden`(1f841c27, 리뷰 뒤 새 세션 prompt까지 넣어 5062a4b0)과 바꾼 뒤 바이트 단위로 같음.
    명령 test-only-8-6. 8-7: `runProjectSolo`·`digestOpinions`를 값으로.
+   **끝(8-7)**: `runProjectSolo` 본문 → `struct ProjectSoloRun`(ProjectChat.swift, 필드 config·mentions·pickedBy·reviewers·id·index·binding·fresh·
+   keepState·note, `run(_:question:history:rules:cancellation:host: SoloHost)`). 본문은 그대로 옮기고 Discussion 이름만 `host.`로(`[weak self]` →
+   `[weak host]`, `canRequestInput`·`autoOff`·`Self.` static은 `Discussion.` static, `sessionNote` 쓰기는 `noteSession`, goal 읽기는 `owner.conversation`
+   대신 같은 일을 하는 `savedConversation`). SoloRun은 프로젝트면 `ProjectSoloRun(…).run(…, host:)`. 다른 호출부 없음(TODO 열기는 채팅을 열 뿐).
+   `digestOpinions` → `enum OpinionDigest`(Route.swift): `run(…, host: SoloHost)`와 계산 static `timeout`·`writer`·`prompt`·`splitStances`(옛
+   `Discussion.digest*`, 테스트도 `OpinionDigest.`로). SoloHost: `runProjectSolo`·`digestOpinions` 삭제, 프로젝트·요약 전용 7줄 추가 —
+   `savedConversation`(host의 채팅, main에서 읽음: goal), `chatPicks`, `projectWorkMemoryScope`, `reviewChanges`·`requestedReview`·`markReview`(멤버
+   리뷰와 카드, Peer.swift), `peerAnswer`(요약 호출). 숫자 상한 없음. `ReviewFindings`·`ReviewRequest`는 Discussion 안 타입이라 protocol에서
+   `Discussion.` 이름으로. ProjectChat·Route의 `extension Discussion`은 실행 없이 남음(7.1), `own` 줄 17 그대로. prompt는 `testSoloPrompts` golden과
+   같음. 명령 test-only-8-7.
 6. **8-8 E5f `GoalScheduler`**: Goal은 프로젝트 작업 경로 위에서 돌므로 8-6·8-7 뒤.
 나중 후보(이번 순서 밖): run 파일의 `Discussion.xxx` static 호출을 값 타입으로(B4), 멤버·picks 설정 함수를 `ChatPicks` 같은 주인으로(B5).
 

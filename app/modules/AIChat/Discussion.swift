@@ -1689,7 +1689,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                 var parts = ["[User]\n" + turn.question]
                 parts += (turn.followUps ?? []).map { "[User, while it answered]\n" + $0 }
                 if let images = turn.images, !images.isEmpty { parts.append("[Images: " + images.map { $0.id.uuidString }.joined(separator: ", ") + "]") }
-                // Views summed up (Route.swift, digestOpinions): the summary stands for every answer, which saves the next AIs' tokens.
+                // Views summed up (Route.swift, OpinionDigest): the summary stands for every answer, which saves the next AIs' tokens.
                 if let digest = turn.digest {
                     parts.append("[\(turn.digestBy ?? "AI") — summary of the views of \((turn.answerNames ?? []).joined(separator: ", "))]\n" + digest)
                     return parts.joined(separator: "\n\n")

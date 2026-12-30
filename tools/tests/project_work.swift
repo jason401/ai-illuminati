@@ -2515,7 +2515,7 @@ private func checkNotesPanel() {
            "deleting a chat drops its dismissal and cancels any pending notes save")
 }
 
-// Opinion mode, several answers summed up (Route.swift, digestOpinions): the answerer with the most usage left writes one summary,
+// Opinion mode, several answers summed up (Route.swift, OpinionDigest.run): the answerer with the most usage left writes one summary,
 // the answers stay as they were under it, and the next message reads the summary. One answer, a failed summary or the
 // setting off: the answers as before, no error. Mock answers only; the test home is a temp folder (run_mode2.sh).
 func testOpinionDigest() {
@@ -2528,9 +2528,9 @@ func testOpinionDigest() {
     }
     model.latestUsage = [c.id: left(30), x.id: left(80)]
     expect(model.opinionDigest, "views are summed up by default")
-    expect(Discussion.digestWriter([c, x], usage: model.latestUsage)?.id == x.id
-           && Discussion.digestWriter([c, x], usage: [c.id: left(0), x.id: left(0)]) == nil
-           && Discussion.digestWriter([c, Account(id: "dg-local", provider: .ollama, name: "L")], usage: [c.id: left(0)]) == nil,
+    expect(OpinionDigest.writer([c, x], usage: model.latestUsage)?.id == x.id
+           && OpinionDigest.writer([c, x], usage: [c.id: left(0), x.id: left(0)]) == nil
+           && OpinionDigest.writer([c, Account(id: "dg-local", provider: .ollama, name: "L")], usage: [c.id: left(0)]) == nil,
            "the writer: most usage left; nobody with usage (or only a local model) sums up")
     let chat = Discussion(model: model)
     chat.configure { $0.mode = 0 }
@@ -2607,8 +2607,8 @@ func testOpinionDigest() {
             room.turns.append(turn)
         }
         defer { chat.change(chat.currentID, save: true) { $0.turns.remove(at: index) } }
-        chat.digestOpinions(answerTurn(chat), question: "A or B?", answers: answers, rules: "", binding: WorkspaceBinding(roots: []),
-                            cancellation: token, id: chat.currentID, index: index)
+        OpinionDigest.run(answerTurn(chat), question: "A or B?", answers: answers, rules: "", binding: WorkspaceBinding(roots: []),
+                          cancellation: token, id: chat.currentID, index: index, host: chat)
         return chat.current.turns.last?.routeNote
     }
     let usage = model.latestUsage
@@ -2724,26 +2724,26 @@ func testAnswersPanel(_ chat: Discussion, turn: UUID, names: [String]) {
     expect(chat.navigation.answersPanel == nil, "answers panel: coming back to a chat starts with none too")
 }
 
-// The summary's "[stances]" block (Route.swift, splitStances): cut off the text, only known names, spaces evened out.
+// The summary's "[stances]" block (Route.swift, OpinionDigest.splitStances): cut off the text, only known names, spaces evened out.
 func testSplitStances() {
     let names = ["Claude (학교)", "Gemini", "ChatGPT (개인)"]
-    let good = Discussion.splitStances("요약 본문.\n\n[stances]\nClaude (학교)=찬성\nGemini=반대\nChatGPT (개인)= 조건부 찬성 \n", names: names)
+    let good = OpinionDigest.splitStances("요약 본문.\n\n[stances]\nClaude (학교)=찬성\nGemini=반대\nChatGPT (개인)= 조건부 찬성 \n", names: names)
     expect(good.text == "요약 본문." && good.stances == ["Claude (학교)": "찬성", "Gemini": "반대", "ChatGPT (개인)": "조건부 찬성"], "stances: a good block \(good)")
-    let none = Discussion.splitStances("요약만.\n[stance] 없음", names: names)
+    let none = OpinionDigest.splitStances("요약만.\n[stance] 없음", names: names)
     expect(none.text == "요약만.\n[stance] 없음" && none.stances == nil, "stances: no block, the text as it was")
-    let mixed = Discussion.splitStances("본문\n  [STANCES]  \nGrok=찬성\nGemini=\nClaude (학교)=이 입장은 스무 글자를 훌쩍 넘는 아주 긴 설명이다\nChatGPT (개인)=for", names: names)
+    let mixed = OpinionDigest.splitStances("본문\n  [STANCES]  \nGrok=찬성\nGemini=\nClaude (학교)=이 입장은 스무 글자를 훌쩍 넘는 아주 긴 설명이다\nChatGPT (개인)=for", names: names)
     expect(mixed.text == "본문" && mixed.stances == ["ChatGPT (개인)": "for"], "stances: unknown names, empty and long stances dropped \(mixed)")
-    let spaced = Discussion.splitStances("본문\n[stances]\n Claude  (학교) = 찬성\nChatGPT\t(개인)=반대\n-Gemini=찬성", names: names)
+    let spaced = OpinionDigest.splitStances("본문\n[stances]\n Claude  (학교) = 찬성\nChatGPT\t(개인)=반대\n-Gemini=찬성", names: names)
     expect(spaced.stances == ["Claude (학교)": "찬성", "ChatGPT (개인)": "반대"], "stances: spaces evened out, keyed by the given name, nothing else loosened \(spaced)")
-    let crlf = Discussion.splitStances("첫 줄\r\n둘째 줄\r\n\r\n[stances]\r\nGemini=반대\r\n", names: names)
+    let crlf = OpinionDigest.splitStances("첫 줄\r\n둘째 줄\r\n\r\n[stances]\r\nGemini=반대\r\n", names: names)
     expect(crlf.text == "첫 줄\r\n둘째 줄" && crlf.stances == ["Gemini": "반대"], "stances: CRLF text kept as written \(crlf)")
-    let broken = Discussion.splitStances("본문\n[stances]\n찬성 반대", names: names)
+    let broken = OpinionDigest.splitStances("본문\n[stances]\n찬성 반대", names: names)
     expect(broken.text == "본문" && broken.stances == nil, "stances: nothing readable is nil, the block still cut")
-    let last = Discussion.splitStances("[stances] 설명하는 본문\n[stances]\nGemini=x\n\n```text\n[stances]\nGemini=반대\n```", names: names)
+    let last = OpinionDigest.splitStances("[stances] 설명하는 본문\n[stances]\nGemini=x\n\n```text\n[stances]\nGemini=반대\n```", names: names)
     expect(last.text == "[stances] 설명하는 본문\n[stances]\nGemini=x" && last.stances == ["Gemini": "반대"], "stances: the last block, its fence taken off \(last)")
-    let code = Discussion.splitStances("```\ncode\n```\n[stances]\nGemini=반대", names: names)
+    let code = OpinionDigest.splitStances("```\ncode\n```\n[stances]\nGemini=반대", names: names)
     expect(code.text == "```\ncode\n```", "stances: the summary's own closing fence stays")
-    let only = Discussion.splitStances("[stances]\nGemini=반대", names: names)
+    let only = OpinionDigest.splitStances("[stances]\nGemini=반대", names: names)
     expect(only.text.isEmpty && only.stances == ["Gemini": "반대"], "stances: a block alone leaves no text")
 }
 

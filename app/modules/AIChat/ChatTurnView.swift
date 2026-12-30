@@ -292,7 +292,7 @@ struct TurnView: View, Equatable {
                     .background(Color.orange.opacity(0.10), in: Capsule())
             }
             if turn.mode == 0, let order = turn.answerOrder, order.count > 1, let digest = turn.digest {
-                // Views summed up (Route.swift, digestOpinions): the summary first, the answers folded under it.
+                // Views summed up (Route.swift, OpinionDigest): the summary first, the answers folded under it.
                 DigestedAnswers(turn: turn, order: order, digest: digest, discussion: discussion, highlight: highlight, answeredTime: answeredTime)
             } else if turn.mode == 0, let order = turn.answerOrder, order.count > 1 {
                 // Several AIs answered at once: side by side (or one under the other), each reply as it is written.

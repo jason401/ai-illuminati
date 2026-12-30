@@ -3,6 +3,7 @@ import AIAccounts
 import AIChatRecords
 import AIRuntime
 import AIWorkspace
+import AIProjects
 
 // How one answer runs (layer 2, execution; docs/AICHAT_INTERNAL_PLAN.md 7, E5). A way of answering is a value: it
 // gets the answer's values (TurnContext) and the narrow `RunHost` (SoloRun: `SoloHost`), never the whole Discussion. `startTurn` keeps
@@ -39,19 +40,29 @@ protocol RunHost: AnyObject {
     func noteSession(_ text: String)
 }
 
-// What only SoloRun (one AI, the AIs called with @, a linked project's work) may do. Only SoloRun takes it, so the team runs
-// (Debate, Vote, Collaboration, Meeting, HeldMeeting) cannot reach these names: a linked project's answer and the summary of
-// several views go on in ProjectChat and Route (outside this plan, 7.1); what the instruction and a local model's short prompt
-// read from the chat (folders, members and picks, Spaces, memory, ask_ai) is one value, SoloPrompt.Input; the reply so far as it is written,
+// What only SoloRun (one AI, the AIs called with @, a linked project's work) may do. Only SoloRun takes it (and the values it
+// starts: ProjectSoloRun for a linked project, OpinionDigest for several views), so the team runs (Debate, Vote, Collaboration,
+// Meeting, HeldMeeting) cannot reach these names. What the instruction and a local model's short prompt read from the chat
+// (folders, members and picks, Spaces, memory, ask_ai) is one value, SoloPrompt.Input; the reply so far as it is written,
 // agent records, a Mac control grant's Stop, ask_ai outcomes and the Space card belong to the host's chat; the lock as saved
 // now (a chat that is gone is locked to nobody).
 protocol SoloHost: RunHost {
     func changeWriting(_ id: UUID, _ index: Int, _ edit: @escaping (inout ChatTurn) -> Void)
-    func runProjectSolo(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, config: ChatConfiguration,
-                        mentions: [String], pickedBy: PickSource, reviewers: [String], cancellation: DebateCancellation, id: UUID, index: Int,
-                        binding: WorkspaceBinding, fresh: String?, keepState: Bool, note: String)
-    func digestOpinions(_ turn: TurnContext, question: String, answers: [(Account, String)], rules: String, binding: WorkspaceBinding,
-                        cancellation: DebateCancellation, id: UUID, index: Int)
+    // ProjectSoloRun: the chat as the host keeps it now (read on the main thread; the goal), the chat's own model and thinking for
+    // a call, whether a project memory note may name the worker, the members' review of the changes (after the answer, or asked
+    // with request_review during it) and its card. OpinionDigest: one read-only call beside the other answers (ask_ai's call).
+    func savedConversation(_ id: UUID) -> Conversation?
+    func chatPicks(_ account: Account, room: UUID) -> (model: String?, effort: String?)
+    func projectWorkMemoryScope(room: UUID, project: String, _ allowed: (EnterpriseLock?) -> Bool) -> Bool
+    func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
+                       start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool,
+                       session: PeerLink.Session?, started: (Account) -> Void, reviewed: (Bool) -> Void) -> Discussion.ReviewFindings?
+    func requestedReview(_ turn: TurnContext, _ state: Discussion.ReviewRequest, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding,
+                         root: String, start: ProjectSnapshot, question: String, summary: String, token: DebateCancellation,
+                         step: @escaping (String, WorkStep.Status) -> Void) -> String
+    func markReview(_ turn: TurnContext, id: UUID, index: Int, _ findings: Discussion.ReviewFindings, counts: (taken: Int, left: Int)?)
+    func peerAnswer(_ turn: TurnContext, _ peer: Account, prompt: String, view: WorkspaceBinding, room: UUID, timeout: TimeInterval,
+                    token: DebateCancellation, ran: AnswerModel) -> Result<String, ModelFailure>
     func promptInput(_ account: Account, chat id: UUID?, spaceRule: Bool) -> SoloPrompt.Input
     func agentProgress(_ event: AgentProgress, room: UUID, index: Int)
     func screenAnswer(_ account: Account, room: UUID, index: Int) -> ChatApp.ScreenAnswer

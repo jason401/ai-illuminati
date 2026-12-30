@@ -501,8 +501,11 @@ public enum ChatStore {
         }
     }
 
-    public static func save(_ conversation: Conversation) {
-        guard !conversation.turns.isEmpty || conversation.configuration != nil || !(conversation.documents ?? []).isEmpty || conversation.workspace != nil else { return }
+    public static func save(_ conversation: Conversation) { _ = persist(conversation) }
+
+    // nil means there is intentionally no file for this blank chat.
+    static func persist(_ conversation: Conversation) -> Bool? {
+        guard !conversation.turns.isEmpty || conversation.configuration != nil || !(conversation.documents ?? []).isEmpty || conversation.workspace != nil else { return nil }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -510,9 +513,10 @@ public enum ChatStore {
         let file = URL(fileURLWithPath: dir + "/\(conversation.id.uuidString).json")
         // A failed write must not announce an unsaved revision to other Macs.
         do { try encoder.encode(conversation).write(to: file, options: .atomic) }
-        catch { return }
+        catch { return false }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         links.saved(conversation)
+        return true
     }
 
     public static func delete(_ conversation: Conversation) throws {

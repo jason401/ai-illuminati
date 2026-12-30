@@ -538,7 +538,7 @@ extension Discussion {
         } catch { return error.localizedDescription }
         conversations[c].turns[i].busyChoice = choice
         conversations[c].turns[i].inputRequest = nil
-        ChatStore.save(conversations[c])
+        store.persist(conversations[c])
         return nil
     }
 
@@ -573,7 +573,7 @@ extension Discussion {
         edit(&choice)
         conversations[c].turns[i].busyChoice = choice
         conversations[c].turns[i].inputRequest = nil
-        ChatStore.save(conversations[c])
+        store.persist(conversations[c])
     }
 
     // Sends the last message again in another mode, as a new turn, with its pictures. Files the first run changed stay changed.
@@ -630,7 +630,7 @@ extension Discussion {
               let i = conversations[c].turns.firstIndex(where: { $0.id == turnID }),
               (conversations[c].turns[i].answersOpen == true) != open else { return }
         conversations[c].turns[i].answersOpen = open ? true : nil
-        ChatStore.save(conversations[c])
+        store.persist(conversations[c])
     }
 }
 

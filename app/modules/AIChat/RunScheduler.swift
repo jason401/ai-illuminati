@@ -10,6 +10,7 @@ import AIRuntime
 // the window and the app observe them); the scheduler reaches them and the rest of the chat through `RunSchedulerHost`.
 protocol RunSchedulerHost: RunHost {
     var conversations: [Conversation] { get }
+    var store: ConversationStore { get }
     var currentID: UUID { get }
     var runningRooms: Set<UUID> { get set }
     var stoppingRooms: Set<UUID> { get set }
@@ -106,7 +107,7 @@ final class RunScheduler {
         host.model.onAccountsChange?()   // refresh the usage numbers after the answer
         if host.conversations.first(where: { $0.id == room })?.meetingOf?.room == room {
             _ = host.removeMeetings(of: room)
-        } else {
+        } else if !host.store.unsaved.contains(room) {
             ChatStore.links.finished(host.conversations.first { $0.id == room })
         }
         host.noteFinished(room, stopped: stopped)

@@ -100,6 +100,7 @@ public final class DeviceSync: ObservableObject {
     private let persist: Bool
     // Set by the app: the chats to share (the saved list) and whether a chat is answering right now.
     var conversations: () -> [Conversation] = { [] }
+    var unsaved: (UUID) -> Bool = { _ in false }
     var isBusy: (UUID) -> Bool = { _ in false }
     // Whether this Mac still has the chat's own file (one the list could not read, so not deleted).
     var hasLocalFile: (String) -> Bool = { FileManager.default.fileExists(atPath: ChatStore.dir + "/" + $0) }
@@ -166,6 +167,7 @@ public final class DeviceSync: ObservableObject {
 
     public func start(discussion: Discussion) {
         conversations = { [weak discussion] in discussion?.conversations.filter { $0.hasContent && $0.meetingOf == nil } ?? [] }
+        unsaved = { [weak discussion] id in discussion?.store.unsaved.contains(id) == true }
         isBusy = { [weak discussion] id in discussion?.runningRooms.contains(id) ?? false }
         activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.scan()
@@ -345,9 +347,10 @@ public final class DeviceSync: ObservableObject {
 
     private func enqueue(_ copies: [Copy], reconcile: Bool) {
         let folder = myChats, info = deviceInfo(), local = hasLocalFile
+        let pendingIDs = Set(copies.filter { unsaved($0.conversation.id) }.map { $0.conversation.id })
         io.async {
             guard Self.directFolder(folder, depth: .chats) else { return self.report([.redirected]) }
-            var outcomes = copies.map { Self.write($0, to: folder) }
+            var outcomes = copies.filter { !pendingIDs.contains($0.conversation.id) }.map { Self.write($0, to: folder) }
             if reconcile {
                 // A local file that failed to decode may have only one readable copy.
                 let listed = Set(copies.map { $0.conversation.id })
@@ -687,7 +690,7 @@ extension Discussion {
     func toggleShareToDevices(_ id: UUID) {
         guard let i = conversations.firstIndex(where: { $0.id == id }) else { return }
         conversations[i].shareToDevices = conversations[i].shareToDevices == true ? nil : true
-        ChatStore.save(conversations[i])
+        store.persist(conversations[i])
     }
 }
 

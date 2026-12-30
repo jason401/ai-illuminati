@@ -74,7 +74,7 @@ extension Discussion {
         // Saved at its start and end; in between at most every few seconds (a crash keeps most of it).
         if event.kind == .finished || Date().timeIntervalSince(agentSavedAt[conversations[i].id] ?? .distantPast) >= ConversationStore.partialSaveEvery {
             agentSavedAt[conversations[i].id] = Date()
-            ChatStore.save(conversations[i])
+            store.persist(conversations[i])
         }
     }
 

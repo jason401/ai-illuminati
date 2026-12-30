@@ -60,6 +60,30 @@ func testChatLinks() {
             ChatStore.save(blocked)
             expect(!announced, "a failed local write does not announce a saved revision")
         }
+        // Fail an atomic replacement, edit again, then retry from the live list.
+        do {
+            let store = ConversationStore()
+            var draft = Conversation(); draft.turns = [ChatTurn(question: "original")]
+            store.add(draft)
+            let path = dir.appendingPathComponent(draft.id.uuidString + ".json")
+            let original = try Data(contentsOf: path)
+            defer { try? fm.removeItem(at: path) }
+            let permissions = try fm.attributesOfItem(atPath: dir.path)[.posixPermissions]!
+            defer { try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: dir.path) }
+            locked(dir) {
+                store.change(draft.id, save: true) { $0.title = "unsaved" }
+                store.retrySaves()
+            }
+            expect(store.unsaved == [draft.id] && (try? Data(contentsOf: path)) == original, "a failed retry keeps the original and the warning")
+            store.change(draft.id) { $0.title = "latest" }
+            store.retrySaves()
+            expect(store.unsaved.isEmpty && ChatStore.loadAll().first(where: { $0.id == draft.id })?.title == "latest", "retry writes the latest edit")
+            locked(dir) { store.change(draft.id, save: true) { $0.title = "removed" } }
+            store.conversations = []
+            try fm.removeItem(at: path)
+            store.retrySaves()
+            expect(store.unsaved.isEmpty && !fm.fileExists(atPath: path.path), "retry never recreates a removed chat")
+        }
         // A chat and its meeting go whole, the meeting first; DeviceSync hears of it after the files are gone.
         let chat = try make("Delete fixture")
         let meeting = try make("", meetingOf: chat.id)

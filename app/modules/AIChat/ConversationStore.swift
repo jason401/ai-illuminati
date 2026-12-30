@@ -8,8 +8,30 @@ import AIChatRecords
 // this store's changes on, so its observers redraw as before.
 final class ConversationStore: ObservableObject {
     @Published var conversations: [Conversation] = [] {
-        didSet { if conversations.count < oldValue.count { removed?(oldValue) } }
+        didSet {
+            if !unsaved.isEmpty {
+                let remaining = unsaved.intersection(conversations.map(\.id))
+                if remaining != unsaved { unsaved = remaining }
+            }
+            if conversations.count < oldValue.count { removed?(oldValue) }
+        }
     }
+    // Keep only IDs. Retrying must use the latest in-memory turn and never revive a deleted room.
+    @Published private(set) var unsaved: Set<UUID> = []
+
+    func persist(_ chat: Conversation) {
+        guard let saved = ChatStore.persist(chat) else { return }
+        if saved {
+            if unsaved.contains(chat.id) { unsaved.remove(chat.id) }
+        } else if !unsaved.contains(chat.id) { unsaved.insert(chat.id) }
+    }
+
+    func retrySaves() {
+        for id in unsaved {
+            if let latest = conversations.first(where: { $0.id == id }) { persist(latest) }
+        }
+    }
+
     // The host's: told, with the list before, when chats went (their notes panels close). Nil on a worker.
     var removed: ((_ before: [Conversation]) -> Void)?
     // A worker's: the host's store, which every change goes to.
@@ -25,7 +47,7 @@ final class ConversationStore: ObservableObject {
     func add(_ chat: Conversation, atTop: Bool = false, save: Bool = true) {
         if let forward { return forward.add(chat, atTop: atTop, save: save) }
         if atTop { conversations.insert(chat, at: 0) } else { conversations.append(chat) }
-        if save { ChatStore.save(chat) }
+        if save { persist(chat) }
     }
 
     // Changes chat `id` on the main thread (now when on it); `save` writes it and moves it to the top of the list.
@@ -38,7 +60,7 @@ final class ConversationStore: ObservableObject {
                 // Saved now: a partial save still waiting has nothing left to keep and must not move the chat up later.
                 self.partialSaved(id)
                 self.conversations[i].updatedAt = Date()
-                ChatStore.save(self.conversations[i])
+                self.persist(self.conversations[i])
                 if i > 0 {
                     // Publish the reorder together so observers never see the moved chat as removed.
                     let reordered = [self.conversations[i]] + self.conversations[..<i]
@@ -56,7 +78,7 @@ final class ConversationStore: ObservableObject {
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, let i = conversations.firstIndex(where: { $0.id == id }) else { return false }
         conversations[i].title = String(name.prefix(80))
-        ChatStore.save(conversations[i])
+        persist(conversations[i])
         return true
     }
 
@@ -65,7 +87,7 @@ final class ConversationStore: ObservableObject {
         if let forward { return forward.setPinned(id, on) }
         guard let i = conversations.firstIndex(where: { $0.id == id }), conversations[i].hasContent, conversations[i].meetingOf == nil else { return false }
         conversations[i].pinned = on ? true : nil
-        ChatStore.save(conversations[i])
+        persist(conversations[i])
         return true
     }
 
@@ -99,7 +121,7 @@ final class ConversationStore: ObservableObject {
             // Only the text so far: the chat keeps its time and place. An answer that ended meanwhile was saved in full
             // (change), which dropped this ticket.
             guard mine, let c = self.conversations.first(where: { $0.id == id }) else { return }
-            ChatStore.save(c)
+            self.persist(c)
         }
     }
 

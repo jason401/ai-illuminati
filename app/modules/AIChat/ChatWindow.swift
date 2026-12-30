@@ -281,6 +281,18 @@ struct ChatView<Model: ChatSettings>: View {
             // Every screen's title and actions are in the toolbar (ChatToolbar: ChatPath, ChatControls).
             // Another chat waits for approval: say so here, whichever chat is open.
             ApprovalBanner(discussion: discussion)
+            if !discussion.store.unsaved.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(L("대화 \(discussion.store.unsaved.count)개를 저장하지 못했어요. 앱을 닫기 전에 다시 저장하세요.",
+                           "Couldn’t save \(discussion.store.unsaved.count) chat(s). Retry before quitting."))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button(L("다시 저장", "Retry saving")) { discussion.store.retrySaves() }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(Color.orange.opacity(0.10))
+            }
             if discussion.navigation.findOpen && discussion.viewingRemote == nil && !discussion.viewingBoard && !discussion.viewingAssistant && discussion.navigation.viewingSpace == nil && !discussion.current.turns.isEmpty {
                 ChatFindBar(discussion: discussion).padding(.horizontal, 28).padding(.bottom, 4)
             }

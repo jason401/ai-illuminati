@@ -585,9 +585,21 @@ func testPeerReview() {
         return .success("Done \(step).")
     }
     func send(_ text: String) {
+        let start = ProcessInfo.processInfo.systemUptime
+        let baseline = (prompts.count, peerPrompts.count, judged.count)
         chat.draft = text; chat.send()
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline && (chat.anyRunning || chat.current.turns.last?.final == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        if (step == 1 || step == 2) && chat.current.turns.last?.route == .work {
+            let calls = Array(prompts.dropFirst(baseline.0)) + Array(peerPrompts.dropFirst(baseline.1)) + Array(judged.dropFirst(baseline.2))
+            let bytes = calls.reduce(0) { $0 + $1.utf8.count }
+            let ms = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+            let reviewMS = chat.current.turns.last?.plan?.first.flatMap { step -> Int? in
+                guard let start = step.started, let end = step.ended else { return nil }
+                return Int(end.timeIntervalSince(start) * 1000)
+            }
+            print("WORK_SAMPLE fixture=after-\(step) lead=\(prompts.count-baseline.0) peer=\(peerPrompts.count-baseline.1) judge=\(judged.count-baseline.2) promptBytes=\(bytes) elapsedMS=\(ms) reviewStepMS=\(reviewMS ?? -1)")
+        }
     }
     send("What does the README say?")
     expect(prompts.first?.contains("[Review is on]") == true && prompts.first?.contains("ask_ai") == true && prompts.first?.contains(chat.label(codex)) == true,
@@ -908,6 +920,7 @@ func testRequestReview() {
     // Findings: they come back to the lead in the same answer; no review and no fix pass after it.
     verdict = "1. README.md:1 should say Third."
     send("Change the README.")
+    print("WORK_SAMPLE fixture=inline lead=\(leadPrompts.count) peer=\(reviewCount()) reviewWaitMS=\(Int(took * 1000))")
     let found = chat.current.turns.last
     expect(leadPrompts.first?.contains("request_review") == true && offered.first == "request_review" && offered.contains("ask_ai"),
            "the lead is told to ask for the review itself, before its full test")
@@ -941,6 +954,7 @@ func testRequestReview() {
     // `took` also has the snapshot's git calls before the wait: a wide margin under the reviewer's delay.
     Peer.reviewWait = 1; delay = 4
     send("Change it a fourth time.")
+    print("WORK_SAMPLE fixture=delayed timeoutMS=1000 reviewWaitMS=\(Int(took * 1000))")
     let slow = chat.current.turns.last
     expect(replies.last?.contains("no result within") == true && took < 3 && slow?.error == nil && slow?.unreviewed == true
            && slow?.plan?.first?.text.contains(L("검토 없이 진행", "Went on without a review")) == true, "a late review does not hold the lead")
@@ -1546,7 +1560,44 @@ func testRunChoice() {
     expect(pick(sorting: true, mode: 4) == .vote, "run choice: mode 4 votes (sorting is for one AI's answer only)")
     expect(pick(mode: 3) == .collaboration, "run choice: mode 3 collaborates")
     expect(pick(mode: 1) == .debate && pick(mode: 2) == .debate, "run choice: modes 1 and 2 debate (old modes 1 and 2 are gone)")
-    print("PASS: run choice per branch, in order")
+    let model = AppModel()
+    model.accounts = [Account(id: "plan-a", provider: .claude, name: "Claude"),
+                      Account(id: "plan-b", provider: .codex, name: "Codex")]
+    let chat = Discussion(model: model)
+    let room = chat.currentID
+    let ids = model.accounts.map(\.id)
+    chat.configure { $0.mode = 0; $0.memberIDs = ids; $0.leadID = ids[0] }
+    func select(_ text: String, _ mentions: [String] = [], forced: RouteChoice? = nil, todo: TodoItem? = nil) -> TurnPlan? {
+        switch TurnPlan.select(chat, room: room, question: text, mentioned: mentions, forced: forced, todo: todo) {
+        case .ready(let plan): return plan
+        case .rejected(let why): expect(false, "unexpected rejection: " + why); return nil
+        }
+    }
+    let plain = select("hello")
+    expect(plain?.choice == .solo && plain?.called == ids && plain?.reviewers.isEmpty == true, "plain members answer together")
+    let direct = select("hello", [ids[1]])
+    expect(direct?.called == [ids[1]] && direct?.choice == .solo, "a mention overrides the standing team")
+    let request = "Let's hold a meeting on it"
+    let meeting = select(request)
+    expect(meeting?.choice == .meeting && meeting?.meetingTeam.map(\.id) == ids, "the selected members meet in order")
+    let root = AccountStore.home + "/turn-plan"
+    let project = ProjectBinding(root: root, common: root + "/.git", remote: "origin", remoteURL: "")
+    chat.change(room) { $0.workspace = WorkspaceBinding(roots: [], project: project) }
+    let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+    let before = try! encoder.encode(chat.conversation(room))
+    let work = select("hello")
+    expect(work?.choice == .sorted && work?.sorting.judging == true && work?.called == [ids[0]]
+           && work?.reviewers == [ids[1]], "a project keeps the lead and reviewer separate")
+    expect(select("hello", ids)?.choice == .opinion, "two project mentions request opinions")
+    let explicit = select(request, ids, forced: .work)
+    expect(explicit?.choice == .sorted && explicit?.sorting.judging == false && explicit?.sorting.doers == [ids[0]]
+           && explicit?.sorting.checkers == [ids[1]], "manual work overrides the meeting wording and assigns a reviewer")
+    var task = TodoItem(listID: UUID(), title: request)
+    task.room = room; task.state = .running
+    let todo = select(request, todo: task)
+    expect(todo?.choice == .solo && todo?.sorting.judging == false && todo?.called == [ids[0]], "a TODO is work even with meeting wording")
+    expect((try? encoder.encode(chat.conversation(room))) == before && !chat.anyRunning, "selection does not start or edit a chat")
+    print("PASS: run choice per branch, plain, mentions, meeting, project and TODO selection")
 }
 
 // startTurn's .sorted run once the route is known (Discussion.meetingOrRoute, then sortedPlan after the lock): one row per case.
@@ -1653,7 +1704,8 @@ func testStartTurn() {
     older.leadID = qwen.id
     expect(ChatMembers.migrated(older, accounts: model.accounts, lock: nil) == ["start-codex", qwen.id], "or its lead, when that is a local one")
     let asked = chat.current.turns.count
-    expect(chat.startTurn(room: chat.currentID, question: "both", mentioned: [gemma.id, qwen.id]) != nil && chat.current.turns.count == asked,
+    expect(chat.startTurn(room: chat.currentID, question: "both", mentioned: [gemma.id, qwen.id]) != nil && chat.current.turns.count == asked
+           && !chat.runningRooms.contains(chat.currentID) && chat.runToken(chat.currentID) == nil,
            "@ two local models in one message is refused")
     // A run that returns without finish still frees its chat (startTurn's runAnswer(on:) after the run), and a second
     // finish of that answer leaves the chat's next answer running.
@@ -1686,8 +1738,21 @@ func testStartTurn() {
     expect(endSteps == 1 && unfinished.turn.shared.takeBeforeEnd() == nil, "finish consumes the answer's last step once")
     unfinished.host = nil
     expect(chat.isHost && !unfinished.isHost && unfinished.running, "losing the weak host leaves a worker running its own chat")
-    DispatchQueue.global().async { next.finish(next.turn, quiet, last) }
-    while Date() < freed.addingTimeInterval(5) && chat.runningRooms.contains(quiet) { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    // Hold the worker after finish, as a run releasing its project lock does.
+    let cleanup = DispatchSemaphore(value: 0)
+    var reachedCleanup = false
+    chat.runAnswer(on: next, quiet, last) {
+        next.finish(next.turn, quiet, last, error: "fixture error")
+        DispatchQueue.main.async { reachedCleanup = true }
+        _ = cleanup.wait(timeout: .now() + 5)
+    }
+    let cleanupDeadline = Date().addingTimeInterval(5)
+    while !reachedCleanup && Date() < cleanupDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    expect(reachedCleanup && chat.runningRooms.contains(quiet) && chat.conversation(quiet).turns[last].error == "fixture error",
+           "the answer is saved but its slot remains occupied during cleanup")
+    cleanup.signal()
+    while Date() < cleanupDeadline && chat.runningRooms.contains(quiet) { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    expect(!chat.runningRooms.contains(quiet), "an error releases the slot after cleanup")
     print("PASS: startTurn (background chat, own settings, open chat and draft untouched, busy and full refused, Ask again keeps the draft, one local model, a run's end once)")
 }
 

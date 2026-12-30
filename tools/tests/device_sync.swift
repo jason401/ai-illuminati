@@ -204,8 +204,42 @@ func testDeviceSync() {
     expect(!first.contains("QUESTION-ONE") && first.contains(ChatStateFiles.historyFile(longID).path), "earlier turns stay in the history file")
     expect(here.current.turns.last?.final == "Next answer", "the continued chat answers here")
     testSyncCleanup(folder: folder, chat: chat)
+    try! testSyncSwitch(base: folder)
     testMacConnection(folder: folder)
     print("PASS: chats from other Macs: own folder only, chosen chats, no paths or pictures, Enterprise kept off, broken/newer/downloading copies, continue as a new chat with state")
+}
+
+private func testSyncSwitch(base: URL) throws {
+    let fm = FileManager.default
+    let a = base.appendingPathComponent("old"), b = base.appendingPathComponent("new")
+    for path in [a,b] { try fm.createDirectory(at: path, withIntermediateDirectories: true) }
+    var settings = DeviceSyncSettings()
+    settings.enabled = true; settings.folder = a.path; settings.shareAll = true
+    let writer = DeviceSync(deviceID: "writing", persist: false, settings: settings)
+    let reader = DeviceSync(deviceID: "reading", persist: false, settings: settings)
+    var chat = Conversation(); chat.title = "before"; chat.turns = [ChatTurn(question: "hello", final: "world")]
+    writer.conversations = { [chat] }
+    writer.reconcile(); writer.waitForWrites()
+    let original = writer.myChats.appendingPathComponent(chat.id.uuidString + ".json")
+    let before = try Data(contentsOf: original)
+    expect(reader.scanNow().first?.chats.first?.title == "before", "the second device reads the original copy")
+    chat.title = "queued"; writer.noteSaved(chat)
+    chat.title = "current"; writer.settings.folder = b.path; writer.flushPending(); writer.waitForWrites()
+    let moved = writer.myChats.appendingPathComponent(chat.id.uuidString + ".json")
+    expect((try? Data(contentsOf: original)) == before, "switching folders leaves the original alone")
+    let copied = try DeviceSync.decoder().decode(SyncSnapshot.self, from: Data(contentsOf: moved))
+    expect(copied.title == "current", "a queued old version cannot overwrite the new copy")
+    let previous = try Data(contentsOf: moved)
+    try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: writer.myChats.path)
+    chat.title = "recovered"; writer.reconcile(); writer.waitForWrites()
+    expect((try? Data(contentsOf: moved)) == previous, "a write failure preserves the last copy")
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: writer.myChats.path)
+    writer.reconcile(); writer.waitForWrites()
+    settings.folder = b.path
+    let second = DeviceSync(deviceID: "reading", persist: false, settings: settings)
+    expect(second.scanNow().first?.chats.first?.title == "recovered", "reconcile retries once the folder is writable")
+    writer.removeMine(); writer.waitForWrites()
+    expect(!fm.fileExists(atPath: moved.path) && (try? Data(contentsOf: original)) == before, "remove only in the selected folder")
 }
 
 private func testSyncCleanup(folder: URL, chat: Conversation) {
@@ -223,6 +257,13 @@ private func testSyncCleanup(folder: URL, chat: Conversation) {
     let restored = legacy.localChat(device: "other", deviceName: "", modes: [0])
     expect(restored.turns[0].backupPath == nil && restored.turns[0].peerNotes?.first?.text == "keep"
            && restored.turns[0].peerNotes?.first?.images == nil, "continuing keeps peer text without remote files")
+    var newer = chat
+    newer.title = "unsaved change"
+    sync.unsaved = { $0 == chat.id }
+    sync.conversations = { [newer] }
+    sync.noteSaved(newer); sync.flushPending(); sync.reconcile(); sync.waitForWrites()
+    expect((try? Data(contentsOf: file)) == original, "a pending local save cannot replace or remove the previous shared copy")
+    sync.unsaved = { _ in false }; sync.conversations = { [chat] }
     sync.noteSaved(chat)
     sync.settings.enabled = false
     sync.flushPending(); sync.waitForWrites()

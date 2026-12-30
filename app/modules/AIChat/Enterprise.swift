@@ -121,7 +121,7 @@ extension Discussion {
             if let id = config.lastSoloAccountID, !allowed(id) { config.lastSoloAccountID = nil }
             conversations[i].configuration = config
         }
-        if conversations[i].hasContent { ChatStore.save(conversations[i]) }
+        if conversations[i].hasContent { store.persist(conversations[i]) }
         ChatStore.links.locked(conversations[i])
         fillSpaceLocks()   // Spaces this chat made before keep the lock, also after the chat is deleted
         objectWillChange.send()

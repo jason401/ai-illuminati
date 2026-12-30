@@ -211,7 +211,7 @@ extension Discussion {
             binding.project = project
             binding.projectRunID = nil; binding.projectGeneration = nil
             conversations[i].workspace = binding
-            ChatStore.save(conversations[i])
+            store.persist(conversations[i])
         }
         sessionNote = L("작업 폴더 연결을 끊었어요 · 폴더 없는 프로젝트", "Work folder disconnected · folderless project")
         return project
@@ -344,7 +344,7 @@ extension Discussion {
             binding.projectRunID = nil; binding.projectGeneration = nil
             conversations[i].workspace = binding
             try? SessionStore.reset(conversations[i].id)   // the AI's earlier sessions knew the old folder
-            ChatStore.save(conversations[i])
+            store.persist(conversations[i])
         }
         try? ProjectInfoStore.shared.removeFolder(project.root, from: key)   // a read folder made the work folder is listed once, as ★
         sessionNote = L("작업 폴더를 바꿨어요: ", "Work folder switched: ") + (project.root as NSString).lastPathComponent

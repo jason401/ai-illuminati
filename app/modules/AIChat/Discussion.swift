@@ -1415,7 +1415,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         scheduler.register(worker, room: id)
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         // Work in a project chat while another chat or TODO is changing the project does not wait: the plan is answered read
-        // only and a card asks the user (answerBusy). Only the chat's goal, a loop the user set going, waits for its turn
+        // only and a card asks the user (BusyPlanRun). Only the chat's goal, a loop the user set going, waits for its turn
         // (RunScheduler.acquireWaiting, naming who it waits for). A TODO's own run still fails as busy: its scheduler tries again without counting.
         let waitBusy = project && !todoRun && goalLive
         let debateLeader = !team.isEmpty && !team.contains(where: { $0.provider == config.leader }) ? team[0].provider : config.leader
@@ -1475,10 +1475,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                         projectLocks = got.locks; waited = got.waited
                     } catch where ProjectWork.isBusy(error.localizedDescription) && !todoRun {
                         let lead = Array((handLocal.map { [$0] } ?? (opinionMembers.isEmpty ? team.map(\.id) : opinionMembers)).prefix(1))
-                        return worker.answerBusy(worker.turn, question: question, history: history, rules: rules, config: config, holder: holder,
-                                                 note: Self.routeNote(.work, by: by, names: lead.map(name), forced: forced != nil),
-                                                 planned: by == L("규칙", "rule") || (forced == .work && history.last?.question == question),
-                                                 answering: lead, cancellation: cancellation, id: id, index: index)
+                        return BusyPlanRun(config: config, holder: holder, note: Self.routeNote(.work, by: by, names: lead.map(name), forced: forced != nil),
+                                           planned: by == L("규칙", "rule") || (forced == .work && history.last?.question == question),
+                                           answering: lead, id: id, index: index)
+                            .run(worker.turn, question: question, history: history, rules: rules, host: worker)
                     } catch { return worker.finish(worker.turn, id, index, error: error.localizedDescription) }
                 }
                 // Opinions never fall back to work: with fewer than two members ready (or picked by the app), the lead answers alone.
@@ -1526,9 +1526,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                 } catch where project && !todoRun && ProjectWork.isBusy(error.localizedDescription) {
                     // Work picked with @ while another job writes the project: the plan and the card, as above.
                     let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
-                    return worker.answerBusy(worker.turn, question: question, history: history, rules: rules, config: config, holder: holder,
-                                             note: localNote ?? Self.routeNote(.work, by: nil, names: called.prefix(1).map(name), forced: true),
-                                             planned: false, answering: Array(called.prefix(1)), cancellation: cancellation, id: id, index: index)
+                    return BusyPlanRun(config: config, holder: holder, note: localNote ?? Self.routeNote(.work, by: nil, names: called.prefix(1).map(name), forced: true),
+                                       planned: false, answering: Array(called.prefix(1)), id: id, index: index)
+                        .run(worker.turn, question: question, history: history, rules: rules, host: worker)
                 } catch { return worker.finish(worker.turn, id, index, error: error.localizedDescription) }
                 // ask_ai during the answer (Peer.swift); with reviewers (a project chat with two or more members, or none checked) also
                 // a review of what changed, and the lead fixes what is right.
@@ -1726,6 +1726,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         // closed after, an AI could still convene for an answer that looked done.
         endPeer(turn, turn.shared.peerSession)
         let cancelled = turn.cancellation?.isCancelled == true
+        // A run's own last step (the busy card): its change is queued before this one and before runFinished.
+        turn.shared.takeBeforeEnd()?(cancelled, error)
         changeTurn(id, index, save: true) { t in
             if let error {
                 t.error = error

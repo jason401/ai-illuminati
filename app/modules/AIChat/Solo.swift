@@ -180,7 +180,7 @@ extension ChatTurn {
 // with the account rules (AccountRule, ChosenSpent, hand-overs). It uses only its TurnContext and SoloHost; a linked project
 // goes on in the run value ProjectSoloRun (ProjectChat.swift) and several views are summed up by OpinionDigest (Route.swift).
 // Its Stop token is the turn's own (`turn.cancellation`, the worker's run token). Not a ChatRun: it needs a SoloHost, so its
-// callers (startTurn, answerBusy) call `run(…, solo:)` with their chat.
+// callers (startTurn, BusyPlanRun) call `run(…, solo:)` with their chat.
 struct SoloRun {
     let config: ChatConfiguration
     var mentions: [String] = []

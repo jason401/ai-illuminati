@@ -19,7 +19,7 @@ public final class TodoAddLink: ToolProvider {
     private func main<T>(_ work: () -> T) -> T { Thread.isMainThread ? work() : DispatchQueue.main.sync(execute: work) }
 
     // The TODOs each chat's newest answer added or changed, so the chat does not offer to add its answer once more
-    // (Discussion.answerBusy's card). Kept in memory for the open answer only: a newer turn replaces the chat's entry.
+    // (the busy card, BusyPlanRun in AIChat). Kept in memory for the open answer only: a newer turn replaces the chat's entry.
     private var writes: [UUID: (turn: UUID, ids: [UUID])] = [:]
     private let writesLock = NSLock()
     private func wrote(_ id: UUID, _ context: ToolContext) {

@@ -13,7 +13,7 @@ import AIProjects
 
 // One question and how the AIs worked it out.
 // The card under an answer to work that could not start because another job was writing the project: nothing waits,
-// and the app does nothing until the user picks (Discussion.answerBusy, ChatWindow's BusyChoiceCard).
+// and the app does nothing until the user picks (BusyPlanRun, ChatWindow's BusyChoiceCard).
 public struct BusyChoice: Codable, Equatable {
     public enum State: String, Codable { case pending, todo, later, started }
     public var state: State = .pending
@@ -106,7 +106,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     public var routeNote: String?      // "Opinion · 3 AIs · judged by Gemma 4 E4B", shown above the answer
     public var routeOne: Bool?         // with route opinion: only the lead answered (nil: everyone did)
     public var meetingRoom: UUID?      // with route opinion: the members met in this hidden chat and `final` is their result (Meeting.swift)
-    public var busyChoice: BusyChoice? // work asked while another job held the project: the plan was answered and the card asks the user (Discussion.answerBusy)
+    public var busyChoice: BusyChoice? // work asked while another job held the project: the plan was answered and the card asks the user (BusyPlanRun)
     var routeJudged: Bool?             // the route above is a model's verdict (Route.swift), so sending it again another way is a correction
     // With route opinion and several answers: one AI's summary of all of them, shown first with the answers folded under it
     // (OpinionDigest.run). `final`/`moreAnswers` keep the answers themselves, as before.

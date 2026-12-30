@@ -753,6 +753,9 @@ protocol RunHost: AnyObject {
    - `answerBusy`(Route.swift `extension Discussion`)를 SoloHost를 받는 값 `BusyPlanRun`으로. 지금은 SoloRun이 finish한 뒤 busy 카드·TODO 문구를
      써서, 화면·queue가 끝을 먼저 보고 카드가 뒤에 붙는다. 카드를 쓰고 나서 finish한다. 테스트 먼저: project_work.swift busy 케이스에
      "채팅이 끝날 때(runningRooms에서 빠질 때) 이미 카드가 있다"는 확인.
+   **끝(9-3)**. `BusyPlanRun`(Route.swift)이 계획 답을 SoloRun으로 받고, 카드·"TODO n개 반영"은 `TurnShared.beforeEnd`에 둔다.
+   `finish`가 `end()` 통과 뒤, 자기 turn 변경과 `runFinished` 예약 앞에서 한 번 부른다(멈춤·에러면 쓰지 않음). 카드만 쓰는 가지는 그대로.
+   testPeerReview가 `$runningRooms`에서 빠지는 순간의 turn을 읽는다(옛 코드에서 매번 실패).
 4. **9-4 `.sorted` 가지의 결정을 순수 함수로** (검토 B5)
    - startTurn `.sorted`에서 판정 뒤의 결정(회의로 열기, `.meeting`→`.one`, 의견 AI 수, 누가 답할지, 답할 AI 없음, route note)을 값만 받는
      static 함수로 빼고 테스트한다. lock·판정 호출·peer·run 시작은 바깥에 둔다.

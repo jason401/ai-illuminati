@@ -19,7 +19,7 @@ import AIProjects
 // local model that answers when it is large. No judge, or no clear verdict: the regular expressions (Route.regexRoute).
 // When it is unclear whether the user wants changes now, one: an answer offers the change and "가자" or "Run as work"
 // does it, while needless work writes files and holds the project. "수정하지 마" is never work, whoever judges.
-// Whether another job holds the project is not the judge's business: the app looks after the verdict (Discussion.answerBusy).
+// Whether another job holds the project is not the judge's business: the app looks after the verdict (BusyPlanRun).
 // Saved on the turn as `route` (opinion or work, as older builds read it) plus `routeOne` for one and `meetingRoom`
 // for a meeting (Meeting.swift). A way the user picks before sending (the chip in the message box, or "/work " at the
 // start of the message) is not judged.
@@ -353,7 +353,7 @@ enum Route {
         """)
     }
 
-    // Work the user wants while another job is writing the project (Discussion.answerBusy): this answer is the plan, and the
+    // Work the user wants while another job is writing the project (BusyPlanRun): this answer is the plan, and the
     // card under it asks the user whether it goes to the TODO list or waits for them. The lock guards the work tree only:
     // the TODO board is the app's data (TodoStore keeps a running TODO locked), so TODOs the user asks for are written here,
     // and then no card is shown.
@@ -534,52 +534,6 @@ extension Discussion {
     static let busyAsk = L("다른 작업이 프로젝트를 쓰는 중이라 이 작업을 TODO에 넣을지, 나중에 다시 말할지 골라 주세요.",
                            "Another job is using the project: put this work on the TODO list, or ask again later.")
 
-    // Work asked while another job writes the project (on the worker's queue): nothing waits for it. With a plan already
-    // answered (a "가자" after an offer, "Run as work" on an answer) only the card; else the same AI answers the plan read
-    // only and the card goes under it. The card does nothing until the user picks (busyToTodo, busyLater, busyRunNow).
-    // `turn`: the answer's values (the worker's); the plan is answered in their read-only view.
-    func answerBusy(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, config: ChatConfiguration, holder: String, note: String,
-                    planned: Bool, answering: [String], cancellation: DebateCancellation, id: UUID, index: Int) {
-        let shown = note + L(" · \(holder) 작업 중이라 계획만", " · \(holder) is working, so the plan only")
-        if planned || answering.isEmpty {
-            // The plan is the last answer: "가자" hands over what it offered, "Run as work" the answer it is pressed on.
-            let source = history.last
-            let ask = history.last?.question == question ? question : source?.question ?? question
-            changeTurn(id, index, save: true) { t in
-                t.route = RouteChoice.one.route; t.routeOne = true; t.routeNote = shown
-                t.final = L("\(holder)이(가) 이 프로젝트를 쓰는 중이라 작업을 시작하지 않았어요. 위 계획대로 할지 아래에서 골라 주세요.",
-                            "\(holder) is using this project, so the work did not start. Pick below what to do with the plan above.")
-                t.finalBy = "AI Illuminati"
-                // Several views summed up: the summary is the plan (the answers fold under it).
-                t.busyChoice = Self.busyChoice(holder: holder, question: ask, plan: source?.digest ?? source?.final, room: id)
-                t.inputRequest = Self.busyAsk
-            }
-            return SoloRun.end(turn, id, index, stopped: false, host: self)
-        }
-        changeTurn(id, index, save: true) { $0.route = RouteChoice.one.route; $0.routeOne = true; $0.routeNote = shown }
-        var turn = turn
-        let binding = turn.workspace ?? soloBinding(id)
-        turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
-        // The answer opens ask_ai beside it; the turn's finish closes it.
-        SoloRun(config: config, mentions: answering, id: id, index: index,
-                extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder),
-                peer: ([], turn.workspace ?? binding))
-            .run(turn, question: question, history: history, rules: rules, solo: self)
-        guard !cancellation.isCancelled else { return }
-        // The AI wrote the TODOs the user asked for (todo_add/todo_edit): the card would add the whole answer once more.
-        let turns = conversation(id).turns
-        let written = turns.indices.contains(index) ? TodoAddLink.shared.written(room: id, turn: turns[index].id) : []
-        changeTurn(id, index, save: true) { t in
-            guard t.error == nil, let plan = t.final, !plan.isEmpty else { return }
-            if !written.isEmpty {
-                t.routeNote = shown + L(" · TODO \(written.count)개 반영", " · \(written.count) TODO\(written.count == 1 ? "" : "s") written")
-                return
-            }
-            t.busyChoice = Self.busyChoice(holder: holder, question: question, plan: plan, room: id)
-            t.inputRequest = Self.busyAsk
-        }
-    }
-
     // The card's buttons (main thread). [TODO에 넣기]: the TODO goes right after the project's running one, ready: the
     // user picked it, so it needs no Start. nil when done, else why not.
     @discardableResult
@@ -692,6 +646,67 @@ extension Discussion {
               (conversations[c].turns[i].answersOpen == true) != open else { return }
         conversations[c].turns[i].answersOpen = open ? true : nil
         ChatStore.save(conversations[c])
+    }
+}
+
+// Work asked while another job writes the project (on the worker's queue): nothing waits for it. With a plan already
+// answered (a "가자" after an offer, "Run as work" on an answer) only the card; else the same AI answers the plan read
+// only and the card goes under it. The card does nothing until the user picks (Discussion.busyToTodo, busyLater, busyRunNow).
+// A run value (docs/AICHAT_INTERNAL_PLAN.md 7.3, 9-3): the plan is SoloRun's answer, so it takes a SoloHost; its Stop
+// token is the turn's own. The card goes on in the turn's finish (TurnShared.beforeEnd), before the chat shows it ended.
+struct BusyPlanRun {
+    let config: ChatConfiguration
+    let holder: String
+    let note: String
+    let planned: Bool
+    let answering: [String]
+    let id: UUID
+    let index: Int
+
+    // `turn`: the answer's values (the worker's); the plan is answered in their read-only view.
+    func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: SoloHost) {
+        let shown = note + L(" · \(holder) 작업 중이라 계획만", " · \(holder) is working, so the plan only")
+        if planned || answering.isEmpty {
+            // The plan is the last answer: "가자" hands over what it offered, "Run as work" the answer it is pressed on.
+            let source = history.last
+            let ask = history.last?.question == question ? question : source?.question ?? question
+            host.changeTurn(id, index, save: true) { t in
+                t.route = RouteChoice.one.route; t.routeOne = true; t.routeNote = shown
+                t.final = L("\(holder)이(가) 이 프로젝트를 쓰는 중이라 작업을 시작하지 않았어요. 위 계획대로 할지 아래에서 골라 주세요.",
+                            "\(holder) is using this project, so the work did not start. Pick below what to do with the plan above.")
+                t.finalBy = "AI Illuminati"
+                // Several views summed up: the summary is the plan (the answers fold under it).
+                t.busyChoice = Discussion.busyChoice(holder: holder, question: ask, plan: source?.digest ?? source?.final, room: id)
+                t.inputRequest = Discussion.busyAsk
+            }
+            return SoloRun.end(turn, id, index, stopped: false, host: host)
+        }
+        host.changeTurn(id, index, save: true) { $0.route = RouteChoice.one.route; $0.routeOne = true; $0.routeNote = shown }
+        var turn = turn
+        let binding = turn.workspace ?? host.soloBinding(id)
+        turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
+        // Under the plan, in finish: written after it, the queue could start the next message and the window or the phone
+        // would see the answer end without its card. Not when stopped or failed. Weak: the worker holds the turn's box.
+        turn.shared.beforeEnd = { [weak host] cancelled, error in
+            guard let host, !cancelled, error == nil else { return }
+            // The AI wrote the TODOs the user asked for (todo_add/todo_edit): the card would add the whole answer once more.
+            let turns = host.conversation(id).turns
+            let written = turns.indices.contains(index) ? TodoAddLink.shared.written(room: id, turn: turns[index].id) : []
+            host.changeTurn(id, index, save: true) { t in
+                guard t.error == nil, let plan = t.final, !plan.isEmpty else { return }
+                if !written.isEmpty {
+                    t.routeNote = shown + L(" · TODO \(written.count)개 반영", " · \(written.count) TODO\(written.count == 1 ? "" : "s") written")
+                    return
+                }
+                t.busyChoice = Discussion.busyChoice(holder: holder, question: question, plan: plan, room: id)
+                t.inputRequest = Discussion.busyAsk
+            }
+        }
+        // The answer opens ask_ai beside it; the turn's finish closes it.
+        SoloRun(config: config, mentions: answering, id: id, index: index,
+                extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder),
+                peer: ([], turn.workspace ?? binding))
+            .run(turn, question: question, history: history, rules: rules, solo: host)
     }
 }
 

@@ -44,7 +44,7 @@ private final class BusyCardState: ObservableObject {
     @Published var failure: String?
 }
 
-// Under the plan answered for work that could not start while another job wrote the project (Discussion.answerBusy):
+// Under the plan answered for work that could not start while another job wrote the project (BusyPlanRun):
 // put it on the TODO list, or leave it for the user to ask again. Once the project is free, [지금 실행] does it here; the
 // app never starts it by itself. A TODO made from it shows how it goes, its result when it is done.
 struct BusyChoiceCard: View {

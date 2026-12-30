@@ -62,10 +62,20 @@ final class TurnShared {
     private var peer: PeerLink.Session?
     private var backup: String?
     private var ended = false
+    private var lastStep: ((_ cancelled: Bool, _ error: String?) -> Void)?
 
     // finish ran for this answer: it marks it (true only the first time), and startTurn ends a run that returned without it.
     func end() -> Bool { lock.lock(); defer { lock.unlock() }; let first = !ended; ended = true; return first }
     var hasEnded: Bool { lock.lock(); defer { lock.unlock() }; return ended }
+    // What a run adds to the answer at its very end (BusyPlanRun's card): finish runs it once, before the chat shows it
+    // ended (out of runningRooms, the next queued message, the phone). Taken when read, so it never runs twice.
+    var beforeEnd: ((_ cancelled: Bool, _ error: String?) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return lastStep }
+        set { lock.lock(); lastStep = newValue; lock.unlock() }
+    }
+    func takeBeforeEnd() -> ((_ cancelled: Bool, _ error: String?) -> Void)? {
+        lock.lock(); defer { lock.unlock() }; let step = lastStep; lastStep = nil; return step
+    }
 
     var peerSession: PeerLink.Session? {
         get { lock.lock(); defer { lock.unlock() }; return peer }

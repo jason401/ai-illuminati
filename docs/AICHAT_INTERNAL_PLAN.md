@@ -875,7 +875,7 @@ protocol RunHost: AnyObject {
      Discussion은 `var picks`(부를 때마다 새로 만듦)와 SoloHost 요구사항 `chatPicks` 전달 한 줄만 둔다. 짧은 꼴(`memberIDs`, `crew(project:)`,
      `soloNext`, `standingMembers()`)은 ChatPicks 안에 있어서 Discussion에 전달 함수가 없다. `pickAccountAuto`에는 고르는 계산이 없고 쓰기만 있어서
      14-2로 둔다. 호출부는 앱 `Discussion.` 8곳(Solo 4 중 주석 1, ProjectChat 3, LocalIlluminati 주석 1)이 `ChatPicks.`로, 맨 이름과 `discussion.`
-     33곳(Discussion 16, ChatComposer 6, TodoChatsApp 4, Peer 3, RemoteChats 2, Route·SpaceView 각 1)이 `picks.`로 바뀌었고, 테스트 25곳이 `picks.`로
+     33곳(Discussion 16, ChatComposer 6, TodoChatsApp 4, Peer 3, RemoteChats 2, Route·SpaceView 각 1)이 `picks.`로 바뀌었고, 테스트 25줄의 28곳이 `picks.`로
      바뀌었다(ChatWindow·ChatRecords 주석의 `Discussion.picturePick`·`memberIDs`도 `ChatPicks.`로). 13 끝 조건과 같은 rg(`Discussion\.(soloNext|autoOff|lastResort)\b`)는 0이다.
    - 14-2 바꾸기: `toggleMember`, `pickAccount`, `pickModel`, `pickEffort`, `settleMembers`, `pickAccountAuto`의 쓰기 → ChatPicks가 바뀐 설정을
      계산하고 Discussion은 `configure(room:)`로 쓰기만. `soloBinding`·`openChatFolder`·`linkedProject`·`promptInput`은 폴더·프롬프트라 그대로.

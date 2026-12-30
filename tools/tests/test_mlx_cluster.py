@@ -7,6 +7,23 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 HELPER = pathlib.Path(__file__).parents[2] / "app/resources/mlx_cluster.py"
 PY = sys.executable
 
+# Both helpers run in subprocesses (the ssh peer reads Python from stdin). Give each temporary home a
+# known amount of free space so a fake download exercises the same 15 GiB reserve on any developer Mac.
+FAKE_DISK = '''import os, shutil
+root = os.environ.get("ROOT")
+disk_usage = shutil.disk_usage
+def usage(path):
+    actual = disk_usage(path)
+    if not root or isinstance(path, int):
+        return actual
+    side = os.path.relpath(os.path.realpath(os.fsdecode(path)), os.path.realpath(root)).split(os.sep, 1)[0]
+    if side not in ("here", "peer"):
+        return actual
+    free = (15 if os.path.exists(os.path.join(root, side, "disk-low")) else 32) << 30
+    return actual._replace(total=actual.used + free, free=free)
+shutil.disk_usage = usage
+'''
+
 FAKE_SSH = r'''#!/bin/sh
 # ssh [-o X]... [-tt] host command: runs the command "on the other Mac" (its own HOME), or fails when it is down.
 while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -t|-tt|-T) shift;; *) break;; esac; done
@@ -335,6 +352,7 @@ class ClusterTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(dir="/tmp", prefix="mlxc-")
         self.root = pathlib.Path(self.tmp.name)
         bin_ = self.root / "bin"; bin_.mkdir()
+        (bin_ / "sitecustomize.py").write_text(FAKE_DISK)
         for name, text in {"ssh": FAKE_SSH, "ping": FAKE_PING, "networksetup": FAKE_NETWORKSETUP, "ifconfig": FAKE_IFCONFIG}.items():
             (bin_ / name).write_text(text); (bin_ / name).chmod(0o755)
         (self.root / "fake_server.py").write_text(FAKE_SERVER)
@@ -346,7 +364,8 @@ class ClusterTests(unittest.TestCase):
         for side in ("here", "peer"):
             self.venv(side, "venv-9.0.0-9.0.1", ("9.0.0", "9.0.1"))
         port = self.api.server_address[1]
-        self.env = dict(os.environ, ROOT=str(self.root), HOME=str(self.root / "here"), HF_HUB_CACHE=str(self.root / "here/.cache/huggingface/hub"),
+        self.env = dict(os.environ, ROOT=str(self.root), PYTHONPATH=str(bin_),
+                        HOME=str(self.root / "here"), HF_HUB_CACHE=str(self.root / "here/.cache/huggingface/hub"),
                         MLX_CLUSTER_SSH=str(bin_ / "ssh"), MLX_CLUSTER_PING=str(bin_ / "ping"), MLX_CLUSTER_IFCONFIG=str(bin_ / "ifconfig"),
                         MLX_CLUSTER_NETWORKSETUP=str(bin_ / "networksetup"), MLX_CLUSTER_PYPI="http://127.0.0.1:%d/pypi" % port,
                         MLX_CLUSTER_HF_API="http://127.0.0.1:%d/api" % port, FAKE_PY=PY, AI_ILLUMINATI_LANG="en",
@@ -499,6 +518,24 @@ class ClusterTests(unittest.TestCase):
             del os.environ["MLX_CLUSTER_HOME"]
 
     # MARK: models
+
+    def test_pull_keeps_disk_reserve(self):
+        self.assertEqual(self.mlx("models")[1][-1]["disk_free_gb"], 32)
+        self.mark("here/disk-low")  # Exactly 15 GiB free before even the tiny fake weights arrive.
+        self.assertEqual(self.mlx("models")[1][-1]["disk_free_gb"], 15)
+        for repo in ("fake/model", "fakeimg/z", "fakeimg/qwen"):
+            with self.subTest(repo=repo):
+                result = self.pull(repo)
+                self.assertIn("Not enough disk", result["here_error"])
+                self.assertFalse((self.root / "here/.cache/huggingface/hub" / ("models--" + repo.replace("/", "--"))).exists())
+
+    def test_peer_pull_keeps_its_own_disk_reserve(self):
+        self.connect()
+        self.mark("peer/disk-low")
+        result = self.pull("fake/model", "--pair")
+        self.assertEqual(result["here"], "ok")
+        self.assertIn("Not enough disk", result["peer_error"])
+        self.assertFalse((self.root / "peer/.cache/huggingface/hub/models--fake--model").exists())
 
     def test_pull_list_and_delete_on_both_macs(self):
         self.connect()

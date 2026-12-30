@@ -759,6 +759,9 @@ protocol RunHost: AnyObject {
 4. **9-4 `.sorted` 가지의 결정을 순수 함수로** (검토 B5)
    - startTurn `.sorted`에서 판정 뒤의 결정(회의로 열기, `.meeting`→`.one`, 의견 AI 수, 누가 답할지, 답할 AI 없음, route note)을 값만 받는
      static 함수로 빼고 테스트한다. lock·판정 호출·peer·run 시작은 바깥에 둔다.
+   **끝(9-4)**. lock이 route가 work로 정해진 뒤라 두 단계다: `Discussion.meetingOrRoute`(판정 회의면 `.meeting`, 아니면 `.meeting`→`.one`) →
+   work면 lock·busy(`BusyPlanRun`, lead는 `sortedLead`) → `sortedPlan`(`.noViewers`·`.noAnswerer`·`.answer(route:answering:mentions:)`).
+   route note·changeTurn·SoloRun 시작은 가지에 남는다. 테스트 testSortedPlan(표 형식).
 5. **9-5 조정자 소유 방식 하나로, Goal은 `hasWorkSlot`** (검토 B6), 라운드 9 끝
    - RunScheduler `unowned`, Split·Goal `weak` → 셋 다 `weak`: 조정자를 강하게 잡는 closure가 있어(RunScheduler:134 main.async,
      SplitScheduler:189 `apply`·:235 `discardSplitLater`의 global.async) 조정자가 host보다 오래 살 수 있고, 그때 `unowned`는 앱을 멈춘다.

@@ -2,6 +2,8 @@
   "version": 1,
   "commands": {
     "test": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh"]},
+    "test-affected-9-4": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIChat/Discussion.swift", "tools/tests/project_work.swift", "tools/tests/mode2.swift", "docs/AICHAT_INTERNAL_PLAN.md"]},
+    "test-only-9-4": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testSortedPlan,testRunChoice,testProjectWork,testRouteJudged,testRoute,testPickedRoute,testOpinionDigest,testOpinionAutoPick,testPeerReview,testLocalLeadPicked,testAutoMeeting,testStartTurn", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-affected-9-3": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", "app/modules/AIChat/Route.swift", "app/modules/AIChat/Discussion.swift", "app/modules/AIChat/Parts/TurnContext.swift", "app/modules/AIChat/Solo.swift", "app/modules/AIChat/ChatRecords.swift", "app/modules/AIChat/ChatTurnLines.swift", "app/modules/AIProjects/TodoTools.swift", "docs/MODULES.md", "docs/AICHAT_INTERNAL_PLAN.md", "tools/tests/project_work.swift"]},
     "test-only-9-3": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testPeerReview", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-affected-9-1": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh", "--affected", ".ai-illuminati.json", "app/modules/AIChat/ChatRun.swift", "app/modules/AIChat/ConversationStore.swift", "app/modules/AIChat/Discussion.swift", "app/modules/AIChat/Peer.swift", "app/modules/AIChat/ProjectChat.swift", "app/modules/AIChat/Solo.swift", "app/modules/AIChat/SplitScheduler.swift", "docs/AICHAT_INTERNAL_PLAN.md"]},

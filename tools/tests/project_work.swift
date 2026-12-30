@@ -1531,6 +1531,47 @@ func testRunChoice() {
     print("PASS: run choice per branch, in order")
 }
 
+// startTurn's .sorted run once the route is known (Discussion.meetingOrRoute, then sortedPlan after the lock): one row per case.
+func testSortedPlan() {
+    typealias Start = Discussion.SortedStart
+    let starts: [(RouteChoice, RouteChoice?, Bool, Start, String)] = [
+        (.meeting, nil, true, .meeting, "judged a meeting with AIs that can meet: they meet"),
+        (.meeting, nil, false, .route(.one), "judged a meeting, nobody can meet: the lead answers alone"),
+        (.meeting, .meeting, true, .route(.one), "a way the user picked is not met here (startTurn's meeting run holds it)"),
+        (.work, nil, true, .route(.work), "work stays work (and takes the lock)"),
+        (.all, .all, true, .route(.all), "picked views stay views"),
+    ]
+    for (route, forced, canMeet, want, why) in starts {
+        let got = Discussion.meetingOrRoute(route, forced: forced, canMeet: canMeet)
+        expect(got == want, "sorted start: \(why): \(got)")
+    }
+    typealias Plan = Discussion.SortedPlan
+    func plan(_ route: RouteChoice, autoAsked: Bool = false, autoTeam: [String] = [], members: [String] = [], team: [String] = ["T"],
+              local: String? = nil, called: [String] = []) -> Plan {
+        Discussion.sortedPlan(route, autoAsked: autoAsked, autoTeam: autoTeam, opinionMembers: members, team: team, handLocal: local, called: called)
+    }
+    let plans: [(Plan, Plan, String)] = [
+        (plan(.all, members: ["A", "B"]), .answer(route: .all, answering: ["A", "B"], mentions: ["A", "B"]), "two members: both give views"),
+        (plan(.all, members: ["A"]), .answer(route: .one, answering: ["A"], mentions: ["A"]), "one member: views become one answer by it"),
+        (plan(.all), .answer(route: .one, answering: ["T"], mentions: []), "no member: the team's first answers, unnamed (Solo picks as usual)"),
+        (plan(.all, called: ["C"]), .answer(route: .one, answering: ["T"], mentions: ["T"]), "no member but someone called: named"),
+        (plan(.all, autoAsked: true), .noViewers, "views the app picks, none can come: no answer"),
+        (plan(.all, autoAsked: true, autoTeam: ["X", "Y"], members: ["A"]), .answer(route: .all, answering: ["X", "Y"], mentions: ["X", "Y"]),
+         "fewer than two members, the app's picks give views"),
+        (plan(.all, autoAsked: true, autoTeam: ["X"]), .answer(route: .one, answering: ["X"], mentions: ["X"]), "one app pick: it answers alone"),
+        (plan(.all, autoAsked: true, members: ["A", "B"]), .answer(route: .all, answering: ["A", "B"], mentions: ["A", "B"]),
+         "two members ready: the app picks nobody"),
+        (plan(.one, members: ["A", "B"], local: "L"), .answer(route: .one, answering: ["L"], mentions: ["L"]), "a local lead answers alone"),
+        (plan(.one, members: ["A", "B"]), .answer(route: .one, answering: ["A"], mentions: ["A"]), "one: the first member"),
+        (plan(.one, team: []), .noAnswerer, "nobody to answer"),
+        (plan(.work, team: []), .answer(route: .work, answering: [], mentions: []), "work goes on with nobody in answering (doers are named apart)"),
+    ]
+    for (got, want, why) in plans { expect(got == want, "sorted plan: \(why): \(got)") }
+    expect(Discussion.sortedLead(handLocal: nil, members: [], team: ["T", "U"]) == ["T"] && Discussion.sortedLead(handLocal: "L", members: ["A"], team: ["T"]) == ["L"],
+           "sorted lead: the team's first without members, a local lead first")
+    print("PASS: sorted run per case (meeting or route, who answers, who is named)")
+}
+
 // startTurn: a turn in a chat that is not open, started without the message box (TODO work and "Ask again"
 // use it). The open chat, its draft and its pictures stay as they were; the background chat uses its own
 // settings; a busy chat or three answering chats refuse; "Ask again" keeps the user's draft and is sent anyway.

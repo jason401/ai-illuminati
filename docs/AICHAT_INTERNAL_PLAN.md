@@ -909,6 +909,16 @@ protocol RunHost: AnyObject {
    - 15-2 리뷰 카드: `reviewChanges`, `requestedReview`, `markReview` → PeerReview. SoloHost 구현은 Peer.swift `extension Discussion`에서
      PeerReview로 넘기기만(E2 줄 유지). `testPeerReview`가 경로를 지키고, 부족한 경우가 있으면 테스트 먼저.
    - 끝: Peer.swift `extension Discussion`에 몸통 없이 넘기는 줄만(G4 뒤 절반).
+
+     **끝(15-2, 라운드 15 끝)**. `PeerReview`가 멤버 리뷰와 요청한 리뷰를 실행하고 카드에 결과와 반영 수를 쓴다.
+     세 함수가 직접 쓰는 Discussion 인스턴스 이름은 `label`, `model`, `changeTurn` 셋이다. 모두 기존 `PeerHost`에 있어 10개 그대로다.
+     `requestedReview`의 비동기 작업은 늦게 온 결과도 카드에 쓰도록 끝날 때까지 worker를 잡아 둔다.
+
+     `Peer.swift`의 `extension Discussion`은 세 `SoloHost` 호출을 `peers`로 넘긴다(E2 `own` 유지).
+     `peerView`·`sideView`는 `WorkspaceBinding`의 속성을 그대로 돌려준다. 몸통이 남은 함수는 두 개다.
+     `savedConversation`은 프로젝트의 목표와 회의 기록을 위해 worker의 사본 대신 메인 스레드에서 host의 최신 채팅을 읽는다.
+     `firstLine`은 ask_ai·리뷰·회의 카드가 제목을 같은 규칙으로 뽑을 때 함께 쓴다.
+
 6. **16 남은 extension 판정과 마감** (TODO 2)
    - 16-1 SplitBoard: `splitRecords`·`splitPlans`(`@Published`)와 `splitWatch`를 화면용 `final class SplitBoard: ObservableObject`로. Discussion은
      `splitBoard`를 갖고 같은 이름의 전달 속성을 둔다. 전달 속성만으로는 Discussion 관찰자에게 바뀜이 안 가므로

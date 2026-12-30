@@ -665,6 +665,131 @@ final class PeerReview {
         if brief && reviewer == nil { return Peer.briefRule(peers: peers.map(host.label), meeting: meeting.count >= 2) }
         return Peer.rule(peers: peers.map(host.label), reviewer: reviewer, meeting: meeting)
     }
+
+    // After the lead's answer in a project chat with reviewers: when it changed the project, a reviewer (another
+    // member, not the AI that did the work) reads the changes. Returns the card shown under the answer and the
+    // findings for the lead (nil when there is nothing to fix, no reviewer or the review failed).
+    func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
+                       start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool,
+                       session: PeerLink.Session?, started: (Account) -> Void, reviewed: (Bool) -> Void) -> ReviewFindings? {
+        guard let host, let work = start.changes(root: root), let peer = peerAccount(for: worker, reviewers: reviewers.filter { $0 != worker.id }, room: id) else { return nil }
+        let name = host.label(peer), begun = Date(), session = session ?? turn.shared.peerSession
+        started(peer)
+        var entry = ChatTurn.Entry(round: 1, speaker: name, text: L("검수 중…", "Reviewing…"), failed: false)
+        entry.headline = L("변경 검수 · 검수 중…", "Review of the changes · reviewing…")
+        let entryID = entry.id
+        // request_review runs while the lead still works: its status (spinner, elapsed time) stays the lead's.
+        host.changeTurn(id, index, save: true) {
+            $0.peerNotes = ($0.peerNotes ?? []) + [entry]
+            if !requested { $0.status = L("\(name)가 검수하는 중…", "\(name) is reviewing…") }
+        }
+        var view = Discussion.peerView(binding)
+        for before in [start.before].compactMap({ $0 }) + start.folders.compactMap(\.start.before) { view.roots.append(WorkspaceRoot(path: before, directory: true)) }
+        let prompt = Peer.reviewPrompt(peer: name, worker: host.label(worker), project: root, roots: view.roots, question: question,
+                                       work: String(reply.prefix(12_000)) + "\n" + work, documents: start.before != nil)
+        let ran = AnswerModel()
+        let result = peerAnswer(turn, peer, prompt: prompt, view: view, room: id, timeout: Peer.reviewTimeout, token: token, ran: ran)
+        var done = entry
+        var findings: ReviewFindings?
+        switch result {
+        case .success(let raw):
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clean = Peer.noIssues(text)
+            done.text = text
+            done.model = ran.name
+            done.headline = L("변경 검수 · ", "Review of the changes · ") + (clean ? L("문제 없음", "no issues") : Discussion.firstLine(text))
+            if !clean && !text.isEmpty {
+                let points = Peer.points(text)
+                findings = ReviewFindings(note: Peer.fixNote(text, by: name, points: points), entry: entryID, points: points,
+                                          headline: Discussion.firstLine(text), text: text)
+            }
+        case .failure(let failure):
+            done.text = L("검수하지 못했어요: ", "Could not review: ") + ModelFailures.describe(failure)
+            done.headline = nil; done.failed = true
+        }
+        let finished = done
+        host.changeTurn(id, index, save: true) { turn in
+            if let i = turn.peerNotes?.firstIndex(where: { $0.id == entryID }) { turn.peerNotes?[i] = finished }
+            if !requested { turn.status = "" }
+        }
+        reviewed(!finished.failed && !token.isCancelled)   // false: the review failed, timed out or was stopped
+        CollabLog.add(CollabEvent(kind: .review, chat: id, turn: session?.turn, mode: (session?.mode ?? host.model.collaboration).rawValue,
+                                  from: worker.id, fromKind: worker.provider.rawValue, to: [peer.id], toKinds: [peer.provider.rawValue],
+                                  purpose: requested ? "request_review" : "changes", failed: finished.failed ? 1 : 0, points: findings?.points ?? 0,
+                                  seconds: (Date().timeIntervalSince(begun) * 10).rounded() / 10))
+        return token.isCancelled ? nil : findings
+    }
+
+    // request_review (PeerLink): the lead asks for the review during its answer, after its quick checks, so the full test
+    // runs once, after the fixes. Waits at most Peer.reviewWait: a reviewer that fails gives way to the next member once,
+    // within that time; a late one goes on and only updates its card. The review is advice: never a reason to stop.
+    func requestedReview(_ turn: TurnContext, _ state: ReviewRequest, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding,
+                         root: String, start: ProjectSnapshot, question: String, summary: String, token: DebateCancellation,
+                         step: @escaping (String, WorkStep.Status) -> Void) -> String {
+        guard let host else { return "No review. Go on: run the full test once and finish." }
+        if let earlier = state.outcome { return "The review was already requested in this answer (\(earlier)). Do not request it again; go on." }
+        guard start.changes(root: root) != nil else { return "Nothing changed in the project yet, so there is nothing to review. Make the changes first." }
+        guard state.begin() else { return "The review was already requested in this answer. Do not request it again; go on." }
+        // The answer's session, taken now: a late review ends after it closed.
+        let begun = Date(), done = DispatchSemaphore(value: 0), session = turn.shared.peerSession
+        let others = reviewers.filter { $0 != worker.id }
+        // Keep the worker alive for the card even if the lead stops waiting.
+        DispatchQueue.global(qos: .userInitiated).async {
+            var tried: [String] = []
+            while true {
+                var peer: Account?, ok = false
+                let findings = self.reviewChanges(turn, id: id, index: index, worker: worker, reviewers: others.filter { !tried.contains($0) }, binding: binding,
+                                                  root: root, start: start, question: question, reply: summary, token: token, requested: true, session: session,
+                                                  started: { peer = $0; tried.append($0.id); if state.waiting { step(L("검토: \(host.label($0))", "Review: \(host.label($0))"), .doing) } },
+                                                  reviewed: { ok = $0 })
+                let name = peer.map(host.label)
+                // Late: the lead went on without it; the card already shows the result.
+                guard state.waiting else { return }
+                if token.isCancelled { state.finish(.skipped("stopped")); break }
+                if let name, ok {
+                    if state.finish(findings.map { .findings($0, by: name) } ?? .clean(by: name)) { step(L("검토: \(name)", "Review: \(name)"), .done) }
+                    break
+                }
+                let left = Peer.reviewWait - Date().timeIntervalSince(begun)
+                if name != nil, tried.count < 2, left > 5 { continue }   // failed at once: the next member, once
+                let why = name == nil && tried.isEmpty ? Peer.noReviewer : "the review failed (\(tried.count) tried)"
+                if state.finish(.skipped(why)) { step(L("검토 없이 진행", "Went on without a review"), .done) }
+                break
+            }
+            done.signal()
+        }
+        if done.wait(timeout: .now() + Peer.reviewWait) == .timedOut,
+           state.finish(.skipped("no result within \(Int(Peer.reviewWait / 60)) minutes; a late review shows only as a card for the user")) {
+            step(L("검토 없이 진행 (\(Int(Peer.reviewWait / 60))분 초과)", "Went on without a review (over \(Int(Peer.reviewWait / 60)) min)"), .done)
+        }
+        if case .skipped(let why)? = state.result {
+            // A TODO notes it (TodoChatsApp.ended); with no member to ask it just goes on, as without request_review.
+            if why != Peer.noReviewer && !token.isCancelled { host.changeTurn(id, index, save: true) { $0.unreviewed = true } }
+            CollabLog.add(CollabEvent(kind: .review, chat: id, turn: session?.turn, mode: (session?.mode ?? host.model.collaboration).rawValue,
+                                      from: worker.id, fromKind: worker.provider.rawValue, purpose: "request_review",
+                                      seconds: (Date().timeIntervalSince(begun) * 10).rounded() / 10, skipped: why))
+        }
+        switch state.result {
+        case .findings(let found, let by)?: return Peer.requestedNote(found.text, by: by, points: found.points)
+        case .clean(let by)?: return "\(by) reviewed your changes: no issues. Go on: run the full test once and finish."
+        case .skipped(let why)?: return "No review: \(why). Go on without it: run the full test once and finish."
+        case nil: return "No review. Go on: run the full test once and finish."
+        }
+    }
+
+    // After the lead's fix pass: the review card counts the points and what the lead says it took or left.
+    func markReview(_ turn: TurnContext, id: UUID, index: Int, _ findings: ReviewFindings, counts: (taken: Int, left: Int)?) {
+        guard let host else { return }
+        let line = Peer.tallyLine(points: findings.points, counts: counts)
+        let session = turn.shared.peerSession
+        CollabLog.add(CollabEvent(kind: .reviewed, chat: id, turn: session?.turn, mode: (session?.mode ?? host.model.collaboration).rawValue,
+                                  points: findings.points, taken: counts?.taken, left: counts?.left))
+        host.changeTurn(id, index, save: true) { turn in
+            guard let i = turn.peerNotes?.firstIndex(where: { $0.id == findings.entry }) else { return }
+            turn.peerNotes?[i].headline = L("변경 검수 · ", "Review of the changes · ") + line + " · " + findings.headline
+            turn.peerNotes?[i].text = "**" + line + "**\n\n" + findings.text
+        }
+    }
 }
 
 extension Discussion: PeerHost {
@@ -710,126 +835,20 @@ extension Discussion: PeerHost {
         peers.peerInstruction(turn, account, room: room, brief: brief)
     }
 
-    // After the lead's answer in a project chat with reviewers: when it changed the project, a reviewer (another
-    // member, not the AI that did the work) reads the changes. Returns the card shown under the answer and the
-    // findings for the lead (nil when there is nothing to fix, no reviewer or the review failed).
     func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
                        start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool = false,
                        session: PeerLink.Session? = nil, started: (Account) -> Void = { _ in }, reviewed: (Bool) -> Void = { _ in }) -> ReviewFindings? {
-        guard let work = start.changes(root: root), let peer = peerAccount(for: worker, reviewers: reviewers.filter { $0 != worker.id }, room: id) else { return nil }
-        let name = label(peer), begun = Date(), session = session ?? turn.shared.peerSession
-        started(peer)
-        var entry = ChatTurn.Entry(round: 1, speaker: name, text: L("검수 중…", "Reviewing…"), failed: false)
-        entry.headline = L("변경 검수 · 검수 중…", "Review of the changes · reviewing…")
-        let entryID = entry.id
-        // request_review runs while the lead still works: its status (spinner, elapsed time) stays the lead's.
-        changeTurn(id, index, save: true) {
-            $0.peerNotes = ($0.peerNotes ?? []) + [entry]
-            if !requested { $0.status = L("\(name)가 검수하는 중…", "\(name) is reviewing…") }
-        }
-        var view = Self.peerView(binding)
-        for before in [start.before].compactMap({ $0 }) + start.folders.compactMap(\.start.before) { view.roots.append(WorkspaceRoot(path: before, directory: true)) }
-        let prompt = Peer.reviewPrompt(peer: name, worker: label(worker), project: root, roots: view.roots, question: question,
-                                       work: String(reply.prefix(12_000)) + "\n" + work, documents: start.before != nil)
-        let ran = AnswerModel()
-        let result = peerAnswer(turn, peer, prompt: prompt, view: view, room: id, timeout: Peer.reviewTimeout, token: token, ran: ran)
-        var done = entry
-        var findings: ReviewFindings?
-        switch result {
-        case .success(let raw):
-            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let clean = Peer.noIssues(text)
-            done.text = text
-            done.model = ran.name
-            done.headline = L("변경 검수 · ", "Review of the changes · ") + (clean ? L("문제 없음", "no issues") : Self.firstLine(text))
-            if !clean && !text.isEmpty {
-                let points = Peer.points(text)
-                findings = ReviewFindings(note: Peer.fixNote(text, by: name, points: points), entry: entryID, points: points,
-                                          headline: Self.firstLine(text), text: text)
-            }
-        case .failure(let failure):
-            done.text = L("검수하지 못했어요: ", "Could not review: ") + ModelFailures.describe(failure)
-            done.headline = nil; done.failed = true
-        }
-        let finished = done
-        changeTurn(id, index, save: true) { turn in
-            if let i = turn.peerNotes?.firstIndex(where: { $0.id == entryID }) { turn.peerNotes?[i] = finished }
-            if !requested { turn.status = "" }
-        }
-        reviewed(!finished.failed && !token.isCancelled)   // false: the review failed, timed out or was stopped
-        CollabLog.add(CollabEvent(kind: .review, chat: id, turn: session?.turn, mode: (session?.mode ?? model.collaboration).rawValue,
-                                  from: worker.id, fromKind: worker.provider.rawValue, to: [peer.id], toKinds: [peer.provider.rawValue],
-                                  purpose: requested ? "request_review" : "changes", failed: finished.failed ? 1 : 0, points: findings?.points ?? 0,
-                                  seconds: (Date().timeIntervalSince(begun) * 10).rounded() / 10))
-        return token.isCancelled ? nil : findings
+        peers.reviewChanges(turn, id: id, index: index, worker: worker, reviewers: reviewers, binding: binding, root: root, start: start, question: question, reply: reply, token: token, requested: requested, session: session, started: started, reviewed: reviewed)
     }
 
-    // request_review (PeerLink): the lead asks for the review during its answer, after its quick checks, so the full test
-    // runs once, after the fixes. Waits at most Peer.reviewWait: a reviewer that fails gives way to the next member once,
-    // within that time; a late one goes on and only updates its card. The review is advice: never a reason to stop.
     func requestedReview(_ turn: TurnContext, _ state: ReviewRequest, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding,
                          root: String, start: ProjectSnapshot, question: String, summary: String, token: DebateCancellation,
                          step: @escaping (String, WorkStep.Status) -> Void) -> String {
-        if let earlier = state.outcome { return "The review was already requested in this answer (\(earlier)). Do not request it again; go on." }
-        guard start.changes(root: root) != nil else { return "Nothing changed in the project yet, so there is nothing to review. Make the changes first." }
-        guard state.begin() else { return "The review was already requested in this answer. Do not request it again; go on." }
-        // The answer's session, taken now: a late review ends after it closed.
-        let begun = Date(), done = DispatchSemaphore(value: 0), session = turn.shared.peerSession
-        let others = reviewers.filter { $0 != worker.id }
-        DispatchQueue.global(qos: .userInitiated).async {
-            var tried: [String] = []
-            while true {
-                var peer: Account?, ok = false
-                let findings = self.reviewChanges(turn, id: id, index: index, worker: worker, reviewers: others.filter { !tried.contains($0) }, binding: binding,
-                                                  root: root, start: start, question: question, reply: summary, token: token, requested: true, session: session,
-                                                  started: { peer = $0; tried.append($0.id); if state.waiting { step(L("검토: \(self.label($0))", "Review: \(self.label($0))"), .doing) } },
-                                                  reviewed: { ok = $0 })
-                let name = peer.map(self.label)
-                // Late: the lead went on without it; the card already shows the result.
-                guard state.waiting else { return }
-                if token.isCancelled { state.finish(.skipped("stopped")); break }
-                if let name, ok {
-                    if state.finish(findings.map { .findings($0, by: name) } ?? .clean(by: name)) { step(L("검토: \(name)", "Review: \(name)"), .done) }
-                    break
-                }
-                let left = Peer.reviewWait - Date().timeIntervalSince(begun)
-                if name != nil, tried.count < 2, left > 5 { continue }   // failed at once: the next member, once
-                let why = name == nil && tried.isEmpty ? Peer.noReviewer : "the review failed (\(tried.count) tried)"
-                if state.finish(.skipped(why)) { step(L("검토 없이 진행", "Went on without a review"), .done) }
-                break
-            }
-            done.signal()
-        }
-        if done.wait(timeout: .now() + Peer.reviewWait) == .timedOut,
-           state.finish(.skipped("no result within \(Int(Peer.reviewWait / 60)) minutes; a late review shows only as a card for the user")) {
-            step(L("검토 없이 진행 (\(Int(Peer.reviewWait / 60))분 초과)", "Went on without a review (over \(Int(Peer.reviewWait / 60)) min)"), .done)
-        }
-        if case .skipped(let why)? = state.result {
-            // A TODO notes it (TodoChatsApp.ended); with no member to ask it just goes on, as without request_review.
-            if why != Peer.noReviewer && !token.isCancelled { changeTurn(id, index, save: true) { $0.unreviewed = true } }
-            CollabLog.add(CollabEvent(kind: .review, chat: id, turn: session?.turn, mode: (session?.mode ?? model.collaboration).rawValue,
-                                      from: worker.id, fromKind: worker.provider.rawValue, purpose: "request_review",
-                                      seconds: (Date().timeIntervalSince(begun) * 10).rounded() / 10, skipped: why))
-        }
-        switch state.result {
-        case .findings(let found, let by)?: return Peer.requestedNote(found.text, by: by, points: found.points)
-        case .clean(let by)?: return "\(by) reviewed your changes: no issues. Go on: run the full test once and finish."
-        case .skipped(let why)?: return "No review: \(why). Go on without it: run the full test once and finish."
-        case nil: return "No review. Go on: run the full test once and finish."
-        }
+        peers.requestedReview(turn, state, id: id, index: index, worker: worker, reviewers: reviewers, binding: binding, root: root, start: start, question: question, summary: summary, token: token, step: step)
     }
 
-    // After the lead's fix pass: the review card counts the points and what the lead says it took or left.
     func markReview(_ turn: TurnContext, id: UUID, index: Int, _ findings: ReviewFindings, counts: (taken: Int, left: Int)?) {
-        let line = Peer.tallyLine(points: findings.points, counts: counts)
-        let session = turn.shared.peerSession
-        CollabLog.add(CollabEvent(kind: .reviewed, chat: id, turn: session?.turn, mode: (session?.mode ?? model.collaboration).rawValue,
-                                  points: findings.points, taken: counts?.taken, left: counts?.left))
-        changeTurn(id, index, save: true) { turn in
-            guard let i = turn.peerNotes?.firstIndex(where: { $0.id == findings.entry }) else { return }
-            turn.peerNotes?[i].headline = L("변경 검수 · ", "Review of the changes · ") + line + " · " + findings.headline
-            turn.peerNotes?[i].text = "**" + line + "**\n\n" + findings.text
-        }
+        peers.markReview(turn, id: id, index: index, findings, counts: counts)
     }
 }
 

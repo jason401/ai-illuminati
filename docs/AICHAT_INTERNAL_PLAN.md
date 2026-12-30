@@ -769,6 +769,23 @@ protocol RunHost: AnyObject {
    끝: `rg "host == nil" app/modules/AIChat/Discussion.swift`에 조정자·`hasWorkSlot`·`debateCancellation` 줄 없음, `rg "as\? SoloHost|: ChatRun" app/modules/AIChat/Solo.swift` 0,
    `rg "func answerBusy|func withPeer" app/modules/AIChat` 0, `rg "Discussion\.Review(Findings|Request)" app/modules/AIChat` 0,
    세 조정자의 host 소유 방식이 같다, `GoalSchedulerHost`에 `splits` 없음, 전체 테스트 통과.
+   **끝(9-5)**. 셋 다 `private weak var host`(선언 옆에 이유 한 줄). RunScheduler는 함수마다 `guard let host`: `registerWorker`는 false,
+   `flushQueue`는 nil, `makeWorker`는 host만 부르므로 `preconditionFailure`(호출부 그대로). `steerRead`는 host를 잡고 main.async로 보내던 그대로.
+   `GoalSchedulerHost`는 `splits`·`importingMaterials` 대신 `hasWorkSlot`(Goal은 host에만 있어 `!isWorker`는 늘 참, 같은 식).
+   SplitScheduler `drainSubs`의 `Discussion.maxRunning` 비교는 그대로(하위방끼리는 subWaiting을 세지 않음).
+
+   **라운드 9 끝(2026-12-29)** — 위 끝 조건을 하나씩:
+   - **참** `rg "host == nil" app/modules/AIChat/Discussion.swift` 0줄(9-1: 조정자 `precondition`·`hasWorkSlot`·`debateCancellation`은 `isWorker`).
+   - **참** `rg "as\? SoloHost|: ChatRun" app/modules/AIChat/Solo.swift` 0줄(9-2).
+   - **참** `rg "func answerBusy|func withPeer" app/modules/AIChat` 0줄(9-2 peer는 SoloRun, 9-3 `BusyPlanRun`).
+   - **참** `rg "Discussion\.Review(Findings|Request)" app/modules/AIChat` 0줄(9-1 B4, Peer.swift 최상위 타입).
+   - **참** 세 조정자의 host 소유 방식이 같다: `rg "unowned" app/modules/AIChat/*Scheduler.swift` 0, 셋 다 `private weak var host`(9-5).
+   - **참** `GoalSchedulerHost`에 `splits` 없음, Goal의 빈자리는 `host.hasWorkSlot`(9-5).
+   - **참** 전체 테스트 통과(`zsh tools/tests/run_mode2.sh`, 9-5 커밋).
+   - **부분** A3: 하위방은 `addChat` → `ConversationStore.add`이고 `SplitSchedulerHost.conversations`는 `{ get }`이지만, 같은 꼴의 다른 곳
+     (Discussion.swift 새 채팅 3곳과 다섯 파일: MeetingRunner, ProjectCreate, DeviceSync, RemoteChats, AgentRooms)은 범위 밖이라 그대로.
+   - **부분** 실기: 9-1~9-5 모두 설치한 앱에서 확인하지 않았다(각 커밋 메시지의 확인 항목).
+   남은 후보(이번 순서 밖, 그대로 후보): 7.2 나중 후보 B4·B5, 위 A3 범위 밖 곳들, 7.1.
 
 ---
 

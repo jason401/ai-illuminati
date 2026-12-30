@@ -13,9 +13,8 @@ import AIProjects
 protocol GoalSchedulerHost: AnyObject {
     var conversations: [Conversation] { get }
     var runningRooms: Set<UUID> { get }
-    var importingMaterials: Bool { get }
+    var hasWorkSlot: Bool { get }   // a free place to answer (Discussion.hasWorkSlot), so the goal never reads the sub-rooms itself
     var model: any ChatSettings { get }
-    var splits: SplitScheduler { get }
     // The cards above the goal card (cardsAbove): the screen's approval, sub-room and waiting-message state.
     var splitPlans: [UUID: Split] { get }
     var steering: [UUID: [(message: QueuedMessage, text: String)]] { get }
@@ -28,7 +27,7 @@ protocol GoalSchedulerHost: AnyObject {
 }
 
 final class GoalScheduler {
-    private weak var host: (any GoalSchedulerHost)?
+    private weak var host: (any GoalSchedulerHost)?   // weak, as in the other two schedulers: a block that holds one can outlive the host
     static var resumeDelay: TimeInterval = 2
     static var launchDelay: TimeInterval = 30
     static var resetMargin: TimeInterval = 5
@@ -81,7 +80,7 @@ final class GoalScheduler {
                            "A local model is picked, so the goal does not go on. Pick a cloud AI and press Go on."))
         }
         // No free place now (other chats answering): later, nothing counted.
-        guard host.runningRooms.count + host.splits.subWaiting.count < Discussion.maxRunning, !host.importingMaterials else {
+        guard host.hasWorkSlot else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.resume(room) }
             return
         }

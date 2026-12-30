@@ -31,7 +31,7 @@ protocol RunSchedulerHost: RunHost {
 }
 
 final class RunScheduler {
-    private unowned let host: any RunSchedulerHost
+    private weak var host: (any RunSchedulerHost)?   // weak, as in the other two schedulers: a block that holds one can outlive the host
     private var workers: [UUID: Discussion] = [:]
     var steers: [UUID: SteerChannel] = [:]          // each running chat's channel
     private var sendAfterStop: Set<UUID> = []       // "Send now": the stopped answer's queue goes at once
@@ -39,10 +39,15 @@ final class RunScheduler {
     init(host: any RunSchedulerHost) { self.host = host }
 
     // A worker for one message in `room` (every worker is made here); `register` or `registerWorker` gives it a place.
-    func makeWorker(room: UUID) -> Discussion { host.workerCopy(room: room) }
+    // Only the host calls it (startTurn, the direct picture, a meeting on the host), so it is alive: a gone host is a bug.
+    func makeWorker(room: UUID) -> Discussion {
+        guard let host else { preconditionFailure("RunScheduler.makeWorker without its host") }
+        return host.workerCopy(room: room)
+    }
 
     // `room` answers on `worker` now (startTurn and the direct picture, which checked the free place themselves).
     func register(_ worker: Discussion, room id: UUID) {
+        guard let host else { return }
         workers[id] = worker
         host.runningRooms.insert(id)
         host.stoppingRooms.remove(id)
@@ -51,7 +56,7 @@ final class RunScheduler {
     // Takes one of the `maxRunning` slots for `worker` (main thread), enforcing the same `hasWorkSlot` cap as `startTurn`.
     func registerWorker(_ worker: Discussion, for room: UUID) -> Bool {
         precondition(Thread.isMainThread)
-        guard host.hasWorkSlot, !host.runningRooms.contains(room) else { return false }
+        guard let host, host.hasWorkSlot, !host.runningRooms.contains(room) else { return false }
         workers[room] = worker
         host.runningRooms.insert(room)
         host.stoppingRooms.remove(room)
@@ -75,6 +80,7 @@ final class RunScheduler {
 
     // A worker finished (called on the main thread).
     func runFinished(_ room: UUID) {
+        guard let host else { return }
         let stopped = host.stoppingRooms.contains(room)
         let cancelled = workers[room]?.runCancellation?.isCancelled == true   // also a TODO's stop, which marks no stopping
         // Who stopped it, kept with the turn (an unexplained stop was a guess before): the user, or the app (a TODO's stop).
@@ -103,6 +109,7 @@ final class RunScheduler {
     // of the queue, and the queue starts the next turn here, in the same main-thread block, so no other chat takes the free
     // place in between. After Stop the queue waits (shown in the message box) unless "Send now" stopped it.
     func afterRun(_ room: UUID, stopped: Bool) {
+        guard let host else { return }
         if let channel = steers.removeValue(forKey: room) {
             var left = channel.close()
             let back = (host.steering[room] ?? []).filter { pair in
@@ -119,6 +126,7 @@ final class RunScheduler {
     // Sent while the chat answers: into the running answer when nothing waits before it and it picks no way of its own,
     // else at the end of the queue.
     func enqueue(_ message: QueuedMessage, room: UUID) {
+        guard let host else { return }
         let ready = host.prepare(message, room: room, forced: false)
         if (host.conversation(room).queued ?? []).isEmpty, !ready.ownWay, ready.images.isEmpty, let channel = steers[room] {
             let text = PendingInputs.steerText(ready.question)
@@ -128,9 +136,9 @@ final class RunScheduler {
     }
 
     // The running answer read a message (background thread): it belongs to that turn now.
-    // The block holds the host itself (as it did before), so it never reads an unowned host that is gone.
+    // The block holds the host itself (as it did before), so the message still lands in its turn.
     private func steerRead(_ text: String, room: UUID, index: Int) {
-        let host = self.host
+        guard let host else { return }
         DispatchQueue.main.async {
             guard let i = host.steering[room]?.firstIndex(where: { $0.text == text }), let pair = host.steering[room]?.remove(at: i) else { return }
             let question = host.prepare(pair.message, room: room, forced: false).question
@@ -141,7 +149,7 @@ final class RunScheduler {
     // Starts the next batch of a chat's queue. Returns why nothing started (the queue stays), nil when it started or was empty.
     @discardableResult
     func flushQueue(_ room: UUID) -> String? {
-        guard !host.runningRooms.contains(room), let queue = host.conversations.first(where: { $0.id == room })?.queued, !queue.isEmpty else { return nil }
+        guard let host, !host.runningRooms.contains(room), let queue = host.conversations.first(where: { $0.id == room })?.queued, !queue.isEmpty else { return nil }
         let ready = queue.map { host.prepare($0, room: room, forced: false) }
         let batch = Array(ready.prefix(PendingInputs.batchSize(ready)))
         let sent = Set(queue.prefix(batch.count).map(\.id))

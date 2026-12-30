@@ -27,7 +27,7 @@ protocol SplitSchedulerHost: AnyObject {
 }
 
 final class SplitScheduler {
-    private weak var host: (any SplitSchedulerHost)?
+    private weak var host: (any SplitSchedulerHost)?   // weak: blocks that hold the scheduler (splitCard's apply, discardSplitLater) can outlive the host
     // Sub-rooms approved but not answering yet, in order: their places are kept from other chats and TODOs.
     var subWaiting: [(room: UUID, question: String)] = []
     var joinWaiting: Set<UUID> = []                  // main rooms whose join turn found no free place yet

@@ -320,7 +320,7 @@ enum Route {
         """
     }
 
-    // Work that waited for another chat or TODO to let the project go (Discussion.acquireWaiting).
+    // Work that waited for another chat or TODO to let the project go (RunScheduler.acquireWaiting).
     static let waitedNote = """
     [Waited] Another job changed this project while this message waited. Read git status and git log first and build on what it did.
 

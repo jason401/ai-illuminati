@@ -16,7 +16,7 @@ assert hooked == [], hooked
 # C0: every `extension Discussion` is classified in docs/modules-history.md ("Chat, step C0"): a = Chat takes it whole, b = a shell
 # whose logic is another module's public function. A new block fails here until it gets its row (and the table).
 import glob, re
-expected = {'AgentRooms': 'a', 'Attachments': 'aaa', 'ChatFind': 'a', 'ChatGoal': 'a', 'ChatSearch': 'a', 'ChatTools': 'a',
+expected = {'AgentRooms': 'a', 'Attachments': 'aaa', 'ChatFind': 'a', 'ChatSearch': 'a', 'ChatTools': 'a',
             'DeviceSync': 'a', 'Enterprise': 'ab', 'Peer': 'b', 'ProjectChat': 'b', 'ProjectCreate': 'b',
             'RoomDocuments': 'a', 'Route': 'a', 'SidebarProjects': 'a', 'SpaceView': 'b', 'SubRoomViews': 'a', 'TodoChatsApp': 'a'}
 def blocks(text):
@@ -42,8 +42,9 @@ for f in swift_files('app/modules/AIChat'):
 assert {k: len(v) for k, v in found.items()} == {k: len(v) for k, v in expected.items()}, ({k: len(v) for k, v in found.items()}, 'classify new extension Discussion blocks in docs/MODULES.md')
 # Meeting's two (b, a) are gone (E5b: MeetingRun, HeldMeetingRun and Discussion.swift's own body), Debate's and Vote's
 # (a, a) too (E5c1: DebateRun, VoteRun), Collaboration's (a) (E5c2: CollaborationRun), Solo's second (a) (E5e1: into SpaceView's),
-# Delegate's (b) (E5d: SplitScheduler, Split's texts) and Solo's first (a) (8-6: SoloPrompt, the chat's part in promptInput).
-assert sum(len(v) for v in found.values()) == 20, 'the C0 table has 28 rows, Meeting\'s, Debate\'s, Vote\'s, Collaboration\'s, both of Solo\'s and Delegate\'s eight gone'
+# Delegate's (b) (E5d: SplitScheduler, Split's texts), Solo's first (a) (8-6: SoloPrompt, the chat's part in promptInput)
+# and ChatGoal's (a) (8-8: GoalScheduler; the lock wait is RunScheduler.acquireWaiting).
+assert sum(len(v) for v in found.values()) == 19, 'the C0 table has 28 rows, Meeting\'s, Debate\'s, Vote\'s, Collaboration\'s, both of Solo\'s, Delegate\'s and ChatGoal\'s nine gone'
 # The chat side calls none of these by name: the app connects them (ChatLinksApp.swift) or the module reads them.
 direct = re.compile(r'PlanLink|DeviceSync\b(?!\.swift)|NativeSessions\.purgeRoom|WorkspaceBackup\.purgeRoom|RoomDocuments\.directory')
 chat = Path('app/modules/AIChat/Discussion.swift').read_text()

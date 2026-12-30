@@ -28,6 +28,8 @@
 | I7 | Knowledge 묶음 `AIKnowledge` GO/NO-GO가 6절 기준표대로 판정되어 `docs/aichat-split-measure.md`에 적혀 있다 | 문서 |
 | I8 | 사용자가 보는 동작은 그대로다 | 매 TODO 전체 테스트, 기존 기대값 그대로, E1은 미리보기 비교 |
 
+라운드 8 끝(8-8)에 I2·I4·I6을 다시 확인한 결과는 7.2 6번에 있다.
+
 ### 0.2 하지 않는 것
 - 기능 추가, 화면 모양 변경, 저장 형식(`Conversation`, chats 폴더, drafts·unread 파일) 변경.
 - AIChat을 여러 모듈로 쪼개기. E6이 GO여도 **모듈 만들기는 이 문서 범위 밖**의 별도 TODO다(8절).
@@ -539,6 +541,19 @@ protocol RunHost: AnyObject {
   CollaborationRun·SequentialRun·LegacyRun·SoloRun, HeldMeetingRun; SequentialRun·LegacyRun은 8-2에서 삭제). 다음은 **라운드 8**: E5d `SplitScheduler`(위임), E5f `GoalScheduler`(Goal).
   둘은 `ChatRun`이 아니므로 `RunSchedulerHost`(E4d) 위의 조정자로 둔다. 라운드 8 순서와 같이 하는 수정은 7.2.
 - **E5f Goal → `GoalScheduler`**: `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal`. Goal은 Solo 위에서 도는 루프라 Solo 뒤.
+  **끝(8-8)**: 새 파일 GoalScheduler.swift의 `final class GoalScheduler`(host는 weak `GoalSchedulerHost`). Discussion은 `lazy var goals`
+  (`scheduler`·`splits`처럼 host만, `precondition`). 옮긴 것(부르는 곳은 `goals.xxx`): `afterRun`(옛 `goalAfterRun`, RunScheduler.runFinished가
+  `host.goals.afterRun`으로; RunSchedulerHost의 `goalAfterRun` 줄은 `goals` 하나로 바뀜)·`resume`·`resumeAtLaunch`(Discussion init이 부름)·
+  `pause`·`goOn`(옛 `continueGoal`: `continue`는 Swift 예약어)·`drop`·`todoHolds`·`cardsAbove`(옛 `cardsAboveGoal`), `holdingTodo`는 TodoStore만
+  읽어 static(Goal 카드·휴대폰 값도 `GoalScheduler.holdingTodo`). 지연 값 셋은 `GoalScheduler.resumeDelay`·`launchDelay`·`resetMargin`(테스트도).
+  화면·휴대폰·main이 부르는 public 이름이 없어(Goal 카드는 AIChat 안의 View) Discussion 전달 줄은 안 남김, S1 변화 0. 함수 안의 `host == nil`
+  검사는 GoalScheduler가 host에만 있어서 뺌. `acquireWaiting`(잠금 기다리기)은 Goal 전용이 아니다: startTurn의 작업 경로(판정한 작업·@ 한 명)
+  모두가 잠금을 이것으로 잡고, 기다리는 것만 goal일 때(`waitBusy`)다. 그래서 `RunScheduler.acquireWaiting(…, host: RunHost)` static으로
+  (기다림 간격 `RunScheduler.lockWaitStep`, 상태 글은 그대로). `GoalSchedulerHost`: `conversations`·`runningRooms`·`importingMaterials`·`model`·
+  `splits`(빈 자리 셈)·`conversation`·`change`·`configuration(of:)`·`startTurn`, 그리고 `cardsAbove`만 쓰는 화면 값 `splitPlans`·`steering`·
+  `gatheredApprovals`·`openSplits`. ChatGoal.swift `extension Discussion` 1 → 0, E2 `own` 줄 17 → 16(ChatGoal 줄 삭제, 가드 hash 갱신),
+  data_folder_rule 19 블록. 테스트 `testChatGoal`(안에서 `testTodoGoalItems`)·`testTodoGoal`·`testTodoRunModes`·`testFullAuto`·`testTodoStartRace`·
+  `testQueuedMessages`·`testGoalAutoNext`·`testStartTurn`·`testProjectWork`(명령 test-only-8-8)와 전체 run_mode2.
 - 각 단계 끝: 그 파일의 E2 `own` 줄 삭제.
 
 **테스트**
@@ -571,6 +586,26 @@ protocol RunHost: AnyObject {
 - 위임 화면(E5d 뒤): SubRoomViews.swift의 `extension Discussion`(위임 기록을 읽는 화면 함수와 `allowForSplit`)과 AgentRooms.swift(Claude의 subagent
   기록). `splitRecords`·`splitPlans`를 화면용 ObservableObject(예: `SplitBoard`)로 따로 두면 SubRoomViews의 읽기 함수가 그 타입으로 갈 수 있다.
   `DelegateLink.host`(Discussion)를 좁히는 것도 그때 같이 본다(이유는 7 E5d (2/2)).
+- **라운드 8 끝에 남은 E2 `own` 줄과 이유(8-8 확인)**. 모두 실행이 아니다(실행 파일의 줄은 다 빠짐, I2). 가드의 이유 글은 hash 대상이라
+  그대로 두고, 지금 이유는 여기 적는다.
+  | 파일 | 남은 것 | 남는 이유 |
+  |---|---|---|
+  | AgentRooms | `agentProgress`·`recordAgent`·`agentRunning`·`agentRooms` | Claude subagent 기록을 host 채팅에 쓰고 사이드바가 읽음(SoloHost `agentProgress`) |
+  | Attachments | 그림 첨부·붙여넣기·지우기, `selectImageLeader`, `requestDebate`, 작업 폴더 수준·Undo | 입력창의 `@Published` 상태(`pendingImages`)와 채팅 모델 호출(RunHost `requestDebate`: Enterprise·picks·세션) |
+  | ChatFind | 채팅 안 찾기, 턴으로 이동 | `navigation`과 대화 목록을 같이 읽는 화면 동작 |
+  | ChatSearch | `openResult` | 사이드바 검색 결과를 열기: 화면 이동 |
+  | ChatTools | `linkChatTools`·job wake | search_chats/read_chat 도구와 job_start 끝을 채팅에 연결(채팅 목록·`startTurn`) |
+  | DeviceSync | 상태 턴 파일, `saveState`, 다른 Mac 채팅 열기·이어 하기 | 채팅 목록·열린 채팅을 바꿈(aichat-split-measure "Sync" 3번) |
+  | Enterprise | `lock`·`permits`·잠금 바꾸기·`memoryLock` | 채팅의 Enterprise 잠금 확인과 카드(RunHost `permits`, SoloHost `lock(of:)`) |
+  | Peer | ask_ai 세션·리뷰어·`reviewChanges`·`markReview` | 멤버·세션·사용량을 읽고 리뷰 카드를 씀(SoloHost 줄) |
+  | ProjectChat | TODO 열기, 승인 채팅 이름, 프로젝트·문서 프로젝트 연결, 채팅 옮기기, full auto, 메모리 범위 | 실행은 `ProjectSoloRun`으로 나감(8-7). 남은 것은 채팅 목록·설정 바꾸기 |
+  | ProjectCreate | 프로젝트 만들기·연결 끊기·작업 폴더 바꾸기 | 채팅의 workspace와 잠금을 바꾸는 화면·메뉴 동작 |
+  | RoomDocuments | 세션 다시 시작, 자료 고르기·첨부 | 파일 고르기 창과 채팅 세션 |
+  | Route | 판정, busy 카드, 다시 하기, 요약 접기 | 채팅 목록·화면·판정을 읽음(위 Route·ProjectChat 항목) |
+  | SidebarProjects | `openBoard`·TODO 패널 | 창의 화면 상태(`viewingBoard`, public) |
+  | SpaceView | Space 열기·만들기·고치기, 답의 Space, Space 잠금 | Space 화면 동작과 다른 채팅을 읽는 잠금(E5e1) |
+  | SubRoomViews | 위임 기록 읽기·카드·`allowForSplit` | Discussion의 `@Published` `splitRecords`·`splitPlans`를 읽는 화면 함수(7 E5d (2/2)) |
+  | TodoChatsApp | `TodoChats` 따르기 | TodoScheduler(AIProjects)의 seam: Discussion이 그 protocol을 따름(P0) |
 
 
 ### 7.2 라운드 8 순서 (2026-12-29, 라운드 7 검토 뒤)
@@ -662,7 +697,35 @@ protocol RunHost: AnyObject {
    `Discussion.` 이름으로. ProjectChat·Route의 `extension Discussion`은 실행 없이 남음(7.1), `own` 줄 17 그대로. prompt는 `testSoloPrompts` golden과
    같음. 명령 test-only-8-7.
 6. **8-8 E5f `GoalScheduler`**: Goal은 프로젝트 작업 경로 위에서 돌므로 8-6·8-7 뒤.
-나중 후보(이번 순서 밖): run 파일의 `Discussion.xxx` static 호출을 값 타입으로(B4), 멤버·picks 설정 함수를 `ChatPicks` 같은 주인으로(B5).
+   끝: 위 E5f. **라운드 8 끝(2026-12-29)** — 0.1을 하나씩 다시 확인:
+   - **I2 참**: `rg -l "^extension Discussion" app/modules/AIChat`의 파일과 module_extensions.txt `own` 줄의 파일이 같다(검사 E2·
+     data_folder_rule). 실행 파일 Meeting·Debate·Vote·Collaboration·Delegate·ChatGoal(과 Solo)은 `extension Discussion` 0이고 `own` 줄도 없다.
+     남은 줄은 실행이 아니고 줄마다 이유는 7.1 표.
+   - **I4 부분**: 채팅 목록과 저장은 `ConversationStore`(`store`), 창 상태(찾기·노트 패널·Space 보기 등)는 `ChatNavigation`(`navigation`),
+     worker·steer·큐·실행 끝은 `RunScheduler`, 위임은 `SplitScheduler`, Goal은 `GoalScheduler`가 갖는다. Discussion에 남은 상태는 둘이다.
+     (1) App·화면이 `@Published`로 보는 public 값(`currentID`·`runningRooms`·`stoppingRooms`·`importingMaterials`·`viewing*`·`boardProject`·
+     `hoverKey`): I5는 이름·인자를 지키면 옮기는 것을 막지 않지만(`@Published` 표시는 바뀔 수 있음, docs/api·MODULES.md 갱신),
+     옮기면 같은 이름의 public 전달 속성과 바뀜 알림 전달(`store`·`navigation`처럼)이 필요하고 App·화면은 여전히 Discussion을 본다.
+     실행 조정과 무관한 화면 상태라 얻는 것이 없어 보류했다. (2) AIChat 화면 값(입력창 `draft`·`pendingImages`·`draftMentions`·`pickedRoute`·
+     `attachmentError`, `sessionNote`, `steering`, `splitRecords`·`splitPlans`)과 job wake 기록, worker의 한 답 값(`turn`·`runCancellation`·`steer`·
+     `models`). (2)의 화면 값은 View가 Discussion을 observe해서 옮겨도 전달만 는다(E5d와 같은 판단). worker 값은 7.1 첫 항목(worker를 값으로)과 함께.
+   - **I6 참**: startTurn은 `Discussion.runChoice(…)` + `switch`로 `MeetingRun`·`DebateRun`·`VoteRun`·`CollaborationRun`·`SoloRun`을 고르고
+     (`SequentialRun`·`LegacyRun`은 8-2에서 옛 mode와 함께 삭제), `HeldMeetingRun`은 `holdMeeting`이 연다. 위임은 `SplitScheduler`, Goal은
+     `GoalScheduler`. 실행 파일들의 `own` 줄이 빠짐(I2).
+   **Discussion에 남은 덩어리**(Discussion.swift 본체, 위에서 아래로): 상태와 세 조정자(`scheduler`·`splits`·`goals`), 그림(그리는 AI·
+   `collectPictures`·직접 그림·다시 읽기·`sharePictures`), 채팅 설정(`configuration`·`configure`·mode·멤버 순서), init·worker 복사(`workerCopy`),
+   큐(`prepare`·`enqueue`·`flushQueue`·`sendQueueNow`·`editQueued`)와 TODO로 보내기(`sendToTodo`·`markTodoDone`), 멈춤(`stopDebate`·`stop`·
+   `cancelAll`), 채팅 목록(`newConversation`·`open`·`rename`·pin·삭제와 끝난 TODO 채팅 정리·`deleteProject`), 보내기(`send`)와 `startTurn`·
+   `runChoice`·`pickTeam`, 쓰기(`change`·`changeTurn`·`changeWriting`)와 끝(`finish`·`runAnswer`), 계산 static(`transcript`·`describe`·
+   `isOutOfUsage`·`errorTriage`·`recoverInterrupted`·`keepCutOff`), MARK 채팅 폴더·멤버·picks(`soloBinding`·`soloNext`·`memberIDs`·`crew`·
+   `chatPicks`·`promptInput`·`pickAccount`·`pickModel`·`lastResort`·`mentionCandidates`), MARK 회의(`meetingMembers`·public `meets`·
+   `autoPicked`·숨은 회의 방·`holdMeeting`), MARK 입력창 초안(`RoomDrafts`), 읽음 표시·입력 요청.
+   **나중 후보(이번 순서 밖, 라운드 8 검토에서 나옴)**:
+   - **B4** run 파일의 `Discussion.xxx` static 호출을 값 타입으로. 묶음: 대화 글 `transcript`·`describe`·`headlineRule` / 실패 처리
+     `isOutOfUsage`·`errorHandoffs`·`errorTriage` / 계정 고르기 `soloNext`·`autoOff`·`lastResort`. 지금 Solo·ProjectChat·Debate·Vote가
+     `Discussion.` 이름으로 부른다(인스턴스 접근은 0). 그 밖에 `saveState`·`keepCutOff`·`loadStateTurn`·`originNote` 등도 같은 꼴.
+   - **B5** 멤버·picks 설정 함수(위 MARK 채팅 폴더·멤버·picks)를 `ChatPicks` 같은 주인으로. `configure(room:)`와 `model`을 쓰고 화면·휴대폰이
+     부르므로 public 이름(I5)과 S1을 지키는 전달 방식을 그때 정한다.
 
 ---
 

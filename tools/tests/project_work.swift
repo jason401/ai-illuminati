@@ -3599,9 +3599,9 @@ func testChatGoal() {
     chat.configure { $0.mode = 0; $0.soloAccountID = claude.id }
     chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
     let room = chat.currentID
-    let delays = (Discussion.goalResumeDelay, Discussion.goalResetMargin, Discussion.goalLaunchDelay)
-    Discussion.goalResumeDelay = 0.05; Discussion.goalResetMargin = 0; Discussion.goalLaunchDelay = 0.05
-    defer { (Discussion.goalResumeDelay, Discussion.goalResetMargin, Discussion.goalLaunchDelay) = delays }
+    let delays = (GoalScheduler.resumeDelay, GoalScheduler.resetMargin, GoalScheduler.launchDelay)
+    GoalScheduler.resumeDelay = 0.05; GoalScheduler.resetMargin = 0; GoalScheduler.launchDelay = 0.05
+    defer { (GoalScheduler.resumeDelay, GoalScheduler.resetMargin, GoalScheduler.launchDelay) = delays }
     var calls: [String] = [], prompts: [String] = [], n = 0
     var handler: (Account, String, ToolContext, DebateCancellation) -> Result<String, ModelFailure> = { _, _, _, _ in .success("x") }
     let answer: (Account, String, WorkspaceBinding, DebateCancellation, ((AnswerProgress) -> Void)?) -> Result<String, ModelFailure> = { account, prompt, binding, token, _ in
@@ -3676,7 +3676,7 @@ func testChatGoal() {
     expect(chat.current.turns.last?.goalNote == L("#1 네가 할 일 · #2 완료", "#1 for you · #2 done"), "the app's blocked item is in the line too")
 
     // Every AI out of usage: the next turn starts by itself at the first reset.
-    chat.dropGoal(room)
+    chat.goals.drop(room)
     // The reading shows the limit only after the picked account's run failed on it: read before, it would not run at all (testChosenSpent).
     calls = []; n = 0
     handler = { _, prompt, context, _ in
@@ -3711,7 +3711,7 @@ func testChatGoal() {
     }
     chat.draft = "길게 해놔"; chat.send()
     settle { chat.current.goal?.title == "Pause" }
-    chat.pauseGoal(room); pressed = true
+    chat.goals.pause(room); pressed = true
     settle { idle() }
     settle(0.3) { false }
     expect(calls.count == 1 && chat.current.goal?.pausedBy == "user" && chat.current.goal?.items[0].state == .doing && chat.current.turns.count == 6
@@ -3736,7 +3736,7 @@ func testChatGoal() {
     // Go on (the strip's button): a turn that fails without moving anything pauses it with the error.
     calls = []; n = 0
     handler = { _, _, _, _ in .failure(.failed("socket closed")) }
-    chat.continueGoal(room)
+    chat.goals.goOn(room)
     settle { chat.current.goal?.pausedBy == "error" && !chat.anyRunning }
     expect(chat.current.goal?.pausedBy == "error" && chat.current.goal?.pauseReason?.contains("socket closed") == true && chat.current.turns.count == 8,
            "a failure that moved nothing waits for the user: \(chat.current.goal?.pausedBy ?? "-")")
@@ -3754,18 +3754,18 @@ func testChatGoal() {
     expect(again.conversation(room).turns.last?.question.hasPrefix(ChatGoal.resumeMark) == true && again.conversation(room).turns.last?.final == "After the restart."
            && again.conversation(room).goal?.items.map(\.state) == [.done, .blocked], "after a restart the open goal goes on by itself")
     // Cards above the goal card in this chat fold it: an approval, a TODO waiting for the user, a waiting message.
-    expect(chat.cardsAboveGoal(room, requests: [], todos: []) == 0, "nothing above the goal card")
+    expect(chat.goals.cardsAbove(room, requests: [], todos: []) == 0, "nothing above the goal card")
     let approvalHere = ProjectApproval(room: room, run: UUID(), title: "Run", detail: "fixture")
-    expect(chat.cardsAboveGoal(room, requests: [approvalHere], todos: []) == 1
-           && chat.cardsAboveGoal(room, requests: [ProjectApproval(room: UUID(), run: UUID(), title: "Run", detail: "fixture")], todos: []) == 0, "an approval card in this chat only")
+    expect(chat.goals.cardsAbove(room, requests: [approvalHere], todos: []) == 1
+           && chat.goals.cardsAbove(room, requests: [ProjectApproval(room: UUID(), run: UUID(), title: "Run", detail: "fixture")], todos: []) == 0, "an approval card in this chat only")
     var waitingTodo = TodoItem(listID: UUID(), title: "Check"); waitingTodo.state = .review; waitingTodo.originRoom = room
     var readyTodo = waitingTodo; readyTodo.state = .ready
-    expect(chat.cardsAboveGoal(room, requests: [], todos: [waitingTodo]) == 1 && chat.cardsAboveGoal(room, requests: [], todos: [readyTodo]) == 0, "a TODO card waiting for the user")
+    expect(chat.goals.cardsAbove(room, requests: [], todos: [waitingTodo]) == 1 && chat.goals.cardsAbove(room, requests: [], todos: [readyTodo]) == 0, "a TODO card waiting for the user")
     chat.change(room) { $0.queued = [QueuedMessage(text: "next"), QueuedMessage(text: "and this")] }
-    expect(chat.cardsAboveGoal(room, requests: [], todos: []) == 1 && chat.cardsAboveGoal(room, requests: [approvalHere], todos: [waitingTodo]) == 3,
+    expect(chat.goals.cardsAbove(room, requests: [], todos: []) == 1 && chat.goals.cardsAbove(room, requests: [approvalHere], todos: [waitingTodo]) == 3,
            "the message box's waiting line counts once; cards add up")
     chat.change(room) { $0.queued = nil }
-    again.dropGoal(room); chat.dropGoal(room)
+    again.goals.drop(room); chat.goals.drop(room)
     print("PASS: chat goal (checklist rules, sent back while open, another AI then blocked, usage reset, Stop pauses, failure waits, restart goes on)")
 }
 
@@ -3828,7 +3828,7 @@ func testGoalAutoNext() {
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
         expect(chat.current.goal?.finishedAt != nil, "\(label): the goal finished: \(chat.current.turns.last?.error ?? "-")")
-        chat.dropGoal(room)
+        chat.goals.drop(room)
         let pct = Int(AutoPick.threshold), was = chat.label(a), now = chat.label(b)
         lock.lock(); defer { lock.unlock() }
         return (calls, chat.current.turns.last?.projectLog ?? [], L("\(was) 잔량 \(pct)% 미만 → \(now)가 이어서", "\(was) under \(pct)% left → \(now) takes over"))
@@ -3951,7 +3951,7 @@ func testChosenSpent() {
     expect(turn?.error == nil && turn?.orderNote?.hasPrefix(ChosenSpent.note(chat.label(a), resets: reset, weekly: true)) == true,
            "goal: the turn says when it resets, not a failure: \(turn?.orderNote ?? turn?.error ?? "nothing")")
     expect(chat.current.goal?.resumeAt == reset && chat.current.goal?.active == true, "goal: goes on by itself at the account's reset: \(String(describing: chat.current.goal?.resumeAt))")
-    chat.dropGoal(room)
+    chat.goals.drop(room)
     print("PASS: a picked account at 0% answers with its reset time (3% runs, no reading and a stale reading run, a goal waits for the reset)")
 }
 
@@ -4080,9 +4080,9 @@ func testTodoGoal() {
     // The goal never starts a turn in a TODO's chat: the scheduler opens its next attempt.
     chat.change(roomA) { $0.goal?.items[3].move(to: .todo); $0.goal?.pausedBy = nil }
     let turnsBefore = chat.conversation(roomA).turns.count
-    chat.goalAfterRun(roomA, stopped: false); chat.resumeGoal(roomA, fresh: true)
-    RunLoop.main.run(until: Date().addingTimeInterval(Discussion.goalResumeDelay + 0.3))
-    expect(chat.todoHolds(roomA) && !chat.anyRunning && chat.conversation(roomA).turns.count == turnsBefore, "a TODO's chat: no goal turn starts by itself")
+    chat.goals.afterRun(roomA, stopped: false); chat.goals.resume(roomA, fresh: true)
+    RunLoop.main.run(until: Date().addingTimeInterval(GoalScheduler.resumeDelay + 0.3))
+    expect(chat.goals.todoHolds(roomA) && !chat.anyRunning && chat.conversation(roomA).turns.count == turnsBefore, "a TODO's chat: no goal turn starts by itself")
     chat.change(roomA) { $0.goal = goalA }
 
     calls = []; n = 0
@@ -4165,7 +4165,7 @@ func testTodoGoal() {
     settle { store.current.item(ask.id)?.state == .needsYou }
     let roomAsk = store.current.item(ask.id)!.room!
     expect(calls.count == 1 && chat.conversation(roomAsk).goal?.active == true, "task_ask ends the attempt; the goal is not sent back: \(calls)")
-    chat.dropGoal(roomAsk)
+    chat.goals.drop(roomAsk)
     calls = []; n = 0
     handler = { prompt, context in
         expect(prompt.contains("The user ended this TODO's checklist") && done(context).ok, "a goal the user ended does not hold task_done")
@@ -4175,7 +4175,7 @@ func testTodoGoal() {
     settle { store.current.item(ask.id)?.state == .review }
     expect(calls.count == 1 && store.current.item(ask.id)?.result == "fixture" && store.current.item(ask.id)?.goal == nil, "the attempt after the user ended the goal reports: \(calls)")
     for id in [a.id, b.id, ask.id] { store.accept(id) }
-    expect(!chat.todoHolds(roomA), "a done TODO no longer holds its chat")
+    expect(!chat.goals.todoHolds(roomA), "a done TODO no longer holds its chat")
 
     // A goal saved in the chat may belong to a different TODO, or to a previous turn that did use the goal loop.
     let probe = try! store.add(title: "probe", detail: unit.detail, project: project, projectName: "P")
@@ -4190,7 +4190,7 @@ func testTodoGoal() {
     chat.change(probeRoom) { $0.turns[0].goalNote = "progress"; $0.turns[0].stoppedBy = "user" }
     expect(chat.ended(probeRoom).goal?.moved == false, "Stop suppresses automatic goal continuation")
     chat.change(probeRoom) { $0.turns[0].stoppedBy = nil }
-    chat.pauseGoal(probeRoom)
+    chat.goals.pause(probeRoom)
     scheduler.settle()
     expect(store.current.item(probe.id)?.question?.kind == .noReport, "a paused goal cannot resume on progress alone")
     try! store.cancel(probe.id)

@@ -481,138 +481,6 @@ public final class GoalLink: ToolProvider {
     static func failure(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": true] }
 }
 
-// GoalRun: after a turn, a goal still open starts the next turn by itself (the time limit or a failure that moved something
-// ended it), at the first usage reset when every AI was out, and after the app starts again. Stop pauses it; a failure that
-// moved nothing, or only the user's items left, waits for the user.
-extension Discussion {
-    // Work waits while another chat or TODO holds the project (the chat says so) and starts when it is free. nil: stopped
-    // while waiting. `wait` false (a TODO's own run): the busy error as before.
-    // `holder`: who holds the project, named in the status while it waits. `turn`: the answer's values (its folders).
-    func acquireWaiting(_ turn: TurnContext, _ id: UUID, _ index: Int, wait: Bool, holder: String = "", cancellation: DebateCancellation) throws -> (locks: [String], waited: Bool)? {
-        var waited = false
-        while true {
-            if wait && cancellation.isCancelled { return nil }
-            do { return (try ProjectWork.acquire(turn.workspace), waited) }
-            catch let error where wait && ProjectWork.isBusy(error.localizedDescription) {
-                if cancellation.isCancelled { return nil }
-                if !waited {
-                    waited = true
-                    changeTurn(id, index) {
-                        $0.status = holder.isEmpty
-                            ? L("다른 작업이 이 프로젝트를 쓰는 중이라 목표가 기다리는 중이에요. 끝나면 자동으로 시작해요. 멈추려면 중지를 누르세요.",
-                                "Another job is using this project, so the goal waits. It starts by itself when that ends; press Stop to stop it.")
-                            : L("\(holder)이(가) 이 프로젝트를 쓰는 중이라 목표가 기다리는 중이에요. 끝나면 자동으로 시작해요. 멈추려면 중지를 누르세요.",
-                                "\(holder) is using this project, so the goal waits. It starts by itself when that ends; press Stop to stop it.")
-                        $0.lastActivityAt = Date()
-                    }
-                }
-                Thread.sleep(forTimeInterval: Self.goalWaitStep)
-            }
-        }
-    }
-    static var goalWaitStep: TimeInterval = 1
-    static var goalResumeDelay: TimeInterval = 2
-    static var goalLaunchDelay: TimeInterval = 30
-    static var goalResetMargin: TimeInterval = 5
-
-    // A turn ended (main thread, runFinished): the user's Stop pauses the goal, otherwise its next turn may start.
-    func goalAfterRun(_ room: UUID, stopped: Bool) {
-        guard host == nil, var goal = conversation(room).goal, goal.finishedAt == nil else { return }
-        if stopped {
-            guard goal.pausedBy == nil || goal.pausedBy == "blocked" else { return }
-            goal.pausedBy = "user"; goal.pauseReason = L("네가 멈췄어요", "You stopped it")
-            change(room, save: true) { $0.goal = goal }
-            return
-        }
-        guard goal.active, !todoHolds(room) else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.goalResumeDelay) { [weak self] in self?.resumeGoal(room) }
-    }
-    // A TODO's chat while its TODO is not done or cancelled: its next attempt is the scheduler's to start, never the goal's, so the
-    // two never open turns in the same chat.
-    func todoHolds(_ room: UUID) -> Bool {
-        holdingTodo(room) != nil
-    }
-    fileprivate func holdingTodo(_ room: UUID) -> TodoItem? {
-        TodoStore.shared.current.items.first { $0.room == room && $0.state != .done && $0.state != .cancelled }
-    }
-
-    // The goal's next turn, when nothing else runs or waits in this chat: a message the user sent meanwhile goes first, and
-    // the goal goes on after it. `fresh` (Go on, app start): no look back at the last turn.
-    func resumeGoal(_ room: UUID, fresh: Bool = false) {
-        guard host == nil, conversations.contains(where: { $0.id == room }), !runningRooms.contains(room),
-              conversation(room).queued?.isEmpty != false, !todoHolds(room) else { return }
-        let chat = conversation(room)
-        guard var goal = chat.goal, goal.active, chat.workspace?.project != nil, chat.meetingOf == nil, chat.subOf == nil,
-              configuration(of: room).mode == 0 else { return }
-        func pause(_ why: String) { goal.pausedBy = "error"; goal.pauseReason = String(why.prefix(300)); change(room, save: true) { $0.goal = goal } }
-        if let at = goal.resumeAt {
-            if at > Date() {
-                DispatchQueue.main.asyncAfter(deadline: .now() + at.timeIntervalSinceNow + Self.goalResetMargin) { [weak self] in self?.resumeGoal(room) }
-                return
-            }
-        } else if !fresh, let last = chat.turns.last, goal.turnMoved != true, last.error != nil || ChatGoal.isResume(last.question) {
-            // A failed turn, or a turn the app started, that moved nothing: the next one would go the same way. The user reads
-            // why and presses Go on (or writes) when it can work again.
-            return pause(last.error ?? L("지난 자동 턴에서 진전이 없었어요.", "The last turn the app started moved nothing."))
-        }
-        // A model on this Mac picked for the chat does not keep goals (a cloud AI checks its work): no turn that could not move.
-        if let picked = configuration(of: room).soloAccountID, model.accounts.first(where: { $0.id == picked })?.isLocal == true {
-            return pause(L("로컬 모델이 골라져 있어서 Goal을 이어서 하지 않아요. 클라우드 AI를 고르고 계속을 눌러 주세요.",
-                           "A local model is picked, so the goal does not go on. Pick a cloud AI and press Go on."))
-        }
-        // No free place now (other chats answering): later, nothing counted.
-        guard runningRooms.count + splits.subWaiting.count < Self.maxRunning, !importingMaterials else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.resumeGoal(room) }
-            return
-        }
-        goal.resumeAt = nil; goal.turnMoved = false
-        change(room, save: true) { $0.goal = goal }
-        let note = "[Goal resumed by the app] The user did not type this message: the app started this turn because the goal is not finished. Continue with the open items.\n"
-        if let why = startTurn(room: room, question: ChatGoal.resumeText(goal), forced: .work, extra: note) { return pause(why) }
-        change(room, save: true) { c in let count = (c.goal?.resumes ?? 0) + 1; c.goal?.resumes = count }
-    }
-
-    func resumeGoalsAtLaunch() {
-        guard host == nil, conversations.contains(where: { $0.goal?.active == true }) else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.goalLaunchDelay) { [weak self] in
-            guard let self else { return }
-            for chat in self.conversations where chat.goal?.active == true && !self.todoHolds(chat.id) { self.resumeGoal(chat.id, fresh: true) }
-        }
-    }
-
-    // The goal card's buttons: pause (no turn starts by itself) or go on again.
-    func pauseGoal(_ room: UUID) {
-        guard var goal = conversation(room).goal, goal.finishedAt == nil else { return }
-        let why = L("네가 멈췄어요", "You paused it")
-        goal.pausedBy = "user"; goal.pauseReason = why
-        GoalLink.shared.userChange(room: room) { $0.pausedBy = "user"; $0.pauseReason = why }
-        change(room, save: true) { $0.goal = goal }
-    }
-    func continueGoal(_ room: UUID) {
-        guard var goal = conversation(room).goal, goal.finishedAt == nil else { return }
-        // Items the user was asked about go back to work: the user answered by pressing it.
-        if goal.open.isEmpty { for i in goal.items.indices where goal.items[i].state == .blocked { goal.items[i].move(to: .todo) } }
-        goal.pausedBy = nil; goal.pauseReason = nil; goal.resumeAt = nil; goal.stale = 0; goal.turnMoved = nil
-        change(room, save: true) { $0.goal = goal }
-        resumeGoal(room, fresh: true)
-    }
-    // How many cards show right above the goal card in this chat: TODO cards, approval and sub-room cards, the message box's
-    // waiting line (one, however many messages wait).
-    func cardsAboveGoal(_ room: UUID, requests: [ProjectApproval] = ProjectCenter.shared.requests, todos: [TodoItem] = TodoStore.shared.snapshot.items) -> Int {
-        requests.filter { $0.room == room || splitPlans[$0.id]?.room == room }.count + gatheredApprovals(room, requests).count + openSplits(room).count
-            + todos.filter { ($0.state == .review || $0.state == .needsYou) && ($0.room == room || $0.originRoom == room) }.count
-            + ((conversation(room).queued ?? []).isEmpty && (steering[room] ?? []).isEmpty ? 0 : 1)
-    }
-    // Ends the goal for good (the goal card's … menu): kept in the chat file as finished, nothing starts again.
-    func dropGoal(_ room: UUID) {
-        guard var goal = conversation(room).goal, goal.finishedAt == nil else { return }
-        let now = Date(), why = L("네가 끝냈어요", "You ended it")
-        goal.finishedAt = now; goal.pausedBy = "user"; goal.pauseReason = why
-        GoalLink.shared.userChange(room: room) { $0.finishedAt = now; $0.pausedBy = "user"; $0.pauseReason = why }
-        change(room, save: true) { $0.goal = goal }
-    }
-}
-
 // When the goal card folds and unfolds by itself: it unfolds once when the user has something to do or the goal stops (more
 // blocked items, pausedBy set), folds once when another card shows up above the message box (approval, sub-rooms, TODO, waiting
 // messages) so the chat keeps its room in a 480pt window, and both at once unfold: missing what the user must do is worse.
@@ -676,7 +544,7 @@ struct GoalDock: View {
         if let goal = chat.goal, goal.finishedAt == nil {
             // Only a turn still running has live steps; times count up only then (like the turn's Steps card).
             let turn = chat.turns.last.flatMap { $0.status.isEmpty ? nil : $0 }
-            let seen = GoalFoldRule.Seen(room: chat.id, goal: goal.id, key: .init(goal), others: discussion.cardsAboveGoal(chat.id, requests: center.requests, todos: todos.snapshot.items))
+            let seen = GoalFoldRule.Seen(room: chat.id, goal: goal.id, key: .init(goal), others: discussion.goals.cardsAbove(chat.id, requests: center.requests, todos: todos.snapshot.items))
             TimelineView(.periodic(from: .now, by: turn != nil ? 1 : 3600)) { context in
                 card(goal, sub: Self.sub(turn?.plan), running: turn != nil, now: context.date, unfolded: fold.unfolded(chat.id))
             }
@@ -714,7 +582,7 @@ struct GoalDock: View {
                 }.contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 .help(unfolded ? L("접기", "Fold") : (goal.pauseReason.map { $0 + "\n" } ?? "") + L("체크리스트 보기", "Show the checklist"))
-                if let item = discussion.holdingTodo(discussion.currentID) {
+                if let item = GoalScheduler.holdingTodo(discussion.currentID) {
                     Text(L("TODO 체크리스트", "TODO checklist")).foregroundStyle(.secondary).fixedSize()
                     Button(L("보드 열기", "Open board")) {
                         let project = todos.snapshot.lists.first { $0.id == item.listID }?.project
@@ -748,15 +616,15 @@ struct GoalDock: View {
         let room = discussion.currentID
         return HStack(spacing: 6) {
             if goal.pausedBy == nil {
-                Button(L("멈추기", "Pause")) { discussion.pauseGoal(room) }
+                Button(L("멈추기", "Pause")) { discussion.goals.pause(room) }
                     .help(L("다음 턴이 저절로 시작되지 않아요. 지금 답하는 중이면 Stop도 눌러 주세요.", "No turn starts by itself. Press Stop too if it is answering now."))
             } else {
-                Button(L("계속", "Go on")) { discussion.continueGoal(room) }.buttonStyle(.borderedProminent)
+                Button(L("계속", "Go on")) { discussion.goals.goOn(room) }.buttonStyle(.borderedProminent)
                     .disabled(discussion.runningRooms.contains(room))
             }
             // Ending is for good: kept out of reach of the Pause button.
             Menu {
-                Button(L("Goal 끝내기 (남은 항목은 하지 않아요)", "End the goal (the open items are left)")) { discussion.dropGoal(room) }
+                Button(L("Goal 끝내기 (남은 항목은 하지 않아요)", "End the goal (the open items are left)")) { discussion.goals.drop(room) }
             } label: { Image(systemName: "ellipsis") }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L("더 보기", "More"))
         }
@@ -808,7 +676,7 @@ struct GoalDock: View {
         let running = chat.turns.last.map { !$0.status.isEmpty } ?? false
         let epoch = { (date: Date?) in date.map { Int($0.timeIntervalSince1970) } }
         var out: [String: Any] = ["title": goal.title, "done": goal.doneCount, "total": goal.items.count, "phase": "\(phase(goal))",
-                                  "todo": d.holdingTodo(room) != nil]
+                                  "todo": GoalScheduler.holdingTodo(room) != nil]
         out["state"] = state(goal)
         out["items"] = goal.items.map { item -> [String: Any] in
             var row: [String: Any] = ["id": item.id, "text": item.text, "state": item.state.rawValue, "notes": notes(item)]

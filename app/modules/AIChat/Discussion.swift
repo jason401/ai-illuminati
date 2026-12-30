@@ -12,7 +12,7 @@ import AIProjects
 // The chats and their answers: a plain chat with one AI (Solo), opinions, work and meetings (Route), and the team modes
 // tests turn on (DebateRun, CollaborationRun, VoteRun; startTurn's RunChoice picks one).
 // The chat rules from Settings go at the top of every message.
-public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, SplitSchedulerHost {
+public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, SplitSchedulerHost, GoalSchedulerHost {
     // Every chat (ConversationStore.swift).
     let store = ConversationStore()
     private var storeChange: AnyCancellable?
@@ -73,6 +73,11 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     lazy var splits: SplitScheduler = {
         precondition(host == nil, "a worker's split calls go to its host")
         return SplitScheduler(host: self)
+    }()
+    // The chats' goals: the next turn after a run, pause, go on, end (GoalScheduler.swift); like `scheduler`, only the host has one.
+    lazy var goals: GoalScheduler = {
+        precondition(host == nil, "a worker's goal calls go to its host")
+        return GoalScheduler(host: self)
     }()
     // For the open chat (a worker: always its own chat).
     var running: Bool {
@@ -570,8 +575,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         SidebarFold.shared.adoptPins(conversations)
         // Paper projects' [해석] sentences waiting for the author (PaperInbox).
         PaperInbox.shared.start(conversations)
-        // Goals left open when the app quit (ChatGoal.swift) go on once the accounts' usage is known.
-        resumeGoalsAtLaunch()
+        // Goals left open when the app quit (GoalScheduler.swift) go on once the accounts' usage is known.
+        goals.resumeAtLaunch()
         // Splits left from before (SplitScheduler.swift): checked against Git and shown as cards, never continued by themselves.
         watchSplits()
         if !SplitStore.shared.rooms().isEmpty {
@@ -1411,7 +1416,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         // Work in a project chat while another chat or TODO is changing the project does not wait: the plan is answered read
         // only and a card asks the user (answerBusy). Only the chat's goal, a loop the user set going, waits for its turn
-        // (acquireWaiting, naming who it waits for). A TODO's own run still fails as busy: its scheduler tries again without counting.
+        // (RunScheduler.acquireWaiting, naming who it waits for). A TODO's own run still fails as busy: its scheduler tries again without counting.
         let waitBusy = project && !todoRun && goalLive
         let debateLeader = !team.isEmpty && !team.contains(where: { $0.provider == config.leader }) ? team[0].provider : config.leader
         runAnswer(on: worker, id, index) {
@@ -1430,7 +1435,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                 worker.endPeer(turn, peer)
             }
             let choice = Self.runChoice(meeting: meeting, pickedOpinion: pickedOpinion, solo: solo, sorting: sorting, mode: config.mode)
-            // The team modes take the lock before they start; one AI's answer takes it once its route is known (acquireWaiting).
+            // The team modes take the lock before they start; one AI's answer takes it once its route is known (RunScheduler.acquireWaiting).
             if [.vote, .collaboration, .debate].contains(choice) && !lock() { return }
             switch choice {
             case .meeting:
@@ -1470,7 +1475,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                 // Work while another writer holds the project: no waiting (only a goal waits), the plan and the card instead.
                 if route == .work {
                     do {
-                        guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return SoloRun.end(worker.turn, id, index, stopped: true, host: worker) }
+                        guard let got = try RunScheduler.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation, host: worker) else { return SoloRun.end(worker.turn, id, index, stopped: true, host: worker) }
                         projectLocks = got.locks; waited = got.waited
                     } catch where ProjectWork.isBusy(error.localizedDescription) && !todoRun {
                         let lead = Array((handLocal.map { [$0] } ?? (opinionMembers.isEmpty ? team.map(\.id) : opinionMembers)).prefix(1))
@@ -1518,7 +1523,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
             case .solo:
                 var waited = false
                 do {
-                    guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return SoloRun.end(worker.turn, id, index, stopped: true, host: worker) }
+                    guard let got = try RunScheduler.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation, host: worker) else { return SoloRun.end(worker.turn, id, index, stopped: true, host: worker) }
                     projectLocks = got.locks; waited = got.waited
                 } catch where project && !todoRun && ProjectWork.isBusy(error.localizedDescription) {
                     // Work picked with @ while another job writes the project: the plan and the card, as above.

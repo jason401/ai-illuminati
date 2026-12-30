@@ -25,7 +25,6 @@ app/modules/AIWorkspace/Workspace.swift	GeminiLinks	the folder mode's note for a
 own	app/modules/AIChat/AgentRooms.swift	Discussion	agent progress logs and room state updates (E2 ratchet)
 own	app/modules/AIChat/Attachments.swift	Discussion	attachments, workspace level and undo actions (E2 ratchet)
 own	app/modules/AIChat/ChatFind.swift	Discussion	in-chat find and jumping to a turn (E2 ratchet)
-own	app/modules/AIChat/ChatGoal.swift	Discussion	goal continuation, pause/resume and lock wait (E2 ratchet)
 own	app/modules/AIChat/ChatSearch.swift	Discussion	sidebar search navigation and opening results (E2 ratchet)
 own	app/modules/AIChat/ChatTools.swift	Discussion	wiring search_chats/read_chat tool callbacks (E2 ratchet)
 own	app/modules/AIChat/DeviceSync.swift	Discussion	cross-Mac chat sync hooks on Discussion (E2 ratchet)

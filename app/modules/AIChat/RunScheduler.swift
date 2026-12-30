@@ -1,6 +1,7 @@
 import Foundation
 import AIChatRecords
 import AILocalization
+import AIProjects
 import AIRuntime
 
 // Which answers run (docs/AICHAT_INTERNAL_PLAN.md 6, E4d): the workers, what each running chat's answer can still read
@@ -22,7 +23,7 @@ protocol RunSchedulerHost: RunHost {
     func startTurn(room id: UUID, question: String, mentioned: [String], images: [ChatImage], forced: RouteChoice?, extra: String) -> String?
     func selectImageLeader(room: UUID)
     // A run ended: the goal, hidden meetings, unread mark, splits and job wakes (each where it lives now).
-    func goalAfterRun(_ room: UUID, stopped: Bool)
+    var goals: GoalScheduler { get }   // the chats' goals (GoalScheduler.swift)
     func removeMeetings(of id: UUID) -> Int
     func noteFinished(_ room: UUID, stopped: Bool)
     var splits: SplitScheduler { get }   // sub-rooms (SplitScheduler.swift)
@@ -82,7 +83,7 @@ final class RunScheduler {
                 if let i = c.turns.indices.last, c.turns[i].stoppedBy == nil { c.turns[i].stoppedBy = stopped ? "user" : "app" }
             }
         }
-        host.goalAfterRun(room, stopped: stopped && !sendAfterStop.contains(room))
+        host.goals.afterRun(room, stopped: stopped && !sendAfterStop.contains(room))
         host.runningRooms.remove(room)
         host.stoppingRooms.remove(room)
         workers[room] = nil
@@ -160,5 +161,34 @@ final class RunScheduler {
             if c.queued?.isEmpty == true { c.queued = nil }
         }
         return note
+    }
+
+    // A work answer takes the project's lock (startTurn's work and @ routes, once the route is known). Only the chat's goal
+    // waits while another chat or TODO holds the project (the chat says so) and starts when it is free; nil: stopped while
+    // waiting. `wait` false (any other work, a TODO's own run): the busy error as before.
+    // `holder`: who holds the project, named in the status while it waits. `turn`: the answer's values (its folders).
+    static var lockWaitStep: TimeInterval = 1
+    static func acquireWaiting(_ turn: TurnContext, _ id: UUID, _ index: Int, wait: Bool, holder: String = "", cancellation: DebateCancellation,
+                               host: any RunHost) throws -> (locks: [String], waited: Bool)? {
+        var waited = false
+        while true {
+            if wait && cancellation.isCancelled { return nil }
+            do { return (try ProjectWork.acquire(turn.workspace), waited) }
+            catch let error where wait && ProjectWork.isBusy(error.localizedDescription) {
+                if cancellation.isCancelled { return nil }
+                if !waited {
+                    waited = true
+                    host.changeTurn(id, index) {
+                        $0.status = holder.isEmpty
+                            ? L("다른 작업이 이 프로젝트를 쓰는 중이라 목표가 기다리는 중이에요. 끝나면 자동으로 시작해요. 멈추려면 중지를 누르세요.",
+                                "Another job is using this project, so the goal waits. It starts by itself when that ends; press Stop to stop it.")
+                            : L("\(holder)이(가) 이 프로젝트를 쓰는 중이라 목표가 기다리는 중이에요. 끝나면 자동으로 시작해요. 멈추려면 중지를 누르세요.",
+                                "\(holder) is using this project, so the goal waits. It starts by itself when that ends; press Stop to stop it.")
+                        $0.lastActivityAt = Date()
+                    }
+                }
+                Thread.sleep(forTimeInterval: lockWaitStep)
+            }
+        }
     }
 }

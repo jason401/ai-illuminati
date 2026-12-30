@@ -520,7 +520,10 @@ struct ProjectSoloRun {
     var keepState = false
     var note = ""
 
-    func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, cancellation: DebateCancellation, host: SoloHost) {
+    func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: SoloHost) {
+        guard let cancellation = turn.cancellation else {
+            return host.finish(turn, id, index, error: L("멈춤 버튼과 이어지지 않은 답이라 시작하지 않았어요.", "This answer has no Stop token, so it did not start."))
+        }
         var turn = turn
         guard let selected = binding.project else { host.finish(turn, id, index, error: "No project selected."); return }
         var preferred = mentions.first ?? config.soloAccountID
@@ -747,7 +750,7 @@ struct ProjectSoloRun {
         // request_review (Peer.swift): the lead asks for the review during its answer, before its one full test. Without
         // the call the review below runs after the answer, as before. Not for a local model's work: the cloud AI that
         // checks and commits it is its review.
-        let requested = Discussion.ReviewRequest()
+        let requested = ReviewRequest()
         if let start, pickedLocal == nil, let session = turn.shared.peerSession, session.review {
             let snapshot = start, reviewTurn = turn, reviewBinding = workspace
             PeerLink.shared.offerReview(session) { [weak host] asker, summary in

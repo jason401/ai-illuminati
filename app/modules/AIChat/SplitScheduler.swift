@@ -12,12 +12,13 @@ import AIWorkspace
 // worker never has one: what a worker needs is static). The records stay in SplitStore; `splitRecords` and `splitPlans`
 // stay on Discussion for the screens (E5d). What it needs of the chat comes through `SplitSchedulerHost`.
 protocol SplitSchedulerHost: AnyObject {
-    var conversations: [Conversation] { get set }
+    var conversations: [Conversation] { get }
     var navigation: ChatNavigation { get }
     var runningRooms: Set<UUID> { get }
     var stoppingRooms: Set<UUID> { get set }
     var importingMaterials: Bool { get }
     func conversation(_ room: UUID) -> Conversation
+    func addChat(_ chat: Conversation)
     func change(_ id: UUID, save: Bool, _ edit: @escaping (inout Conversation) -> Void)
     func startTurn(room id: UUID, question: String, mentioned: [String], images: [ChatImage], forced: RouteChoice?, extra: String) -> String?
     func runToken(_ room: UUID) -> DebateCancellation?
@@ -49,8 +50,7 @@ final class SplitScheduler {
         var config = ChatConfiguration()
         config.mode = 0; config.modeVersion = 2; config.soloAccountID = part.account
         room.configuration = config
-        host.conversations.append(room)
-        ChatStore.save(room)
+        host.addChat(room)
         host.navigation.childrenClosed.remove(split.room)
     }
 

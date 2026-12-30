@@ -461,6 +461,34 @@ public final class PeerLink: ToolProvider {
     }
 }
 
+struct ReviewFindings { var note: String; var entry: UUID; var points: Int; var headline: String; var text: String }
+
+// One turn's request_review: asked once; `waiting` until the lead got its answer (a later result only updates the card).
+final class ReviewRequest {
+    enum Result { case findings(ReviewFindings, by: String), clean(by: String), skipped(String) }
+    private let lock = NSLock()
+    private var asked = false, answered: Result?
+    var requested: Bool { lock.lock(); defer { lock.unlock() }; return asked }
+    var waiting: Bool { lock.lock(); defer { lock.unlock() }; return asked && answered == nil }
+    var result: Result? { lock.lock(); defer { lock.unlock() }; return answered }
+    var findings: ReviewFindings? { if case .findings(let found, _)? = result { return found }; return nil }
+    var outcome: String? {
+        switch result {
+        case .findings(_, let by)?: return "\(by) sent findings"
+        case .clean(let by)?: return "\(by) found no issues"
+        case .skipped(let why)?: return "no review: " + why
+        case nil: return nil
+        }
+    }
+    func begin() -> Bool { lock.lock(); defer { lock.unlock() }; if asked { return false }; asked = true; return true }
+    // True only for the first result: only that one may set the step (a late review and the time limit can race).
+    @discardableResult func finish(_ value: Result) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard answered == nil else { return false }
+        answered = value; return true
+    }
+}
+
 extension Discussion {
     // The chat as saved now (a worker's own copy is from when the message was sent).
     func savedConversation(_ id: UUID) -> Conversation? {
@@ -633,7 +661,6 @@ extension Discussion {
     // After the lead's answer in a project chat with reviewers: when it changed the project, a reviewer (another
     // member, not the AI that did the work) reads the changes. Returns the card shown under the answer and the
     // findings for the lead (nil when there is nothing to fix, no reviewer or the review failed).
-    struct ReviewFindings { var note: String; var entry: UUID; var points: Int; var headline: String; var text: String }
     func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
                        start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool = false,
                        session: PeerLink.Session? = nil, started: (Account) -> Void = { _ in }, reviewed: (Bool) -> Void = { _ in }) -> ReviewFindings? {
@@ -737,32 +764,6 @@ extension Discussion {
         case .clean(let by)?: return "\(by) reviewed your changes: no issues. Go on: run the full test once and finish."
         case .skipped(let why)?: return "No review: \(why). Go on without it: run the full test once and finish."
         case nil: return "No review. Go on: run the full test once and finish."
-        }
-    }
-
-    // One turn's request_review: asked once; `waiting` until the lead got its answer (a later result only updates the card).
-    final class ReviewRequest {
-        enum Result { case findings(ReviewFindings, by: String), clean(by: String), skipped(String) }
-        private let lock = NSLock()
-        private var asked = false, answered: Result?
-        var requested: Bool { lock.lock(); defer { lock.unlock() }; return asked }
-        var waiting: Bool { lock.lock(); defer { lock.unlock() }; return asked && answered == nil }
-        var result: Result? { lock.lock(); defer { lock.unlock() }; return answered }
-        var findings: ReviewFindings? { if case .findings(let found, _)? = result { return found }; return nil }
-        var outcome: String? {
-            switch result {
-            case .findings(_, let by)?: return "\(by) sent findings"
-            case .clean(let by)?: return "\(by) found no issues"
-            case .skipped(let why)?: return "no review: " + why
-            case nil: return nil
-            }
-        }
-        func begin() -> Bool { lock.lock(); defer { lock.unlock() }; if asked { return false }; asked = true; return true }
-        // True only for the first result: only that one may set the step (a late review and the time limit can race).
-        @discardableResult func finish(_ value: Result) -> Bool {
-            lock.lock(); defer { lock.unlock() }
-            guard answered == nil else { return false }
-            answered = value; return true
         }
     }
 

@@ -39,7 +39,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // set and only that chat), so the run state below (active…, pictures, cancellation) is per chat; the
     // worker hands every change back to the host, which the window shows.
     static let maxRunning = 5
-    public var hasWorkSlot: Bool { host == nil && !importingMaterials && runningRooms.count + splits.subWaiting.count < Self.maxRunning }
+    public var hasWorkSlot: Bool { !isWorker && !importingMaterials && runningRooms.count + splits.subWaiting.count < Self.maxRunning }
     @Published public var runningRooms: Set<UUID> = []
     @Published public var stoppingRooms: Set<UUID> = []
     // Chats whose answer ended unseen: room → end time. State in Parts/UnreadRooms.swift, list built by UnreadChats.swift.
@@ -66,17 +66,17 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // The host's workers, queue and run ends (RunScheduler.swift). Made on first use, so a worker never has one: its
     // calls go to its host.
     lazy var scheduler: RunScheduler = {
-        precondition(host == nil, "a worker's scheduler calls go to its host")
+        precondition(!isWorker, "a worker's scheduler calls go to its host")
         return RunScheduler(host: self)
     }()
     // Sub-rooms' hidden chats, places in line, join turns and Stop (SplitScheduler.swift); like `scheduler`, only the host has one.
     lazy var splits: SplitScheduler = {
-        precondition(host == nil, "a worker's split calls go to its host")
+        precondition(!isWorker, "a worker's split calls go to its host")
         return SplitScheduler(host: self)
     }()
     // The chats' goals: the next turn after a run, pause, go on, end (GoalScheduler.swift); like `scheduler`, only the host has one.
     lazy var goals: GoalScheduler = {
-        precondition(host == nil, "a worker's goal calls go to its host")
+        precondition(!isWorker, "a worker's goal calls go to its host")
         return GoalScheduler(host: self)
     }()
     // For the open chat (a worker: always its own chat).
@@ -92,7 +92,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // The worker's stop token, read by its host's scheduler (runFinished, cancelAll, runToken) and debateCancellation;
     // always points to the same token as turn.cancellation.
     var runCancellation: DebateCancellation?
-    var debateCancellation: DebateCancellation? { host == nil ? scheduler.runToken(currentID) : runCancellation }
+    var debateCancellation: DebateCancellation? { isWorker ? runCancellation : scheduler.runToken(currentID) }
     // Every model call of this chat (ChatModelAccess.swift); tests set a fake.
     var models: ChatModelAccess = ChatModels()
     // The open chat's message box; every other chat's unsent box waits in roomDrafts (RoomDrafts below).
@@ -488,7 +488,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
 
     func configure(_ edit: (inout ChatConfiguration) -> Void) { configure(room: currentID, edit) }
     func configure(room: UUID, _ edit: (inout ChatConfiguration) -> Void) {
-        guard host == nil, !runningRooms.contains(room), !importingMaterials else { return }
+        guard !isWorker, !runningRooms.contains(room), !importingMaterials else { return }
         var config = configuration(of: room)
         edit(&config)
         change(room, save: true) { $0.configuration = config }
@@ -524,7 +524,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // Bind after currentID and conversations are initialized. The parts never retain their owner.
     private(set) lazy var parts: ChatParts = {
         let chat: (UUID) -> Conversation? = { [weak self] room in self?.conversations.first { $0.id == room } }
-        let isHost = host == nil
+        let isHost = !isWorker
         return ChatParts.make(
             drafts: RoomDraftsDeps(
                 file: { isHost ? Self.draftsFile : nil },
@@ -597,7 +597,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         currentID = room
         self.host = host; isWorker = true
         store.forward = host.store
-        _ = parts   // Bind while the weak host is alive.
+        _ = parts   // Bind after setting isWorker so drafts and unread state stay with the host.
         storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         models = host.models; turn = TurnContext(models: host.models)   // startTurn replaces it; hidden meetings keep it
         routeJudge = host.routeJudge
@@ -656,7 +656,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
 
     // Starts the next batch of a chat's queue (RunScheduler.flushQueue). Returns why nothing started, nil when it started or was empty.
     @discardableResult
-    func flushQueue(_ room: UUID) -> String? { host == nil ? scheduler.flushQueue(room) : nil }
+    func flushQueue(_ room: UUID) -> String? { isWorker ? nil : scheduler.flushQueue(room) }
 
     // [Mark as done] on the board, the sidebar's ⋯ or a card, from any state: a running TODO asks once, as its work stops.
     public func markTodoDone(_ id: UUID) {
@@ -686,7 +686,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // and the TODO never stays ready after the chat finished it. A read-only way picked (one, all, meeting) is a plain answer.
     enum TodoSend: Equatable { case notTodo, sent(String?), failed(String) }
     func sendToTodo(_ ready: PendingInputs.Ready, room: UUID) -> TodoSend {
-        guard host == nil, ready.picked == nil || ready.picked == .work, !ready.direct, let todos = TodoScheduler.shared else { return .notTodo }
+        guard !isWorker, ready.picked == nil || ready.picked == .work, !ready.direct, let todos = TodoScheduler.shared else { return .notTodo }
         do {
             guard try todos.chatMessage(room: room, text: ready.question, files: ready.images.map(\.url)) else { return .notTodo }
         } catch { return .failed(error.localizedDescription) }
@@ -722,7 +722,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     }
     // The same two for any chat of this Mac by its id (the iPhone page), which need not be open. Return why nothing happened.
     func stop(room: UUID) -> String? {
-        guard host == nil, runningRooms.contains(room) else { return nil }   // already finished: nothing to stop
+        guard !isWorker, runningRooms.contains(room) else { return nil }   // already finished: nothing to stop
         guard let token = runToken(room) else { return L("이 답은 멈출 수 없어요.", "This answer cannot be stopped.") }
         stoppingRooms.insert(room); token.cancel()
         return nil
@@ -755,11 +755,11 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // before the app ends; the next launch finds the turn unfinished (recoverInterrupted).
     public func cancelAll() {
         for room in runningRooms { change(room) { c in if let i = c.turns.indices.last { c.turns[i].stoppedBy = "quit" } } }
-        if host == nil { scheduler.cancelAll() }
+        if !isWorker { scheduler.cancelAll() }
         for room in runningRooms { if let chat = conversations.first(where: { $0.id == room }) { ChatStore.save(chat) } }
     }
     // The stop button of the chat that is answering now (create_project waits on it).
-    func runToken(_ room: UUID) -> DebateCancellation? { host == nil ? scheduler.runToken(room) : nil }
+    func runToken(_ room: UUID) -> DebateCancellation? { isWorker ? nil : scheduler.runToken(room) }
 
     // Leaving a blank chat: drop it from the list and remove its settings-only file.
     // One with an unsent message box (hasDraft) stays: leaving it keeps what was typed.
@@ -1246,7 +1246,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     @discardableResult
     func startTurn(room id: UUID, question: String, mentioned: [String] = [], images: [ChatImage] = [],
                    forced: RouteChoice? = nil, extra: String = "") -> String? {
-        guard host == nil, conversations.contains(where: { $0.id == id }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard !isWorker, conversations.contains(where: { $0.id == id }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
         guard id != Self.legacyHistoryRoom else { return L("이전 기록은 읽기 전용이에요.", "Archived history is read only.") }
         if runningRooms.contains(id) { return L("이 대화는 아직 답하는 중이에요.", "This chat is still answering.") }
         // Places kept for approved sub-rooms count for every other chat; a sub-room only needs a free place.
@@ -1636,6 +1636,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
 
     // Changes a conversation (on the main thread), saves it and moves it to the top of the list.
     // Every change to a chat goes through the store (a worker's hands it to the host's).
+    // The split scheduler has already built the sub-room. Append it and save it.
+    func addChat(_ chat: Conversation) { store.add(chat) }
     func change(_ id: UUID, save: Bool = false, _ edit: @escaping (inout Conversation) -> Void) { store.change(id, save: save, edit) }
     func changeTurn(_ id: UUID, _ index: Int, save: Bool = false, _ edit: @escaping (inout ChatTurn) -> Void) { store.changeTurn(id, index, save: save, edit) }
     func changeWriting(_ id: UUID, _ index: Int, _ edit: @escaping (inout ChatTurn) -> Void) { store.changeWriting(id, index, edit) }
@@ -1735,7 +1737,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
             if cancelled || t.error != nil { t.inputRequest = nil }
         }
         // The chat this answer ran in (a worker has only its own, so it is currentID there).
-        assert(host == nil || id == currentID, "a worker ends only its own chat")
+        assert(!isWorker || id == currentID, "a worker ends only its own chat")
         let room = id
         DispatchQueue.main.async {
             // Only the host has a scheduler; a worker whose host is gone ends nothing.
@@ -2257,7 +2259,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
 
     // Only the latest turn of an idle chat can change. Keep the chat's place and timestamp.
     private func editInputRequest(_ room: UUID, _ edit: (inout ChatTurn, Bool) -> Bool) -> Bool {
-        guard host == nil, !runningRooms.contains(room), let i = conversations.firstIndex(where: { $0.id == room }),
+        guard !isWorker, !runningRooms.contains(room), let i = conversations.firstIndex(where: { $0.id == room }),
               let last = conversations[i].turns.indices.last else { return false }
         var turn = conversations[i].turns[last]
         guard edit(&turn, ChatInputRequest.pending(in: conversations[i]) != nil) else { return false }

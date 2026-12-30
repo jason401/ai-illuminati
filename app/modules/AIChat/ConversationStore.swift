@@ -21,6 +21,12 @@ final class ConversationStore: ObservableObject {
     private var partialSaveTicket = 0
     private let partialSaveLock = NSLock()
 
+    func add(_ chat: Conversation, atTop: Bool = false) {
+        if let forward { return forward.add(chat, atTop: atTop) }
+        if atTop { conversations.insert(chat, at: 0) } else { conversations.append(chat) }
+        ChatStore.save(chat)
+    }
+
     // Changes chat `id` on the main thread (now when on it); `save` writes it and moves it to the top of the list.
     func change(_ id: UUID, save: Bool = false, _ edit: @escaping (inout Conversation) -> Void) {
         if let forward { return forward.change(id, save: save, edit) }

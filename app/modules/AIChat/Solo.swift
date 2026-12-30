@@ -235,7 +235,7 @@ struct SoloRun: ChatRun {
         if binding.project != nil {
             return ProjectSoloRun(config: config, mentions: self.mentions, pickedBy: pickedBy, reviewers: reviewers, id: id, index: index, binding: binding,
                                   fresh: freshTranscript, keepState: keepState, note: extra)
-                .run(turn, question: question, history: history, rules: rules, cancellation: cancellation, host: host)
+                .run(turn, question: question, history: history, rules: rules, host: host)
         }
         // Accounts picked by hand (one checked, @, the members) that are out (a limit at 0%): they do not run and nobody stands in;
         // a note says when each resets (ChosenSpent.swift). The others called still answer; with none left the turn ends on the notes.

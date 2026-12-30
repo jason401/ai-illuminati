@@ -56,11 +56,11 @@ protocol SoloHost: RunHost {
     func projectWorkMemoryScope(room: UUID, project: String, _ allowed: (EnterpriseLock?) -> Bool) -> Bool
     func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
                        start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool,
-                       session: PeerLink.Session?, started: (Account) -> Void, reviewed: (Bool) -> Void) -> Discussion.ReviewFindings?
-    func requestedReview(_ turn: TurnContext, _ state: Discussion.ReviewRequest, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding,
+                       session: PeerLink.Session?, started: (Account) -> Void, reviewed: (Bool) -> Void) -> ReviewFindings?
+    func requestedReview(_ turn: TurnContext, _ state: ReviewRequest, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding,
                          root: String, start: ProjectSnapshot, question: String, summary: String, token: DebateCancellation,
                          step: @escaping (String, WorkStep.Status) -> Void) -> String
-    func markReview(_ turn: TurnContext, id: UUID, index: Int, _ findings: Discussion.ReviewFindings, counts: (taken: Int, left: Int)?)
+    func markReview(_ turn: TurnContext, id: UUID, index: Int, _ findings: ReviewFindings, counts: (taken: Int, left: Int)?)
     func peerAnswer(_ turn: TurnContext, _ peer: Account, prompt: String, view: WorkspaceBinding, room: UUID, timeout: TimeInterval,
                     token: DebateCancellation, ran: AnswerModel) -> Result<String, ModelFailure>
     func promptInput(_ account: Account, chat id: UUID?, spaceRule: Bool) -> SoloPrompt.Input

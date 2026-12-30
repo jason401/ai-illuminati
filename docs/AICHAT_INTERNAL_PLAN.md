@@ -687,14 +687,14 @@ protocol RunHost: AnyObject {
    prompt, 로컬 모델 프로젝트 작업과 클라우드 검사, 상태가 있는 긴 채팅의 한 AI·@ 둘·프로젝트와 새 세션 prompt)가 바꾸기 전 코드로 쓴 `tools/tests/solo_prompts.golden`(1f841c27, 리뷰 뒤 새 세션 prompt까지 넣어 5062a4b0)과 바꾼 뒤 바이트 단위로 같음.
    명령 test-only-8-6. 8-7: `runProjectSolo`·`digestOpinions`를 값으로.
    **끝(8-7)**: `runProjectSolo` 본문 → `struct ProjectSoloRun`(ProjectChat.swift, 필드 config·mentions·pickedBy·reviewers·id·index·binding·fresh·
-   keepState·note, `run(_:question:history:rules:cancellation:host: SoloHost)`). 본문은 그대로 옮기고 Discussion 이름만 `host.`로(`[weak self]` →
+   keepState·note, 9-1부터 `run(_:question:history:rules:host: SoloHost)`). 본문은 그대로 옮기고 Discussion 이름만 `host.`로(`[weak self]` →
    `[weak host]`, `canRequestInput`·`autoOff`·`Self.` static은 `Discussion.` static, `sessionNote` 쓰기는 `noteSession`, goal 읽기는 `owner.conversation`
    대신 같은 일을 하는 `savedConversation`). SoloRun은 프로젝트면 `ProjectSoloRun(…).run(…, host:)`. 다른 호출부 없음(TODO 열기는 채팅을 열 뿐).
    `digestOpinions` → `enum OpinionDigest`(Route.swift): `run(…, host: SoloHost)`와 계산 static `timeout`·`writer`·`prompt`·`splitStances`(옛
    `Discussion.digest*`, 테스트도 `OpinionDigest.`로). SoloHost: `runProjectSolo`·`digestOpinions` 삭제, 프로젝트·요약 전용 7줄 추가 —
    `savedConversation`(host의 채팅, main에서 읽음: goal), `chatPicks`, `projectWorkMemoryScope`, `reviewChanges`·`requestedReview`·`markReview`(멤버
-   리뷰와 카드, Peer.swift), `peerAnswer`(요약 호출). 숫자 상한 없음. `ReviewFindings`·`ReviewRequest`는 Discussion 안 타입이라 protocol에서
-   `Discussion.` 이름으로. ProjectChat·Route의 `extension Discussion`은 실행 없이 남음(7.1), `own` 줄 17 그대로. prompt는 `testSoloPrompts` golden과
+   리뷰와 카드, Peer.swift), `peerAnswer`(요약 호출). 숫자 상한 없음. `ReviewFindings`·`ReviewRequest`는 8-7에서 Discussion 안에 뒀고
+   9-1에서 Peer.swift 최상위로 옮겼다. ProjectChat·Route의 `extension Discussion`은 실행 없이 남음(7.1), `own` 줄 17 그대로. prompt는 `testSoloPrompts` golden과
    같음. 명령 test-only-8-7.
 6. **8-8 E5f `GoalScheduler`**: Goal은 프로젝트 작업 경로 위에서 돌므로 8-6·8-7 뒤.
    끝: 위 E5f. **라운드 8 끝(2026-12-29)** — 0.1을 하나씩 다시 확인:
@@ -741,6 +741,9 @@ protocol RunHost: AnyObject {
    - B3: `ProjectSoloRun.run(…, cancellation:, host:)`의 `cancellation`은 `turn.cancellation`과 같은 값. 인자를 지우고 run 안에서 `turn.cancellation`.
    - B4: `Discussion.ReviewFindings`·`Discussion.ReviewRequest`(Peer.swift `extension Discussion` 안)를 최상위 타입으로. SoloHost 시그니처에서
      `Discussion.`이 빠진다.
+   **끝(9-1)**. worker 판정은 `isWorker`로 통일하고 `running`은 host 생존 여부를 그대로 확인한다. 하위방은
+   `addChat` → `ConversationStore.add`로 목록 끝에 붙이고 저장한다. `ProjectSoloRun`은 `turn.cancellation`을 직접 확인하며
+   `SoloHost`는 Peer.swift 최상위의 `ReviewFindings`·`ReviewRequest`를 쓴다.
 2. **9-2 peer는 SoloRun이 연다, SoloRun은 ChatRun이 아니다** (검토 B1·B2 앞부분)
    - `beginPeer` → `SoloRun.run(…, solo:)` → `endPeer` 묶음이 startTurn의 `withPeer`(.opinion·.sorted 두 곳·.solo)와 `answerBusy`에 있다.
      `finish`가 이미 `turn.shared.peerSession`을 닫으므로 뒤의 `endPeer`는 할 일이 없다. SoloRun이 시작할 때 peer를 열고(SoloHost에 `beginPeer`),

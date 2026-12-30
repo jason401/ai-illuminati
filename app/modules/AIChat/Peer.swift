@@ -489,25 +489,35 @@ final class ReviewRequest {
     }
 }
 
-extension Discussion {
-    // The chat as saved now (a worker's own copy is from when the message was sent).
-    func savedConversation(_ id: UUID) -> Conversation? {
-        let read = { (self.host ?? self).conversations.first { $0.id == id } }
-        return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
-    }
+// The chat answering this turn, including the worker's own copy of the conversation.
+protocol PeerHost: AnyObject {
+    var model: any ChatSettings { get }
+    var conversations: [Conversation] { get }
+    var currentID: UUID { get }
+    var picks: ChatPicks { get }
+    func lock(of room: UUID) -> EnterpriseLock?
+    func permits(_ account: Account, room: UUID) -> Bool
+    func label(_ account: Account) -> String
+    func changeTurn(_ id: UUID, _ index: Int, save: Bool, _ edit: @escaping (inout ChatTurn) -> Void)
+    func heldTeam(asker: Account?, members: [String], join: Bool, room: UUID) -> (team: [Account], note: String?)
+    func holdMeeting(_ request: HeldMeeting.Request, asker: Account?, id: UUID, index: Int, question: String,
+                     binding: WorkspaceBinding, cancellation: DebateCancellation) -> (HeldMeeting?, String)
+}
+
+final class PeerReview {
+    private weak var host: PeerHost?   // Discussion owns PeerReview, and a session callback can outlive the worker.
+    init(host: PeerHost) { self.host = host }
 
     // The member who reviews work by `asker`: the other kind of AI first; in an Enterprise chat one of its organization.
-    func peerAccount(for asker: Account?, reviewers: [String], room: UUID? = nil) -> Account? {
-        Peer.choose(asker: asker, picked: nil, accounts: model.accounts.filter { reviewers.contains($0.id) }, usage: model.latestUsage, lock: lock(of: room ?? currentID))
+    func peerAccount(for asker: Account?, reviewers: [String], room: UUID?) -> Account? {
+        guard let host else { return nil }
+        return Peer.choose(asker: asker, picked: nil, accounts: host.model.accounts.filter { reviewers.contains($0.id) }, usage: host.model.latestUsage, lock: host.lock(of: room ?? host.currentID))
     }
 
-    // What the other AI may see (`WorkspaceBinding.consulted`), and another AI answering at the same time (`.side`).
-    static func peerView(_ binding: WorkspaceBinding) -> WorkspaceBinding { binding.consulted }
-    static func sideView(_ binding: WorkspaceBinding) -> WorkspaceBinding { binding.side }
-
     func peerAnswer(_ turn: TurnContext, _ peer: Account, prompt: String, view: WorkspaceBinding, room: UUID, timeout: TimeInterval,
-                    token: DebateCancellation, ran: AnswerModel = AnswerModel()) -> Result<String, ModelFailure> {
-        guard permits(peer, room: room) else { return .failure(Enterprise.blocked(peer)) }
+                    token: DebateCancellation, ran: AnswerModel) -> Result<String, ModelFailure> {
+        guard let host else { return .failure(.failed("Cancelled")) }
+        guard host.permits(peer, room: room) else { return .failure(Enterprise.blocked(peer)) }
         return turn.models.ask(peer, ChatCall(kind: .workspace(view), prompt: prompt, timeout: timeout, web: true,
                                               run: { .app(peer, WorkspaceInvocation(binding: view, room: room)).tagged("ask_ai").thinkingHard() },
                                               effort: (hard: true, harder: false, picks: (nil, nil))), cancel: token, progress: ran.watch())
@@ -516,44 +526,45 @@ extension Discussion {
     // Starts ask_ai for one message in a mode-0 chat (every route: one, all, work, plain chat). Call `endPeer` when it is done.
     // `reviewers`: project work whose changes the other members review afterwards.
     // Collaboration off (Settings → Chat): only project work with reviewers gets a session, with ask_peer alone.
-    func beginPeer(_ turn: TurnContext, id: UUID, index: Int, question: String, reviewers: [String] = [], binding: WorkspaceBinding,
+    func beginPeer(_ turn: TurnContext, id: UUID, index: Int, question: String, reviewers: [String], binding: WorkspaceBinding,
                    cancellation: DebateCancellation) -> PeerLink.Session? {
-        let mode = model.collaboration
+        guard let host else { return nil }
+        let mode = host.model.collaboration
         // A worker's own copy (made when the message was sent) already has this turn and the ones before it;
         // savedConversation would wait for the main thread, which a test or an alert may be holding.
-        let saved = conversations.first { $0.id == id }
+        let saved = host.conversations.first { $0.id == id }
         let turnID = saved?.turns.indices.contains(index) == true ? saved?.turns[index].id : saved?.turns.last?.id
         if CollabLog.asksOthers(question) {
             let prior = saved.flatMap { $0.turns.indices.contains(index - 1) ? $0.turns[index - 1].peerNotes?.count : nil } ?? 0
             CollabLog.add(CollabEvent(kind: .request, chat: id, turn: turnID, mode: mode.rawValue, priorCalls: prior))
         }
         guard mode != .off || (!reviewers.isEmpty && binding.project != nil) else { return nil }
-        if mode == .auto { changeTurn(id, index) { $0.peerFolded = true } }
-        let view = Self.peerView(binding)
-        let members = reviewers.isEmpty ? picks.memberIDs(room: id) : reviewers
+        if mode == .auto { host.changeTurn(id, index, save: false) { $0.peerFolded = true } }
+        let view = Discussion.peerView(binding)
+        let members = reviewers.isEmpty ? host.picks.memberIDs(room: id) : reviewers
         let small = CollabLog.smallTalk(question)
         let session = PeerLink.Session(room: id, turn: turnID, members: members,
-                                       review: !reviewers.isEmpty && binding.project != nil, reachable: { [weak self] asker in
-            guard let self else { return false }
-            return !Peer.available(asker: asker, accounts: self.model.accounts, usage: self.model.latestUsage, lock: self.lock(of: id)).isEmpty
-        }) { [weak self] asker, request in
-            guard let self else { return "The other AI is unavailable. Continue on your own." }
+                                       review: !reviewers.isEmpty && binding.project != nil, reachable: { [weak host] asker in
+            guard let host else { return false }
+            return !Peer.available(asker: asker, accounts: host.model.accounts, usage: host.model.latestUsage, lock: host.lock(of: id)).isEmpty
+        }) { [weak self, weak host] asker, request in
+            guard let self, let host else { return "The other AI is unavailable. Continue on your own." }
             // ask_peer (collaboration off) asks only the reviewer of this work, as before ask_ai; nobody else instead.
             let picked = mode == .off
                 ? (accounts: self.peerAccount(for: asker, reviewers: members.filter { $0 != asker?.id }, room: id).map { [$0] } ?? [], note: nil)
-                : Peer.pick(asker: asker, to: request.to, count: request.count, members: members, accounts: self.model.accounts,
-                            usage: self.model.latestUsage, off: self.picks.autoOff, lock: self.lock(of: id), label: self.label)
+                : Peer.pick(asker: asker, to: request.to, count: request.count, members: members, accounts: host.model.accounts,
+                            usage: host.model.latestUsage, off: host.picks.autoOff, lock: host.lock(of: id), label: host.label)
             let note = picked.note.map { "[\($0)]\n" } ?? ""
             guard !picked.accounts.isEmpty, !cancellation.isCancelled else { return note + "No other AI is available. Continue on your own." }
-            let askerName = asker.map(self.label) ?? "The AI"
-            let names = picked.accounts.map(self.label).joined(separator: ", ")
-            self.changeTurn(id, index) { $0.activity = L("\(names)에게 묻는 중…", "Asking \(names)…") }
+            let askerName = asker.map(host.label) ?? "The AI"
+            let names = picked.accounts.map(host.label).joined(separator: ", ")
+            host.changeTurn(id, index, save: false) { $0.activity = L("\(names)에게 묻는 중…", "Asking \(names)…") }
             // Everyone asked answers at the same time; the replies come back in the order asked.
             var results = [Result<String, ModelFailure>?](repeating: nil, count: picked.accounts.count)
             let resultLock = NSLock(), group = DispatchGroup()
             let models = picked.accounts.map { _ in AnswerModel() }
             for (n, peer) in picked.accounts.enumerated() {
-                let prompt = Peer.askPrompt(peer: self.label(peer), asker: askerName, project: binding.project?.root, roots: view.roots,
+                let prompt = Peer.askPrompt(peer: host.label(peer), asker: askerName, project: binding.project?.root, roots: view.roots,
                                             question: question, message: request.message, purpose: request.purpose)
                 group.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -564,9 +575,9 @@ extension Discussion {
             }
             group.wait()
             var entries: [ChatTurn.Entry] = [], replies: [String] = []
-            let card = request.purpose.title, reason = Self.firstLine(request.message)
+            let card = request.purpose.title, reason = Discussion.firstLine(request.message)
             for (n, (peer, result)) in zip(picked.accounts, results).enumerated() {
-                let name = self.label(peer)
+                let name = host.label(peer)
                 var entry: ChatTurn.Entry
                 switch result ?? .failure(.failed("Cancelled")) {
                 case .success(let raw):
@@ -582,7 +593,7 @@ extension Discussion {
                 entries.append(entry)
             }
             let shown = entries
-            self.changeTurn(id, index, save: true) { $0.peerNotes = ($0.peerNotes ?? []) + shown; $0.activity = nil }
+            host.changeTurn(id, index, save: true) { $0.peerNotes = ($0.peerNotes ?? []) + shown; $0.activity = nil }
             CollabLog.add(CollabEvent(kind: .ask, chat: id, turn: turnID, mode: mode.rawValue, from: asker?.id, fromKind: asker?.provider.rawValue,
                                       to: picked.accounts.map(\.id), toKinds: picked.accounts.map(\.provider.rawValue),
                                       purpose: mode == .off ? "ask_peer" : request.purpose.rawValue, call: request.call,
@@ -592,12 +603,12 @@ extension Discussion {
         }
         session.mode = mode
         if mode != .off {
-            session.meetable = { [weak self] asker in self?.heldTeam(asker: asker, members: [], join: false, room: id).team ?? [] }
-            session.convene = { [weak self] asker, request in
-                guard let self else { return (nil, "Meetings are unavailable. Continue on your own.") }
-                let held = self.holdMeeting(request, asker: asker, id: id, index: index, question: question, binding: binding, cancellation: cancellation)
+            session.meetable = { [weak host] asker in host?.heldTeam(asker: asker, members: [], join: false, room: id).team ?? [] }
+            session.convene = { [weak host] asker, request in
+                guard let host else { return (nil, "Meetings are unavailable. Continue on your own.") }
+                let held = host.holdMeeting(request, asker: asker, id: id, index: index, question: question, binding: binding, cancellation: cancellation)
                 if let meeting = held.0 {
-                    let team = self.model.accounts.filter { meeting.names.contains(self.label($0)) }
+                    let team = host.model.accounts.filter { meeting.names.contains(host.label($0)) }
                     CollabLog.add(CollabEvent(kind: .meeting, chat: id, turn: turnID, mode: mode.rawValue, from: asker?.id, fromKind: asker?.provider.rawValue,
                                               to: team.map(\.id), toKinds: team.map(\.provider.rawValue), smallTalk: small))
                 }
@@ -612,20 +623,23 @@ extension Discussion {
     // After an answer is finished: what `account` says it took from each of its ask_ai calls (<ai-taken>), logged
     // once per call; a call it says nothing about is "unknown".
     func notePeerOutcome(_ turn: TurnContext, _ account: Account, reply: String) {
-        guard let session = turn.shared.peerSession, !session.legacy, let calls = PeerLink.shared.unreported(session, asker: account.id) else { return }
+        guard let host, let session = turn.shared.peerSession, !session.legacy, let calls = PeerLink.shared.unreported(session, asker: account.id) else { return }
         let said = Peer.taken(reply).calls
-        for n in calls {
-            CollabLog.add(CollabEvent(kind: .outcome, chat: session.room, turn: session.turn, mode: session.mode.rawValue, from: account.id,
-                                      fromKind: account.provider.rawValue, call: n, outcome: said[n] ?? "unknown"))
+        withExtendedLifetime(host) {
+            for n in calls {
+                CollabLog.add(CollabEvent(kind: .outcome, chat: session.room, turn: session.turn, mode: session.mode.rawValue, from: account.id,
+                                          fromKind: account.provider.rawValue, call: n, outcome: said[n] ?? "unknown"))
+            }
         }
     }
 
     // The answer ended (also failed or stopped): calls whose outcome nobody reported are logged as unknown.
     func endPeer(_ turn: TurnContext, _ session: PeerLink.Session?) {
+        guard let host else { return }
         if let session {
             PeerLink.shared.close(session)
             for (asker, calls) in PeerLink.shared.unreported(session) where !session.legacy {
-                let kind = model.accounts.first { $0.id == asker }?.provider.rawValue
+                let kind = host.model.accounts.first { $0.id == asker }?.provider.rawValue
                 for n in calls {
                     CollabLog.add(CollabEvent(kind: .outcome, chat: session.room, turn: session.turn, mode: session.mode.rawValue, from: asker.isEmpty ? nil : asker,
                                               fromKind: kind, call: n, outcome: "unknown"))
@@ -635,27 +649,65 @@ extension Discussion {
         turn.shared.peerSession = nil
     }
 
+    // What ask_ai adds to an answering AI's instruction: who it may ask (nothing when nobody else is available, or for
+    // Gemma, which gets no tools), and who reviews its project changes.
+    // `brief`: the one-line reminder (Peer.briefRule) instead of the full rule; ask_peer and reviews keep their full rule.
+    func peerInstruction(_ turn: TurnContext, _ account: Account, room: UUID?, brief: Bool) -> String {
+        guard let host, let session = turn.shared.peerSession, account.isCloud else { return "" }
+        if session.legacy {
+            return peerAccount(for: account, reviewers: session.members.filter { $0 != account.id }, room: session.room).map { Peer.legacyRule(peer: host.label($0)) } ?? ""
+        }
+        let peers = Peer.pick(asker: account, to: nil, count: Peer.maxAtOnce, members: session.members, accounts: host.model.accounts,
+                              usage: host.model.latestUsage, off: host.picks.autoOff, lock: host.lock(of: room ?? session.room), label: host.label).accounts
+        guard !peers.isEmpty else { return "" }
+        let reviewer = PeerLink.shared.reviewOffered(session) ? peerAccount(for: account, reviewers: session.members.filter { $0 != account.id }, room: session.room).map(host.label) : nil
+        let meeting = session.convene == nil ? [] : session.meetable(account).map(host.label)
+        if brief && reviewer == nil { return Peer.briefRule(peers: peers.map(host.label), meeting: meeting.count >= 2) }
+        return Peer.rule(peers: peers.map(host.label), reviewer: reviewer, meeting: meeting)
+    }
+}
+
+extension Discussion: PeerHost {
+    // The chat as saved now (a worker's own copy is from when the message was sent).
+    func savedConversation(_ id: UUID) -> Conversation? {
+        let read = { (self.host ?? self).conversations.first { $0.id == id } }
+        return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
+    }
+
+    // What the other AI may see (`WorkspaceBinding.consulted`), and another AI answering at the same time (`.side`).
+    static func peerView(_ binding: WorkspaceBinding) -> WorkspaceBinding { binding.consulted }
+    static func sideView(_ binding: WorkspaceBinding) -> WorkspaceBinding { binding.side }
+
     static func firstLine(_ text: String) -> String {
         let line = text.split(whereSeparator: \.isNewline).map { $0.replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespaces) }
             .first { !$0.isEmpty && !$0.hasPrefix("#") && $0 != "---" } ?? ""
         return line.count > 80 ? String(line.prefix(78)) + "…" : line
     }
 
-    // What ask_ai adds to an answering AI's instruction: who it may ask (nothing when nobody else is available, or for
-    // Gemma, which gets no tools), and who reviews its project changes.
-    // `brief`: the one-line reminder (Peer.briefRule) instead of the full rule; ask_peer and reviews keep their full rule.
+    func peerAccount(for asker: Account?, reviewers: [String], room: UUID? = nil) -> Account? {
+        peers.peerAccount(for: asker, reviewers: reviewers, room: room)
+    }
+
+    func peerAnswer(_ turn: TurnContext, _ peer: Account, prompt: String, view: WorkspaceBinding, room: UUID, timeout: TimeInterval,
+                    token: DebateCancellation, ran: AnswerModel = AnswerModel()) -> Result<String, ModelFailure> {
+        peers.peerAnswer(turn, peer, prompt: prompt, view: view, room: room, timeout: timeout, token: token, ran: ran)
+    }
+
+    func beginPeer(_ turn: TurnContext, id: UUID, index: Int, question: String, reviewers: [String] = [], binding: WorkspaceBinding,
+                   cancellation: DebateCancellation) -> PeerLink.Session? {
+        peers.beginPeer(turn, id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
+    }
+
+    func notePeerOutcome(_ turn: TurnContext, _ account: Account, reply: String) {
+        peers.notePeerOutcome(turn, account, reply: reply)
+    }
+
+    func endPeer(_ turn: TurnContext, _ session: PeerLink.Session?) {
+        peers.endPeer(turn, session)
+    }
+
     func peerInstruction(_ turn: TurnContext, _ account: Account, room: UUID? = nil, brief: Bool = false) -> String {
-        guard let session = turn.shared.peerSession, account.isCloud else { return "" }
-        if session.legacy {
-            return peerAccount(for: account, reviewers: session.members.filter { $0 != account.id }, room: session.room).map { Peer.legacyRule(peer: label($0)) } ?? ""
-        }
-        let peers = Peer.pick(asker: account, to: nil, count: Peer.maxAtOnce, members: session.members, accounts: model.accounts,
-                              usage: model.latestUsage, off: picks.autoOff, lock: lock(of: room ?? session.room), label: label).accounts
-        guard !peers.isEmpty else { return "" }
-        let reviewer = PeerLink.shared.reviewOffered(session) ? peerAccount(for: account, reviewers: session.members.filter { $0 != account.id }, room: session.room).map(label) : nil
-        let meeting = session.convene == nil ? [] : session.meetable(account).map(label)
-        if brief && reviewer == nil { return Peer.briefRule(peers: peers.map(label), meeting: meeting.count >= 2) }
-        return Peer.rule(peers: peers.map(label), reviewer: reviewer, meeting: meeting)
+        peers.peerInstruction(turn, account, room: room, brief: brief)
     }
 
     // After the lead's answer in a project chat with reviewers: when it changed the project, a reviewer (another

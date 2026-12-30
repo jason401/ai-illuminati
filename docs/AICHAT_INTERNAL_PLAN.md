@@ -889,6 +889,23 @@ protocol RunHost: AnyObject {
      (계획 때 잘못 셈, 7.4 쓴 뒤 확인).
    - 15-1 ask_ai 세션: `peerAccount`, `peerAnswer`, `peerInstruction`, `beginPeer`, `notePeerOutcome`, `endPeer` → `final class PeerReview`(host weak,
      좁은 `PeerHost` protocol: 먼저 이 함수들이 읽는 Discussion 이름을 센다). Discussion은 `peers: PeerReview`(lazy, host 전용 여부는 지금 호출처럼).
+
+     **끝(15-1)**. `Peer.swift`의 `PeerReview`가 세션을 맡고, 각 Discussion은 worker까지 자기 `peers`에 호출을 넘긴다.
+     `SoloRun`이 열고 `finish`가 닫는다. `beginPeer`는 worker의 `conversations`에서 turn을 찾고 멤버는 `ChatPicks`에서 받는다.
+     `PeerHost`가 제공하는 Discussion 인스턴스 이름은 10개다(콜백 포함). `peerView`·`firstLine`은 Discussion의 정적 함수다.
+
+     | 함수 | Discussion에서 읽거나 호출 | Discussion에 쓰기 |
+     | --- | --- | --- |
+     | `peerAccount` | `model.accounts`, `model.latestUsage`, `lock(of:)`, `currentID` | 없음 |
+     | `peerAnswer` | `permits(_:room:)` | 없음 |
+     | `peerInstruction` | `model.accounts`, `model.latestUsage`, `picks.autoOff`, `lock(of:)`, `label` | 없음 |
+     | `beginPeer` | `model.collaboration`, `model.accounts`, `model.latestUsage`, `conversations`, `picks.memberIDs(room:)`, `picks.autoOff`, `lock(of:)`, `label`, `heldTeam`, `holdMeeting`. 콜백에서 `peerAccount`로 리뷰어를 고르고 `peerAnswer`를 통해 `permits(_:room:)` 확인 | `changeTurn`으로 `peerFolded`, `activity`, `peerNotes` 변경 |
+     | `notePeerOutcome` | 없음 | 없음 |
+     | `endPeer` | `model.accounts` | 없음 |
+
+     host와 worker 모두 병렬 호출 전에 생성자에서 `peers`를 초기화한다. `turn.shared.peerSession`은 TurnContext에 있다.
+     `beginPeer`가 설정하고 `notePeerOutcome`·`peerInstruction`이 읽고 `endPeer`가 비운다.
+
    - 15-2 리뷰 카드: `reviewChanges`, `requestedReview`, `markReview` → PeerReview. SoloHost 구현은 Peer.swift `extension Discussion`에서
      PeerReview로 넘기기만(E2 줄 유지). `testPeerReview`가 경로를 지키고, 부족한 경우가 있으면 테스트 먼저.
    - 끝: Peer.swift `extension Discussion`에 몸통 없이 넘기는 줄만(G4 뒤 절반).

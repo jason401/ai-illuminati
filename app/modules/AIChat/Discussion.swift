@@ -80,6 +80,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         precondition(!isWorker, "a worker's goal calls go to its host")
         return GoalScheduler(host: self)
     }()
+    // Both initializers bind peers before concurrent replies or stand-in calls can race on first access.
+    private(set) lazy var peers = PeerReview(host: self)
     // For the open chat (a worker: always its own chat).
     var running: Bool {
         get { isWorker || runningRooms.contains(currentID) }
@@ -565,6 +567,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         let fresh = blanks.first ?? drafted.first ?? Conversation()
         store.conversations = [fresh] + drafted.filter { $0.id != fresh.id } + loaded.filter(\.hasContent)
         currentID = fresh.id
+        _ = peers
         navigationChange = navigation.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         store.removed = { [weak self] before in self?.chatsRemoved(before) }
@@ -599,6 +602,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         self.host = host; isWorker = true
         store.forward = host.store
         _ = parts   // Bind after setting isWorker so drafts and unread state stay with the host.
+        _ = peers
         storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         models = host.models; turn = TurnContext(models: host.models)   // startTurn replaces it; hidden meetings keep it
         routeJudge = host.routeJudge

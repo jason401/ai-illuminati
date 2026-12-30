@@ -15,13 +15,12 @@ protocol SplitSchedulerHost: AnyObject {
     var conversations: [Conversation] { get }
     var navigation: ChatNavigation { get }
     var runningRooms: Set<UUID> { get }
-    var stoppingRooms: Set<UUID> { get set }
-    var importingMaterials: Bool { get }
+    var hasSubRoomSlot: Bool { get }
     func conversation(_ room: UUID) -> Conversation
     func addChat(_ chat: Conversation)
     func change(_ id: UUID, save: Bool, _ edit: @escaping (inout Conversation) -> Void)
     func startTurn(room id: UUID, question: String, mentioned: [String], images: [ChatImage], forced: RouteChoice?, extra: String) -> String?
-    func runToken(_ room: UUID) -> DebateCancellation?
+    func stop(room: UUID) -> String?
     func changeTurn(_ id: UUID, _ index: Int, save: Bool, _ edit: @escaping (inout ChatTurn) -> Void)
     func enqueue(_ message: QueuedMessage, room: UUID)
 }
@@ -63,7 +62,7 @@ final class SplitScheduler {
     }
     func drainSubs() {
         guard let host else { return }
-        while let next = subWaiting.first, host.runningRooms.count < Discussion.maxRunning, !host.importingMaterials {
+        while let next = subWaiting.first, host.hasSubRoomSlot {
             subWaiting.removeFirst()
             guard let link = host.conversation(next.room).subOf, host.conversations.contains(where: { $0.id == next.room }) else { continue }
             let account = host.conversation(next.room).configuration?.soloAccountID
@@ -125,7 +124,7 @@ final class SplitScheduler {
         subWaiting.removeAll { $0.room == room }
         guard let host else { return }
         host.change(room, save: true) { $0.queued = nil }
-        if host.runningRooms.contains(room), let token = host.runToken(room) { host.stoppingRooms.insert(room); token.cancel() }
+        _ = host.stop(room: room)
     }
 
     // Once per split: every part ended (reported, blocked, failed, cancelled), no sub-room answering, the main room not

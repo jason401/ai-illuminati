@@ -35,4 +35,37 @@ public struct SyncSnapshot: Codable, Equatable {
         self.origin = origin
         self.enterpriseLock = enterpriseLock
     }
+
+    // Use the same rules when exporting and when continuing a copy from an older Mac.
+    static func portable(_ turn: ChatTurn, pictures: inout Int) -> ChatTurn {
+        var t = turn
+        func withoutImages(_ entry: ChatTurn.Entry) -> ChatTurn.Entry {
+            var e = entry
+            pictures += e.images?.count ?? 0
+            e.images = nil
+            return e
+        }
+        pictures += (t.images?.count ?? 0) + (t.finalImages?.count ?? 0)
+        t.images = nil; t.finalImages = nil
+        t.entries = t.entries.map(withoutImages)
+        t.moreAnswers = t.moreAnswers?.map(withoutImages)
+        t.peerNotes = t.peerNotes?.map(withoutImages)
+        t.backupPath = nil; t.workspaceChanges = nil; t.projectLog = nil; t.macLog = nil; t.artifact = nil
+        t.tasks = t.tasks?.map { var task = $0; task.output = nil; task.expectedFiles = nil; return task }
+        t.partial = nil; t.partialBy = nil; t.partials = nil; t.activity = nil; t.status = ""
+        return t
+    }
+
+    func localChat(device: String, deviceName: String, modes: [Int]) -> Conversation {
+        var chat = Conversation()
+        chat.title = title
+        var ignored = 0
+        chat.turns = turns.map { Self.portable($0, pictures: &ignored) }
+        chat.summary = summary
+        chat.configuration = ChatConfiguration(mode: modes.contains(mode) ? mode : (modes.first ?? 0), modeVersion: 2)
+        chat.enterpriseLock = enterpriseLock
+        chat.origin = SyncOrigin(device: device, deviceName: deviceName, chat: id, lastTurn: turns.last?.id,
+                                 contentAt: updatedAt, importedAt: Date())
+        return chat
+    }
 }

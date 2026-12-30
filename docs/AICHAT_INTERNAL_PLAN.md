@@ -586,7 +586,7 @@ protocol RunHost: AnyObject {
 - 위임 화면(E5d 뒤): SubRoomViews.swift의 `extension Discussion`(위임 기록을 읽는 화면 함수와 `allowForSplit`)과 AgentRooms.swift(Claude의 subagent
   기록). `splitRecords`·`splitPlans`를 화면용 ObservableObject(예: `SplitBoard`)로 따로 두면 SubRoomViews의 읽기 함수가 그 타입으로 갈 수 있다.
   `DelegateLink.host`(Discussion)를 좁히는 것도 그때 같이 본다(이유는 7 E5d (2/2)).
-- **라운드 8 끝에 남은 E2 `own` 줄과 이유(8-8 확인)**. 모두 실행이 아니다(실행 파일의 줄은 다 빠짐, I2). 가드의 이유 글은 hash 대상이라
+- **라운드 16 기준 E2 `own` 16개와 이유**. 모두 실행이 아니다(실행 파일의 줄은 다 빠짐, I2). 가드의 이유 글은 hash 대상이라
   그대로 두고, 지금 이유는 여기 적는다.
   | 파일 | 남은 것 | 남는 이유 |
   |---|---|---|
@@ -594,17 +594,17 @@ protocol RunHost: AnyObject {
   | Attachments | 그림 첨부·붙여넣기·지우기, `selectImageLeader`, `requestDebate`, 작업 폴더 수준·Undo | 입력창의 `@Published` 상태(`pendingImages`)와 채팅 모델 호출(RunHost `requestDebate`: Enterprise·picks·세션) |
   | ChatFind | 채팅 안 찾기, 턴으로 이동 | `navigation`과 대화 목록을 같이 읽는 화면 동작 |
   | ChatSearch | `openResult` | 사이드바 검색 결과를 열기: 화면 이동 |
-  | ChatTools | `linkChatTools`·job wake | search_chats/read_chat 도구와 job_start 끝을 채팅에 연결(채팅 목록·`startTurn`) |
-  | DeviceSync | 상태 턴 파일, `saveState`, 다른 Mac 채팅 열기·이어 하기 | 채팅 목록·열린 채팅을 바꿈(aichat-split-measure "Sync" 3번) |
+  | ChatTools | 도구 연결·재개 요청 전달·실패 표시 해제 | 채팅 목록과 화면을 연결한다. 종료 알림, 중복 방지와 대기는 `JobWakes`가 맡는다 |
+  | DeviceSync | 다른 Mac 채팅 열기·이어 하기·공유 선택 | 채팅 목록과 화면을 바꾼다. 저장 상태는 `ChatStateTurn`, 새 대화 변환은 `SyncSnapshot`이 맡는다 |
   | Enterprise | `lock`·`permits`·잠금 바꾸기·`memoryLock` | 채팅의 Enterprise 잠금 확인과 카드(RunHost `permits`, SoloHost `lock(of:)`) |
-  | Peer | ask_ai 세션·리뷰어·`reviewChanges`·`markReview` | 멤버·세션·사용량을 읽고 리뷰 카드를 씀(SoloHost 줄) |
+  | Peer | `PeerHost` 연결·저장된 대화 조회·카드 제목 | 검수는 `PeerReview`가 실행한다. 여러 화면이 제목 규칙을 공유한다 |
   | ProjectChat | TODO 열기, 승인 채팅 이름, 프로젝트·문서 프로젝트 연결, 채팅 옮기기, full auto, 메모리 범위 | 실행은 `ProjectSoloRun`으로 나감(8-7). 남은 것은 채팅 목록·설정 바꾸기 |
   | ProjectCreate | 프로젝트 만들기·연결 끊기·작업 폴더 바꾸기 | 채팅의 workspace와 잠금을 바꾸는 화면·메뉴 동작 |
   | RoomDocuments | 세션 다시 시작, 자료 고르기·첨부 | 파일 고르기 창과 채팅 세션 |
   | Route | 판정, busy 카드, 다시 하기, 요약 접기 | 채팅 목록·화면·판정을 읽음(위 Route·ProjectChat 항목) |
   | SidebarProjects | `openBoard`·TODO 패널 | 창의 화면 상태(`viewingBoard`, public) |
   | SpaceView | Space 열기·만들기·고치기, 답의 Space, Space 잠금 | Space 화면 동작과 다른 채팅을 읽는 잠금(E5e1) |
-  | SubRoomViews | 위임 기록 읽기·카드·`allowForSplit` | Discussion의 `@Published` `splitRecords`·`splitPlans`를 읽는 화면 함수(7 E5d (2/2)) |
+  | SubRoomViews | 위임 카드·`allowForSplit`·조회 전달 | 승인과 화면 동작은 채팅이 맡고, 위임 기록과 계획 관찰 및 조회는 `SplitBoard`가 맡는다 |
   | TodoChatsApp | `TodoChats` 따르기 | TodoScheduler(AIProjects)의 seam: Discussion이 그 protocol을 따름(P0) |
 
 
@@ -929,12 +929,47 @@ protocol RunHost: AnyObject {
    - 16-2 job wake와 마감: ChatTools `jobWakeWaiting`과 깨우기를 주인 하나(예: `JobWakes`, host 전용)로. 남은 `extension Discussion`
      파일을 "화면 동작이라 남김 / 옮김"으로 판정해 7.1 표 갱신. 0.1의 I2·I4와 G1~G6을 하나씩 다시 판정해 이 절 끝에 "라운드 16 끝"으로 적는다.
 
+**라운드 16 구조 정리 (2026-12-30)**
+
+- I2·G5를 확인했다. 7.1 표의 16개 파일만 남았다. G1~G3의 역할 판정, 목록 추가 위치, 이전 계산 함수 호출도 다시 확인했다.
+- I4·G4의 역할 분리는 진행됐다. `ChatPicks`와 `PeerReview`가 선택과 검수를 맡는다. 다만 `Discussion`은 여전히 턴 시작, 화면에 보이는 실행 상태, 저장 대화 조회와 공용 제목 처리도 한다. worker도 여전히 Discussion이다.
+- `RunScheduler`가 방마다 worker와 중단 뒤 전송 여부를 한 기록으로 관리한다. 중단 토큰과 추가 입력은 그 worker의 턴에서 읽는다. 이전 worker의 지연된 중단·완료 통지는 새 답변에 적용하지 않는다.
+- 일반 작업은 하위방 예약을 제외하고, 하위방은 전체 한도까지 사용한다. `JobWakes`도 시작 시점과 같은 기준으로 대기 여부를 정한다.
+- 전체 검사에서 가상 Mac을 쓰는 MLX 검사는 6단계에서 10단계로 옮겼다. 8~9단계와 병행하고 선택 검사에서도 실행한다. 이전 기록과 비교할 때는 6단계 시간만 보지 말고 전체 시간을 비교한다.
+- G6 확인 결과: 변경을 합친 최종 코드로 전체 검사 통과(328.6초, 앱 검사 170개, 실제 accounts.json 변경 없음). 각 변경마다 전체 검사를 따로 완료한 것은 아니다. 사이드바 별도 측정은 20개·700개 대화 각 3회 모두 스트리밍 200회에 목록 2회, 입력과 hover에 0회였다. 설치 앱 수동 확인은 하지 않았다.
+
 **순서 이유**: 11은 weak host 구멍이라 먼저. 12는 6.5 "목록 주인은 Store"의 끝이고 16의 DeviceSync·SplitBoard와 닿음. 13은 picks·Peer 코드가
 부르는 static이라 14·15 앞(옮길 코드가 이미 값 타입을 부름). 14가 15 앞: `beginPeer`가 `memberIDs(room:)`를, `peerAccount`가 picks를 읽어서
 ChatPicks가 먼저 있으면 PeerHost가 좁아진다.
 **사용자 결정으로 남긴 것**: E2 `own` 줄 줄이기(파일이 0이 될 때만, 가드 변경), worker를 값으로(16 뒤), 실기 확인(7-1·7-5·8-2·8-7·9-1~9-5).
 
 ---
+
+### 7.5 저장과 기기 간 동기화 (2026-12-30)
+
+| 동작 | 담당 | 지킬 규칙 |
+|---|---|---|
+| 로컬 저장·읽기 | `ChatStore` | 파일 교체에 성공한 뒤에만 `links.saved`를 호출한다. 일반 읽기에는 모델 별칭을 적용하고 마이그레이션은 원래 ID를 읽는다. |
+| 채팅 사본 만들기·이어가기 | `SyncSnapshot.portable`·`localChat` | 양쪽에서 이미지 참조·작업 경로·미완성 출력을 제거한다. 본문과 Enterprise 잠금은 유지한다. 본문 안에 사용자가 쓴 경로까지 지우지는 않는다. |
+| 채팅 창 | `Discussion.openRemote`·`continueFromDevice` | 선택한 사본의 읽기 결과만 표시한다. 이어가면 새 로컬 ID와 세션을 쓴다. |
+| 지연 저장·전체 대조 | `DeviceSync.flushPending`·`enqueue` | 공유 해제·폴더 변경·사본 삭제 시 대기 묶음을 비운다. 이미 파일 작업 큐에 들어간 쓰기는 순서대로 마친다. |
+| 기기 폴더 정리 | `DeviceSync.cleanCopies` | 자동 정리는 앱의 UUID 파일명만 대상으로 삼고 로컬에 아직 존재하는 미판독 대화는 보존한다. 사용자가 사본 삭제를 선택하면 기기 정보와 iCloud 대기 항목도 정리한다. 폴더는 비어 있을 때만 지운다. |
+| 지식 검토 연결 | `DeviceSync.connectKnowledge` | 검토할 대화 ID를 제공하는 함수만 `KnowledgeSync.start`에 전달한다. |
+
+검증 위치는 `tools/tests/chat_links.swift`와 `tools/tests/device_sync.swift`다. 임시 홈에 가상 기기 폴더를 만들며 실제 iCloud 전송, 여러 Mac 사이의 네트워크 지연은 재현하지 않는다.
+
+### 7.6 다음 유지보수 작업 계획
+
+현재 동작과 저장 형식은 유지한다. Coordinator 도입과 Goal·TODO·회의·검수의 자동 실행 정책 변경은 이 계획에서 제외한다.
+
+| 순서 | 변경 범위 | 완료 기준 |
+|---|---|---|
+| 3-1 | `Discussion.startTurn`에서 참여자·실행 방식 결정과 실제 실행을 분리한다. 기존 `runChoice`를 재사용한다. | 일반 질문, 직접 지목, 회의, 프로젝트, TODO에서 같은 입력에 같은 참여자와 실행 방식이 선택된다. 거절된 요청은 실행 자리를 차지하지 않는다. |
+| 3-2 | `Discussion.finish`는 답변 저장, `RunScheduler.runFinished`는 실행 종료와 후속 작업을 맡도록 호출 순서를 정리한다. | 성공·실패·중단·지금 보내기 각각에서 종료 처리는 한 번만 일어난다. 이전 작업의 늦은 응답은 새 작업과 대기열에 영향을 주지 않는다. |
+| 3-3 | 일반 채팅부터 작업용 `Discussion` 복사본이 실제로 쓰는 값과 화면 상태를 구분한다. `TurnContext`와 기존 실행 타입으로 대체 가능한 의존성부터 줄인다. | 두 방에서 동시 실행하며 방을 전환해도 초안·첨부·답변·중단이 원래 방에 남는다. 사이드바 다시 그리기 횟수도 비교한다. |
+| 4 | 로컬 저장 실패를 사용자에게 알리는 방법과 재시도 범위를 정한다. 두 Mac에서 공유 해제, 폴더 변경, 사본 삭제, 오프라인 복귀를 점검한다. | 임시 대화만 사용해 실패 후 원본 보존과 재시도를 검증하고, 실제 기기 결과와 자동 검사 결과를 구분해 기록한다. |
+
+단계마다 독립적으로 되돌릴 수 있게 변경을 나눈다. 기존 검사와 권한 규칙을 유지한다. 자동화 시간은 별도로 작은 작업의 AI 호출 수, 테스트 시간, 검수 대기 시간을 나누어 측정한 뒤 정책 변경 여부를 판단한다.
 
 ## 8. E6 재측정 → `AIKnowledge` GO/NO-GO (판정)
 

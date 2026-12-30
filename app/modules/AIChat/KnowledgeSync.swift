@@ -129,18 +129,9 @@ final class KnowledgeSync {
 
     // The app only (DeviceSync.start): a pass after skill, memory or settings changes, at DeviceSync's scan interval and
     // when the app comes forward (the other Macs' changes come in then); only the review Mac holds the reviews.
-    func start(discussion: Discussion) {
+    func start(shareable: @escaping () -> Set<UUID>) {
         guard subscriptions.isEmpty else { return }
-        shareable = { [weak discussion] in
-            guard let discussion else { return [] }
-            return Set(KnowledgeReviewLink.eligible(discussion).filter { !$0.inProject && $0.row.origin == nil }.map(\.row.id))
-        }
-        KnowledgeReviewLink.isReviewHost = { [weak self] in self?.isReviewHost ?? true }
-        KnowledgeReviewLink.takesSynced = { [weak self] in self?.sync.settings.syncsKnowledge ?? true }
-        KnowledgeReviewLink.sharedUsage = { [weak self] in
-            guard let self else { return [] }
-            return self.sharedUsage()
-        }
+        self.shareable = shareable
         let ticker = Timer(timeInterval: DeviceSync.interval, repeats: true) { [weak self] _ in self?.wake() }
         ticker.tolerance = 30
         RunLoop.main.add(ticker, forMode: .common)

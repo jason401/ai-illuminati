@@ -203,8 +203,61 @@ func testDeviceSync() {
     expect(first.contains("Goal: long lenses") && first.contains("QUESTION-TWO") && first.contains("QUESTION-FIVE"), "the new session starts from the state and the turns after it")
     expect(!first.contains("QUESTION-ONE") && first.contains(ChatStateFiles.historyFile(longID).path), "earlier turns stay in the history file")
     expect(here.current.turns.last?.final == "Next answer", "the continued chat answers here")
+    testSyncCleanup(folder: folder, chat: chat)
     testMacConnection(folder: folder)
     print("PASS: chats from other Macs: own folder only, chosen chats, no paths or pictures, Enterprise kept off, broken/newer/downloading copies, continue as a new chat with state")
+}
+
+private func testSyncCleanup(folder: URL, chat: Conversation) {
+    let fm = FileManager.default
+    var settings = DeviceSyncSettings(); settings.enabled = true; settings.folder = folder.path
+    let sync = DeviceSync(deviceID: "cleanup", persist: false, settings: settings)
+    sync.conversations = { [chat] }
+    let file = sync.myChats.appendingPathComponent(chat.id.uuidString + ".json")
+    expect(sync.publish(chat), "a chat is present before disabling sharing")
+    let original = try! Data(contentsOf: file)
+    var legacy = try! DeviceSync.decoder().decode(SyncSnapshot.self, from: original)
+    legacy.turns[0].backupPath = "/old-mac/backup"
+    legacy.turns[0].peerNotes = [ChatTurn.Entry(round: 1, speaker: "peer", text: "keep", failed: false,
+                                               images: [ChatImage(conversationID: chat.id, name: "private.png")])]
+    let restored = legacy.localChat(device: "other", deviceName: "", modes: [0])
+    expect(restored.turns[0].backupPath == nil && restored.turns[0].peerNotes?.first?.text == "keep"
+           && restored.turns[0].peerNotes?.first?.images == nil, "continuing keeps peer text without remote files")
+    sync.noteSaved(chat)
+    sync.settings.enabled = false
+    sync.flushPending(); sync.waitForWrites()
+    expect((try? Data(contentsOf: file)) == original, "turn off and keep copies cancels delayed cleanup")
+
+    sync.settings.enabled = true
+    sync.waitForWrites()
+    let other = sync.myChats.appendingPathComponent("notes.json")
+    let directory = sync.myChats.appendingPathComponent(UUID().uuidString + ".json")
+    try! original.write(to: other)
+    try! fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let child = directory.appendingPathComponent("keep.txt")
+    try! original.write(to: child)
+    sync.reconcile(); sync.waitForWrites()
+    expect(fm.fileExists(atPath: other.path) && fm.fileExists(atPath: child.path), "automatic cleanup only removes individual chat files")
+    let wrong = RemoteChat(device: "cleanup", deviceName: "", chat: UUID(), title: "", updatedAt: nil, school: false, status: .ready, file: file)
+    expect(DeviceSync.load(wrong) == nil, "a different chat at the selected path cannot be opened")
+
+    sync.noteSaved(chat)
+    sync.removeMine(); sync.flushPending(); sync.waitForWrites()
+    expect(!fm.fileExists(atPath: file.path), "a queued save cannot recreate explicitly removed copies")
+
+    expect(fm.fileExists(atPath: other.path) && fm.fileExists(atPath: child.path), "explicit cleanup leaves unrelated files intact")
+    try! fm.removeItem(at: sync.myChats)
+    let outside = folder.appendingPathComponent("outside")
+    try! fm.createDirectory(at: outside, withIntermediateDirectories: true)
+    try! fm.createDirectory(at: sync.myFolder, withIntermediateDirectories: true)
+    try! fm.createSymbolicLink(at: sync.myChats, withDestinationURL: outside)
+    let protected = outside.appendingPathComponent(file.lastPathComponent)
+    try! original.write(to: protected)
+    sync.noteDeleted(chat.id); sync.waitForWrites()
+    expect((try? Data(contentsOf: protected)) == original, "a linked chats directory cannot redirect deletion")
+    sync.conversations = { [] }
+    sync.reconcile(); sync.waitForWrites()
+    expect((try? Data(contentsOf: protected)) == original, "cleanup skips a redirected directory")
 }
 
 /// Other Macs → connect: a Mac with its phone page on leaves remote.json only while "Let my other Macs connect" is on;

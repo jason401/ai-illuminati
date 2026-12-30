@@ -165,71 +165,13 @@ extension Discussion {
         ProjectCenter.shared.preapproved = { DelegateLink.shared.preapproved($0) }
         // ask_user / run_outside_sandbox end with the room's answer (Esc, Stop).
         AskLink.shared.answerToken = { [weak self] in self?.runToken($0) }
-        // A job (job_start) ended: one line under the answer that started it, else the chat's newest answer;
-        // when started with wake: true, send one follow-up turn to the AI that started it.
-        if let jobEnded { NotificationCenter.default.removeObserver(jobEnded) }
-        jobEnded = NotificationCenter.default.addObserver(forName: .projectJobEnded, object: nil, queue: .main) { [weak self] note in
-            guard let self, let room = note.userInfo?["room"] as? UUID, let line = note.userInfo?["line"] as? String,
-                  let chat = self.conversations.first(where: { $0.id == room }) else { return }
-            if !chat.turns.isEmpty {
-                let index = (note.userInfo?["turn"] as? UUID).flatMap { turn in chat.turns.firstIndex { $0.id == turn } } ?? chat.turns.count - 1
-                self.changeTurn(room, index, save: true) { $0.jobNotes = ($0.jobNotes ?? []) + [line] }
-                // Failed (not stopped by the AI): the inbox shows it on the chat's newest answer until the user replies.
-                if note.userInfo?["failed"] as? Bool == true {
-                    self.changeTurn(room, chat.turns.count - 1, save: true) { $0.jobFailures = ($0.jobFailures ?? []) + [line] }
-                }
-            }
-            if note.userInfo?["wake"] as? Bool == true {
-                self.wakeForJob(room: room, info: note.userInfo ?? [:])
-            }
-        }
+        jobWakes.watch(self)
         JobLink.shared.resume()
         linkProjectMaker()
     }
 
-    // One follow-up turn when a job started with wake: true ends, addressed to the AI that started it.
-    // Once per job, skipped for deleted chats, queued when the chat is answering or no work slot is free.
-    func wakeForJob(room: UUID, info: [AnyHashable: Any]) {
-        guard isHost, let chat = conversations.first(where: { $0.id == room }), room != Self.legacyHistoryRoom else { return }
-        let jobID = info["id"] as? String ?? ""
-        if !jobID.isEmpty, !wokenJobs.insert(jobID).inserted { return }
-        let line = info["line"] as? String ?? ""
-        let statusLine = info["status"] as? String ?? line
-        let logPath = info["logPath"] as? String
-        let logTail = (info["log"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        var body = L("백그라운드 작업이 끝났어요. 결과를 확인하고 이어서 진행해 주세요.", "A background job ended. Check the result and continue.")
-            + "\n" + statusLine
-        if let logPath, !logPath.isEmpty { body += "\nLog: " + logPath }
-        if !logTail.isEmpty { body += "\n--- last lines ---\n" + String(logTail.suffix(4000)) }
-        let asker = (info["asker"] as? String).flatMap { id in
-            model.accounts.first { $0.id == id && Enterprise.permits($0, lock: chat.enterpriseLock) }
-        }
-        let mentioned = asker.map { [$0.id] } ?? []
-        let forced: RouteChoice? = chat.workspace?.project != nil ? .work : nil
-        let plain = configuration(of: room).mode == 0
-        let queuedText = (plain ? asker.map { "@" + label($0) + " " + body } : nil) ?? body
-        let queued = QueuedMessage(text: queuedText, mentions: mentioned.isEmpty ? nil : mentioned, route: forced?.rawValue)
-        if runningRooms.contains(room) {
-            change(room, save: true) { $0.queued = ($0.queued ?? []) + [queued] }
-            return
-        }
-        if startTurn(room: room, question: body, mentioned: mentioned, forced: forced) != nil {
-            let kept = chat.subOf == nil ? splits.subWaiting.count : 0
-            if runningRooms.count + kept >= Self.maxRunning || importingMaterials {
-                change(room, save: true) { $0.queued = ($0.queued ?? []) + [queued] }
-                jobWakeWaiting.insert(room)
-            }
-        }
-    }
-
     func drainJobWakes() {
-        guard isHost, !jobWakeWaiting.isEmpty else { return }
-        for room in Array(jobWakeWaiting) {
-            guard conversations.contains(where: { $0.id == room }) else { jobWakeWaiting.remove(room); continue }
-            guard !runningRooms.contains(room) else { continue }
-            if (conversation(room).queued ?? []).isEmpty { jobWakeWaiting.remove(room); continue }
-            if flushQueue(room) == nil { jobWakeWaiting.remove(room) }
-        }
+        if isHost { jobWakes.drain(self) }
     }
 
     // A failed job taken out of the inbox (the answer's job notes stay).
@@ -243,5 +185,85 @@ extension Conversation {
     public var projectSummary: ProjectChatSummary {
         ProjectChatSummary(id: id, updatedAt: updatedAt, project: workspace?.project, lock: enterpriseLock, enterprise: isEnterprise,
                            openTurn: turns.last.flatMap { $0.answeredAt == nil ? $0.id : nil })
+    }
+}
+
+// A host owns one observer and one queue for background-job follow-ups.
+final class JobWakes {
+    private var jobEnded: NSObjectProtocol?
+    private var wokenJobs: Set<String> = []
+    private var jobWakeWaiting: Set<UUID> = []
+
+    deinit { stopWatching() }
+
+    func stopWatching() {
+        if let jobEnded { NotificationCenter.default.removeObserver(jobEnded) }
+        jobEnded = nil
+    }
+
+    func watch(_ host: Discussion) {
+        guard host.isHost else { return }
+        // A job (job_start) ended: one line under the answer that started it, else the chat's newest answer;
+        // when started with wake: true, send one follow-up turn to the AI that started it.
+        stopWatching()
+        jobEnded = NotificationCenter.default.addObserver(forName: .projectJobEnded, object: nil, queue: .main) { [weak self, weak host] note in
+            guard let self, let host, let room = note.userInfo?["room"] as? UUID, let line = note.userInfo?["line"] as? String,
+                  let chat = host.conversations.first(where: { $0.id == room }) else { return }
+            if !chat.turns.isEmpty {
+                let index = (note.userInfo?["turn"] as? UUID).flatMap { turn in chat.turns.firstIndex { $0.id == turn } } ?? chat.turns.count - 1
+                host.changeTurn(room, index, save: true) { $0.jobNotes = ($0.jobNotes ?? []) + [line] }
+                // Failed (not stopped by the AI): the inbox shows it on the chat's newest answer until the user replies.
+                if note.userInfo?["failed"] as? Bool == true {
+                    host.changeTurn(room, chat.turns.count - 1, save: true) { $0.jobFailures = ($0.jobFailures ?? []) + [line] }
+                }
+            }
+            if note.userInfo?["wake"] as? Bool == true {
+                self.wakeForJob(host, room: room, info: note.userInfo ?? [:])
+            }
+        }
+    }
+
+    // One follow-up turn when a job started with wake: true ends, addressed to the AI that started it.
+    // Once per job, skipped for deleted chats, queued when the chat is answering or no work slot is free.
+    private func wakeForJob(_ host: Discussion, room: UUID, info: [AnyHashable: Any]) {
+        guard let chat = host.conversations.first(where: { $0.id == room }), room != Discussion.legacyHistoryRoom else { return }
+        let jobID = info["id"] as? String ?? ""
+        if !jobID.isEmpty, !wokenJobs.insert(jobID).inserted { return }
+        let line = info["line"] as? String ?? ""
+        let statusLine = info["status"] as? String ?? line
+        let logPath = info["logPath"] as? String
+        let logTail = (info["log"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = L("백그라운드 작업이 끝났어요. 결과를 확인하고 이어서 진행해 주세요.", "A background job ended. Check the result and continue.")
+            + "\n" + statusLine
+        if let logPath, !logPath.isEmpty { body += "\nLog: " + logPath }
+        if !logTail.isEmpty { body += "\n--- last lines ---\n" + String(logTail.suffix(4000)) }
+        let asker = (info["asker"] as? String).flatMap { id in
+            host.model.accounts.first { $0.id == id && Enterprise.permits($0, lock: chat.enterpriseLock) }
+        }
+        let mentioned = asker.map { [$0.id] } ?? []
+        let forced: RouteChoice? = chat.workspace?.project != nil ? .work : nil
+        let plain = host.configuration(of: room).mode == 0
+        let queuedText = (plain ? asker.map { "@" + host.label($0) + " " + body } : nil) ?? body
+        let queued = QueuedMessage(text: queuedText, mentions: mentioned.isEmpty ? nil : mentioned, route: forced?.rawValue)
+        if host.runningRooms.contains(room) {
+            host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [queued] }
+            return
+        }
+        if host.startTurn(room: room, question: body, mentioned: mentioned, forced: forced) != nil {
+            if !host.hasWorkSlot(for: chat) {
+                host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [queued] }
+                jobWakeWaiting.insert(room)
+            }
+        }
+    }
+
+    func drain(_ host: Discussion) {
+        guard !jobWakeWaiting.isEmpty else { return }
+        for room in Array(jobWakeWaiting) {
+            guard host.conversations.contains(where: { $0.id == room }) else { jobWakeWaiting.remove(room); continue }
+            guard !host.runningRooms.contains(room) else { continue }
+            if (host.conversation(room).queued ?? []).isEmpty { jobWakeWaiting.remove(room); continue }
+            if host.flushQueue(room) == nil { jobWakeWaiting.remove(room) }
+        }
     }
 }

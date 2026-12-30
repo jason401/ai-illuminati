@@ -472,23 +472,26 @@ public enum ChatStore {
     }
     public static var links = Links()
 
-    public static func loadAll() -> [Conversation] {
+    // Migration needs original IDs, so apply model aliases only in loadAll.
+    private static func readChats<T>(_ transform: (Conversation) -> T?) -> [T] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let files = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
-        return files.filter { $0.hasSuffix(".json") }
-            .compactMap { try? decoder.decode(Conversation.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/" + $0))) }
-            .map { $0.illuminatiAliased() }
-            .sorted { $0.updatedAt > $1.updatedAt }
+        return files.compactMap { name in
+            guard name.hasSuffix(".json"),
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: dir + "/" + name)),
+                  let chat = try? decoder.decode(Conversation.self, from: data) else { return nil }
+            return transform(chat)
+        }
+    }
+
+    public static func loadAll() -> [Conversation] {
+        readChats { $0.illuminatiAliased() }.sorted { $0.updatedAt > $1.updatedAt }
     }
 
     // The old local model each chat's last local answer came from (the move to Illuminati keeps it as the chat's model).
     public static func lastLocalModels(_ ids: [String]) -> [(room: String, model: String)] {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
-        return files.filter { $0.hasSuffix(".json") }.compactMap { name in
-            guard let chat = try? decoder.decode(Conversation.self, from: Data(contentsOf: URL(fileURLWithPath: dir + "/" + name))) else { return nil }
+        readChats { chat in
             let config = chat.configuration
             let picked = [config?.leadID, config?.soloAccountID].compactMap { $0 }.first { ids.contains($0) }
             let answered = chat.turns.reversed().lazy.flatMap { turn in
@@ -505,7 +508,9 @@ public enum ChatStore {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted]
         let file = URL(fileURLWithPath: dir + "/\(conversation.id.uuidString).json")
-        try? encoder.encode(conversation).write(to: file, options: .atomic)
+        // A failed write must not announce an unsaved revision to other Macs.
+        do { try encoder.encode(conversation).write(to: file, options: .atomic) }
+        catch { return }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         links.saved(conversation)
     }

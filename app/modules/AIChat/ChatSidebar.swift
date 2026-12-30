@@ -39,7 +39,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         SidebarCount.body += 1
         let expiries = feed.state.rows.compactMap { row -> Date? in
             guard row.splitBadge == .done, let split = discussion.splitRecords[row.id]?.last, split.closed else { return nil }
-            return Discussion.doneEnds(split)
+            return SplitBoard.doneEnds(split)
         }
         return TimelineView(SidebarClock(expiries: expiries)) { _ in SidebarCount.timed { sidebar() } }
     }

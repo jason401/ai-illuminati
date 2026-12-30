@@ -45,32 +45,31 @@ extension Split.Part {
     }
 }
 
-extension Discussion {
-    func watchSplits() {
-        guard isHost, splitWatch == nil else { return }
-        for room in SplitStore.shared.rooms() { splitRecords[room] = SplitStore.shared.splits(room) }
+// Main-thread display state only. SplitStore owns the persisted records.
+final class SplitBoard: ObservableObject {
+    @Published var records: [UUID: [Split]] = [:]
+    @Published var plans: [UUID: Split] = [:]
+    private var splitWatch: NSObjectProtocol?
+
+    deinit { if let splitWatch { NotificationCenter.default.removeObserver(splitWatch) } }
+
+    func watch() {
+        guard splitWatch == nil else { return }
+        for room in SplitStore.shared.rooms() { records[room] = SplitStore.shared.splits(room) }
         splitWatch = NotificationCenter.default.addObserver(forName: SplitStore.changed, object: nil, queue: .main) { [weak self] note in
             guard let self, let room = note.userInfo?["room"] as? UUID else { return }
-            self.splitRecords[room] = SplitStore.shared.splits(room)
+            self.records[room] = SplitStore.shared.splits(room)
         }
     }
     // Splits the main room's cards show: not closed yet (closed ones keep their notes in the chat).
-    func openSplits(_ main: UUID) -> [Split] { (splitRecords[main] ?? []).filter { !$0.closed } }
-    func subLink(_ room: UUID) -> SubRoomLink? { conversations.first { $0.id == room }?.subOf }
-    // Where a request is answered: a sub-room's in its main room (its own chat is hidden).
-    public func approvalHome(_ room: UUID) -> UUID { subLink(room)?.room ?? room }
-    // The sub-rooms' requests, for their main room's gathered card.
-    func gatheredApprovals(_ main: UUID, _ requests: [ProjectApproval]) -> [ProjectApproval] {
-        requests.filter { subLink($0.room)?.room == main }
-    }
-
+    func openSplits(_ main: UUID) -> [Split] { (records[main] ?? []).filter { !$0.closed } }
     // The sidebar's mark on a main room: a split or a sub-room waiting for approval, sub-rooms working, or the newest
     // split done (every part reported or merged). A closed one keeps Done until the main room is opened, at most an hour
     // after its last part ended (it was a day from the split's start, which looked stuck, 2026-12-03).
     static let doneShown: TimeInterval = 3600
-    func splitBadge(_ main: UUID, requests: [ProjectApproval], now: Date = Date()) -> SplitBadge? {
-        if requests.contains(where: { splitPlans[$0.id]?.room == main || subLink($0.room)?.room == main }) { return .waiting }
-        guard let split = splitRecords[main]?.last else { return nil }
+    func splitBadge(_ main: UUID, requests: [ProjectApproval], now: Date, subLink: (UUID) -> SubRoomLink?) -> SplitBadge? {
+        if requests.contains(where: { plans[$0.id]?.room == main || subLink($0.room)?.room == main }) { return .waiting }
+        guard let split = records[main]?.last else { return nil }
         let working = split.parts.filter { !$0.ended || $0.live }.count
         if !split.closed, working > 0 { return .working(working) }
         guard split.parts.allSatisfy({ [.reported, .merged].contains($0.state) }) else { return nil }
@@ -80,6 +79,26 @@ extension Discussion {
     static func doneEnds(_ split: Split) -> Date {
         (split.parts.compactMap(\.finished).max() ?? split.created).addingTimeInterval(doneShown)
     }
+    func part(_ link: SubRoomLink) -> Split.Part? {
+        records[link.room]?.first { $0.id == link.split }?.parts.first { $0.n == link.n }
+    }
+
+}
+
+extension Discussion {
+    func openSplits(_ main: UUID) -> [Split] { splitBoard.openSplits(main) }
+    func part(_ link: SubRoomLink) -> Split.Part? { splitBoard.part(link) }
+    func splitBadge(_ main: UUID, requests: [ProjectApproval], now: Date = Date()) -> SplitBadge? {
+        splitBoard.splitBadge(main, requests: requests, now: now, subLink: subLink)
+    }
+    func subLink(_ room: UUID) -> SubRoomLink? { conversations.first { $0.id == room }?.subOf }
+    // Where a request is answered: a sub-room's in its main room (its own chat is hidden).
+    public func approvalHome(_ room: UUID) -> UUID { subLink(room)?.room ?? room }
+    // The sub-rooms' requests, for their main room's gathered card.
+    func gatheredApprovals(_ main: UUID, _ requests: [ProjectApproval]) -> [ProjectApproval] {
+        requests.filter { subLink($0.room)?.room == main }
+    }
+
     // The user opened `room`: a closed split's Done there has been seen.
     func splitSeen(_ room: UUID) {
         guard isHost, let split = splitRecords[room]?.last, split.closed, split.seen != true else { return }
@@ -89,10 +108,6 @@ extension Discussion {
     func subRooms(of main: UUID) -> [Conversation] {
         conversations.filter { $0.subOf?.room == main }.sorted { ($0.createdAt, $0.subOf?.n ?? 0) < ($1.createdAt, $1.subOf?.n ?? 0) }
     }
-    func part(_ link: SubRoomLink) -> Split.Part? {
-        splitRecords[link.room]?.first { $0.id == link.split }?.parts.first { $0.n == link.n }
-    }
-
     // "Allow for this split": the same command (CommandIdentity key) from any sub-room of this split runs without asking
     // until the split closes; a changed script, config or argument asks again.
     func allowForSplit(_ request: ProjectApproval) {

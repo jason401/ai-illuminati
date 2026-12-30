@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import AIAccounts
 import AIChatRecords
 import AILocalization
@@ -449,8 +450,17 @@ func testSubRoomScreens() {
     part.tree = SubWork.Tree(path: repo, branch: "sub/scr/1", base: "")
     var two = Split.Part(n: 2, room: UUID(), goal: "Cards", owned: ["app/y.swift"], forbidden: [], interfaces: "", done: "tests pass")
     two.state = .reported; two.sha = "abc1234def"
+    var displayChanged = false
+    let displayWatch = chat.objectWillChange.sink { displayChanged = true }
     SplitStore.shared.update(main.id) { $0 = [Split(id: "scr", room: main.id, repo: repo, common: binding.common, auto: false, parts: [part, two])] }
     spin(2) { chat.splitRecords[main.id]?.first?.parts.count == 2 }
+    expect(displayChanged, "a split-store update reaches observers of the chat window")
+    displayChanged = false
+    let requestID = UUID()
+    chat.splitPlans[requestID] = chat.splitRecords[main.id]?.first
+    expect(displayChanged && chat.splitBadge(main.id, requests: []) == .working(1), "an approval plan refreshes the window without changing the stored split")
+    chat.splitPlans[requestID] = nil
+    displayWatch.cancel()
     expect(chat.splitBadge(main.id, requests: []) == .working(1), "a split with one sub-room answering shows \"1 working\": \(String(describing: chat.splitBadge(main.id, requests: [])))")
     expect(chat.childrenShown(main.id) && chat.subRooms(of: main.id).map(\.id) == [sub.id], "an open split's sub-rooms show under the main room")
     chat.toggleChildren(main.id)

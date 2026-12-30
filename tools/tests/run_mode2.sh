@@ -334,8 +334,6 @@ stage "[6/12] Workspace MCP tests"
 PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 600 python3 tools/tests/test_workspace_mcp.py
 part "test_workspace_mcp.py" $PART_T0; PART_T0=$EPOCHREALTIME
-PYTHONDONTWRITEBYTECODE=1 limit 300 python3 tools/tests/test_mlx_cluster.py   # the MLX helper, with pretend Macs
-part "test_mlx_cluster.py" $PART_T0; PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 120 python3 tools/tests/test_mlx_image.py   # the picture engine's parts without MLX, fake engine
 part "test_mlx_image.py" $PART_T0; PART_T0=$EPOCHREALTIME
 PYTHONDONTWRITEBYTECODE=1 limit 60 python3 tools/tests/test_mlx_eye.py   # Eye of Providence's engine without MLX, fake model
@@ -358,7 +356,12 @@ PYTHONDONTWRITEBYTECODE=1 limit 300 python3 tools/tests/material_fixtures.py "$T
 # 8's files from the stage 8 marker to the stage 9 marker (both quoted). Its perl leader (watched) stops it when
 # run_mode2 asks (late_stop) or is gone.
 late_stages() {
-  stage "[10/12] Space web view isolation"
+  # The cluster suite uses disposable homes, fake peers and dynamically assigned ports.
+  # Keep it mandatory even on selective runs. The same watchdog and final wait cover all failures.
+  stage "[10/12] MLX cluster and Space web view isolation"
+  local cluster_start=$EPOCHREALTIME
+  PYTHONDONTWRITEBYTECODE=1 limit 300 python3 tools/tests/test_mlx_cluster.py
+  part "test_mlx_cluster.py" $cluster_start
   if (( SELECT && ! SPACE_WEB )); then
     echo "skip: space web view (not affected)"
   else

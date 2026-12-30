@@ -89,7 +89,7 @@ func testMeetingTool() {
     spin(30) { direct.current.turns.first?.peerNotes?.first { $0.meeting == held?.id }?.headline?.hasPrefix(L("회의 끝남", "Meeting done")) == true }
     expect(state == .done("결론: A로 가자.\n이견: 없음."), "the result goes to the AI that called it: \(state)")
     expect(direct.turn.workspace?.roots == own.roots && direct.turn.workspace?.face == true && direct.turn.sessionRoom == ownRoom
-           && !direct.turn.meeting && direct.turn.heldBy == nil && direct.runCancellation == nil,
+           && !direct.turn.meeting && direct.turn.heldBy == nil && direct.debateCancellation == nil,
            "the answer's worker keeps its workspace, session room and mode")
     let hidden = direct.conversations.first { $0.id == held?.id }
     expect(hidden?.meetingOf?.room == room && hidden?.turns.first?.question.contains("A or B?") == true && hidden?.turns.first?.answeredAt != nil

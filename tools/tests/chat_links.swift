@@ -49,6 +49,17 @@ func testChatLinks() {
            "the app connects the sessions and backups purges and the documents' folder")
 
     do {
+        // A directory at the target path reliably prevents atomic replacement.
+        do {
+            var blocked = Conversation(); blocked.turns = [ChatTurn(question: "not saved")]
+            let target = dir.appendingPathComponent(blocked.id.uuidString + ".json")
+            try fm.createDirectory(at: target, withIntermediateDirectories: true)
+            defer { ChatStore.links = connected; try? fm.removeItem(at: target) }
+            var announced = false
+            ChatStore.links.saved = { _ in announced = true }
+            ChatStore.save(blocked)
+            expect(!announced, "a failed local write does not announce a saved revision")
+        }
         // A chat and its meeting go whole, the meeting first; DeviceSync hears of it after the files are gone.
         let chat = try make("Delete fixture")
         let meeting = try make("", meetingOf: chat.id)

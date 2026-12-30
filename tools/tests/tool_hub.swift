@@ -874,7 +874,7 @@ func testJobs() {
     JobLink(file: restartFile).resume()
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     expect(wakeChat.conversation(wakeConv.id).turns.count == turnsBeforeRestart + 1, "restarted ended job never wakes twice")
-    if let token = wakeChat.jobEnded { NotificationCenter.default.removeObserver(token); wakeChat.jobEnded = nil }
+    wakeChat.jobWakes.stopWatching()
     ProjectCenter.shared.cancel(room: wakeConv.id)
     print("PASS: job_start / job_status / job_stop (outlives the call, log, stop, end line, switch, restart, wake)")
 }

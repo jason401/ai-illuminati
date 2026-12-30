@@ -32,9 +32,12 @@ protocol RunSchedulerHost: RunHost {
 
 final class RunScheduler {
     private weak var host: (any RunSchedulerHost)?   // weak, as in the other two schedulers: a block that holds one can outlive the host
-    private var workers: [UUID: Discussion] = [:]
-    var steers: [UUID: SteerChannel] = [:]          // each running chat's channel
-    private var sendAfterStop: Set<UUID> = []       // "Send now": the stopped answer's queue goes at once
+    // One entry per answer. Removing it also retires its channel and "Send now" flag.
+    private struct ActiveRun {
+        let worker: Discussion
+        var sendNext = false
+    }
+    private var active: [UUID: ActiveRun] = [:]
 
     init(host: any RunSchedulerHost) { self.host = host }
 
@@ -48,7 +51,7 @@ final class RunScheduler {
     // `room` answers on `worker` now (startTurn and the direct picture, which checked the free place themselves).
     func register(_ worker: Discussion, room id: UUID) {
         guard let host else { return }
-        workers[id] = worker
+        active[id] = ActiveRun(worker: worker)
         host.runningRooms.insert(id)
         host.stoppingRooms.remove(id)
     }
@@ -57,9 +60,7 @@ final class RunScheduler {
     func registerWorker(_ worker: Discussion, for room: UUID) -> Bool {
         precondition(Thread.isMainThread)
         guard let host, host.hasWorkSlot, !host.runningRooms.contains(room) else { return false }
-        workers[room] = worker
-        host.runningRooms.insert(room)
-        host.stoppingRooms.remove(room)
+        register(worker, room: room)
         return true
     }
 
@@ -67,32 +68,41 @@ final class RunScheduler {
     func steerChannel(room id: UUID, index: Int) -> SteerChannel {
         let channel = SteerChannel()
         channel.onRead = { [weak self] text in self?.steerRead(text, room: id, index: index) }
-        steers[id] = channel
         return channel
     }
 
-    // The stop button of the chat that is answering now (create_project waits on it).
-    func runToken(_ room: UUID) -> DebateCancellation? { workers[room]?.runCancellation }
-    // The app is quitting: every worker's answer stops.
-    func cancelAll() { for worker in workers.values { worker.runCancellation?.cancel() } }
-    // "Send now" stopped `room`'s answer: its queue goes when it ends.
-    func sendQueueAfterStop(_ room: UUID) { sendAfterStop.insert(room) }
+    func steeringChannel(for room: UUID) -> SteerChannel? { active[room]?.worker.turn.steer }
 
-    // A worker finished (called on the main thread).
-    func runFinished(_ room: UUID) {
-        guard let host else { return }
+    // The stop button of the chat that is answering now (create_project waits on it).
+    func runToken(_ room: UUID) -> DebateCancellation? { active[room]?.worker.turn.cancellation }
+    // The app is quitting: every worker's answer stops.
+    func cancelAll() { for run in active.values { run.worker.turn.cancellation?.cancel() } }
+    // A delayed shortcut from an old grant must never stop the next answer in that room.
+    func stop(_ room: UUID, sendNext: Bool = false, expected: Discussion? = nil) -> String? {
+        guard let host, host.runningRooms.contains(room) else { return nil }
+        if let expected, active[room]?.worker !== expected { return nil }
+        guard let token = runToken(room) else { return L("이 답은 멈출 수 없어요.", "This answer cannot be stopped.") }
+        if sendNext { active[room]?.sendNext = true }
+        host.stoppingRooms.insert(room)
+        token.cancel()
+        return nil
+    }
+
+    // Only the worker that owns this slot may release it.
+    func runFinished(_ room: UUID, worker: Discussion) {
+        guard let host, let run = active[room], run.worker === worker else { return }
         let stopped = host.stoppingRooms.contains(room)
-        let cancelled = workers[room]?.runCancellation?.isCancelled == true   // also a TODO's stop, which marks no stopping
+        let cancelled = worker.turn.cancellation?.isCancelled == true   // also a TODO's stop, which marks no stopping
         // Who stopped it, kept with the turn (an unexplained stop was a guess before): the user, or the app (a TODO's stop).
         if stopped || cancelled {
             host.change(room, save: true) { c in
                 if let i = c.turns.indices.last, c.turns[i].stoppedBy == nil { c.turns[i].stoppedBy = stopped ? "user" : "app" }
             }
         }
-        host.goals.afterRun(room, stopped: stopped && !sendAfterStop.contains(room))
+        host.goals.afterRun(room, stopped: stopped && !run.sendNext)
         host.runningRooms.remove(room)
         host.stoppingRooms.remove(room)
-        workers[room] = nil
+        active[room] = nil
         host.model.onAccountsChange?()   // refresh the usage numbers after the answer
         if host.conversations.first(where: { $0.id == room })?.meetingOf?.room == room {
             _ = host.removeMeetings(of: room)
@@ -100,7 +110,7 @@ final class RunScheduler {
             ChatStore.links.finished(host.conversations.first { $0.id == room })
         }
         host.noteFinished(room, stopped: stopped)
-        afterRun(room, stopped: stopped)
+        afterRun(room, run: run, stopped: stopped)
         host.splits.splitTurnEnded(room, stopped: stopped || cancelled)
         host.drainJobWakes()
     }
@@ -108,9 +118,9 @@ final class RunScheduler {
     // An answer ended (main thread, right after its chat left runningRooms): what it did not read goes back to the front
     // of the queue, and the queue starts the next turn here, in the same main-thread block, so no other chat takes the free
     // place in between. After Stop the queue waits (shown in the message box) unless "Send now" stopped it.
-    func afterRun(_ room: UUID, stopped: Bool) {
+    private func afterRun(_ room: UUID, run: ActiveRun, stopped: Bool) {
         guard let host else { return }
-        if let channel = steers.removeValue(forKey: room) {
+        if let channel = run.worker.turn.steer {
             var left = channel.close()
             let back = (host.steering[room] ?? []).filter { pair in
                 guard let i = left.firstIndex(of: pair.text) else { return false }
@@ -119,7 +129,7 @@ final class RunScheduler {
             if !back.isEmpty { host.change(room, save: true) { $0.queued = back + ($0.queued ?? []) } }
         }
         host.steering[room] = nil
-        if stopped && sendAfterStop.remove(room) == nil { return }
+        if stopped && !run.sendNext { return }
         if let reason = flushQueue(room), room == host.currentID { host.attachmentError = reason }
     }
 
@@ -128,7 +138,7 @@ final class RunScheduler {
     func enqueue(_ message: QueuedMessage, room: UUID) {
         guard let host else { return }
         let ready = host.prepare(message, room: room, forced: false)
-        if (host.conversation(room).queued ?? []).isEmpty, !ready.ownWay, ready.images.isEmpty, let channel = steers[room] {
+        if (host.conversation(room).queued ?? []).isEmpty, !ready.ownWay, ready.images.isEmpty, let channel = steeringChannel(for: room) {
             let text = PendingInputs.steerText(ready.question)
             if channel.offer(text) { host.steering[room, default: []].append((message, text)); return }
         }

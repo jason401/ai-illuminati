@@ -82,6 +82,10 @@ public final class DeviceSync: ObservableObject {
             if persist, let data = try? JSONEncoder().encode(settings) { UserDefaults.app.set(data, forKey: Self.settingsKey) }
             var chats = settings; chats.syncKnowledge = oldValue.syncKnowledge
             guard chats != oldValue else { return }   // only "Sync skills & memory": KnowledgeSync hears it
+            // The delayed batch belongs to the previous destination.
+            // Reconcile below takes a fresh snapshot of the saved chats when sharing stays on.
+            if settings.folder != oldValue.folder || !settings.enabled { pending.removeAll() }
+            if settings.folder != oldValue.folder { devices = []; lastChecked = nil; problem = nil }
             if settings.enabled { reconcile(); scan() } else { devices = []; lastChecked = nil }
             writeConnection()
         }
@@ -172,7 +176,19 @@ public final class DeviceSync: ObservableObject {
         timer = ticker
         if settings.enabled { reconcile(); scan() }
         writeConnection()
-        if self === Self.shared { KnowledgeSync.shared.start(discussion: discussion) }
+        if self === Self.shared { connectKnowledge(discussion) }
+    }
+
+    // Only this bridge needs the chat window's model. The sync engine asks for IDs.
+    private func connectKnowledge(_ discussion: Discussion) {
+        let knowledge = KnowledgeSync.shared
+        KnowledgeReviewLink.isReviewHost = { knowledge.isReviewHost }
+        KnowledgeReviewLink.takesSynced = { [weak self] in self?.settings.syncsKnowledge ?? true }
+        KnowledgeReviewLink.sharedUsage = { knowledge.sharedUsage() }
+        knowledge.start { [weak discussion] in
+            guard let discussion else { return [] }
+            return Set(KnowledgeReviewLink.eligible(discussion).filter { !$0.inProject && $0.row.origin == nil }.map(\.row.id))
+        }
     }
 
     // MARK: This Mac's phone page for the other Macs
@@ -197,7 +213,8 @@ public final class DeviceSync: ObservableObject {
         let offered = settings.enabled && settings.sharesConnection ? connection : nil
         let file = connectionFile, info = offered == nil ? nil : deviceInfo()
         io.async {
-            guard let offered else { Self.removeFile(file); return }
+            guard Self.directFolder(file.deletingLastPathComponent(), depth: .device) else { return }
+            guard let offered else { _ = Self.removeCopy(file); return }
             info?()   // the name the other Macs list it under
             let old = (try? Data(contentsOf: file)).flatMap { try? Self.decoder().decode(RemoteConnection.self, from: $0) }
             guard !offered.sameTarget(old), let data = try? Self.encoder().encode(offered) else { return }
@@ -237,18 +254,7 @@ public final class DeviceSync: ObservableObject {
         var turns = conversation.turns
         if busy, !turns.isEmpty { turns.removeLast() }
         var pictures = 0
-        turns = turns.map { turn in
-            var t = turn
-            pictures += (t.images?.count ?? 0) + (t.finalImages?.count ?? 0)
-                + (t.entries + (t.moreAnswers ?? [])).reduce(0) { $0 + ($1.images?.count ?? 0) }
-            t.images = nil; t.finalImages = nil
-            t.entries = t.entries.map { var e = $0; e.images = nil; return e }
-            t.moreAnswers = t.moreAnswers?.map { var e = $0; e.images = nil; return e }
-            t.backupPath = nil; t.workspaceChanges = nil; t.projectLog = nil; t.macLog = nil; t.artifact = nil
-            t.tasks = t.tasks?.map { var task = $0; task.output = nil; task.expectedFiles = nil; return task }
-            t.partial = nil; t.partialBy = nil; t.partials = nil; t.activity = nil; t.status = ""
-            return t
-        }
+        turns = turns.map { SyncSnapshot.portable($0, pictures: &pictures) }
         let state = state?.trimmingCharacters(in: .whitespacesAndNewlines)
         return SyncSnapshot(id: conversation.id, title: conversation.title, createdAt: conversation.createdAt,
                             updatedAt: conversation.updatedAt, school: school, mode: mode(conversation.configuration),
@@ -280,17 +286,35 @@ public final class DeviceSync: ObservableObject {
     // the state, encoding and the file work happen on the io queue, in order, so long chats never hold up
     // the window.
 
+    // The selected root may itself be a link. Its app-managed subfolders must not
+    // redirect writes or cleanup into an unrelated folder.
+    private enum SyncDepth: Int { case device = 2, chats = 3 }
+    private static func directFolder(_ folder: URL, depth: SyncDepth) -> Bool {
+        var current = folder
+        for _ in 0..<depth.rawValue {
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: current.path)) != nil { return false }
+            current.deleteLastPathComponent()
+        }
+        return true
+    }
+
     // A chat was saved (ChatStore.save) or deleted: write or remove its copy a few seconds later.
     public func noteSaved(_ conversation: Conversation) {
-        guard settings.enabled else { return }
-        onMain { self.pending[conversation.id] = conversation; self.scheduleFlush() }
+        onMain {
+            guard self.settings.enabled else { return }
+            self.pending[conversation.id] = conversation
+            self.scheduleFlush()
+        }
     }
     public func noteDeleted(_ id: UUID) {
-        guard settings.enabled else { return }
         onMain {
+            guard self.settings.enabled else { return }
             self.pending[id] = nil
             let file = self.myChats.appendingPathComponent(id.uuidString + ".json")
-            self.io.async { Self.removeFile(file) }
+            self.io.async {
+                guard Self.directFolder(file.deletingLastPathComponent(), depth: .chats) else { return self.report([.redirected]) }
+                self.report([Self.removeCopy(file)])
+            }
         }
     }
     // A chat finished answering: its last turn can go out now.
@@ -307,17 +331,36 @@ public final class DeviceSync: ObservableObject {
         guard !flushScheduled else { return }
         flushScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.delay) { [weak self] in
-            guard let self else { return }
-            self.flushScheduled = false
-            let copies = self.pending.values.map { self.copy($0) }
-            self.pending = [:]
-            let folder = self.myChats, info = self.deviceInfo()
-            self.io.async {
-                let outcomes = copies.map { Self.write($0, to: folder) }
-                info?()
-                self.report(outcomes)
-            }
+            self?.flushPending()
         }
+    }
+
+    func flushPending() {
+        flushScheduled = false
+        guard settings.enabled, !pending.isEmpty else { return }
+        let copies = pending.values.map { copy($0) }
+        pending.removeAll()
+        enqueue(copies, reconcile: false)
+    }
+
+    private func enqueue(_ copies: [Copy], reconcile: Bool) {
+        let folder = myChats, info = deviceInfo(), local = hasLocalFile
+        io.async {
+            guard Self.directFolder(folder, depth: .chats) else { return self.report([.redirected]) }
+            var outcomes = copies.map { Self.write($0, to: folder) }
+            if reconcile {
+                // A local file that failed to decode may have only one readable copy.
+                let listed = Set(copies.map { $0.conversation.id })
+                outcomes += Self.cleanCopies(in: folder, keeping: listed, hasLocalFile: local)
+            }
+            info?()
+            self.report(outcomes)
+        }
+    }
+
+    private static func chatID(_ name: String) -> UUID? {
+        guard name.hasSuffix(".json") else { return nil }
+        return UUID(uuidString: String(name.dropLast(5)))
     }
 
     // One chat's copy as worked out on the main thread.
@@ -327,7 +370,12 @@ public final class DeviceSync: ObservableObject {
         var school: Bool
         var busy: Bool
     }
-    enum Outcome: Equatable { case removed, nothing, saved, failed(String) }
+    enum Outcome: Equatable {
+        case removed, nothing, saved, failed(String)
+        static var redirected: Self {
+            .failed(L("동기화 하위 폴더가 다른 위치로 연결됩니다.", "A sync subfolder links to another location."))
+        }
+    }
 
     func copy(_ conversation: Conversation) -> Copy {
         Copy(conversation: conversation, shared: shares(conversation),
@@ -338,7 +386,7 @@ public final class DeviceSync: ObservableObject {
     // With no finished turn yet (the first question still being answered), any copy is left as it is.
     static func write(_ copy: Copy, to folder: URL) -> Outcome {
         let file = folder.appendingPathComponent(copy.conversation.id.uuidString + ".json")
-        guard copy.shared else { removeFile(file); return .removed }
+        guard copy.shared else { return removeCopy(file) }
         let id = copy.conversation.id
         let snap = snapshot(copy.conversation, school: copy.school, busy: copy.busy,
                             state: ChatStateFiles.load(id), stateTurn: ChatStateTurn.loadStateTurn(id))
@@ -365,11 +413,13 @@ public final class DeviceSync: ObservableObject {
     // Writes or removes one chat's copy right away (tests). True when the chat's copy is in place.
     @discardableResult
     func publish(_ conversation: Conversation) -> Bool {
-        Self.write(copy(conversation), to: myChats) == .saved
+        Self.directFolder(myChats, depth: .chats) && Self.write(copy(conversation), to: myChats) == .saved
     }
 
-    static func removeFile(_ file: URL) {
-        if FileManager.default.fileExists(atPath: file.path) { try? FileManager.default.removeItem(at: file) }
+    // A copy is a single file. Never recursively delete a directory at that path.
+    private static func removeCopy(_ file: URL) -> Outcome {
+        if unlink(file.path) == 0 || errno == ENOENT { return .removed }
+        return .failed(NSError(domain: NSPOSIXErrorDomain, code: Int(errno)).localizedDescription)
     }
 
     // Writes device.json when run (on the io queue); nil when sharing is off.
@@ -390,26 +440,40 @@ public final class DeviceSync: ObservableObject {
     // look to the other Macs as if the chat was taken away.
     public func reconcile() {
         guard settings.enabled else { return }
-        let copies = conversations().map { copy($0) }
-        let folder = myChats, info = deviceInfo()
-        io.async {
-            let outcomes = copies.map { Self.write($0, to: folder) }
-            let kept = Set(copies.filter(\.shared).map { $0.conversation.id.uuidString + ".json" })
-            let listed = Set(copies.map { $0.conversation.id.uuidString + ".json" })
-            // A chat missing from the list whose file is still here could not be read: its copy may be the only good one.
-            for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-            where !kept.contains(name) && (listed.contains(name) || !self.hasLocalFile(name)) {
-                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
-            }
-            info?()
-            self.report(outcomes)
+        enqueue(conversations().map { copy($0) }, reconcile: true)
+    }
+
+    // Both cleanup paths own only canonical chat filenames. During reconciliation
+    // leave iCloud placeholders alone until we can tell what is on this Mac.
+    private static func cleanCopies(in folder: URL, keeping listed: Set<UUID> = [],
+                                    hasLocalFile: ((String) -> Bool)? = nil) -> [Outcome] {
+        let names: [String]
+        do { names = try FileManager.default.contentsOfDirectory(atPath: folder.path) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+        catch { return [.failed(error.localizedDescription)] }
+        return names.compactMap { name in
+            let real = hasLocalFile == nil && name.hasPrefix(".") && name.hasSuffix(".json.icloud")
+                ? String(name.dropFirst().dropLast(".icloud".count)) : name
+            guard let id = chatID(real), id.uuidString + ".json" == real,
+                  !listed.contains(id), hasLocalFile?(real) != true else { return nil }
+            return removeCopy(folder.appendingPathComponent(name))
         }
     }
 
-    // Removes every copy this Mac wrote (Settings → "Remove this Mac's copies"), after any write still queued.
+    // A user can put other files here. Only remove empty directories after the known files.
     public func removeMine() {
-        let folder = myFolder
-        io.async { try? FileManager.default.removeItem(at: folder) }
+        pending.removeAll()
+        let folder = myFolder, chats = myChats
+        io.async {
+            guard Self.directFolder(chats, depth: .chats) else { return self.report([.redirected]) }
+            var results = Self.cleanCopies(in: chats)
+            for name in ["device.json", "remote.json", ".device.json.icloud", ".remote.json.icloud"] {
+                results.append(Self.removeCopy(folder.appendingPathComponent(name)))
+            }
+            _ = rmdir(chats.path)
+            _ = rmdir(folder.path)
+            self.report(results)
+        }
         writeConnection()   // the page's address stays while connecting is on
     }
 
@@ -421,12 +485,14 @@ public final class DeviceSync: ObservableObject {
     public func scan() {
         guard settings.enabled, !scanning else { return }
         scanning = true
+        let source = devicesFolder
         checkOnline()
         io.async {
-            let found = self.scanNow()
+            let found = self.scanFolder(source)
             DispatchQueue.main.async {
                 self.scanning = false
                 guard self.settings.enabled else { return }
+                guard source == self.devicesFolder else { self.scan(); return }
                 if found != self.devices { self.devices = found }
                 self.lastChecked = Date()
             }
@@ -435,7 +501,9 @@ public final class DeviceSync: ObservableObject {
 
     // Lists every other Mac's chats. A file iCloud has not brought down yet is asked for and shown as
     // downloading; a half-written or broken one is skipped this time and read again next time.
-    func scanNow() -> [RemoteDevice] {
+    func scanNow() -> [RemoteDevice] { scanFolder(devicesFolder) }
+
+    private func scanFolder(_ devicesFolder: URL) -> [RemoteDevice] {
         let fm = FileManager.default
         var result: [RemoteDevice] = []
         let folders = (try? fm.contentsOfDirectory(at: devicesFolder, includingPropertiesForKeys: nil)) ?? []
@@ -454,14 +522,14 @@ public final class DeviceSync: ObservableObject {
                 // Not downloaded yet: iCloud keeps a ".<name>.icloud" stand-in.
                 if entry.hasPrefix("."), entry.hasSuffix(".json.icloud") {
                     let real = String(entry.dropFirst().dropLast(".icloud".count))
-                    guard let chat = UUID(uuidString: String(real.dropLast(".json".count))) else { continue }
+                    guard let chat = Self.chatID(real) else { continue }
                     let file = chatsFolder.appendingPathComponent(real)
                     Self.download(file)
                     chats.append(RemoteChat(device: id, deviceName: name, chat: chat, title: L("받는 중…", "Downloading…"), updatedAt: nil,
                                             school: false, status: .downloading, file: file))
                     continue
                 }
-                guard entry.hasSuffix(".json"), !entry.hasPrefix("."), let chat = UUID(uuidString: String(entry.dropLast(5))) else { continue }
+                guard let chat = Self.chatID(entry) else { continue }
                 let file = chatsFolder.appendingPathComponent(entry)
                 if let listed = header(file, device: id, deviceName: name, chat: chat) { chats.append(listed) }
             }
@@ -491,7 +559,7 @@ public final class DeviceSync: ObservableObject {
             if head.schemaVersion > SyncSnapshot.version {
                 listed.title = head.title ?? listed.title
                 listed.status = .newerVersion
-            } else if (try? Self.decoder().decode(SyncSnapshot.self, from: data)) != nil {
+            } else if let snap = try? Self.decoder().decode(SyncSnapshot.self, from: data), snap.id == chat {
                 listed.title = head.title ?? ""
                 listed.updatedAt = head.updatedAt
                 listed.school = head.school ?? false
@@ -509,7 +577,7 @@ public final class DeviceSync: ObservableObject {
     // The whole copy, read when it is opened.
     public static func load(_ chat: RemoteChat) -> SyncSnapshot? {
         guard chat.status == .ready, let data = try? Data(contentsOf: chat.file),
-              let snap = try? decoder().decode(SyncSnapshot.self, from: data), snap.schemaVersion <= SyncSnapshot.version else { return nil }
+              let snap = try? decoder().decode(SyncSnapshot.self, from: data), snap.id == chat.chat, snap.schemaVersion <= SyncSnapshot.version else { return nil }
         return snap
     }
 }
@@ -558,14 +626,14 @@ enum ChatStateTurn {
 extension Discussion {
     func openRemote(_ chat: RemoteChat) {
         // Read and decoded off the main thread, so a long chat does not hold up the window.
-        let shown = viewingRemote?.chat.id == chat.id ? viewingRemote?.snapshot : nil   // a newer copy: keep the old one up meanwhile
+        let shown = viewingRemote?.chat.file == chat.file ? viewingRemote?.snapshot : nil   // a newer copy: keep the old one up meanwhile
         commitComposing()   // the read-only view has no message box: the box keeps the whole text
         navigation.viewingSpace = nil
         viewingRemote = RemoteViewing(chat: chat, snapshot: shown, loading: true)
         DispatchQueue.global(qos: .userInitiated).async {
             let snapshot = ChatStore.links.remote(chat)
             DispatchQueue.main.async {
-                guard self.viewingRemote?.chat.id == chat.id else { return }
+                guard self.viewingRemote?.chat == chat else { return }
                 self.viewingRemote = RemoteViewing(chat: chat, snapshot: snapshot)
             }
         }
@@ -581,17 +649,7 @@ extension Discussion {
     @discardableResult
     func continueFromDevice(_ snap: SyncSnapshot, device: String, deviceName: String) -> UUID {
         stashDraft()   // the box stays with the chat being left (which then is not removed below as blank)
-        var chat = Conversation()
-        chat.title = snap.title
-        chat.turns = snap.turns
-        chat.summary = snap.summary
-        // Versioned like a new chat here, or the mode would be read as an old number (plain chat became a discussion).
-        let config = ChatConfiguration(mode: Self.availableModes.contains(snap.mode) ? snap.mode : Self.availableModes[0],
-                                       modeVersion: 2)
-        chat.configuration = config
-        chat.enterpriseLock = snap.enterpriseLock   // an Enterprise chat stays one here (older copies have no lock: open)
-        chat.origin = SyncOrigin(device: device, deviceName: deviceName, chat: snap.id, lastTurn: snap.turns.last?.id,
-                                 contentAt: snap.updatedAt, importedAt: Date())
+        let chat = snap.localChat(device: device, deviceName: deviceName, modes: Self.availableModes)
         if let state = snap.state {
             ChatStateFiles.save(state, to: ChatStateFiles.stateFile(chat.id))
             if let turn = snap.stateTurn { ChatStateFiles.save(turn.uuidString, to: ChatStateTurn.stateTurnFile(chat.id)) }

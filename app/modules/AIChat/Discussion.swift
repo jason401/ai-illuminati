@@ -39,7 +39,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // set and only that chat), so the run state below (active…, pictures, cancellation) is per chat; the
     // worker hands every change back to the host, which the window shows.
     static let maxRunning = 5
-    public var hasWorkSlot: Bool { !isWorker && !importingMaterials && runningRooms.count + splits.subWaiting.count < Self.maxRunning }
+    public var hasWorkSlot: Bool { !isWorker && !importingMaterials && runningRooms.count < maxAnswering }
+    // Approved sub-rooms use their reserved places. Other callers, including TODOs, leave those places free.
+    var hasSubRoomSlot: Bool { !isWorker && !importingMaterials && runningRooms.count < Self.maxRunning }
+    func hasWorkSlot(for chat: Conversation) -> Bool { chat.subOf == nil ? hasWorkSlot : hasSubRoomSlot }
     @Published public var runningRooms: Set<UUID> = []
     @Published public var stoppingRooms: Set<UUID> = []
     // Chats whose answer ended unseen: room → end time. State in Parts/UnreadRooms.swift, list built by UnreadChats.swift.
@@ -49,18 +52,19 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     }
     // Messages sent while a chat answers (PendingInputs.swift): written into the running answer when it can read them
     // (steering, one Claude answering alone), else queued in the chat (Conversation.queued) and sent together at the end.
-    var steer: SteerChannel?                        // a worker: its answer's channel (nil: nothing can be written into it)
     @Published var steering: [UUID: [(message: QueuedMessage, text: String)]] = [:]   // offered to the answer, not read yet
-    // The splits as the cards and the sidebar show them (SubRoomViews.swift): read again on each SplitStore change, and
-    // a split waiting for the user's card by its approval request. They stay here, not in SplitScheduler: the screens
-    // observe them as this object's @Published values (docs/AICHAT_INTERNAL_PLAN.md 7, E5d).
-    @Published var splitRecords: [UUID: [Split]] = [:]
-    @Published var splitPlans: [UUID: Split] = [:]
+    let splitBoard = SplitBoard()
+    private var splitChange: AnyCancellable?
+    var splitRecords: [UUID: [Split]] {
+        get { splitBoard.records }
+        set { splitBoard.records = newValue }
+    }
+    var splitPlans: [UUID: Split] {
+        get { splitBoard.plans }
+        set { splitBoard.plans = newValue }
+    }
     var agentSavedAt: [UUID: Date] = [:]
-    var splitWatch: NSObjectProtocol?
-    var jobEnded: NSObjectProtocol?   // job_start's end, as a line in the chat (linkChatTools)
-    var wokenJobs: Set<String> = []   // job_start wake: sent once per job
-    var jobWakeWaiting: Set<UUID> = [] // chats whose wake turn waited for a free work slot
+    lazy var jobWakes = JobWakes()
     weak var host: Discussion?
     private(set) var isWorker = false   // made by init(workerFor:): stays true when its weak host is gone
     var isHost: Bool { !isWorker }
@@ -87,15 +91,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         get { isWorker || runningRooms.contains(currentID) }
         set { if newValue { runningRooms.insert(currentID) } else { runningRooms.remove(currentID) } }
     }
-    var stopping: Bool {
-        get { stoppingRooms.contains(currentID) }
-        set { if newValue { stoppingRooms.insert(currentID) } else { stoppingRooms.remove(currentID) } }
-    }
+    var stopping: Bool { stoppingRooms.contains(currentID) }
     public var anyRunning: Bool { !runningRooms.isEmpty }
-    // The worker's stop token, read by its host's scheduler (runFinished, cancelAll, runToken) and debateCancellation;
-    // always points to the same token as turn.cancellation.
-    var runCancellation: DebateCancellation?
-    var debateCancellation: DebateCancellation? { isWorker ? runCancellation : scheduler.runToken(currentID) }
+    var debateCancellation: DebateCancellation? { isWorker ? turn.cancellation : scheduler.runToken(currentID) }
     // Every model call of this chat (ChatModelAccess.swift); tests set a fake.
     var models: ChatModelAccess = ChatModels()
     // The open chat's message box; every other chat's unsent box waits in roomDrafts (RoomDrafts below).
@@ -307,7 +305,6 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         let number = Pictures.nextNumber(conversation(id).turns)
         let cancellation = DebateCancellation()
         let worker = scheduler.makeWorker(room: id)
-        worker.runCancellation = cancellation
         let context = TurnContext(room: id, cancellation: cancellation, models: worker.models)
         worker.turn = context
         scheduler.register(worker, room: id)
@@ -582,7 +579,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         // Goals left open when the app quit (GoalScheduler.swift) go on once the accounts' usage is known.
         goals.resumeAtLaunch()
         // Splits left from before (SplitScheduler.swift): checked against Git and shown as cards, never continued by themselves.
-        watchSplits()
+        splitChange = splitBoard.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        splitBoard.watch()
         if !SplitStore.shared.rooms().isEmpty {
             let known = Set(conversations.map(\.id))
             let splits = splits   // made here on the main thread, not on the queue's
@@ -710,35 +708,22 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     }
 
     // Stops the open chat's answer (the other chats keep working).
-    func stopDebate() {
-        guard running, let cancellation = debateCancellation else { return }
-        stopping = true
-        cancellation.cancel()
+    func stopDebate() { _ = (host ?? self).stop(room: currentID) }
+
+    func sendQueueNow() {
+        if let reason = (host ?? self).sendQueueNow(room: currentID) { attachmentError = reason }
     }
 
-    // "Send now" in the message box: stops the answer and sends the queue at once; without an answer, sends it.
-    func sendQueueNow() {
-        let room = currentID
-        if running, let cancellation = debateCancellation {
-            (host ?? self).scheduler.sendQueueAfterStop(room); stopping = true; cancellation.cancel()
-        } else if !running {
-            attachmentError = flushQueue(room)
-        }
-    }
-    // The same two for any chat of this Mac by its id (the iPhone page), which need not be open. Return why nothing happened.
+    // Desktop, phone and sub-room controls go through the same cancellation path.
     func stop(room: UUID) -> String? {
-        guard !isWorker, runningRooms.contains(room) else { return nil }   // already finished: nothing to stop
-        guard let token = runToken(room) else { return L("이 답은 멈출 수 없어요.", "This answer cannot be stopped.") }
-        stoppingRooms.insert(room); token.cancel()
-        return nil
+        guard isHost else { return nil }
+        return scheduler.stop(room)
     }
     func sendQueueNow(room: UUID) -> String? {
+        guard isHost else { return nil }
         guard runningRooms.contains(room) else { return flushQueue(room) }
-        // Nothing waits any more (sent or removed since the phone looked): the answer goes on.
         guard conversations.first(where: { $0.id == room })?.queued?.isEmpty == false else { return nil }
-        if let reason = stop(room: room) { return reason }
-        scheduler.sendQueueAfterStop(room)
-        return nil
+        return scheduler.stop(room, sendNext: true)
     }
 
     // A queued message back into the message box (to change it), or away.
@@ -1249,9 +1234,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         guard !isWorker, conversations.contains(where: { $0.id == id }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
         guard id != Self.legacyHistoryRoom else { return L("이전 기록은 읽기 전용이에요.", "Archived history is read only.") }
         if runningRooms.contains(id) { return L("이 대화는 아직 답하는 중이에요.", "This chat is still answering.") }
-        // Places kept for approved sub-rooms count for every other chat; a sub-room only needs a free place.
-        let kept = conversation(id).subOf == nil ? splits.subWaiting.count : 0
-        guard runningRooms.count + kept < Self.maxRunning, !importingMaterials else {
+        guard hasWorkSlot(for: conversation(id)) else {
             return L("동시에 \(Self.maxRunning)개 대화까지 답할 수 있어요. 하나가 끝나면 보낼 수 있어요.",
                      "Up to \(Self.maxRunning) chats can answer at once. Send when one finishes.")
         }
@@ -1407,11 +1390,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         let meetingID = meeting ? openMeeting(for: id, turn: turn, history: history) : UUID()
         let cancellation = DebateCancellation()
         let worker = scheduler.makeWorker(room: id)
-        worker.runCancellation = cancellation
         // Steering for a plain chat's answer (not a meeting or a TODO's run); only one AI answering alone uses it (Solo).
-        if plain && !meeting && !todoRun { worker.steer = scheduler.steerChannel(room: id, index: index) }
+        let steer = plain && !meeting && !todoRun ? scheduler.steerChannel(room: id, index: index) : nil
         // The values prepared above, its pictures in a new box (TurnPictures.copy).
-        worker.turn = self.turn.forWorker(room: id, cancellation: worker.runCancellation, steer: worker.steer, models: worker.models)
+        worker.turn = self.turn.forWorker(room: id, cancellation: cancellation, steer: steer, models: worker.models)
         scheduler.register(worker, room: id)
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         // Work in a project chat while another chat or TODO is changing the project does not wait: the plan is answered read
@@ -1648,8 +1630,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                              stop: { [weak self] in
                                  DispatchQueue.main.async {
                                      // Answers run in a worker; its host keeps the room's run (as the Stop button does).
-                                     guard let owner = self.map({ $0.host ?? $0 }), let token = owner.runToken(room) else { return }
-                                     owner.stoppingRooms.insert(room); token.cancel()
+                                     guard let self, let owner = self.isWorker ? self.host : self else { return }
+                                     _ = owner.scheduler.stop(room, expected: self.isWorker ? self : nil)
                                  }
                              },
                              note: { [weak self] line in self?.changeTurn(room, index, save: true) { $0.macLog = ($0.macLog ?? []) + [line] } })
@@ -1695,7 +1677,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         DispatchQueue.main.async {
             // Only the host has a scheduler; a worker whose host is gone ends nothing.
             guard let owner = self.isWorker ? self.host : self else { return }
-            owner.scheduler.runFinished(room)
+            owner.scheduler.runFinished(room, worker: self)
         }
     }
 
@@ -1934,7 +1916,6 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         held.heldBy = caller
         let (values, folder) = MeetingRun.values(held, room: room, binding: binding)
         worker.turn = values
-        worker.runCancellation = token
         let history = savedConversation(id).map { Array($0.turns.prefix(index)) } ?? []
         let brief = MeetingRun.brief(state: ChatStateFiles.load(id), history: history, source: folder.appendingPathComponent(MeetingRun.source).path,
                                      caller: caller, brief: String(request.brief.prefix(40_000)))

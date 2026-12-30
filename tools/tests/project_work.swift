@@ -1671,8 +1671,14 @@ func testStartTurn() {
     while Date() < freed && chat.runningRooms.contains(quiet) { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     expect(!chat.runningRooms.contains(quiet) && chat.conversation(quiet).turns[last].answeredAt != nil, "a run that never calls finish still leaves runningRooms")
     let next = chat.scheduler.makeWorker(room: quiet)
-    next.turn = TurnContext(room: quiet, models: next.models)
+    let nextToken = DebateCancellation()
+    next.turn = TurnContext(room: quiet, cancellation: nextToken, models: next.models)
     chat.scheduler.register(next, room: quiet)
+    // An old UI callback and an old completion may arrive after the room has already changed workers.
+    _ = chat.scheduler.stop(quiet, expected: unfinished)
+    chat.scheduler.runFinished(quiet, worker: unfinished)
+    expect(chat.runToken(quiet) === nextToken && !nextToken.isCancelled && !chat.stoppingRooms.contains(quiet),
+           "stale stop and completion leave the current worker and its slot alone")
     var again = false   // set on the main queue after the second finish, behind any end it would have queued
     DispatchQueue.global().async { unfinished.finish(unfinished.turn, quiet, last); DispatchQueue.main.async { again = true } }
     while Date() < freed.addingTimeInterval(5) && !again { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
@@ -1744,8 +1750,8 @@ func testQueuedMessages() {
     lock.lock(); hold = true; lock.unlock()
     chat.draft = "sixth"; chat.send()
     // The answer starts on its worker: wait for its channel instead of reading it at once (a crash under load).
-    settle { chat.scheduler.steers[room] != nil }
-    guard let channel = chat.scheduler.steers[room] else { expect(false, "the turn has a steering channel"); return }
+    settle { chat.scheduler.steeringChannel(for: room) != nil }
+    guard let channel = chat.scheduler.steeringChannel(for: room) else { expect(false, "the turn has a steering channel"); return }
     expect(channel.attach(), "the turn has an open channel")
     var written: [String] = []
     channel.tools { written.append($0); return true }

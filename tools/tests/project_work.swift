@@ -805,6 +805,7 @@ func testPeerReview() {
     let closing = Date().addingTimeInterval(5)   // the worker closes ask_ai just after the answer is shown
     while Date() < closing && PeerLink.shared.session(room) != nil { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     expect(prompts.last?.contains("[Review is on]") == false && prompts.last?.contains("ask_ai") == true && peerPrompts.count == before
+           && chat.current.turns.last?.peerNotes == nil && chat.current.turns.last?.unreviewed == nil
            && PeerLink.shared.tools(context: ToolContext(room: room, roots: [])).isEmpty,
            "one member: no reviews, but ask_ai still reaches the other AI on this Mac")
     expect(judged.count == judgedAlone + 1 && chat.current.turns.last?.route == .work && !judged.last!.contains("ALL —"), "one member: judged too, never offered several views")
@@ -867,6 +868,7 @@ func testRequestReview() {
     let room = chat.currentID, lock = NSLock()
     var leadPrompts: [String] = [], reviewers: [String] = [], replies: [String] = [], again: [String] = [], offered: [String] = []
     var verdict = "No issues", failures = 0, delay: TimeInterval = 0, step = 0, change = true, took: TimeInterval = 0
+    var signOutReviewers = false
     func text(_ result: [String: Any]) -> String { ((result["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
     chat.fakeModels.onWorkspace = { account, prompt, binding, _, _ in
         if account.id != claude.id {
@@ -880,6 +882,12 @@ func testRequestReview() {
         if change {
             try! "Change \(step)\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
             _ = try! ProjectProcess.git(["commit", "-am", "Change \(step)"], root: root.path)
+        }
+        if signOutReviewers {
+            DispatchQueue.main.sync {
+                var usage = AIUsage(name: "signed out"); usage.needsLogin = true
+                model.latestUsage = [codex.id: usage, gemini.id: usage]
+            }
         }
         let asked = Date()
         let reply = text(PeerLink.shared.call("request_review", ["summary": "README now says Change \(step)."], context: context))
@@ -946,6 +954,16 @@ func testRequestReview() {
     change = false
     send("Look at the README.")
     expect(replies.last?.contains("Nothing changed") == true && again.last?.contains("Nothing changed") == true, "no changes: nothing to review")
+
+    // A nonmember keeps PeerLink reachable when both reviewers sign out after the tool was offered.
+    model.accounts.append(Account(id: "rr-other", provider: .codex, name: "Other"))
+    let prior = reviewCount()
+    change = true; signOutReviewers = true
+    send("Change README after sign-out.")
+    let alone = chat.current.turns.last
+    expect(replies.last?.hasPrefix("No review: \(Peer.noReviewer)") == true, "no member can review: \(replies.last ?? "-")")
+    expect(reviewCount() == prior && alone?.peerNotes == nil && alone?.unreviewed == nil && alone?.final == "Done \(step).",
+           "no reviewer: the lead finishes without a card or a failed review note")
     print("PASS: request_review (findings in the same answer, next member after a failure, late or failed reviews never stop the work)")
 }
 

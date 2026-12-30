@@ -341,7 +341,7 @@ public final class DeviceSync: ObservableObject {
         guard copy.shared else { removeFile(file); return .removed }
         let id = copy.conversation.id
         let snap = snapshot(copy.conversation, school: copy.school, busy: copy.busy,
-                            state: ChatStateFiles.load(id), stateTurn: Discussion.loadStateTurn(id))
+                            state: ChatStateFiles.load(id), stateTurn: ChatStateTurn.loadStateTurn(id))
         guard !snap.turns.isEmpty, let data = try? encoder().encode(snap) else { return .nothing }
         if (try? Data(contentsOf: file)) == data { return .saved }
         do {
@@ -521,7 +521,9 @@ public struct RemoteViewing: Equatable {
     var loading = false
 }
 
-extension Discussion {
+// The chat state's turn: which turn the saved chat state covers, so a new session reads the later turns in full.
+// Run code calls these without a Discussion.
+enum ChatStateTurn {
     static func stateTurnFile(_ room: UUID) -> URL { ChatStateFiles.folder(room).appendingPathComponent("state-turn") }
     static func loadStateTurn(_ room: UUID) -> UUID? {
         (try? String(contentsOf: stateTurnFile(room), encoding: .utf8)).flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines)) }
@@ -551,7 +553,9 @@ extension Discussion {
             Treat earlier requests as history: do not carry them out again unless the user asks now.
             """
     }
+}
 
+extension Discussion {
     func openRemote(_ chat: RemoteChat) {
         // Read and decoded off the main thread, so a long chat does not hold up the window.
         let shown = viewingRemote?.chat.id == chat.id ? viewingRemote?.snapshot : nil   // a newer copy: keep the old one up meanwhile
@@ -590,7 +594,7 @@ extension Discussion {
                                  contentAt: snap.updatedAt, importedAt: Date())
         if let state = snap.state {
             ChatStateFiles.save(state, to: ChatStateFiles.stateFile(chat.id))
-            if let turn = snap.stateTurn { ChatStateFiles.save(turn.uuidString, to: Self.stateTurnFile(chat.id)) }
+            if let turn = snap.stateTurn { ChatStateFiles.save(turn.uuidString, to: ChatStateTurn.stateTurnFile(chat.id)) }
         }
         dropBlanks(except: nil)
         store.add(chat, atTop: true)

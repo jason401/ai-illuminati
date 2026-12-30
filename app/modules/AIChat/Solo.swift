@@ -214,8 +214,8 @@ struct SoloRun {
             ChatStateFiles.save(previous, to: ChatStateFiles.historyFile(id))
             let linked = host.conversation(id).workspace?.project != nil
             // Every turn after the one the state last covered, so nothing between them is lost.
-            let recent = ChatText.transcript(Array(history.suffix(Discussion.recentCount(history, stateTurn: Discussion.loadStateTurn(id)))))
-            freshTranscript = (Discussion.originNote(origin).map { $0 + "\n\n" } ?? "") + """
+            let recent = ChatText.transcript(Array(history.suffix(ChatStateTurn.recentCount(history, stateTurn: ChatStateTurn.loadStateTurn(id)))))
+            freshTranscript = (ChatStateTurn.originNote(origin).map { $0 + "\n\n" } ?? "") + """
                 [Chat state — a summary of the earlier turns, kept by the AIs of this chat]
                 \(state)
 
@@ -380,7 +380,7 @@ struct SoloRun {
                         let (text, input) = ChatInputRequest.extract(body)
                         request = input
                         host.notePeerOutcome(callTurn, account, reply: raw)
-                        if let newState, k == 0 { Discussion.saveState(newState, room: id, index: index, host: host) }
+                        if let newState, k == 0 { ChatStateTurn.saveState(newState, room: id, index: index, host: host) }
                         if k == 0 { host.deliverSpaceBuild(callTurn, raw, room: id, turn: index, cancellation: cancellation) }
                         let harvest = host.collectPictures(callTurn, text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                         entry = .init(round: 1, speaker: speaker, text: harvest.text, failed: false, model: ran.name)
@@ -519,7 +519,7 @@ struct SoloRun {
                 let (body, newState) = ChatStateFiles.extract(raw)
                 let (text, request) = ChatInputRequest.extract(body)
                 host.notePeerOutcome(turn, account, reply: raw)
-                if let newState { Discussion.saveState(newState, room: id, index: index, host: host) }
+                if let newState { ChatStateTurn.saveState(newState, room: id, index: index, host: host) }
                 host.deliverSpaceBuild(turn, raw, room: id, turn: index, cancellation: cancellation)
                 let harvest = host.collectPictures(turn, text, account: account, since: started, id: id, index: index, cancellation: cancellation, ran: ran)
                 var changes = Self.changes(own, since: before)
@@ -616,7 +616,7 @@ struct SoloRun {
     // Plain and project turns build the transcript the same way: a resumed session keeps going only while each
     // turn's context starts with the previous one (NativeSessions.ask), so one different separator starts a new session.
     static func previous(origin: SyncOrigin?, history: [ChatTurn]) -> String {
-        [Discussion.originNote(origin), ChatText.transcript(history)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        [ChatStateTurn.originNote(origin), ChatText.transcript(history)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
     static func asked(previous: String, question: String) -> String {
         (previous.isEmpty ? "" : previous + "\n\n") + "[User]\n" + question

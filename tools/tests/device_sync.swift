@@ -43,7 +43,7 @@ func testDeviceSync() {
     writing.partial = "half"; writing.partialBy = "Claude"
     chat.turns = [done, writing]
     ChatStateFiles.save("Goal: lenses", to: ChatStateFiles.stateFile(chat.id))
-    ChatStateFiles.save(done.id.uuidString, to: Discussion.stateTurnFile(chat.id))
+    ChatStateFiles.save(done.id.uuidString, to: ChatStateTurn.stateTurnFile(chat.id))
     let file = a.myChats.appendingPathComponent(chat.id.uuidString + ".json")
 
     expect(!a.publish(chat) && !fm.fileExists(atPath: file.path), "with ‘chosen chats’, an unchosen chat is not copied")
@@ -166,7 +166,7 @@ func testDeviceSync() {
     expect(copy.turns.map(\.question) == ["FIRST question", "SECOND question"] && copy.workspace == nil, "the new chat has the turns and no linked folders")
     expect(here.configuration.mode == 0, "a plain chat stays a plain chat")
     expect(!copy.isEnterprise && copy.origin?.device == "mac-a" && copy.origin?.chat == chat.id, "an open chat stays open and keeps where it came from")
-    expect(ChatStateFiles.load(id) == "Goal: lenses" && Discussion.loadStateTurn(id) == done.id, "the chat state comes along")
+    expect(ChatStateFiles.load(id) == "Goal: lenses" && ChatStateTurn.loadStateTurn(id) == done.id, "the chat state comes along")
     expect(here.continued(from: remote).map(\.id) == [id], "a second ‘continue’ finds the chat already continued")
     expect(fm.fileExists(atPath: file.path), "the other Mac's copy is never changed")
     here.openRemote(remote); here.open(id)
@@ -183,7 +183,7 @@ func testDeviceSync() {
     // The first message: a new session that knows the chat came from another Mac and reads every turn after the state.
     var legacy = ChatConfiguration(); legacy.mode = 0
     expect(DeviceSync.mode(legacy) == 1 && DeviceSync.mode(nil) == 0, "a copy carries the mode the chat really runs in")
-    expect(Discussion.recentCount(Array(repeating: ChatTurn(question: ""), count: 2), stateTurn: nil) == ChatStateFiles.recentTurns, "without a state turn, the usual recent turns")
+    expect(ChatStateTurn.recentCount(Array(repeating: ChatTurn(question: ""), count: 2), stateTurn: nil) == ChatStateFiles.recentTurns, "without a state turn, the usual recent turns")
     var long = Conversation(); long.title = "Long"
     long.configuration = ChatConfiguration(); long.configuration?.mode = 0; long.configuration?.modeVersion = 2
     let words = ["ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE"]
@@ -192,7 +192,7 @@ func testDeviceSync() {
         t.final = "ANSWER-\(w) " + String(repeating: "lens ", count: 1100); t.finalBy = "Claude"; return t
     }
     let longSnap = DeviceSync.snapshot(long, school: false, busy: false, state: "Goal: long lenses", stateTurn: long.turns[1].id)
-    expect(Discussion.recentCount(longSnap.turns, stateTurn: longSnap.stateTurn) == 4, "every turn after the state's turn is read in full")
+    expect(ChatStateTurn.recentCount(longSnap.turns, stateTurn: longSnap.stateTurn) == 4, "every turn after the state's turn is read in full")
     let longID = here.continueFromDevice(longSnap, device: "mac-a", deviceName: "Mac mini")
     var prompts: [String] = []
     here.fakeModels.onWorkspace = { _, prompt, _, _, _ in prompts.append(prompt); return .success("Next answer") }

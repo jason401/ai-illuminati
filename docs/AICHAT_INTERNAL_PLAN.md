@@ -855,6 +855,12 @@ protocol RunHost: AnyObject {
      `usageLine`으로 바꿨다(ChatComposer 2, Solo 2, RemoteChats 1). Discussion에 전달 함수는 없다.
    - 13-3 상태 턴과 busy 문구: DeviceSync `saveState`·`loadStateTurn`·`recentCount`·`originNote` → `enum ChatStateTurn`, Route
      `busyChoice`·`busyAsk` → `BusyPlanRun` static(쓰는 곳이 BusyPlanRun과 Route의 busy 카드 함수).
+
+     **끝(13-3, 라운드 13 끝)**. 네 함수와 그들이 쓰는 `stateTurnFile`을 DeviceSync.swift 안 internal `enum ChatStateTurn`(기존 이름 없음)으로
+     주석과 몸통 그대로 옮겼다. 파일 이름·위치(`state-turn`)는 그대로다. 호출부는 앱 12곳(Solo 6, ProjectChat 4, DeviceSync 2)과 테스트 4곳이다.
+     `busyChoice`·`busyAsk`는 `BusyPlanRun` static이 됐고 쓰는 곳은 BusyPlanRun 안 4곳(`Self.`)뿐이었다(busy 카드 버튼 함수는 부르지 않음).
+     테스트 3곳은 `BusyPlanRun.busyAsk`. DeviceSync·Route의 `extension Discussion`에는 다른 함수가 남아 E2 `own` 줄과 가드는 그대로다.
+     전달 함수는 없다. 13 끝 조건 rg 0.
    - 계정 고르기 static(`soloNext`·`autoOff`·`lastResort`)은 14에서(두 번 옮기지 않게). `maxRunning`은 설정 상수라 그대로.
 4. **14 ChatPicks** (7.2 후보 B5, TODO 2). Discussion.swift 1831-2046에 public 이름 0(I5에 걸리지 않음).
    - 14-1 계산: `soloNext`, `autoOff`, `lastResort`, `memberIDs`, `standingMembers`, `crew`, `chatPicks`, `mentionCandidates`, `picturePick`,

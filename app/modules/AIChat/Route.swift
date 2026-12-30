@@ -519,16 +519,6 @@ extension Discussion {
         return L("다른 작업", "another job")
     }
 
-    // The TODO the card would make: the asked work as its title, the message, the plan and the chat it came from as detail,
-    // so an AI that never saw the chat can start it.
-    static func busyChoice(holder: String, question: String, plan: String?, room: UUID) -> BusyChoice {
-        let detail = "[Asked in chat \(room.uuidString)]\n" + question
-            + (plan.map { "\n\n[Plan answered in the chat while the project was busy]\n" + $0 } ?? "")
-        return BusyChoice(holder: holder, title: ChatText.oneLine(question, 60), detail: detail)
-    }
-    static let busyAsk = L("다른 작업이 프로젝트를 쓰는 중이라 이 작업을 TODO에 넣을지, 나중에 다시 말할지 골라 주세요.",
-                           "Another job is using the project: put this work on the TODO list, or ask again later.")
-
     // The card's buttons (main thread). [TODO에 넣기]: the TODO goes right after the project's running one, ready: the
     // user picked it, so it needs no Start. nil when done, else why not.
     @discardableResult
@@ -658,6 +648,16 @@ struct BusyPlanRun {
     let id: UUID
     let index: Int
 
+    // The TODO the card would make: the asked work as its title, the message, the plan and the chat it came from as detail,
+    // so an AI that never saw the chat can start it.
+    static func busyChoice(holder: String, question: String, plan: String?, room: UUID) -> BusyChoice {
+        let detail = "[Asked in chat \(room.uuidString)]\n" + question
+            + (plan.map { "\n\n[Plan answered in the chat while the project was busy]\n" + $0 } ?? "")
+        return BusyChoice(holder: holder, title: ChatText.oneLine(question, 60), detail: detail)
+    }
+    static let busyAsk = L("다른 작업이 프로젝트를 쓰는 중이라 이 작업을 TODO에 넣을지, 나중에 다시 말할지 골라 주세요.",
+                           "Another job is using the project: put this work on the TODO list, or ask again later.")
+
     // `turn`: the answer's values (the worker's); the plan is answered in their read-only view.
     func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: SoloHost) {
         let shown = note + L(" · \(holder) 작업 중이라 계획만", " · \(holder) is working, so the plan only")
@@ -671,8 +671,8 @@ struct BusyPlanRun {
                             "\(holder) is using this project, so the work did not start. Pick below what to do with the plan above.")
                 t.finalBy = "AI Illuminati"
                 // Several views summed up: the summary is the plan (the answers fold under it).
-                t.busyChoice = Discussion.busyChoice(holder: holder, question: ask, plan: source?.digest ?? source?.final, room: id)
-                t.inputRequest = Discussion.busyAsk
+                t.busyChoice = Self.busyChoice(holder: holder, question: ask, plan: source?.digest ?? source?.final, room: id)
+                t.inputRequest = Self.busyAsk
             }
             return SoloRun.end(turn, id, index, stopped: false, host: host)
         }
@@ -693,8 +693,8 @@ struct BusyPlanRun {
                     t.routeNote = shown + L(" · TODO \(written.count)개 반영", " · \(written.count) TODO\(written.count == 1 ? "" : "s") written")
                     return
                 }
-                t.busyChoice = Discussion.busyChoice(holder: holder, question: question, plan: plan, room: id)
-                t.inputRequest = Discussion.busyAsk
+                t.busyChoice = Self.busyChoice(holder: holder, question: question, plan: plan, room: id)
+                t.inputRequest = Self.busyAsk
             }
         }
         // The answer opens ask_ai beside it; the turn's finish closes it.

@@ -884,7 +884,7 @@ struct ProjectSoloRun {
                 let (body, newState) = ChatStateFiles.extract(raw)
                 let (reply, request) = ChatInputRequest.extract(body)
                 host.notePeerOutcome(turn, account, reply: raw)
-                if let newState { Discussion.saveState(newState, room: id, index: index, host: host) }
+                if let newState { ChatStateTurn.saveState(newState, room: id, index: index, host: host) }
                 host.deliverSpaceBuild(turn, raw, room: id, turn: index, cancellation: cancellation)
                 // Findings from request_review: the reply ends with the lead's count, which goes to the review card.
                 var kept = reply
@@ -985,7 +985,7 @@ struct ProjectSoloRun {
                         let (body, newState) = ChatStateFiles.extract(raw)
                         let (reply, request) = ChatInputRequest.extract(body)
                         host.notePeerOutcome(turn, finisher, reply: raw)
-                        if let newState { Discussion.saveState(newState, room: id, index: index, host: host) }
+                        if let newState { ChatStateTurn.saveState(newState, room: id, index: index, host: host) }
                         run.setAppStep(0, L("검수·commit: \(name)", "Check and commit: \(name)"), .done)
                         let combined = text + "\n\n---\n\n**" + L("검수", "Check") + " · " + name + "**\n\n" + reply
                         host.changeTurn(id, index, save: true) {
@@ -1031,7 +1031,7 @@ struct ProjectSoloRun {
                                 let (body, newState) = ChatStateFiles.extract(raw)
                                 let (reply, request) = ChatInputRequest.extract(body)
                                 host.notePeerOutcome(turn, account, reply: raw)
-                                if let newState { Discussion.saveState(newState, room: id, index: index, host: host) }
+                                if let newState { ChatStateTurn.saveState(newState, room: id, index: index, host: host) }
                                 run.setAppStep(1, L("검토 반영", "Apply the review"), .done)
                                 let (shown, counts) = Peer.tally(reply, points: findings.points)
                                 host.markReview(turn, id: id, index: index, findings, counts: counts)
@@ -1093,7 +1093,7 @@ struct ProjectSoloRun {
                         run.endAttempt()
                         if case .success(let raw) = fixed, !cancellation.isCancelled {
                             let (body, newState) = ChatStateFiles.extract(raw)
-                            if let newState { Discussion.saveState(newState, room: id, index: index, host: host) }
+                            if let newState { ChatStateTurn.saveState(newState, room: id, index: index, host: host) }
                             let (reply, request) = ChatInputRequest.extract(body)
                             host.changeTurn(id, index, save: true) {
                                 $0.final = shown + "\n\n---\n\n**" + L("paper_check 반영", "After paper_check") + "**\n\n" + reply

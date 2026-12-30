@@ -707,12 +707,12 @@ func testPeerReview() {
     let planned = chat.current.turns.last
     expect(judged.count == busyJudged + 1 && judged.last?.contains("busy") == false && planned?.route == .opinion && planned?.routeOne == true
            && planned?.final == "Claude's view: keep it short." && busyAsked == 1 && opinionViews.count == busyViews + 1 && opinionViews.last?.project == nil
-           && planned?.busyChoice?.state == .pending && planned?.busyChoice?.holder.isEmpty == false && planned?.inputRequest == Discussion.busyAsk
+           && planned?.busyChoice?.state == .pending && planned?.busyChoice?.holder.isEmpty == false && planned?.inputRequest == BusyPlanRun.busyAsk
            && planned?.busyChoice?.detail.contains("Claude's view") == true && planned?.busyChoice?.title == "Change README to six."
            && git(["rev-parse", "HEAD"]) == busyHead && Date().timeIntervalSince(started) < 10 && ProjectWork.busy(writing)
            && planned?.routeNote?.contains(L("계획만", "plan only")) == true,
            "busy project: judged work answers the plan read only at once, with the card: \(planned?.final ?? planned?.error ?? "-")")
-    expect(atEnd(planned)?.busyChoice?.state == .pending && atEnd(planned)?.inputRequest == Discussion.busyAsk,
+    expect(atEnd(planned)?.busyChoice?.state == .pending && atEnd(planned)?.inputRequest == BusyPlanRun.busyAsk,
            "busy project: the card is on the plan before the chat ends: \(atEnd(planned).map { "\($0.busyChoice == nil ? "no card" : "card")" } ?? "never ended")")
     let plannedID = planned?.id ?? UUID()
     chat.busyLater(room: room, turn: plannedID)
@@ -771,7 +771,7 @@ func testPeerReview() {
            "busy project, TODOs written: the note is there before the chat ends: \(atEnd(wroteTurn)?.routeNote ?? "never ended")")
     step = 12
     send("/w Change README to twelve.")
-    expect(chat.current.turns.last?.busyChoice?.state == .pending && chat.current.turns.last?.inputRequest == Discussion.busyAsk
+    expect(chat.current.turns.last?.busyChoice?.state == .pending && chat.current.turns.last?.inputRequest == BusyPlanRun.busyAsk
            && busyTodos.current.items.count == boardBefore + 2, "busy project, the plan only: the card still comes")
     expect(atEnd(chat.current.turns.last)?.busyChoice?.state == .pending, "busy project, the plan only: the card is there before the chat ends")
     ProjectWork.release(heldAgain)

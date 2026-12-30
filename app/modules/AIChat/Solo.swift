@@ -177,8 +177,8 @@ extension ChatTurn {
 }
 
 // The single-AI answer as a run value (docs/AICHAT_INTERNAL_PLAN.md 7, E5e2): one AI, or the AIs called with @ side by side,
-// with the account rules (AccountRule, ChosenSpent, hand-overs). It uses only its TurnContext and RunHost; a linked project
-// goes on in ProjectChat's `runProjectSolo` and several views in `Route.digestOpinions`, both through RunHost.
+// with the account rules (AccountRule, ChosenSpent, hand-overs). It uses only its TurnContext and SoloHost; a linked project
+// goes on in ProjectChat's `runProjectSolo` and several views in `Route.digestOpinions`, both through SoloHost.
 // Its Stop token is the turn's own (`turn.cancellation`, the worker's run token).
 struct SoloRun: ChatRun {
     let config: ChatConfiguration
@@ -192,7 +192,15 @@ struct SoloRun: ChatRun {
     // mentions: accounts called with @. They answer at the same time without seeing each other's replies;
     // nobody is picked automatically and the next message is automatic again. `pickedBy`: who put the first of them there
     // (project work only: a lead the app picked goes on like Auto's account, PickSource).
+    // As a ChatRun: only a SoloHost can run it (startTurn and Route call `run(…, solo:)` with their chat).
     func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {
+        guard let solo = host as? SoloHost else {
+            return host.finish(turn, id, index, error: L("이 채팅에서는 한 AI의 답을 시작할 수 없어요.", "This chat cannot start a single AI's answer."))
+        }
+        run(turn, question: question, history: history, rules: rules, solo: solo)
+    }
+
+    func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, solo host: SoloHost) {
         // Every worker's turn has the run's Stop token (startTurn); without it Stop could not reach this answer.
         guard let cancellation = turn.cancellation else {
             return host.finish(turn, id, index, error: L("멈춤 버튼과 이어지지 않은 답이라 시작하지 않았어요.", "This answer has no Stop token, so it did not start."))
@@ -830,7 +838,7 @@ struct SoloRun: ChatRun {
 }
 
 // What an answering AI is told, read from the chat's state (folders, members and picks, Spaces, memory, ask_ai): not part of
-// the run. SoloRun asks for it through RunHost, ProjectChat's Solo path and the tests call it on the chat (E5e2 keeps the
+// the run. SoloRun asks for it through SoloHost, ProjectChat's Solo path and the tests call it on the chat (E5e2 keeps the
 // `own` line for this block).
 extension Discussion {
     // The short prompt for this account's size; nil = the full instruction (a large model).

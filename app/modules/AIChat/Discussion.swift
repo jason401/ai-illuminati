@@ -12,7 +12,7 @@ import AIProjects
 // The chats and their answers: a plain chat with one AI (Solo), opinions, work and meetings (Route), and the team modes
 // tests turn on (DebateRun, CollaborationRun, VoteRun; startTurn's RunChoice picks one).
 // The chat rules from Settings go at the top of every message.
-public final class Discussion: ObservableObject, RunSchedulerHost, SplitSchedulerHost {
+public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, SplitSchedulerHost {
     // Every chat (ConversationStore.swift).
     let store = ConversationStore()
     private var storeChange: AnyCancellable?
@@ -98,6 +98,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SplitSchedule
         // A worker's notes show only while its chat is the open one.
         didSet { if let host, host.currentID == currentID { host.sessionNote = sessionNote } }
     }
+    // Runs write the line through this (RunHost), not the published state.
+    func noteSession(_ text: String) { sessionNote = text }
     // One answer's values (Parts/TurnContext.swift): the host prepares them in startTurn and copies a fresh box into
     // each worker (forWorker); runs take TurnContext as an argument.
     var turn = TurnContext()
@@ -1424,7 +1426,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SplitSchedule
             // One AI's answer (SoloRun) with ask_ai and its reviewers beside it (Peer.swift): opened before, closed after.
             func withPeer(_ turn: TurnContext, reviewers: [String] = [], binding: WorkspaceBinding, _ run: SoloRun) {
                 let peer = worker.beginPeer(turn, id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
-                run.run(turn, question: question, history: history, rules: rules, host: worker)
+                run.run(turn, question: question, history: history, rules: rules, solo: worker)
                 worker.endPeer(turn, peer)
             }
             let choice = Self.runChoice(meeting: meeting, pickedOpinion: pickedOpinion, solo: solo, sorting: sorting, mode: config.mode)

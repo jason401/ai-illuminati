@@ -563,7 +563,7 @@ extension Discussion {
         let peer = beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
         SoloRun(config: config, mentions: answering, id: id, index: index,
                 extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder))
-            .run(turn, question: question, history: history, rules: rules, host: self)
+            .run(turn, question: question, history: history, rules: rules, solo: self)
         endPeer(turn, peer)
         guard !cancellation.isCancelled else { return }
         // The AI wrote the TODOs the user asked for (todo_add/todo_edit): the card would add the whole answer once more.

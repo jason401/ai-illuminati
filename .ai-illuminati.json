@@ -3,6 +3,7 @@
   "commands": {
     "test": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh"]},
     "test-only-8-3": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testDelegate,testAgentRooms,testSubRoomScreens,testSubTrees,testTodoSplitExecution,testTodoSplitTool,testQueuedMessages,testMeetingTool,testStartTurn,testTodoConcurrency,testChatGoal", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "test-only-8-5": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testStartTurn,testSoloContextGrows,testPeerReview,testRouteJudged,testPickedRoute,testCollabLog,testOpinionDigest,testAutoMeeting,testMeetingTool,testSpace,testProjectWork", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-8-1": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testStartTurn,testQueuedMessages,testTodoStartRace,testTodoConcurrency,testFailureRecovery,testMeetingRunnerSlot,testAgentRooms,testChatGoal", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-b6": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testSpaceLibrary,testSpace,testStartTurn", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-e4d": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testTodoStartRace,testTodoConcurrency,testQueuedMessages,testStartTurn,testFailureRecovery,testMeetingRunnerSlot,testMeetingTool,testPhoneServer,testAgentRooms,testDelegate,testChatGoal,testWorkingChats", "/bin/zsh", "tools/tests/run_mode2.sh"]},

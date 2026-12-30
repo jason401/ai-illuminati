@@ -426,7 +426,7 @@ protocol RunHost: AnyObject {
     …
 }
 ```
-- **RunHost 범위**: 실행 여럿이 쓰는 것만 둔다. 한 실행 종류만 쓰는 것은 그 역할의 host protocol(예: `SoloHost: RunHost`)로, 계산만 하는 것은 static으로.
+- **RunHost 범위**: 실행 여럿이 쓰는 것만 둔다. 한 실행 종류만 쓰는 것은 그 역할의 host protocol(`SoloHost: RunHost`, 8-5)로, 계산만 하는 것은 static으로.
   숫자 상한은 두지 않는다(사용자 결정 2026-12-29, `test_run_host.py` 삭제).
 - `startTurn`의 if 사슬(1.4)은 `let run: ChatRun = …` 고르기 + `run.run(turn, …, host: worker)`이 된다. 고르는 규칙은 그대로.
   (8-2: 고르기는 순수 함수 `Discussion.runChoice(…) -> RunChoice`, 그 뒤 `switch`.)
@@ -587,6 +587,29 @@ protocol RunHost: AnyObject {
    SplitScheduler를 받음. Delegate.swift `extension Discussion` 0, Delegate `own` 줄 삭제(19 → 18). 남은 화면 `own` 줄: SubRoomViews(Discussion의
    `@Published` 위임 기록을 읽는 화면 함수)·AgentRooms(위임 아님) — 이유는 7 E5d (2/2)와 7.1.
 4. **8-5 역할별 host(B2·C5)**: `RunHost`(공통) + `SoloHost: RunHost`(Solo·프로젝트 전용 9줄), `sessionNote` 쓰기는 함수로.
+   끝: 사용처 표(HEAD be65f377, `rg 'host\.<이름>'`, RunHost로 받는 곳만: 실행 값 + `RunScheduler`(`RunSchedulerHost: RunHost`)·`MeetingRunner`·
+   `Discussion.saveState`). Solo = SoloRun, Deb = DebateRun(토론, `MeetingRun`·`HeldMeetingRun`·`MeetingRunner`가 회의로도 부름).
+
+   | 요구사항 | 쓰는 곳 | 둔 곳 · 이유 |
+   |---|---|---|
+   | `changeTurn` | 전부 | RunHost |
+   | `finish`, `label` | HeldMeetingRun 빼고 전부(HeldMeetingRun은 `changeTurn`만 직접, 나머지는 안의 DebateRun) | RunHost |
+   | `requestDebate` | Deb·Vote·Solo | RunHost |
+   | `collectPictures` | Deb·Solo | RunHost |
+   | `permits` | Collab·Solo | RunHost |
+   | `soloBinding` | MeetingRun·Solo | RunHost |
+   | `change` | Solo·RunScheduler·`saveState`(Solo가 부름) | RunHost: 실행 밖 둘이 RunHost로 받음 |
+   | `model`, `conversation` | Solo·RunScheduler | RunHost(애매): 실행 중엔 Solo만 쓰지만 RunScheduler가 RunHost로 읽고, 읽기 전용 채팅 값이라 남김 |
+   | `sharePictures`, `pictureRule` | Deb만 | RunHost(애매): DebateRun은 토론과 회의 셋(MeetingRun·HeldMeetingRun·MeetingRunner)이 같이 쓰는 실행이고, 이번 범위(Solo 역할)에서 DebateHost는 만들지 않음 |
+   | `sessionNote` → `noteSession(_:)` | Collab만 | RunHost(애매): 화면 한 줄 쓰기 함수 하나라 CollaborationHost를 따로 두지 않음. C5: 쓰기는 함수로, 실행은 읽지 않아 읽기 속성 없음 |
+   | `models` | 없음(실행은 `turn.models`, E3) | 삭제: Discussion의 속성은 그대로 |
+   | `changeWriting` | Solo만 | SoloHost(9줄 목록 밖이던 10번째: 쓰는 중인 답 저장은 Solo만) |
+   | `runProjectSolo`, `digestOpinions`, `soloInstruction`, `briefPrompt`, `agentProgress`, `screenAnswer`, `notePeerOutcome`, `deliverSpaceBuild`, `lock(of:)` | Solo만 | SoloHost |
+
+   RunHost 기본 구현(`changeTurn` save 없음, `finish` error 없음, `requestDebate`·`pictureRule` 짧은 꼴)은 모두 공통 줄의 것이라 그대로.
+   SoloRun은 `run(…, solo: SoloHost)`가 본체이고 startTurn(`withPeer`)·`Route.answerBusy`가 Discussion으로 부른다. ChatRun의 `run(…, host: RunHost)`는
+   SoloHost로 바꿀 수 있을 때만 본체로 넘기고, 아니면 오류로 끝낸다(지금 그렇게 부르는 곳 없음). Debate·Vote·Collaboration·Meeting·HeldMeeting은
+   `host: RunHost`만 받으므로 SoloHost 이름은 컴파일이 막는다. 테스트에 RunHost를 따르는 가짜는 없음(`Unfinished: ChatRun`은 실행 가짜라 그대로).
 5. **8-6·8-7 프로젝트 실행 값(B1·B6)**: `runProjectSolo`·`digestOpinions`를 값으로(`ProjectRun`은 AIProjects에 이미 있는 이름이라 다른 이름),
    ProjectChat·Solo의 겹치는 지시 조립을 하나로, Solo.swift의 남은 `extension Discussion`(지시 만들기)을 정리.
 6. **8-8 E5f `GoalScheduler`**: Goal은 프로젝트 작업 경로 위에서 돌므로 8-6·8-7 뒤.

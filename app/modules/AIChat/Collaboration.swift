@@ -74,7 +74,7 @@ struct CollaborationRun: ChatRun {
         if turn.sessionRoom != nil {
             return SessionStore.ask(account, room: room, prompt: full, images: images, timeout: 600, token: token, web: web,
                                     speaker: host.label(account), appendContext: true, invoke: invoke,
-                                    note: { text in DispatchQueue.main.async { host.sessionNote = text } })
+                                    note: { text in DispatchQueue.main.async { host.noteSession(text) } })
         }
         return invoke(full, images, nil)
     }

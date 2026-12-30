@@ -4218,3 +4218,126 @@ func testSidebarPin() {
     expect(SidebarPin.widened(NSRect(x: 0, y: 0, width: 900, height: 600), content: 900, visible: screen) == NSRect(x: 0, y: 0, width: 900, height: 600),
            "wide enough already: unchanged")
 }
+
+// The prompts one AI's answer sends, byte for byte, the way the chat sends them (8-6): a plain chat (first and second
+// turn), two AIs called with @, a linked project with full auto on and off, a local model's short prompt in a plain chat
+// and a local model's project work with the cloud AI that checks it. The fake models take every prompt; paths, ids and
+// the fixture commit are written as names. Compared with solo_prompts.golden, which the code before 8-6 wrote.
+// Write a new golden file only on purpose: AI_ILLUMINATI_WRITE_SOLO_GOLDEN=<path> (then compare the diff by hand).
+func soloPromptsCapture() -> String {
+    let home = AccountStore.home, testRun = (home as NSString).deletingLastPathComponent
+    let base = URL(fileURLWithPath: home).appendingPathComponent("solo-prompts")
+    try? FileManager.default.removeItem(at: base)
+    try! FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    func clean(_ text: String) -> String {
+        var text = text
+        for (path, name) in [(home, "$TEST_HOME"), (testRun, "$TEST_RUN")] where !path.isEmpty && path != "/" { text = text.replacingOccurrences(of: path, with: name) }
+        // A local model's chat messages are JSON (ModelHub.encodeChat), whose key order changes every run: sorted here.
+        let open = "<<ai-illuminati-local-chat>>", close = "<</ai-illuminati-local-chat>>"
+        text = text.components(separatedBy: "\n").map { line in
+            guard line.hasPrefix(open), let end = line.range(of: close),
+                  let object = try? JSONSerialization.jsonObject(with: Data(line[line.index(line.startIndex, offsetBy: open.count)..<end.lowerBound].utf8)),
+                  let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return line }
+            return open + String(decoding: data, as: UTF8.self) + line[end.lowerBound...]
+        }.joined(separator: "\n")
+        return text.replacingOccurrences(of: "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}", with: "<uuid>", options: .regularExpression)
+            .replacingOccurrences(of: "\\b[0-9a-f]{40}\\b", with: "<sha>", options: .regularExpression)
+    }
+    var out = ""
+    func record(_ chat: Discussion) -> () -> [(String, String)] {
+        var asked: [(String, String)] = []
+        chat.fakeModels.onWorkspace = { account, prompt, _, _, _ in recording {
+            asked.append((account.id, prompt))
+            return .success(account.provider == .ollama ? "Local done." : "Done by \(account.name).")
+        } }
+        chat.fakeModels.onAnswer = { account, prompt, _, _, _ in recording { asked.append((account.id + " plain", prompt)); return .success("Plain.") } }
+        return { recording { let all = asked; asked = []; return all } }
+    }
+    func settle(_ chat: Discussion) {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline && chat.anyRunning { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        expect(!chat.anyRunning, "the captured turn finished")
+    }
+    func ask(_ chat: Discussion, _ name: String, _ question: String, mentioned: [String] = [], taken: () -> [(String, String)]) {
+        expect(chat.startTurn(room: chat.currentID, question: question, mentioned: mentioned) == nil, "\(name): the turn starts")
+        settle(chat)
+        // Several called at once answer in any order: by account, then by prompt.
+        for (account, prompt) in taken().sorted(by: { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }) {
+            out += "== \(name) \(account)\n" + clean(prompt) + "\n"
+        }
+    }
+    let claude = Account(id: "sp-claude", provider: .claude, name: "Claude"), codex = Account(id: "sp-codex", provider: .codex, name: "ChatGPT")
+    let local = Account(id: "sp-local", provider: .ollama, name: "Gemma 4 E4B", model: "gemma4:e4b")
+    // A plain chat: one AI twice (the second turn has the first in its transcript), then both called with @.
+    let model = AppModel()
+    model.accounts = [claude, codex]
+    model.sharedFolders = []
+    let plain = Discussion(model: model)
+    plain.configure { $0.mode = 0; $0.soloAccountID = claude.id }
+    let plainTaken = record(plain)
+    ask(plain, "plain-1", "Say hi.", taken: plainTaken)
+    ask(plain, "plain-2", "And once more?", taken: plainTaken)
+    ask(plain, "mentions", "What do you both think?", mentioned: [claude.id, codex.id], taken: plainTaken)
+    // A linked Git project, full auto on and off.
+    for fullAuto in [true, false] {
+        let root = base.appendingPathComponent("repo-\(fullAuto)")
+        try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        func git(_ args: [String]) { _ = try! ProjectProcess.git(args, root: root.path) }
+        git(["init", "-b", "main"]); git(["config", "user.name", "Fixture"]); git(["config", "user.email", "fixture@example.invalid"])
+        git(["remote", "add", "origin", root.path + "/unused-origin"])
+        try! "Baseline\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        try! "Rule: keep it short.\n".write(to: root.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
+        git(["add", "."]); git(["commit", "-m", "Initial"])
+        let projectModel = AppModel()
+        projectModel.accounts = [claude]
+        projectModel.sharedFolders = []
+        let work = Discussion(model: projectModel)
+        work.configure { $0.mode = 0; $0.soloAccountID = claude.id }
+        var binding = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path))
+        binding.fullAuto = fullAuto
+        work.change(work.currentID) { $0.workspace = binding }
+        ask(work, "project-\(fullAuto ? "on" : "off")", "Say hi.", taken: record(work))
+    }
+    // A model on this Mac: its short prompt in a plain chat, then project work that a cloud AI checks.
+    let localModel = AppModel()
+    localModel.accounts = [local, claude]
+    localModel.sharedFolders = []
+    localModel.localEnabled = true
+    let small = Discussion(model: localModel)
+    small.configure { $0.mode = 0; $0.soloAccountID = local.id }
+    let smallTaken = record(small)
+    ask(small, "local-plain", "야 이름 뭐야", taken: smallTaken)
+    let root = base.appendingPathComponent("repo-local")
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    func git(_ args: [String]) { _ = try! ProjectProcess.git(args, root: root.path) }
+    git(["init", "-b", "main"]); git(["config", "user.name", "Fixture"]); git(["config", "user.email", "fixture@example.invalid"])
+    git(["remote", "add", "origin", root.path + "/unused-origin"])
+    try! "One\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    git(["add", "README.md"]); git(["commit", "-m", "Initial"])
+    small.newConversation()
+    small.configure { $0.mode = 0 }
+    small.change(small.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
+    ask(small, "local-project", "README 고쳐", mentioned: [local.id], taken: smallTaken)
+    return out
+}
+
+func testSoloPrompts() {
+    let captured = soloPromptsCapture()
+    if let path = ProcessInfo.processInfo.environment["AI_ILLUMINATI_WRITE_SOLO_GOLDEN"] {
+        try! captured.write(toFile: path, atomically: true, encoding: .utf8)
+        print("wrote \(path)")
+    }
+    expect(captured.contains("== plain-1 sp-claude\n") && captured.contains("== mentions sp-codex\n") && captured.contains("== project-on sp-claude\n")
+           && captured.contains("== project-off sp-claude\n") && captured.contains("== local-plain sp-local\n") && captured.contains("== local-project sp-local\n"),
+           "every way of answering was captured")
+    expect(captured.contains("<<ai-illuminati-local-chat>>[{\"content\"") && !captured.contains("<<ai-illuminati-local-chat>>[{\"role\""),
+           "a local model's messages are written with sorted keys")
+    let golden = (try? String(contentsOfFile: "tools/tests/solo_prompts.golden", encoding: .utf8)) ?? "(missing)"
+    if captured != golden {
+        let mine = captured.components(separatedBy: "\n"), theirs = golden.components(separatedBy: "\n")
+        let first = (0..<min(mine.count, theirs.count)).first { mine[$0] != theirs[$0] } ?? min(mine.count, theirs.count)
+        expect(false, "prompts differ from solo_prompts.golden at line \(first + 1): got \(mine.indices.contains(first) ? mine[first] : "(end)") / golden \(theirs.indices.contains(first) ? theirs[first] : "(end)")")
+    }
+    print("PASS: plain, @, project and local prompts match the golden file byte for byte")
+}

@@ -540,6 +540,7 @@ protocol RunHost: AnyObject {
 옛 mode 1·2 삭제, `syncLibrary`를 SpaceView.swift로(가드 허용 목록 변경, 이번 commit에서 함).
 1. **8-1 실행 끝 보장(A1~A4)**: `startTurn`이 `run.run` 뒤 finish가 안 불렸으면 부름(`TurnContext` 표시), `finish`는 받은 `id`로 끝냄,
    `host == nil` 끝 처리는 `scheduler.runFinished` 하나로, `lazy var scheduler`의 `assert` → `precondition`. 로컬 `scheduler` 이름(TodoScheduler)은 `todos`로.
+   끝(743648d): `TurnShared.end()`로 finish는 한 번만, `runAnswer(on:)`가 run 뒤 끝 안 낸 실행을 끝냄(모든 run은 동기라 이른 끝 없음), host가 사라진 worker는 `isWorker`로 아무것도 안 끝냄.
 2. **8-2 옛 mode 1·2 삭제(C1·C2·C3)**: `modernModes`·`SequentialRun`·`LegacyRun`과 그 테스트, SoloRun의 `cancellation` 필드(→ `turn.cancellation`),
    실행 고르기를 순수 함수로.
 3. **8-3·8-4 E5d `SplitScheduler`**: 위 E5d.

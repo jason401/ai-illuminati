@@ -1769,16 +1769,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                   label: { self.label($0) })
     }
 
-    // Saves the members worked out from an older chat's settings, so they no longer change with the account list.
-    func settleMembers(room: UUID) {
-        let config = configuration(of: room)
-        guard config.memberIDs == nil, config.peerReview == true else { return }
-        let ids = picks.memberIDs(room: room)
-        configure(room: room) { c in
-            c.memberIDs = ids.isEmpty ? nil : ids; c.soloAccountID = ids.count == 1 ? ids[0] : nil
-            c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil; c.nextReviewAt = nil; c.lastReviewSHA = nil; c.lastReviewAt = nil
-        }
-    }
+    func settleMembers(room: UUID) { if let edit = picks.settleMembers(room: room) { configure(room: room, edit) } }
 
     // SoloHost: the chat's own model and thinking for a call (ChatPicks.chatPicks).
     func chatPicks(_ account: Account, room: UUID) -> (model: String?, effort: String?) { picks.chatPicks(account, room: room) }
@@ -1795,51 +1786,14 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                                 peer: { turn, brief in self.peerInstruction(turn, account, room: id, brief: brief) })
     }
 
-    // Who answers goes back to automatic, and with it the model (a model belongs to the account it was picked for).
-    // Each pick names its chat: the Mac's chips pass the open one, the phone the chat it shows (RemoteChats.configure).
+    // The Mac's chips pass the open chat, the phone the chat it shows (RemoteChats.configure).
     func pickAccountAuto() { pickAccountAuto(room: currentID) }
-    func pickAccountAuto(room: UUID) {
-        configure(room: room) { c in
-            c.soloAccountID = nil; c.memberIDs = nil; c.leadID = nil; c.model = nil
-            c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil
-        }
-    }
-
-    // Checks or unchecks a member. One member answers alone (as picked by hand); none is automatic. Any change of
-    // who answers sets the model back to Auto. Checking a local model takes the place of the chat's other one (ChatMembers.oneLocal).
+    func pickAccountAuto(room: UUID) { configure(room: room, ChatPicks.pickAccountAuto) }
     func toggleMember(_ id: String) { toggleMember(id, room: currentID) }
-    func toggleMember(_ id: String, room: UUID) {
-        settleMembers(room: room)
-        let lock = conversation(room).enterpriseLock
-        configure(room: room) { config in
-            config.model = nil
-            var ids = ChatMembers.migrated(config, accounts: self.model.accounts, lock: lock)
-            if let at = ids.firstIndex(of: id) { ids.remove(at: at) } else {
-                if self.model.accounts.first(where: { $0.id == id })?.isLocal == true {
-                    ids.removeAll { other in self.model.accounts.contains { $0.id == other && $0.isLocal } }
-                }
-                ids.append(id)
-            }
-            config.memberIDs = ids.isEmpty ? nil : ids
-            config.soloAccountID = ids.count == 1 ? ids[0] : nil
-            if let lead = config.leadID, !ids.contains(lead) { config.leadID = nil }
-        }
-    }
-
-    // Only this account answers (the phone's account list, one tap). The model goes back to Auto unless it already
-    // answered alone.
-    func pickAccount(_ id: String, room: UUID) {
-        settleMembers(room: room)
-        let same = picks.memberIDs(room: room) == [id]
-        configure(room: room) { c in
-            if !same { c.model = nil }
-            c.memberIDs = [id]; c.soloAccountID = id; c.leadID = nil
-            c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil
-        }
-    }
-
-    func pickModel(_ model: String?, room: UUID) { configure(room: room) { $0.model = model } }
-    func pickEffort(_ level: String?, room: UUID) { configure(room: room) { $0.effort = level } }
+    func toggleMember(_ id: String, room: UUID) { settleMembers(room: room); configure(room: room) { picks.toggleMember(&$0, id, room: room) } }
+    func pickAccount(_ id: String, room: UUID) { settleMembers(room: room); configure(room: room) { picks.pickAccount(&$0, id, room: room) } }
+    func pickModel(_ model: String?, room: UUID) { configure(room: room) { ChatPicks.pickModel(&$0, model) } }
+    func pickEffort(_ level: String?, room: UUID) { configure(room: room) { ChatPicks.pickEffort(&$0, level) } }
 
     // MARK: Meetings (Meeting.swift runs them): who meets, the hidden meeting chats and their fold in the sidebar.
     // Who meets: the AIs picked with @, else the chat's members (the ones taking part when two or more are ready);

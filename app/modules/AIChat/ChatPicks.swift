@@ -3,9 +3,8 @@ import AIAccounts
 import AIChatRecords
 import AIRuntime
 
-// Who answers and with which account and model (the message box's chips, the phone's lists, who answers next): reads only.
-// Discussion makes one with its values of now each time (Discussion.picks); changing who answers stays with Discussion
-// (configure). A chat's Enterprise lock comes from the chat itself (Enterprise.swift).
+// The message box's chips, the phone's lists and who answers next. Discussion supplies the current values
+// at each call and saves edits through configure. Each chat carries its own Enterprise lock.
 struct ChatPicks {
     let model: any ChatSettings
     let chat: (UUID) -> Conversation
@@ -34,9 +33,52 @@ struct ChatPicks {
 
     // The chat's members, in order: memberIDs, else what an older chat picked (see ChatMembers.migrated).
     var memberIDs: [String] { memberIDs(room: currentID()) }
-    func memberIDs(room: UUID) -> [String] {
-        ChatMembers.migrated(configuration(of: room), accounts: model.accounts, lock: chat(room).enterpriseLock)
+    func memberIDs(room: UUID) -> [String] { memberIDs(configuration(of: room), room: room) }
+    private func memberIDs(_ config: ChatConfiguration, room: UUID) -> [String] {
+        ChatMembers.migrated(config, accounts: model.accounts, lock: chat(room).enterpriseLock)
     }
+
+    // Only older review chats need a write. Even an empty configure would save the chat and move it up.
+    func settleMembers(room: UUID) -> ((inout ChatConfiguration) -> Void)? {
+        let config = configuration(of: room)
+        guard config.memberIDs == nil, config.peerReview == true else { return nil }
+        let ids = memberIDs(config, room: room)
+        return { c in
+            c.memberIDs = ids.isEmpty ? nil : ids; c.soloAccountID = ids.count == 1 ? ids[0] : nil
+            c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil; c.nextReviewAt = nil; c.lastReviewSHA = nil; c.lastReviewAt = nil
+        }
+    }
+
+    // A model belongs to the account it was picked for. Auto clears both, leaving the thinking level alone.
+    static func pickAccountAuto(_ c: inout ChatConfiguration) {
+        c.soloAccountID = nil; c.memberIDs = nil; c.leadID = nil; c.model = nil
+        c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil
+    }
+
+    // One member answers alone, none is automatic. Checking a local model replaces the chat's other one.
+    func toggleMember(_ config: inout ChatConfiguration, _ id: String, room: UUID) {
+        config.model = nil
+        var ids = memberIDs(config, room: room)
+        if let at = ids.firstIndex(of: id) { ids.remove(at: at) } else {
+            if model.accounts.first(where: { $0.id == id })?.isLocal == true {
+                ids.removeAll { other in model.accounts.contains { $0.id == other && $0.isLocal } }
+            }
+            ids.append(id)
+        }
+        config.memberIDs = ids.isEmpty ? nil : ids
+        config.soloAccountID = ids.count == 1 ? ids[0] : nil
+        if let lead = config.leadID, !ids.contains(lead) { config.leadID = nil }
+    }
+
+    // The phone picks one account. Keep its model only if it already answered alone.
+    func pickAccount(_ c: inout ChatConfiguration, _ id: String, room: UUID) {
+        if memberIDs(c, room: room) != [id] { c.model = nil }
+        c.memberIDs = [id]; c.soloAccountID = id; c.leadID = nil
+        c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil
+    }
+
+    static func pickModel(_ c: inout ChatConfiguration, _ model: String?) { c.model = model }
+    static func pickEffort(_ c: inout ChatConfiguration, _ level: String?) { c.effort = level }
 
     // Accounts the app may not pick by itself (Settings by AI, "Picked automatically"); picking one by hand still works.
     var autoOff: Set<String> { Self.autoOff(model) }

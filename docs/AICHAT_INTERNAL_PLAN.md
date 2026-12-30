@@ -880,6 +880,10 @@ protocol RunHost: AnyObject {
    - 14-2 바꾸기: `toggleMember`, `pickAccount`, `pickModel`, `pickEffort`, `settleMembers`, `pickAccountAuto`의 쓰기 → ChatPicks가 바뀐 설정을
      계산하고 Discussion은 `configure(room:)`로 쓰기만. `soloBinding`·`openChatFolder`·`linkedProject`·`promptInput`은 폴더·프롬프트라 그대로.
    - 끝: MARK picks 부분은 넘기는 줄만(G4 앞 절반).
+
+     **끝(14-2, 라운드 14 끝)**. 여섯 선택 함수의 설정 변경 계산을 `ChatPicks`로 옮겼다. 예전 리뷰 채팅만 `settleMembers`가
+     적용할 변경을 돌려준다. `Discussion`은 기존 순서대로 `configure(room:)`로 저장한다. MARK picks에는 `picks` 생성과 전달,
+     기존 폴더·프롬프트 함수 네 개가 남는다. 화면·휴대폰의 호출 이름과 `currentID` 짧은 꼴은 그대로다.
 5. **15 PeerReview** (라운드 9 검토 B3, TODO 2, 가장 위험)
    - 변경 스냅샷(`ProjectSnapshot`: `documents`·`editedFolders`·`take`·`changes`·`documentChanges`)은 이미 Peer.swift 786~의 따로 된 값이라 할 일 없음
      (계획 때 잘못 셈, 7.4 쓴 뒤 확인).

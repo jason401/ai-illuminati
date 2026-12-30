@@ -150,6 +150,25 @@ func runConditionsCapture() -> String {
         chat.configure { $0.soloAccountID = claude.id; $0.memberIDs = [claude.id]; $0.model = "opus" }
         chat.toggleMember(other.id)
         expect(chat.configuration.model == nil, "changing who answers sets the model back to Auto")
+        // In an older review chat, toggling the reviewer off must first resolve the original pair.
+        let room = chat.currentID
+        chat.configure {
+            $0.memberIDs = nil; $0.soloAccountID = claude.id; $0.peerReview = true; $0.peerAccountID = other.id
+            $0.pendingReview = "changes"; $0.lastReviewSHA = "old"; $0.nextReviewAt = Date(); $0.lastReviewAt = Date()
+        }
+        chat.toggleMember(other.id)
+        let settled = chat.configuration
+        expect(settled.memberIDs == [claude.id] && settled.soloAccountID == claude.id && settled.peerReview == nil
+               && settled.peerAccountID == nil && settled.pendingReview == nil && settled.lastReviewSHA == nil
+               && settled.nextReviewAt == nil && settled.lastReviewAt == nil, "toggling an old reviewer clears the old review schedule")
+        let updated = chat.conversation(room).updatedAt
+        chat.settleMembers(room: room)
+        expect(chat.conversation(room).updatedAt == updated, "settled members need no further save")
+        chat.pickModel("sonnet", room: room)
+        chat.pickAccount(claude.id, room: room)
+        expect(chat.configuration.model == "sonnet", "picking the same single account keeps its model")
+        chat.pickAccount(other.id, room: room)
+        expect(chat.configuration.model == nil && chat.configuration.effort == "low", "switching accounts resets only the model")
         chat.configure { $0.mode = 1; $0.soloAccountID = claude.id; $0.model = "opus" }
         let team = chat.chatPicks(claude, room: chat.currentID)
         expect(team.model == nil && team.effort == nil, "the team modes take no picks")

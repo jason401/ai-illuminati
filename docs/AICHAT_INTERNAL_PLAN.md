@@ -787,6 +787,74 @@ protocol RunHost: AnyObject {
    - **부분** 실기: 9-1~9-5 모두 설치한 앱에서 확인하지 않았다(각 커밋 메시지의 확인 항목).
    남은 후보(이번 순서 밖, 그대로 후보): 7.2 나중 후보 B4·B5, 위 A3 범위 밖 곳들, 7.1.
 
+### 7.4 라운드 11~16: 최종 목표까지 (2026-12-29, 라운드 9 검토 뒤, HEAD 480b4d38)
+
+목표 그림: Discussion은 public 이름·`@Published`·큐·send와 주인에게 넘기는 줄만 갖는다. 목록은 `ConversationStore`, 화면은
+`ChatNavigation`, 조정은 세 scheduler, 실행은 값, 멤버·picks는 `ChatPicks`, 리뷰 실행은 `PeerReview`, 위임 화면 값은 `SplitBoard`,
+계산 static은 값 타입. 라운드 10은 "AIChatCore 분리(보류)"에 쓴 번호라(aichat-split-measure 275) 11부터.
+모든 TODO 공통: 동작은 그대로(기존 테스트 기대값 그대로, 바뀌는 곳은 TODO에 적은 것만), 크기 상한·줄 수 목표 없음, 새 public 이름 없음,
+가드 변경 없음. **E2 `own` 줄**: `module_extensions.txt`는 hash 대상이고, 파일의 `extension Discussion`이 0이 되면 G4 검사가 그 줄을 지우라고
+실패한다. 그래서 옮긴 뒤에도 SoloHost 등 protocol을 따르는 전달 줄은 그 파일의 `extension Discussion`에 남겨 줄이 그대로 맞게 한다.
+줄을 지워야만 하는 경우는 사용자 승인(가드 변경) 뒤에만 한다. 0.2의 "worker를 값으로"는 범위 밖(16 뒤 사용자가 정함).
+
+**끝났을 때 참이어야 하는 것(기계로 확인)**
+| # | 문장 | 확인 |
+|---|---|---|
+| G1 | Discussion의 host/worker 판정이 한 가지 | `rg "host [!=]= nil" app/modules/AIChat`에 Discussion 판정 없음(남아도 되는 것: Delegate.swift `DelegateLink.shared.host`, SpaceView URL, KnowledgeMerge·KnowledgeSync의 `remote.host`, ProjectChat:572 `DelegateLink.shared.host`) |
+| G2 | 채팅을 목록에 넣는 곳은 Store 한 곳 | `rg "conversations\.(insert\|append)\(" app/modules/AIChat`이 `ConversationStore.swift`뿐 |
+| G3 | run 파일이 옮긴 계산 static을 `Discussion.` 이름으로 부르지 않음 | 13·14에서 옮긴 이름으로 `rg "Discussion\.(transcript\|keepCutOff\|describe\|isOutOfUsage\|errorTriage\|errorHandoffs\|saveState\|loadStateTurn\|recentCount\|originNote\|busyChoice\|busyAsk\|oneLine\|soloNext\|autoOff\|lastResort)\b" app/modules/AIChat tools/tests` = 0 |
+| G4 | 멤버·picks와 리뷰 실행에 각자 주인 | Discussion.swift MARK picks 부분과 Peer.swift `extension Discussion`에 몸통 없이 넘기는 줄만 |
+| G5 | 남은 `extension Discussion` 파일마다 남는 이유가 문서에 | 7.1 표 갱신(16-2) |
+| G6 | 동작이 그대로 | 매 TODO 전체 테스트(`zsh tools/tests/run_mode2.sh`) 통과 |
+
+1. **11 마무리 정리** (라운드 9 검토 A1~A3, TODO 1)
+   - `Discussion.running` getter `host != nil ||` → `isWorker ||`(host가 사라진 worker도 자기 채팅을 돈다고 봄).
+   - `var isHost: Bool { !isWorker }`(internal)를 두고 host 판정 13곳을 `isHost`로: ProjectChat:417, Route:627, SubRoomViews:50·85,
+     ChatTools:193·226, RemoteChats:522·643·757·808·817(`d.host == nil` → `d.isHost`), InboxWatch:44.
+   - `TurnShared.beforeEnd`: 안 쓰는 getter를 지우고 `setBeforeEnd(_:)` 하나. 이미 들어 있으면 `precondition`(한 답에 한 단계). `takeBeforeEnd`는 그대로.
+   - 끝: G1.
+2. **12 채팅 추가는 Store 한 곳** (라운드 9 A3 범위 밖, TODO 2)
+   - 12-1 지금 저장하는 4곳 → `store.add`: ProjectCreate:24, MeetingRunner:189(숨은 회의 방, `append` → `atTop: false`), AgentRooms:43,
+     DeviceSync:597(앞의 `ChatStore.save`를 지워 두 번 저장하지 않음). 각 곳의 뒤 동작(currentID·알림)은 그대로.
+   - 12-2 빈 새 채팅 5곳(Discussion:807·984·1200, MeetingRunner:205, RemoteChats:772)은 일부러 저장하지 않는다(빈 채팅은 `dropBlanks`가
+     버림). `ConversationStore.add(_:atTop:save:)`(기본 true)에 `save: false`. Discussion 세 곳의 같은 꼴(fresh → insert → currentID →
+     restoreDraft)은 함수 하나로. 테스트 먼저: 새 채팅을 만들기만 하면 chats 폴더에 파일이 생기지 않는다.
+   - 끝: G2.
+3. **13 계산 static을 값 타입으로** (7.2 후보 B4, TODO 3). 정의는 새 타입으로 옮기고 Discussion에 같은 이름 전달은 남기지 않는다(public 아님,
+   호출부를 모두 고침, tools/tests 포함).
+   - 13-1 대화 글: `transcript`, `keepCutOff`, `recoverInterrupted`, Route `oneLine` → `enum ChatText`.
+   - 13-2 실패 분류: `describe(ModelFailure)`, `isOutOfUsage`, `errorTriage`, `errorHandoffs` → `enum ModelFailures`(이름은 TODO가 기존 이름과
+     겹치지 않게 고름). Solo.swift:139 `describe(AIUsage?)`는 같은 이름 다른 뜻이라 `usageLine` 등으로 이름을 바꾼다.
+   - 13-3 상태 턴과 busy 문구: DeviceSync `saveState`·`loadStateTurn`·`recentCount`·`originNote` → `enum ChatStateTurn`, Route
+     `busyChoice`·`busyAsk` → `BusyPlanRun` static(쓰는 곳이 BusyPlanRun과 Route의 busy 카드 함수).
+   - 계정 고르기 static(`soloNext`·`autoOff`·`lastResort`)은 14에서(두 번 옮기지 않게). `maxRunning`은 설정 상수라 그대로.
+4. **14 ChatPicks** (7.2 후보 B5, TODO 2). Discussion.swift 1831-2046에 public 이름 0(I5에 걸리지 않음).
+   - 14-1 계산: `soloNext`, `autoOff`, `lastResort`, `memberIDs`, `standingMembers`, `crew`, `chatPicks`, `mentionCandidates`, `picturePick`,
+     `pickAccountAuto`의 고르기 부분 → model·채팅 목록을 받는 값 `struct ChatPicks`. Discussion은 `picks`(계산 속성)로 만들어 넘기고,
+     RunHost/SoloHost 요구사항은 Discussion이 전달.
+   - 14-2 바꾸기: `toggleMember`, `pickAccount`, `pickModel`, `pickEffort`, `settleMembers`, `pickAccountAuto`의 쓰기 → ChatPicks가 바뀐 설정을
+     계산하고 Discussion은 `configure(room:)`로 쓰기만. `soloBinding`·`openChatFolder`·`linkedProject`·`promptInput`은 폴더·프롬프트라 그대로.
+   - 끝: MARK picks 부분은 넘기는 줄만(G4 앞 절반).
+5. **15 PeerReview** (라운드 9 검토 B3, TODO 2, 가장 위험)
+   - 15-1 변경 스냅샷: Peer.swift `ProjectSnapshot` 주변의 `documents`·`editedFolders`·`take`·`changes`·`gitChanges`·`documentChanges` 중
+     Discussion 인스턴스를 읽지 않는 것을 `ProjectSnapshot`(이미 있는 값) static/메서드로. Discussion 상태를 읽는 것이 있으면 인자로.
+   - 15-2 리뷰 실행: `peerAccount`, `peerAnswer`, `beginPeer`, `notePeerOutcome`, `endPeer`, `peerInstruction`, `reviewChanges`, `requestedReview`,
+     `markReview` → `final class PeerReview`(host weak, 좁은 `PeerHost` protocol: 먼저 이 함수들이 읽는 Discussion 이름을 센다). SoloHost
+     구현은 Peer.swift `extension Discussion`에서 PeerReview로 넘기기만(E2 줄 유지). `testPeerReview`가 경로를 지키고, 부족한 경우가 있으면 테스트 먼저.
+   - 끝: Peer.swift `extension Discussion`에 몸통 없이 넘기는 줄만(G4 뒤 절반).
+6. **16 남은 extension 판정과 마감** (TODO 2)
+   - 16-1 SplitBoard: `splitRecords`·`splitPlans`(`@Published`)와 `splitWatch`를 화면용 `final class SplitBoard: ObservableObject`로. Discussion은
+     `splitBoard`를 갖고 같은 이름의 전달 속성을 둔다(`store`·`navigation`처럼). SubRoomViews 읽기 함수는 SplitBoard로, `allowForSplit`
+     등 Discussion이 필요한 줄은 남겨 E2 줄 유지. `GoalSchedulerHost.splitPlans`는 그대로 이름 유지. 사이드바 회귀: `zsh tools/tests/sidebar_redraws.sh`의
+     숫자가 S4 기록(스트리밍 2–3, 타이핑 0, hover 0)과 같은지.
+   - 16-2 job wake와 마감: ChatTools `jobWakeWaiting`과 깨우기를 주인 하나(예: `JobWakes`, host 전용)로. 남은 `extension Discussion`
+     파일을 "화면 동작이라 남김 / 옮김"으로 판정해 7.1 표 갱신. 0.1의 I2·I4와 G1~G6을 하나씩 다시 판정해 이 절 끝에 "라운드 16 끝"으로 적는다.
+
+**순서 이유**: 11은 weak host 구멍이라 먼저. 12는 6.5 "목록 주인은 Store"의 끝이고 16의 DeviceSync·SplitBoard와 닿음. 13은 picks·Peer 코드가
+부르는 static이라 14·15 앞(옮길 코드가 이미 값 타입을 부름). 14가 15 앞: `beginPeer`가 `memberIDs(room:)`를, `peerAccount`가 picks를 읽어서
+ChatPicks가 먼저 있으면 PeerHost가 좁아진다.
+**사용자 결정으로 남긴 것**: E2 `own` 줄 줄이기(파일이 0이 될 때만, 가드 변경), worker를 값으로(16 뒤), 실기 확인(7-1·7-5·8-2·8-7·9-1~9-5).
+
 ---
 
 ## 8. E6 재측정 → `AIKnowledge` GO/NO-GO (판정)

@@ -16,7 +16,7 @@ assert hooked == [], hooked
 # C0: every `extension Discussion` is classified in docs/modules-history.md ("Chat, step C0"): a = Chat takes it whole, b = a shell
 # whose logic is another module's public function. A new block fails here until it gets its row (and the table).
 import glob, re
-expected = {'AgentRooms': 'a', 'Attachments': 'aaa', 'ChatFind': 'a', 'ChatGoal': 'a', 'ChatSearch': 'a', 'ChatTools': 'a', 'Delegate': 'b',
+expected = {'AgentRooms': 'a', 'Attachments': 'aaa', 'ChatFind': 'a', 'ChatGoal': 'a', 'ChatSearch': 'a', 'ChatTools': 'a',
             'DeviceSync': 'a', 'Enterprise': 'ab', 'Peer': 'b', 'ProjectChat': 'b', 'ProjectCreate': 'b',
             'RoomDocuments': 'a', 'Route': 'a', 'SidebarProjects': 'a', 'Solo': 'a', 'SpaceView': 'b', 'SubRoomViews': 'a', 'TodoChatsApp': 'a'}
 def blocks(text):
@@ -41,8 +41,9 @@ for f in swift_files('app/modules/AIChat'):
         found[key] = b
 assert {k: len(v) for k, v in found.items()} == {k: len(v) for k, v in expected.items()}, ({k: len(v) for k, v in found.items()}, 'classify new extension Discussion blocks in docs/MODULES.md')
 # Meeting's two (b, a) are gone (E5b: MeetingRun, HeldMeetingRun and Discussion.swift's own body), Debate's and Vote's
-# (a, a) too (E5c1: DebateRun, VoteRun), Collaboration's (a) (E5c2: CollaborationRun), and Solo's second (a) (E5e1: into SpaceView's).
-assert sum(len(v) for v in found.values()) == 22, 'the C0 table has 28 rows, Meeting\'s, Debate\'s, Vote\'s, Collaboration\'s and Solo\'s second six gone'
+# (a, a) too (E5c1: DebateRun, VoteRun), Collaboration's (a) (E5c2: CollaborationRun), Solo's second (a) (E5e1: into SpaceView's)
+# and Delegate's (b) (E5d: SplitScheduler, Split's texts).
+assert sum(len(v) for v in found.values()) == 21, 'the C0 table has 28 rows, Meeting\'s, Debate\'s, Vote\'s, Collaboration\'s, Solo\'s second and Delegate\'s seven gone'
 # The chat side calls none of these by name: the app connects them (ChatLinksApp.swift) or the module reads them.
 direct = re.compile(r'PlanLink|DeviceSync\b(?!\.swift)|NativeSessions\.purgeRoom|WorkspaceBackup\.purgeRoom|RoomDocuments\.directory')
 chat = Path('app/modules/AIChat/Discussion.swift').read_text()

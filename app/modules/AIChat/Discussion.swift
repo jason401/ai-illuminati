@@ -570,11 +570,16 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SplitSchedule
         PaperInbox.shared.start(conversations)
         // Goals left open when the app quit (ChatGoal.swift) go on once the accounts' usage is known.
         resumeGoalsAtLaunch()
-        // Splits left from before (Delegate.swift): checked against Git and shown as cards, never continued by themselves.
+        // Splits left from before (SplitScheduler.swift): checked against Git and shown as cards, never continued by themselves.
         watchSplits()
         if !SplitStore.shared.rooms().isEmpty {
             let known = Set(conversations.map(\.id))
-            DispatchQueue.global(qos: .utility).async { [weak self] in self?.recoverSplits(known: known) }
+            let splits = splits   // made here on the main thread, not on the queue's
+            // The chat stays while it checks (its cards and `noticed` go together); a chat already gone skips it.
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let self else { return }
+                withExtendedLifetime(self) { _ = splits.recoverSplits(known: known) }
+            }
         }
     }
 

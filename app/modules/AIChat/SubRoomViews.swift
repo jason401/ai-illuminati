@@ -93,28 +93,6 @@ extension Discussion {
         splitRecords[link.room]?.first { $0.id == link.split }?.parts.first { $0.n == link.n }
     }
 
-    // A message for a sub-room (main thread), from its main room's AI or the user's card: read in its running answer, or
-    // it starts again with it. Kept on the card as "→ sent to part n". nil: no work left there to steer.
-    func messageSub(_ link: SubRoomLink, _ message: String, from: String) -> String? {
-        guard let part = SplitStore.shared.split(link.room, link.split)?.parts.first(where: { $0.n == link.n }),
-              part.tree != nil, !part.removed, part.state != .merged else { return nil }
-        let said = from + message
-        SplitStore.shared.changePart(link) { $0.sent = Array((($0.sent ?? []) + [String(message.prefix(300))]).suffix(20)) }
-        if runningRooms.contains(part.room) {
-            enqueue(QueuedMessage(text: said), room: part.room)
-            return "Sent; sub-room \(link.n) reads it in its answer or its next turn."
-        }
-        SplitStore.shared.changePart(link) { $0.state = .ready; $0.question = nil }
-        SplitStore.shared.change(link.room, link.split) { $0.paused = false; $0.delivered = false }
-        splits.queueSub(part.room, question: said)
-        return "Sub-room \(link.n) starts again with your message."
-    }
-    // Stops one sub-room (main thread); its work tree stays.
-    func cancelSub(_ link: SubRoomLink) {
-        guard let part = SplitStore.shared.split(link.room, link.split)?.parts.first(where: { $0.n == link.n }) else { return }
-        splits.stopSub(part.room)
-        SplitStore.shared.changePart(link) { if !$0.ended { $0.state = .cancelled } }
-    }
     // "Allow for this split": the same command (CommandIdentity key) from any sub-room of this split runs without asking
     // until the split closes; a changed script, config or argument asks again.
     func allowForSplit(_ request: ProjectApproval) {
@@ -259,9 +237,9 @@ struct SplitProgressCard: View {
                             .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button(L("버리기", "Discard")) { state.discarding = true }
-                        Button(L("이어하기", "Continue")) { discussion.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
-                            .disabled(!discussion.canResume(split))
-                            .help(discussion.canResume(split) ? "" : L("작업 폴더가 만들어지지 않아 이어할 수 없어요. 버리기로 정리해 주세요.", "Its work tree was never made, so it cannot go on. Discard clears it."))
+                        Button(L("이어하기", "Continue")) { discussion.splits.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
+                            .disabled(!discussion.splits.canResume(split))
+                            .help(discussion.splits.canResume(split) ? "" : L("작업 폴더가 만들어지지 않아 이어할 수 없어요. 버리기로 정리해 주세요.", "Its work tree was never made, so it cannot go on. Discard clears it."))
                     }
                     .confirmationDialog(L("하위 작업을 버릴까요?", "Discard the sub-rooms' work?"), isPresented: $state.discarding) {
                         Button(L("작업 폴더와 브랜치 지우기", "Remove their work trees and branches"), role: .destructive) { discard() }
@@ -274,7 +252,7 @@ struct SplitProgressCard: View {
         .modifier(CardStyle(tint: .accentColor))
     }
     private var stopped: Bool { split.stopped }
-    private func discard() { discussion.discardSplitLater(split.room, split.id) }
+    private func discard() { discussion.splits.discardSplitLater(split.room, split.id) }
     @ViewBuilder private func partRow(_ part: Split.Part, now: Date) -> some View {
         let link = SubRoomLink(room: split.room, split: split.id, n: part.n)
         VStack(alignment: .leading, spacing: 3) {
@@ -296,7 +274,7 @@ struct SplitProgressCard: View {
                         }
                         .padding(10)
                     }
-                Button(action: { discussion.cancelSub(link) }) { Image(systemName: "xmark.circle").frame(width: 24, height: 24) }
+                Button(action: { discussion.splits.cancelSub(link) }) { Image(systemName: "xmark.circle").frame(width: 24, height: 24) }
                     .buttonStyle(.plainHit).help(L("이 하위방 멈추기 (작업 폴더는 남김)", "Stop this sub-room (its work tree stays)"))
                     .disabled(part.ended && !part.live)
             }
@@ -331,7 +309,7 @@ struct SplitProgressCard: View {
     private func send(_ link: SubRoomLink) {
         let text = state.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        _ = discussion.messageSub(link, text, from: L("[사용자가 보냄] ", "[From the user] "))
+        _ = discussion.splits.messageSub(link, text, from: L("[사용자가 보냄] ", "[From the user] "))
         state.writing = nil; state.draft = ""
     }
 }

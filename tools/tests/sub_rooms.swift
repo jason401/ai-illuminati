@@ -231,12 +231,12 @@ func testDelegate() {
     lock.lock(); slow = false; lock.unlock()
     // As after a failed part, whose join turn may already have been put in: Continue clears that mark, so a join comes.
     SplitStore.shared.change(stopRoom, stopped?.id ?? "") { $0.joinAdded = true }
-    expect(chat.canResume(stopped!), "stopped parts with their work trees can go on")
-    chat.resumeSplit(stopRoom, stopped?.id ?? "")
+    expect(chat.splits.canResume(stopped!), "stopped parts with their work trees can go on")
+    chat.splits.resumeSplit(stopRoom, stopped?.id ?? "")
     expect(spin(120) { !chat.anyRunning && chat.conversation(stopRoom).turns.count == 2 && chat.conversation(stopRoom).turns.last?.answeredAt != nil },
            "Continue runs the parts again; then the join turn")
     expect(SplitStore.shared.splits(stopRoom).first?.parts.allSatisfy { $0.state == .reported } == true, "both reported after Continue")
-    let problems = chat.discardSplit(stopRoom, stopped?.id ?? "")
+    let problems = SplitScheduler.discardSplit(stopRoom, stopped?.id ?? "")
     let discarded = SplitStore.shared.splits(stopRoom).first
     expect(problems.isEmpty && discarded?.closed == true && discarded?.parts.allSatisfy { $0.removed && !FileManager.default.fileExists(atPath: $0.tree?.path ?? "/") } == true
            && git(["for-each-ref", "refs/heads/sub/"], at: stop.root).isEmpty, "Discard removes the work trees and branches: \(problems)")
@@ -252,7 +252,7 @@ func testDelegate() {
         failed.parts[0].state = .failed; failed.parts[0].removed = true
         expect(!failed.stopped, "a failed part already discarded: nothing left")
         failed.parts[0].removed = false; failed.parts[0].tree = nil
-        expect(failed.stopped && !chat.canResume(failed), "a failed part without a work tree: Discard only, Continue off")
+        expect(failed.stopped && !chat.splits.canResume(failed), "a failed part without a work tree: Discard only, Continue off")
     }
 
     // Places: sub-rooms waiting for one keep it from other chats and TODOs.
@@ -298,7 +298,7 @@ func testDelegate() {
     record("hlf", halfRoom, half, [recorded(1, h1, .reported, sha: h1sha)])
     let gone = ProjectBinding(root: base.appendingPathComponent("nowhere").path, common: "/nowhere/.git", remote: "origin", remoteURL: "")
     record("lst", moved, gone, [recorded(1, nil, .running)])
-    let found = chat.recoverSplits(known: [leftRoom, halfRoom, moved])
+    let found = chat.splits.recoverSplits(known: [leftRoom, halfRoom, moved])
     let all = found.joined(separator: "\n")
     expect(all.contains(L("다시 시작해서 하위방 1이 멈췄어요", "restarted, so sub-room 1 stopped")) && all.contains(L("하위방 2의 작업 폴더가 사라졌어요", "Sub-room 2's work tree folder is gone"))
            && all.contains(L("Git이 작업 폴더로 알지 못해요", "Git does not list it as a work tree")) && all.contains(L("하루 넘게", "over a day")),
@@ -311,7 +311,7 @@ func testDelegate() {
     expect(afterHalf?.closed == true && afterHalf?.parts[0].removed == true && !FileManager.default.fileExists(atPath: h1.path), "the pushed part was cleaned up")
     expect(chat.conversation(leftRoom).turns[0].peerNotes?.contains { $0.headline?.contains("lft") == true } == true
            && chat.conversation(moved).turns[0].peerNotes?.contains { $0.text.contains(L("저장소를 찾을 수 없어요", "repository was not found")) } == true, "the findings are cards on the main rooms")
-    expect(chat.recoverSplits(known: [leftRoom, halfRoom, moved]).isEmpty, "a second start shows no card twice")
+    expect(chat.splits.recoverSplits(known: [leftRoom, halfRoom, moved]).isEmpty, "a second start shows no card twice")
     _ = try? ProjectProcess.git(["merge", "--abort"], root: half.root)
 
     // A resync's conflict is resolved and committed with git_commit (a whole merge commit), then reported; a split whose
@@ -334,7 +334,7 @@ func testDelegate() {
            "conflict markers are refused, the resolved merge commits whole and can be reported: \(early) / \(resolved)")
     let lostTree = tree(rs, "nos", 1)
     record("nos", rsRoom, rs, [recorded(1, nil, .creating)])
-    expect(chat.discardSplit(rsRoom, "nos").isEmpty && !FileManager.default.fileExists(atPath: lostTree.path)
+    expect(SplitScheduler.discardSplit(rsRoom, "nos").isEmpty && !FileManager.default.fileExists(atPath: lostTree.path)
            && git(["for-each-ref", "refs/heads/sub/nos/"], at: rs.root).isEmpty && SplitStore.shared.split(rsRoom, "nos")?.closed == true,
            "a work tree the record never got is discarded too")
 
@@ -490,7 +490,7 @@ func testSubRoomScreens() {
 
     // A message from the card is kept as "→ sent"; the badge says done once every part reported.
     chat.runningRooms.insert(sub.id)
-    expect(chat.messageSub(link, "Use the name SubRoomRow", from: "[From the user] ") != nil
+    expect(chat.splits.messageSub(link, "Use the name SubRoomRow", from: "[From the user] ") != nil
            && SplitStore.shared.split(main.id, "scr")?.parts.first?.sent == ["Use the name SubRoomRow"], "a message to a sub-room is kept on the card")
     chat.runningRooms.remove(sub.id)
     SplitStore.shared.changePart(link) { $0.state = .reported; $0.live = false; $0.finished = Date() }

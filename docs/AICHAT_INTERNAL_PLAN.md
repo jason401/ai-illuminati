@@ -487,6 +487,23 @@ protocol RunHost: AnyObject {
   실행 조정과 따로다. 옮기면 ObservableObject 전달만 늘고 얻는 것이 없어서, 8-4(카드·복구·버리기)에서 남은 `extension Discussion`과 함께 다시 본다.
   남은 것(8-4): Delegate.swift의 `subTeam`·`splitCard`·`resumeSplit`·`canRestart`·`canResume`·`discardSplit(Later)`·`cleanupSplits`·`recoverSplits`·`note`,
   static `subNote`·`delegateNote`·`subQuestion`, module_extensions.txt의 Delegate `own` 줄.
+  **(2/2) 끝(8-4)**: Delegate.swift의 `extension Discussion` 0, E2 `own` 줄 19 → 18(Delegate 줄 삭제, 가드 hash 갱신), data_folder_rule 21 블록.
+  SplitScheduler로(이름 그대로, 부르는 곳은 `splits.xxx`): `splitCard`·`resumeSplit`·`canRestart`·`canResume`·`discardSplitLater`·`recoverSplits`·
+  `note`(private), 위임 도구 `open`의 화면 쪽(숨은 채팅·승인 카드·줄 서기)을 묶은 새 `openSplit`, 그리고 SubRoomViews에서 `messageSub`·`cancelSub`
+  (줄 서기·멈춤이라 실행 쪽; 카드·위임 도구·`askAgain`이 부름). host를 안 쓰는 것은 static: `subTeam(_:asker:model:allowed:)`(계산만; 위임 도구가
+  `host.model`과 `autoAllowed`를 넘김), `discardSplit`(테스트도 `SplitScheduler.discardSplit`), `cleanupSplits`(push 뒤 ProjectChat의 worker가 부르는데
+  worker에는 `splits`가 없음). AI에게 주는 글 `subNote`·`delegateNote`·`subQuestion`은 `Split` static(ProjectChat은 `Split.subNote` 등; 글은 그대로).
+  `SplitSchedulerHost` 10 → 11줄: `splitCard`가 빠지고(이제 SplitScheduler 자신) `changeTurn`·`enqueue`가 들어옴. 시작 때 복구는 `splits`를 main
+  thread(init)에서 만든 뒤 큐에 넘긴다(lazy 생성이 다른 thread에서 일어나지 않게). 옛 `[weak self]`처럼 채팅이 이미 없으면 건너뛰고, 있으면 검사하는
+  동안 잡아 두며, `splitCard`도 host를 카드가 저장될 때까지 잡는다(`noticed`만 저장되고 카드가 빠지는 일 없게; 리뷰 지적).
+  위임 도구: `open(…, splits: SplitScheduler)`(Discussion 대신; 도구 thread에서 `onMain { host.splits }`로 받음). `DelegateLink.host`는 Discussion으로
+  남김: `call`이 `conversation`·`label`·`model`·`autoAllowed`·`runningRooms`·`splitPlans`(승인 대기 카드, 화면 상태)·`splits`를 쓴다. 좁히면
+  SplitSchedulerHost보다 넓은 둘째 host protocol이 생기고 그 대부분이 화면·계정 쪽이라, 실행 조정(SplitScheduler)과 섞이지 않게 그대로 둔다.
+  **남는 화면 `own` 줄 2개(7.1)**: SubRoomViews.swift — `watchSplits`(SplitStore 알림 → `splitRecords`)·`openSplits`·`subLink`·`approvalHome`(public)·
+  `gatheredApprovals`·`splitBadge`·`doneEnds`·`splitSeen`·`subRooms`·`part`·`allowForSplit`. 모두 Discussion의 `@Published`(`splitRecords`·`splitPlans`·
+  `conversations`)를 읽거나 화면 상태를 바꾸고 사이드바·Inbox·휴대폰·ChatGoal이 `discussion.`으로 부른다. SplitScheduler로 옮기면 그 `@Published`를
+  host protocol로 다시 넘겨야 하고 View는 여전히 Discussion을 observe해야 해서 얻는 것이 없다. AgentRooms.swift는 위임이 아니라 Claude 자신의
+  subagent 기록(`agentProgress`, RunHost 줄)이라 E5d 밖. 두 줄의 이유 글은 가드 hash 대상이라 그대로 둔다.
 - **E5e1 Solo의 실행 아닌 helper 빼기**: Solo.swift의 화면·설정 함수와 `spaceLock` 등(약 25개, 실행이 아님)을 그 주인 파일·타입으로. 실행을 옮기기 전에
   실행 아닌 것부터 뺀다. **E5e2 `SoloRun`**: `runSolo`와 Solo 전용 실행 helper. ProjectChat의 Solo 경로(`runProjectSolo`)와 `Route.digestOpinions`는
   SoloRun이 부르는 함수로 남긴다(ProjectChat·Route의 확장은 7.1).
@@ -545,6 +562,9 @@ protocol RunHost: AnyObject {
 - worker Discussion을 `TurnContext` + `ChatRun` 실행자로 바꾸기(`Discussion(workerFor:)` 없애기).
 - 실행이 아닌 `extension Discussion`(Route, ProjectChat, Peer, Attachments, Enterprise, ChatTools, ChatFind, ChatSearch, SidebarProjects,
   ProjectCreate, SpaceView, RoomDocuments, TodoChatsApp, DeviceSync)을 자기 타입으로. DeviceSync는 aichat-split-measure "Sync" 3번과 같다.
+- 위임 화면(E5d 뒤): SubRoomViews.swift의 `extension Discussion`(위임 기록을 읽는 화면 함수와 `allowForSplit`)과 AgentRooms.swift(Claude의 subagent
+  기록). `splitRecords`·`splitPlans`를 화면용 ObservableObject(예: `SplitBoard`)로 따로 두면 SubRoomViews의 읽기 함수가 그 타입으로 갈 수 있다.
+  `DelegateLink.host`(Discussion)를 좁히는 것도 그때 같이 본다(이유는 7 E5d (2/2)).
 
 
 ### 7.2 라운드 8 순서 (2026-12-29, 라운드 7 검토 뒤)
@@ -563,6 +583,9 @@ protocol RunHost: AnyObject {
    switch 앞 한 번, SoloRun의 beginPeer/endPeer는 `withPeer` 하나. 테스트: 옛 mode 2 순서 사례 삭제, 옛 mode 3 토론 사례(같은 `DebateRun`)는 mode 1로,
    옛 1↔2 전환 사례는 새 mode 1↔2로, 안 불리던 `chat.answer` 고정(phone·unread)은 `onWorkspace`로, `testRunChoice` 추가.
 3. **8-3·8-4 E5d `SplitScheduler`**: 위 E5d.
+   끝: 8-3(9f070afb) 실행, 8-4 카드·이어하기·버리기·정리·복구와 `messageSub`·`cancelSub` → SplitScheduler, 글 셋은 `Split` static, 위임 도구 `open`은
+   SplitScheduler를 받음. Delegate.swift `extension Discussion` 0, Delegate `own` 줄 삭제(19 → 18). 남은 화면 `own` 줄: SubRoomViews(Discussion의
+   `@Published` 위임 기록을 읽는 화면 함수)·AgentRooms(위임 아님) — 이유는 7 E5d (2/2)와 7.1.
 4. **8-5 역할별 host(B2·C5)**: `RunHost`(공통) + `SoloHost: RunHost`(Solo·프로젝트 전용 9줄), `sessionNote` 쓰기는 함수로.
 5. **8-6·8-7 프로젝트 실행 값(B1·B6)**: `runProjectSolo`·`digestOpinions`를 값으로(`ProjectRun`은 AIProjects에 이미 있는 이름이라 다른 이름),
    ProjectChat·Solo의 겹치는 지시 조립을 하나로, Solo.swift의 남은 `extension Discussion`(지시 만들기)을 정리.

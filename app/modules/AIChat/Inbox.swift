@@ -397,9 +397,9 @@ struct InboxPanel: View {
                         : L("하위 작업 멈춤 · 작업 폴더는 남아 있어요", "Sub-rooms stopped · work trees kept"),
                     time: nil, help: L("이어하기 또는 버리기를 골라 주세요.", "Continue or discard them.")) { discussion.open(split.room) }
                 actions(id) {
-                    Button(L("버리기", "Discard")) { if Self.confirmDiscard() { discussion.discardSplitLater(split.room, split.id) } }
-                    Button(L("이어하기", "Continue")) { discussion.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
-                        .disabled(!discussion.canResume(split))
+                    Button(L("버리기", "Discard")) { if Self.confirmDiscard() { discussion.splits.discardSplitLater(split.room, split.id) } }
+                    Button(L("이어하기", "Continue")) { discussion.splits.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
+                        .disabled(!discussion.splits.canResume(split))
                 }
             }
         case .failed(let room, let name, let text, _):

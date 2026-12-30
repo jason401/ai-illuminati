@@ -331,7 +331,7 @@ extension Discussion {
         // A sub-room goes on through its split (its state and work tree checked), a TODO's chat through its TODO; a plain
         // turn there would pass by both. The inbox and the phone reach these without the chat open.
         if let link = subLink(request.room) {
-            guard messageSub(link, text, from: L("[사용자가 보냄] ", "[From the user] ")) != nil else {
+            guard splits.messageSub(link, text, from: L("[사용자가 보냄] ", "[From the user] ")) != nil else {
                 return failed(L("이 하위 작업은 이미 끝났거나 버려졌어요.", "This sub-room's work has already ended or been discarded."))
             }
         } else {
@@ -491,8 +491,8 @@ extension Discussion {
             SplitStore.shared.changePart(sub) { $0.live = true; if $0.state != .merged { $0.state = .running } }
         }
         defer { if sub != nil { DelegateLink.shared.unregister(run) } }
-        let splitNote = part.flatMap { p in split.map { Self.subNote(p, split: $0) } }
-            ?? (sub == nil && !run.isTodoPiece && run.deferPush && DelegateLink.enabled && DelegateLink.shared.host != nil ? Self.delegateNote(fullAuto: conversation(id).workspace?.isFullAuto != false) : "")
+        let splitNote = part.flatMap { p in split.map { Split.subNote(p, split: $0) } }
+            ?? (sub == nil && !run.isTodoPiece && run.deferPush && DelegateLink.enabled && DelegateLink.shared.host != nil ? Split.delegateNote(fullAuto: conversation(id).workspace?.isFullAuto != false) : "")
         let extraNote = (run.deferPush ? (note.isEmpty ? "" : note + "\n") + Self.deferredPushNote : note) + (splitNote.isEmpty ? "" : "\n" + splitNote)
         run.onNote = { [weak self] log in self?.changeTurn(id, index) { $0.projectLog = log; $0.lastActivityAt = Date() } }
         run.onPlan = { [weak self] steps, note in self?.changeTurn(id, index) { $0.plan = steps; $0.planNote = note; $0.lastActivityAt = Date() } }
@@ -1042,7 +1042,7 @@ extension Discussion {
                 if run.pushWanted, !cancellation.isCancelled {
                     do {
                         _ = try GitLink.shared.pushDeferred(run); run.setAppStep(9, L("push (main에 한 번)", "Push (once)"), .done)
-                        if sub == nil && run.pushed { cleanupSplits(id, binding: selected) }   // merged sub-rooms' work trees go once pushed
+                        if sub == nil && run.pushed { SplitScheduler.cleanupSplits(id, binding: selected) }   // merged sub-rooms' work trees go once pushed
                     } catch {
                         run.setAppStep(9, L("push (main에 한 번)", "Push (once)"), .blocked)
                         end(L("작업과 검토는 끝났지만 push하지 못했어요. commit은 로컬에 남아 있어요: ", "The work and review are done, but the push failed. The commits stay local: ")

@@ -173,159 +173,8 @@ final class SplitStore {
     }
 }
 
-extension Discussion {
-    // The AIs for the parts: Claude/Codex/Gemini accounts the app may pick here (MeetingRun.autoTeam's AutoPick rule: most usage left,
-    // one of each kind first), with at least AutoPick.threshold of the 5-hour limit left; others than the main room's AI
-    // first. Fewer AIs than parts: they take the parts in turn.
-    func subTeam(_ count: Int, asker: String?, room: UUID) -> [Account] {
-        let able = model.accounts.filter { $0.isCloud }
-        func pick(_ from: [Account]) -> [Account] {
-            MeetingRun.autoTeam(from, usage: model.latestUsage, most: count, picks: model.autoTeamPicks) { self.autoAllowed($0, room: room) }
-                .filter { AutoPick.fiveHour(self.model.latestUsage[$0.id]) >= AutoPick.threshold }
-        }
-        var team = pick(able.filter { $0.id != asker })
-        if team.count < count { team += pick(able).filter { account in !team.contains { $0.id == account.id } } }
-        return Array(team.prefix(count))
-    }
-
-    // A note on the main room's latest message (main thread or not): the split's card, stops, restart findings.
-    func splitCard(_ main: UUID, headline: String, text: String, failed: Bool = false) {
-        let apply = {
-            guard let index = self.conversations.first(where: { $0.id == main })?.turns.indices.last else { return }
-            var card = ChatTurn.Entry(round: 1, speaker: L("하위방", "Sub-rooms"), text: text, failed: failed)
-            card.headline = headline
-            self.changeTurn(main, index, save: true) { $0.peerNotes = ($0.peerNotes ?? []) + [card] }
-        }
-        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
-    }
-
-    // "Continue" on the card: the stopped or failed parts run again in their work trees (a turn each, places as when approved).
-    // A failed part may come after its join turn was already put in (a failure does not pause the split), so the join
-    // mark is cleared too, else the parts' new reports never get one; nothing to run again changes nothing.
-    func resumeSplit(_ main: UUID, _ id: String) {
-        guard let split = SplitStore.shared.split(main, id), !split.closed else { return }
-        let parts = split.parts.filter(canRestart)
-        guard !parts.isEmpty else { return }
-        SplitStore.shared.change(main, id) { $0.paused = false; $0.delivered = false; $0.joinAdded = false }
-        for part in parts {
-            SplitStore.shared.changePart(SubRoomLink(room: main, split: id, n: part.n)) { $0.state = .ready }
-            splits.queueSub(part.room, question: part.state == .failed
-                ? L("끝나지 않은 하위 작업을 이어서 하고, 끝나면 sub_report로 보고해 주세요.", "Please continue the sub-room's unfinished work and end with sub_report.")
-                : L("멈췄던 하위 작업을 이어서 해 주세요.", "Please continue the sub-room's work that was stopped."))
-        }
-        splits.checkJoin(main)
-    }
-    func canRestart(_ part: Split.Part) -> Bool { part.restartable && conversations.contains { $0.id == part.room } }
-    func canResume(_ split: Split) -> Bool { split.parts.contains(where: canRestart) }
-    // "Discard" on the card or in the inbox: off the main thread, problems as a card in the main room.
-    func discardSplitLater(_ main: UUID, _ id: String) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let problems = self.discardSplit(main, id)
-            if !problems.isEmpty {
-                self.splitCard(main, headline: L("버리지 못한 작업 폴더", "Work trees not discarded"), text: problems.joined(separator: "\n"), failed: true)
-            }
-        }
-    }
-    // "Discard" on the card (call off the main thread): the work trees and branches of parts not merged go (SubWork.discard).
-    // Returns the problems; their trees stay.
-    func discardSplit(_ main: UUID, _ id: String) -> [String] {
-        guard let split = SplitStore.shared.split(main, id), let binding = try? ProjectProcess.inspect(split.repo) else { return ["The repository was not found."] }
-        var problems: [String] = []
-        for part in split.parts where !part.removed && !part.live {
-            let link = SubRoomLink(room: main, split: id, n: part.n)
-            // No tree saved (the app quit right after making it): what Git and the folder show is discarded too.
-            let left = part.tree == nil ? try? SubWork.leftover(binding, split: id, n: part.n) : nil
-            let found = left.flatMap { l in l.exists || l.listed != nil || l.branch ? SubWork.Tree(path: l.listed ?? l.path, branch: SubRoomLink.branch(id, part.n), base: "") : nil }
-            guard let tree = part.tree ?? found else { SplitStore.shared.changePart(link) { $0.removed = true; if !$0.ended { $0.state = .cancelled } }; continue }
-            do {
-                let tip = try SubWork.discard(binding, tree)
-                SplitStore.shared.changePart(link) { $0.removed = true; if $0.state != .merged { $0.state = .cancelled }; $0.error = tip.map { "discarded; last commit \($0)" } }
-            } catch { problems.append("sub-room \(part.n): " + error.localizedDescription) }
-        }
-        SplitStore.shared.change(main, id) { $0.closed = $0.parts.allSatisfy(\.removed) }
-        return problems
-    }
-
-    // After the main room's turn pushed: the parts merged into what was pushed lose their work trees and branches
-    // (SubWork.remove checks merged, pushed and clean itself). On the worker, off the main thread.
-    func cleanupSplits(_ main: UUID, binding: ProjectBinding) {
-        for split in SplitStore.shared.splits(main) where !split.closed {
-            for part in split.parts where !part.removed && !part.live && [.merged, .reported, .conflict].contains(part.state) {
-                guard let tree = part.tree, (try? SubWork.remove(binding, tree)) != nil else { continue }
-                SplitStore.shared.changePart(SubRoomLink(room: main, split: split.id, n: part.n)) { $0.removed = true; $0.state = .merged }
-            }
-            SplitStore.shared.change(main, split.id) { $0.closed = $0.parts.allSatisfy(\.removed) }
-        }
-    }
-
-    // On start (docs/SUBROOM_PLAN.md 6): no split goes on by itself. Each record of a known chat is checked against Git:
-    // the repository moved, a merge left half done, a work tree whose folder is gone or a folder Git does not list, parts
-    // that were running (now stopped), parts merged and pushed but not cleaned up (cleaned now), and splits left over a day.
-    // Each finding is a card on the main room, once. Off the main thread; returns the cards' texts (tests).
-    @discardableResult
-    func recoverSplits(known: Set<UUID>, now: Date = Date()) -> [String] {
-        var cards: [String] = []
-        for main in SplitStore.shared.rooms() where known.contains(main) {
-            for split in SplitStore.shared.splits(main) where !split.closed {
-                var found: [(key: String, text: String)] = []
-                let binding = try? ProjectProcess.inspect(split.repo)
-                guard let binding, binding.common == split.common else {
-                    found.append(("lost", L("하위 작업의 저장소를 찾을 수 없어요(옮겨졌거나 지워짐): \(split.repo). 기록과 작업 폴더는 그대로 두었어요.",
-                                            "The split's repository was not found (moved or deleted): \(split.repo). The record and work trees stay as they are.")))
-                    note(main, split, found, into: &cards); continue
-                }
-                if SubWork.halfMerged(binding) {
-                    found.append(("merge", L("메인 작업 폴더에 끝나지 않은 merge가 있어요(MERGE_HEAD). 직접 끝내거나(git merge --continue) 되돌려(git merge --abort) 주세요.",
-                                             "The main work tree has a merge left half done (MERGE_HEAD). Finish it (git merge --continue) or abort it (git merge --abort).")))
-                }
-                for part in split.parts where !part.removed {
-                    let link = SubRoomLink(room: main, split: split.id, n: part.n)
-                    if let tree = part.tree, [.merged, .reported, .conflict].contains(part.state), (try? SubWork.remove(binding, tree)) != nil {
-                        SplitStore.shared.changePart(link) { $0.removed = true; $0.state = .merged; $0.live = false }
-                        found.append(("cleaned-\(part.n)", L("하위방 \(part.n)은 합쳐져 push까지 됐는데 정리 전에 앱이 꺼졌어요. 작업 폴더와 브랜치를 정리했어요.",
-                                                           "Sub-room \(part.n) was merged and pushed, but the app quit before cleaning up. Its work tree and branch are removed now.")))
-                        continue
-                    }
-                    let left = try? SubWork.leftover(binding, split: split.id, n: part.n)
-                    let interrupted = !part.ended || part.live
-                    if interrupted { SplitStore.shared.changePart(link) { $0.live = false; if !$0.ended { $0.state = .cancelled } } }
-                    guard let left else { continue }
-                    if !left.exists && (part.tree != nil || left.listed != nil || left.branch) {
-                        found.append(("gone-\(part.n)", L("하위방 \(part.n)의 작업 폴더가 사라졌어요\(left.branch ? " (브랜치 \(SubRoomLink.branch(split.id, part.n))는 남아 있음)" : ""). 버리기로 기록을 정리할 수 있어요.",
-                                                        "Sub-room \(part.n)'s work tree folder is gone\(left.branch ? " (branch \(SubRoomLink.branch(split.id, part.n)) remains)" : ""). Discard clears the record.")))
-                        SplitStore.shared.changePart(link) { $0.error = "work tree folder gone" }
-                    } else if left.exists && left.listed == nil {
-                        found.append(("folder-\(part.n)", L("하위방 \(part.n)의 폴더는 있는데 Git이 작업 폴더로 알지 못해요: \(left.path). 그 안의 파일을 확인한 뒤 버리기를 골라 주세요.",
-                                                          "Sub-room \(part.n)'s folder exists but Git does not list it as a work tree: \(left.path). Check its files, then pick Discard.")))
-                    } else if left.merging {
-                        found.append(("submerge-\(part.n)", L("하위방 \(part.n)의 작업 폴더에 끝나지 않은 merge가 있어요(최신 메인 넣기 중 멈춤). 이어하면 그 AI가 충돌을 풀어요.",
-                                                            "Sub-room \(part.n)'s work tree has a merge left half done (taking in main). Continue lets its AI resolve it.")))
-                    } else if interrupted && left.exists {
-                        found.append(("stopped-\(part.n)", L("앱이 다시 시작해서 하위방 \(part.n)이 멈췄어요. 작업 폴더는 남아 있어요. 이어하기 또는 버리기를 고를 수 있어요.",
-                                                           "The app restarted, so sub-room \(part.n) stopped. Its work tree stays. You can continue or discard it.")))
-                    }
-                }
-                let after = SplitStore.shared.split(main, split.id) ?? split
-                if after.parts.contains(where: { $0.state == .cancelled && !$0.removed }) { SplitStore.shared.change(main, split.id) { $0.paused = true } }
-                SplitStore.shared.change(main, split.id) { $0.closed = $0.parts.allSatisfy(\.removed) }
-                if !(SplitStore.shared.split(main, split.id)?.closed ?? true), now.timeIntervalSince(split.created) > 86_400 {
-                    found.append(("stale", L("하루 넘게 정리되지 않은 하위 작업이 있어요(분할 \(split.id)). 합치거나 버려 주세요.",
-                                             "A split has been left unfinished for over a day (split \(split.id)). Merge or discard it.")))
-                }
-                note(main, split, found, into: &cards)
-            }
-        }
-        return cards
-    }
-    private func note(_ main: UUID, _ split: Split, _ found: [(key: String, text: String)], into cards: inout [String]) {
-        let fresh = found.filter { !split.noticed.contains($0.key) }
-        guard !fresh.isEmpty else { return }
-        SplitStore.shared.change(main, split.id) { $0.noticed += fresh.map(\.key) }
-        let text = fresh.map { "- " + $0.text }.joined(separator: "\n")
-        cards.append(text)
-        splitCard(main, headline: L("하위 작업 확인 · 분할 ", "Sub-room check · split ") + split.id, text: text)
-    }
-
+// The texts the AIs get (ProjectChat's project turn, the sub-rooms' first turn): calculated from the record only.
+extension Split {
     // What a sub-room's AI is told each turn: its part, its folders, how it ends.
     static func subNote(_ part: Split.Part, split: Split) -> String {
         let tree = part.tree.map { "\($0.path) (branch \($0.branch))" } ?? "its work tree"
@@ -483,7 +332,7 @@ public final class DelegateLink: ToolProvider {
             guard ((try? ProjectProcess.git(["status", "--porcelain"], root: run.binding.root)) ?? "x").isEmpty else {
                 return toolFailure("The main work tree has uncommitted changes: commit them (and a contract, if the parts meet) before splitting.")
             }
-            let team = onMain { host.subTeam(parts.count, asker: context.asker?.id, room: main).map { ($0.id, host.label($0)) } }
+            let team = onMain { SplitScheduler.subTeam(parts.count, asker: context.asker?.id, model: host.model) { host.autoAllowed($0, room: main) }.map { ($0.id, host.label($0)) } }
             guard !team.isEmpty else { return toolFailure("No Claude/Codex/Gemini account with enough usage left can take a sub-room now. Do the work yourself.") }
             for i in parts.indices { parts[i].account = team[i % team.count].0; parts[i].name = team[i % team.count].1 }
             let mine = string("mine").isEmpty ? nil : cut(string("mine"), 2000)
@@ -507,7 +356,7 @@ public final class DelegateLink: ToolProvider {
                     return toolFailure(Date() >= deadline ? "The split was not approved within 15 minutes; treated as refused. Do the work yourself or ask the user." : "The user refused the split. Do the work yourself.")
                 }
             }
-            return text(open(parts, mine: mine, plan: plan, run: run, auto: auto, main: main, turn: context.turn, host: host))
+            return text(open(parts, mine: mine, plan: plan, run: run, auto: auto, main: main, turn: context.turn, splits: onMain { host.splits }))
         case "delegate_status":
             guard let current else { return text("No split in this chat.") }
             return text(current.report())
@@ -526,12 +375,12 @@ public final class DelegateLink: ToolProvider {
             case "delegate_message":
                 let message = string("text")
                 guard !message.isEmpty else { return toolFailure("Write the message.") }
-                guard let reply = onMain({ host.messageSub(link, message, from: L("[메인방에서] ", "[From the main room] ")) }) else {
+                guard let reply = onMain({ host.splits.messageSub(link, message, from: L("[메인방에서] ", "[From the main room] ")) }) else {
                     return toolFailure("Sub-room \(n) has no work left to steer.")
                 }
                 return text(reply)
             case "delegate_cancel":
-                onMain { host.cancelSub(link) }
+                onMain { host.splits.cancelSub(link) }
                 return text("Sub-room \(n) is stopped; its work tree stays.")
             case "delegate_resync":
                 guard let tree = part.tree, !part.live, !onMain({ host.runningRooms.contains(part.room) }) else { return toolFailure("Sub-room \(n) is still answering; wait for it or cancel it first.") }
@@ -568,7 +417,7 @@ public final class DelegateLink: ToolProvider {
 
     // After approval (on the tool's thread): the record first ("creating"), then each work tree ("ready"), then the
     // hidden chats and their turns in line; the card on the main room says how it was approved.
-    private func open(_ asked: [Split.Part], mine: String?, plan: String, run: ProjectRun, auto: Bool, main: UUID, turn: UUID?, host: Discussion) -> String {
+    private func open(_ asked: [Split.Part], mine: String?, plan: String, run: ProjectRun, auto: Bool, main: UUID, turn: UUID?, splits: SplitScheduler) -> String {
         let id = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
         run.usedSubRooms = true   // no task_split for this TODO afterwards
         var split = Split(id: id, room: main, repo: run.binding.root, common: run.binding.common, auto: auto, parts: asked)
@@ -585,14 +434,7 @@ public final class DelegateLink: ToolProvider {
         }
         split = SplitStore.shared.split(main, id) ?? split
         let made = split
-        let show = {
-            let turnID = turn ?? host.conversation(main).turns.last?.id ?? UUID()
-            for part in made.parts where part.state == .ready { host.splits.openSubRoom(part, split: made, turn: turnID) }
-            host.splitCard(main, headline: L("하위 작업 나눔 · ", "Work split · ") + (made.auto ? L("자동 승인됨", "approved automatically") : L("승인됨", "approved")),
-                           text: plan + (made.auto ? "\n\n" + L("완전 자동이라 자동 승인됐어요.", "Approved automatically (full auto).") : ""))
-            for part in made.parts where part.state == .ready { host.splits.queueSub(part.room, question: Discussion.subQuestion(part)) }
-        }
-        if Thread.isMainThread { show() } else { DispatchQueue.main.sync(execute: show) }
+        if Thread.isMainThread { splits.openSplit(made, plan: plan, turn: turn) } else { DispatchQueue.main.sync { splits.openSplit(made, plan: plan, turn: turn) } }
         let after = SplitStore.shared.split(main, id) ?? made
         let started = after.parts.filter { $0.state != .failed }
         guard !started.isEmpty else { return after.report() + "\nNo sub-room could start. Do the work yourself." }

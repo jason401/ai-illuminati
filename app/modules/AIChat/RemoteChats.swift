@@ -264,8 +264,8 @@ public enum RemoteChats {
         case (.request(let room, _, _, _), "dismiss"): return d.dismissInputRequest(room) ? nil : gone
         case (.expired(let r), "dismiss"): ProjectCenter.shared.dismiss(r.id); return nil
         case (.expired(let r), "again"): return d.askAgain(r, open: false)
-        case (.split(let s), "resume"): d.resumeSplit(s.room, s.id); return nil
-        case (.split(let s), "discard"): d.discardSplitLater(s.room, s.id); return nil
+        case (.split(let s), "resume"): d.splits.resumeSplit(s.room, s.id); return nil
+        case (.split(let s), "discard"): d.splits.discardSplitLater(s.room, s.id); return nil
         case (.failed(let room, _, _, _), "dismiss"): d.markSeen(room); return nil
         case (.failed(let room, _, _, _), "retry"): return d.retryAnswer(room)
         case (.job(let room, _, _, _, _), "dismiss"): d.dismissJobFailures(room); return nil

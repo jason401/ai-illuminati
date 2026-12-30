@@ -754,10 +754,10 @@ protocol RunHost: AnyObject {
    - startTurn `.sorted`에서 판정 뒤의 결정(회의로 열기, `.meeting`→`.one`, 의견 AI 수, 누가 답할지, 답할 AI 없음, route note)을 값만 받는
      static 함수로 빼고 테스트한다. lock·판정 호출·peer·run 시작은 바깥에 둔다.
 5. **9-5 조정자 소유 방식 하나로, Goal은 `hasWorkSlot`** (검토 B6), 라운드 9 끝
-   - RunScheduler `unowned`, Split·Goal `weak` → 셋 다 `unowned`: host가 lazy var로 조정자를 갖고, 조정자를 붙잡는 closure는 모두
-     `[weak self]`라 host보다 오래 사는 조정자가 없다(9-5에서 grep으로 다시 확인, 하나라도 있으면 셋 다 `weak`). `GoalSchedulerHost.splits`를
-     지우고 Goal의 빈자리 확인은 `hasWorkSlot`.
-   끝: `rg "host == nil" app/modules/AIChat/Discussion.swift`에 조정자·`hasWorkSlot`·`debateCancellation` 줄 없음, `rg "as\? SoloHost|: ChatRun" Solo.swift` 0,
+   - RunScheduler `unowned`, Split·Goal `weak` → 셋 다 `weak`: 조정자를 강하게 잡는 closure가 있어(RunScheduler:134 main.async,
+     SplitScheduler:189 `apply`·:235 `discardSplitLater`의 global.async) 조정자가 host보다 오래 살 수 있고, 그때 `unowned`는 앱을 멈춘다.
+     RunScheduler는 `guard let host`(값을 돌려주는 함수는 optional·빈 값). `GoalSchedulerHost.splits`를 지우고 Goal의 빈자리 확인은 `hasWorkSlot`.
+   끝: `rg "host == nil" app/modules/AIChat/Discussion.swift`에 조정자·`hasWorkSlot`·`debateCancellation` 줄 없음, `rg "as\? SoloHost|: ChatRun" app/modules/AIChat/Solo.swift` 0,
    `rg "func answerBusy|func withPeer" app/modules/AIChat` 0, `rg "Discussion\.Review(Findings|Request)" app/modules/AIChat` 0,
    세 조정자의 host 소유 방식이 같다, `GoalSchedulerHost`에 `splits` 없음, 전체 테스트 통과.
 

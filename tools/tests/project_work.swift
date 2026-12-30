@@ -1645,6 +1645,8 @@ func testStartTurn() {
     chat.change(quiet, save: true) { $0.turns.append(asking) }
     let unfinished = chat.scheduler.makeWorker(room: quiet), last = chat.conversation(quiet).turns.count - 1
     unfinished.turn = TurnContext(room: quiet, models: unfinished.models)
+    var endSteps = 0
+    unfinished.turn.shared.setBeforeEnd { _, _ in DispatchQueue.main.async { endSteps += 1 } }
     chat.scheduler.register(unfinished, room: quiet)
     chat.runAnswer(on: unfinished, quiet, last) { Unfinished().run(unfinished.turn, question: "no end", history: [], rules: "", host: unfinished) }
     let freed = Date().addingTimeInterval(5)
@@ -1657,6 +1659,9 @@ func testStartTurn() {
     DispatchQueue.global().async { unfinished.finish(unfinished.turn, quiet, last); DispatchQueue.main.async { again = true } }
     while Date() < freed.addingTimeInterval(5) && !again { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     expect(chat.runningRooms.contains(quiet), "finishing an ended answer again does not end the chat's next one")
+    expect(endSteps == 1 && unfinished.turn.shared.takeBeforeEnd() == nil, "finish consumes the answer's last step once")
+    unfinished.host = nil
+    expect(chat.isHost && !unfinished.isHost && unfinished.running, "losing the weak host leaves a worker running its own chat")
     DispatchQueue.global().async { next.finish(next.turn, quiet, last) }
     while Date() < freed.addingTimeInterval(5) && chat.runningRooms.contains(quiet) { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     print("PASS: startTurn (background chat, own settings, open chat and draft untouched, busy and full refused, Ask again keeps the draft, one local model, a run's end once)")

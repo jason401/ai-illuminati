@@ -624,7 +624,7 @@ extension Discussion {
     // or not: the same message, @ names, pictures and way, as a new turn (retry is the open chat's), with canRetry's rule.
     // nil when it started, else why not.
     func retryAnswer(_ room: UUID) -> String? {
-        guard host == nil, let chat = conversations.first(where: { $0.id == room }), let turn = chat.turns.last else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard isHost, let chat = conversations.first(where: { $0.id == room }), let turn = chat.turns.last else { return L("대화를 찾지 못했어요.", "Chat not found.") }
         guard chat.meetingOf == nil, !TodoStore.shared.current.items.contains(where: { $0.room == room && $0.state != .done && $0.state != .cancelled }) else {
             return L("이 대화는 여기서 다시 시도할 수 없어요.", "This chat cannot be tried again here.")
         }
@@ -653,7 +653,7 @@ extension Discussion {
 // answered (a "가자" after an offer, "Run as work" on an answer) only the card; else the same AI answers the plan read
 // only and the card goes under it. The card does nothing until the user picks (Discussion.busyToTodo, busyLater, busyRunNow).
 // A run value (docs/AICHAT_INTERNAL_PLAN.md 7.3, 9-3): the plan is SoloRun's answer, so it takes a SoloHost; its Stop
-// token is the turn's own. The card goes on in the turn's finish (TurnShared.beforeEnd), before the chat shows it ended.
+// token is the turn's own. The card goes on in the turn's finish (TurnShared.setBeforeEnd), before the chat shows it ended.
 struct BusyPlanRun {
     let config: ChatConfiguration
     let holder: String
@@ -687,7 +687,7 @@ struct BusyPlanRun {
         turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
         // Under the plan, in finish: written after it, the queue could start the next message and the window or the phone
         // would see the answer end without its card. Not when stopped or failed. Weak: the worker holds the turn's box.
-        turn.shared.beforeEnd = { [weak host] cancelled, error in
+        turn.shared.setBeforeEnd { [weak host] cancelled, error in
             guard let host, !cancelled, error == nil else { return }
             // The AI wrote the TODOs the user asked for (todo_add/todo_edit): the card would add the whole answer once more.
             let turns = host.conversation(id).turns

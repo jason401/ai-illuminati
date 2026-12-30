@@ -41,7 +41,7 @@ public final class InboxWatch {
     }
 
     private func rows() -> [Item] {
-        guard let discussion, discussion.host == nil else { return [] }
+        guard let discussion, discussion.isHost else { return [] }
         return RemoteChats.inbox(discussion).compactMap { row in
             guard let id = row["id"] as? String else { return nil }
             // Only what its chat shows can be done there (its approval cards, an AI's request); a TODO, a timed-out

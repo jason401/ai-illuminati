@@ -67,12 +67,13 @@ final class TurnShared {
     // finish ran for this answer: it marks it (true only the first time), and startTurn ends a run that returned without it.
     func end() -> Bool { lock.lock(); defer { lock.unlock() }; let first = !ended; ended = true; return first }
     var hasEnded: Bool { lock.lock(); defer { lock.unlock() }; return ended }
-    // What a run adds to the answer at its very end (BusyPlanRun's card): finish runs it once, before the chat shows it
-    // ended (out of runningRooms, the next queued message, the phone). Taken when read, so it never runs twice.
-    var beforeEnd: ((_ cancelled: Bool, _ error: String?) -> Void)? {
-        get { lock.lock(); defer { lock.unlock() }; return lastStep }
-        set { lock.lock(); lastStep = newValue; lock.unlock() }
+    // One last step per answer: a second registration would silently replace the first (BusyPlanRun's card).
+    func setBeforeEnd(_ step: @escaping (_ cancelled: Bool, _ error: String?) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        precondition(lastStep == nil, "only one last step per answer")
+        lastStep = step
     }
+    // Take and clear the step so finish runs it once, before the chat shows the answer has ended.
     func takeBeforeEnd() -> ((_ cancelled: Bool, _ error: String?) -> Void)? {
         lock.lock(); defer { lock.unlock() }; let step = lastStep; lastStep = nil; return step
     }

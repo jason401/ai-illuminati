@@ -813,6 +813,11 @@ protocol RunHost: AnyObject {
      ChatTools:193·226, RemoteChats:522·643·757·808·817(`d.host == nil` → `d.isHost`), InboxWatch:44.
    - `TurnShared.beforeEnd`: 안 쓰는 getter를 지우고 `setBeforeEnd(_:)` 하나. 이미 들어 있으면 `precondition`(한 답에 한 단계). `takeBeforeEnd`는 그대로.
    - 끝: G1.
+
+   **끝(11)**. 다시 세니 Discussion의 host 판정은 외부 12곳과 `running` getter를 합쳐 13곳이었다. 외부는 `isHost`, getter는 `isWorker`를 써서
+   weak host가 사라져도 worker의 역할이 유지된다. `BusyPlanRun`은 `setBeforeEnd`로 마지막 단계를 등록하고, 이미 단계가 있으면 `precondition`으로
+   덮어쓰기를 막는다. `testStartTurn`에서 host를 잃은 worker의 역할과 `finish`를 두 번 불러도 마지막 단계가 한 번만 실행되는지 확인한다.
+
 2. **12 채팅 추가는 Store 한 곳** (라운드 9 A3 범위 밖, TODO 2)
    - `add`의 `atTop` 기본값은 false(끝에 붙임): 지금 `insert(at: 0)`인 곳은 모두 `atTop: true`, `append`인 곳(MeetingRunner:189,
      AgentRooms:43)만 기본값. 목록 순서는 사이드바 순서라 각 TODO가 순서를 확인.

@@ -190,7 +190,7 @@ extension Discussion {
     // One follow-up turn when a job started with wake: true ends, addressed to the AI that started it.
     // Once per job, skipped for deleted chats, queued when the chat is answering or no work slot is free.
     func wakeForJob(room: UUID, info: [AnyHashable: Any]) {
-        guard host == nil, let chat = conversations.first(where: { $0.id == room }), room != Self.legacyHistoryRoom else { return }
+        guard isHost, let chat = conversations.first(where: { $0.id == room }), room != Self.legacyHistoryRoom else { return }
         let jobID = info["id"] as? String ?? ""
         if !jobID.isEmpty, !wokenJobs.insert(jobID).inserted { return }
         let line = info["line"] as? String ?? ""
@@ -223,7 +223,7 @@ extension Discussion {
     }
 
     func drainJobWakes() {
-        guard host == nil, !jobWakeWaiting.isEmpty else { return }
+        guard isHost, !jobWakeWaiting.isEmpty else { return }
         for room in Array(jobWakeWaiting) {
             guard conversations.contains(where: { $0.id == room }) else { jobWakeWaiting.remove(room); continue }
             guard !runningRooms.contains(room) else { continue }

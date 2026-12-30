@@ -63,6 +63,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     var jobWakeWaiting: Set<UUID> = [] // chats whose wake turn waited for a free work slot
     weak var host: Discussion?
     private(set) var isWorker = false   // made by init(workerFor:): stays true when its weak host is gone
+    var isHost: Bool { !isWorker }
     // The host's workers, queue and run ends (RunScheduler.swift). Made on first use, so a worker never has one: its
     // calls go to its host.
     lazy var scheduler: RunScheduler = {
@@ -81,7 +82,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     }()
     // For the open chat (a worker: always its own chat).
     var running: Bool {
-        get { host != nil || runningRooms.contains(currentID) }
+        get { isWorker || runningRooms.contains(currentID) }
         set { if newValue { runningRooms.insert(currentID) } else { runningRooms.remove(currentID) } }
     }
     var stopping: Bool {
@@ -524,7 +525,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // Bind after currentID and conversations are initialized. The parts never retain their owner.
     private(set) lazy var parts: ChatParts = {
         let chat: (UUID) -> Conversation? = { [weak self] room in self?.conversations.first { $0.id == room } }
-        let isHost = !isWorker
+        let isHost = self.isHost
         return ChatParts.make(
             drafts: RoomDraftsDeps(
                 file: { isHost ? Self.draftsFile : nil },

@@ -47,7 +47,7 @@ extension Split.Part {
 
 extension Discussion {
     func watchSplits() {
-        guard host == nil, splitWatch == nil else { return }
+        guard isHost, splitWatch == nil else { return }
         for room in SplitStore.shared.rooms() { splitRecords[room] = SplitStore.shared.splits(room) }
         splitWatch = NotificationCenter.default.addObserver(forName: SplitStore.changed, object: nil, queue: .main) { [weak self] note in
             guard let self, let room = note.userInfo?["room"] as? UUID else { return }
@@ -82,7 +82,7 @@ extension Discussion {
     }
     // The user opened `room`: a closed split's Done there has been seen.
     func splitSeen(_ room: UUID) {
-        guard host == nil, let split = splitRecords[room]?.last, split.closed, split.seen != true else { return }
+        guard isHost, let split = splitRecords[room]?.last, split.closed, split.seen != true else { return }
         SplitStore.shared.change(room, split.id) { $0.seen = true }
     }
     // The sub-rooms under the main room, in the order they were made (their fold: childrenShown, Meeting.swift).

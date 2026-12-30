@@ -205,10 +205,10 @@ import AIProjects
         streaming.changeWriting(room, 1) { $0.partial = String(repeating: "word ", count: piece + 1); $0.partialBy = "Claude (School)" }
         pump()
     }
-    let beforeEnd = SidebarCount.body
+    let bodiesBeforeEnd = SidebarCount.body
     streaming.runningRooms.remove(room)
     for _ in 0..<20 { pump() }
-    precondition(SidebarCount.body > beforeEnd, "the sidebar did not redraw when the answer ended")
+    precondition(SidebarCount.body > bodiesBeforeEnd, "the sidebar did not redraw when the answer ended")
     precondition(SidebarCount.chatView - views >= 30, "the chat window redraws while the answer streams: \(SidebarCount.chatView - views)")
     precondition(SidebarCount.body - bodies <= 5, "the sidebar redrew \(SidebarCount.body - bodies) times for 40 pieces")
     chatWindow.contentView = nil

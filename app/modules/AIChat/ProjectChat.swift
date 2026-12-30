@@ -414,7 +414,7 @@ extension Discussion {
     // The first time it says what that allows (full auto, like "Link folder"); "Don't ask again" skips it.
     @discardableResult
     func moveChat(_ id: UUID, into group: ProjectGroup) -> Bool {
-        guard host == nil, !importingMaterials, let chat = conversations.first(where: { $0.id == id }), let project = group.bindings.first else { return false }
+        guard isHost, !importingMaterials, let chat = conversations.first(where: { $0.id == id }), let project = group.bindings.first else { return false }
         if let reason = SidebarProjects.moveRefusal(chat, into: group, todo: TodoStore.shared.snapshot, running: runningRooms.contains(id), mode: configuration(of: id).mode) {
             attachmentError = reason; return false
         }

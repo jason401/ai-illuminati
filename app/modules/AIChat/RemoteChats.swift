@@ -519,7 +519,7 @@ public enum RemoteChats {
     // Enterprise lock included), a model of the one account answering alone, a level its model takes; not while it
     // answers, nor in a meeting record. Returns why nothing changed.
     public static func configure(_ d: Discussion, room: UUID, _ body: [String: Any]) -> String? {
-        guard d.host == nil, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard d.isHost, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
         guard chat.meetingOf == nil, d.configuration(of: room).mode == 0 else {
             return L("이 대화에서는 고를 수 없어요.", "This chat has no such choice.")
         }
@@ -640,7 +640,7 @@ public enum RemoteChats {
     // Notes edited on the phone: into the Mac's open panel when it shows this chat (so its next save keeps them), else
     // the file. Only the user writes them (the AIs only read). Returns why they were not saved.
     public static func saveNotes(_ d: Discussion, room: UUID, text: String) -> String? {
-        guard d.host == nil, d.conversations.contains(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard d.isHost, d.conversations.contains(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
         if ChatNotes.shared.room == room { ChatNotes.shared.text = text; ChatNotes.shared.flush() } else { ChatNotes.save(text, room: room) }
         return nil
     }
@@ -754,7 +754,7 @@ public enum RemoteChats {
     // goes so its answer already uses them (checked like `configure`).
     public static func create(_ d: Discussion, project: String?, text: String, photos: [Data], mentions: [String] = [],
                               config: [String: String] = [:]) -> (id: UUID?, reason: String?) {
-        guard d.host == nil else { return (nil, L("이 Mac에서는 새 대화를 만들 수 없어요.", "Cannot start a chat on this Mac.")) }
+        guard d.isHost else { return (nil, L("이 Mac에서는 새 대화를 만들 수 없어요.", "Cannot start a chat on this Mac.")) }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty else { return (nil, L("보낼 내용이 없어요.", "Nothing to send.")) }
         guard d.runningRooms.count < Discussion.maxRunning else {
             return (nil, L("동시에 \(Discussion.maxRunning)개 대화까지 답할 수 있어요. 하나가 끝나면 보낼 수 있어요.",
@@ -805,7 +805,7 @@ public enum RemoteChats {
         return d.sendQueueNow(room: room)
     }
     static func stoppable(_ d: Discussion, _ room: UUID) -> String? {
-        guard d.host == nil, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard d.isHost, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
         return chat.meetingOf == nil ? nil : L("회의 기록은 멈출 수 없어요.", "A meeting record cannot be stopped.")
     }
 
@@ -814,7 +814,7 @@ public enum RemoteChats {
     // the page's @ list, in order; prepare keeps only those this chat may call whose "@name" is still in the text.
     // Returns why it was not sent.
     public static func send(_ d: Discussion, room: UUID, text: String, photos: [Data], mentions: [String] = []) -> String? {
-        guard d.host == nil, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard d.isHost, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
         guard room != Discussion.legacyHistoryRoom else { return L("이전 기록은 읽기 전용이에요.", "Archived history is read only.") }
         guard chat.meetingOf == nil else { return L("회의 기록에는 보낼 수 없어요.", "A meeting record cannot take messages.") }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1930,6 +1930,18 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         return (config.soloAccountID == account.id && ChatModelChoices.pictureModel(config.model) == nil ? config.model : nil, config.effort)
     }
 
+    // What an answer's instruction reads from chat `id` (SoloPrompt.Input), once for one call: SoloRun asks through SoloHost,
+    // ProjectChat's work asks itself. Any thread; the chat is read on the main thread.
+    func promptInput(_ account: Account, chat id: UUID?, spaceRule: Bool) -> SoloPrompt.Input {
+        let read = { id.flatMap { room in (self.host ?? self).conversations.first { $0.id == room } ?? self.conversations.first { $0.id == room } } }
+        return SoloPrompt.Input(name: label(account), chat: Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read),
+                                picked: id.flatMap { chatPicks(account, room: $0).model }, lock: id.flatMap(lock(of:)),
+                                shared: model.activeSharedFolders, picture: pictureRule(account, chat: id),
+                                spaceRule: spaceRule, drawers: spaceRule && !spaceDrawers(chat: id ?? currentID).isEmpty,
+                                spaceLock: { self.spaceLock($0) }, memoryLock: { self.memoryLock($0, todos: TodoStore.shared.current) },
+                                peer: { turn, brief in self.peerInstruction(turn, account, room: id, brief: brief) })
+    }
+
     // The picture model this chat's messages go to: Illuminati alone, a picture model picked, mode 0.
     func picturePick(_ room: UUID) -> String? {
         let config = configuration(of: room)

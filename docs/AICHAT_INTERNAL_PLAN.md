@@ -612,6 +612,39 @@ protocol RunHost: AnyObject {
    `host: RunHost`만 받으므로 SoloHost 이름은 컴파일이 막는다. 테스트에 RunHost를 따르는 가짜는 없음(`Unfinished: ChatRun`은 실행 가짜라 그대로).
 5. **8-6·8-7 프로젝트 실행 값(B1·B6)**: `runProjectSolo`·`digestOpinions`를 값으로(`ProjectRun`은 AIProjects에 이미 있는 이름이라 다른 이름),
    ProjectChat·Solo의 겹치는 지시 조립을 하나로, Solo.swift의 남은 `extension Discussion`(지시 만들기)을 정리.
+   **8-6 비교(HEAD 2056c3ac, 바꾸기 전)**: 지시를 만드는 곳은 셋. Solo 한 AI(Solo.swift 476~513), Solo @ 여럿(326~370, AI마다), 프로젝트
+   (ProjectChat.swift `runProjectSolo`의 `attempt`, 758~771, 시도마다). 줄 순서대로:
+
+   | 단계 | Solo 한 AI | Solo @ 여럿 | 프로젝트 |
+   |---|---|---|---|
+   | 1 기본 지시 | `soloInstruction`(project nil, helper=유튜브 찾기, spaceRule true) | 같음, spaceRule은 첫 AI만, 둘째부터 도구는 `sideView` | 같은 함수, `ProjectPart`(root·fullAuto·AGENTS/CLAUDE 규칙·folderless·documents), helper "" |
+   | 2 묻기 규칙 | `offersRequest`면 `ChatInputRequest.rule` | 같음 | 같음 |
+   | 3 호출한 쪽 글 | `extra`(프로젝트 채팅의 의견: 읽기만) | 같음 | `extraNote`(TODO·Route 글) |
+   | 4 그 길만 | 끊긴 답 이어 쓰기 블록, `errorTriage(todo: false)` | 여럿이 동시에 답함, 둘째부터 "파일은 첫 AI가" | 로컬 모델이면 `localWorkNote` |
+   | 5 채팅 상태 | `keepState`면 `ChatStateFiles.rule` | 같음(첫 AI만) | 같음 |
+   | 6 그 뒤 | 없음 | 없음 | Goal 글(`goalOn`), `[Verified app checkpoint…]` + checkpoint + 시도별 extra(리뷰 결과 등) |
+   | 7 짧은 prompt | `briefPrompt` | 같음(답 스레드 안에서) | 같음 + 로컬이면 `"\n\n" + localWorkNote` |
+   | 8 보내는 글 | `brief ?? context(rules, asked) + "\n[SOLO TURN]\n" + 지시` | 같음 | 같음, transcript는 Goal 읽기(`goalRead`)를 붙인 것 |
+   | 9 새 세션 | brief 없을 때 `context(rules, 새 transcript) + "\n[SOLO TURN]\n" + 지시` | 같음 | 같음(+`goalRead`) |
+
+   같은 것: 1의 함수, 2·3·5의 줄, 7의 함수, 8·9의 조립. 프로젝트만 다른 것은 거의 다 1 안(`composeInstruction`의 project 가지)에 이미 있다:
+   여는 문장(Git 프로젝트/문서 프로젝트/폴더 없음), "except the project rules below", `[Project work]` 블록(git_*·project_run·work_plan·stable 승인 카드),
+   "Approvals may wait…"(고정 부분), 턴 부분의 FULL AUTO 글 또는 sandbox·`project_run` 승인 글, 끝의 프로젝트 규칙(AGENTS.md 등), 폴더 목록의
+   프로젝트 root. 대신 빠지는 것: 새 문서를 채팅 폴더에 저장하라는 줄, CLI 보기 전용 글·full access 글, Spaces 폴더 규칙(`folder:`), `linked`.
+   InstructionNeeds는 `project: true`. 그 밖에 프로젝트만의 것은 4·6(로컬 작업 글, Goal, checkpoint)뿐이다.
+   **끝(8-6)**: 지시 조립은 `SoloPrompt`(Solo.swift) 한 곳. `init`이 1~3, `keepState(_:)`가 5, `text(_:brief:)`·`fresh(_:brief:)`가 8·9,
+   `SoloPrompt.brief`가 7(옛 `briefPrompt`), `SoloPrompt.instruction`이 1(옛 `soloInstruction`). 4·6은 한 길만 쓰므로 부르는 쪽에 남김.
+   채팅에서 읽는 값은 `SoloPrompt.Input`(이름, 지금 저장된 채팅 = 마지막 질문·연결 프로젝트·lock·메모리 범위, 이 AI에게 고른 모델, `lock(of:)`,
+   켜진 공유 폴더, 그림 규칙, spaceRule, Space 그림 그릴 AI 있음)을 `SoloHost.promptInput(_:chat:spaceRule:)`(Discussion.swift 본체)가 호출마다
+   한 번 채운다. 함수로 남긴 셋: ask_ai 규칙(`peerInstruction`: 멤버·세션·사용량·리뷰어, 메시지가 전체 규칙이 필요한지는 지시 안에서 정해짐),
+   Space의 lock(`spaceLock`: 다른 채팅을 읽음, Space를 만들 때만), 프로젝트 메모리 lock(`memoryLock`: 프로젝트의 모든 채팅·TODO 목록, Enterprise
+   채팅만). 셋 다 채팅의 다른 부분을 필요할 때만 읽어서 값으로 미리 읽지 않았다. `smallLocal`·`memoryRule`·`projectMemoryRule`은 `SoloPrompt`
+   static(채팅 값을 받음), `lastQuestion`은 `Input.chat`의 마지막 질문. SoloHost: `soloInstruction`·`briefPrompt` → `promptInput`.
+   Solo.swift `extension Discussion` 0, E2 `own` 줄 18 → 17(Solo 줄 삭제, 가드 hash 갱신), data_folder_rule 20 블록. 테스트가 부르던
+   `chat.soloInstruction`·`briefPrompt`·`memoryRule`·`projectMemoryRule`은 mode2.swift의 테스트 확장(SoloPrompt + promptInput)으로.
+   prompt 비교: `testSoloPrompts`(project_work.swift, 가짜 모델이 받은 prompt: 일반 채팅 두 턴, @ 둘, 프로젝트 full auto 켬·끔, 로컬 모델의 짧은
+   prompt, 로컬 모델 프로젝트 작업과 클라우드 검사, 상태가 있는 긴 채팅의 한 AI·@ 둘·프로젝트와 새 세션 prompt)가 바꾸기 전 코드로 쓴 `tools/tests/solo_prompts.golden`(1f841c27, 리뷰 뒤 새 세션 prompt까지 넣어 5062a4b0)과 바꾼 뒤 바이트 단위로 같음.
+   명령 test-only-8-6. 8-7: `runProjectSolo`·`digestOpinions`를 값으로.
 6. **8-8 E5f `GoalScheduler`**: Goal은 프로젝트 작업 경로 위에서 돌므로 8-6·8-7 뒤.
 나중 후보(이번 순서 밖): run 파일의 `Discussion.xxx` static 호출을 값 타입으로(B4), 멤버·picks 설정 함수를 `ChatPicks` 같은 주인으로(B5).
 

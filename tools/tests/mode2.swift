@@ -83,6 +83,20 @@ extension Discussion {
         get { models as? FakeModels ?? FakeModels() }
         set { models = newValue }
     }
+    // The instruction's parts as an answer in chat `id` builds them: SoloPrompt with the chat's input (promptInput).
+    func soloInstruction(_ turn: TurnContext, _ account: Account, binding: WorkspaceBinding, helper: String, project: SoloRun.ProjectPart? = nil,
+                         chat id: UUID? = nil, spaceRule: Bool = true, toolsBinding: WorkspaceBinding? = nil) -> String {
+        SoloPrompt.instruction(turn, account, binding: binding, helper: helper, project: project, chat: id,
+                               input: promptInput(account, chat: id, spaceRule: spaceRule), toolsBinding: toolsBinding)
+    }
+    func briefPrompt(_ account: Account, chat id: UUID?, history: [ChatTurn], question: String) -> String? {
+        SoloPrompt.brief(account, chat: id, input: promptInput(account, chat: id, spaceRule: false), history: history, question: question)
+    }
+    func memoryRule(_ account: Account, chat id: UUID?) -> String { SoloPrompt.memoryRule(account, chat: promptInput(account, chat: id, spaceRule: false).chat) }
+    func projectMemoryRule(_ account: Account, chat id: UUID?) -> String {
+        let input = promptInput(account, chat: id, spaceRule: false)
+        return SoloPrompt.projectMemoryRule(account, chat: input.chat, lock: input.memoryLock)
+    }
 }
 
 // AI_ILLUMINATI_TEST_ONLY (run_mode2.sh --affected): only these runTest names, comma-separated, in this file's

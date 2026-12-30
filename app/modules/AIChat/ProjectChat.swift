@@ -758,17 +758,17 @@ extension Discussion {
             func attempt(_ extra: String, transcript: String, fresh: String?, ran: AnswerModel = AnswerModel(), as worker: Account? = nil) -> Result<String, ModelFailure> {
                 let account = worker ?? lead
                 let speaker = label(account)
-                var instruction = soloInstruction(turn, account, binding: workspace, helper: "",
-                                                  project: SoloRun.ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments), chat: id)
-                if offersRequest { instruction += ChatInputRequest.rule }
-                if !extraNote.isEmpty { instruction += "\n" + extraNote }
-                if account.isLocal { instruction += "\n" + SoloRun.localWorkNote }
-                if keepState { instruction += "\n" + ChatStateFiles.rule(current: ChatStateFiles.load(id)) }
-                if goalOn { instruction += "\n" + ChatGoal.note(GoalLink.shared.goal(run: run.id), fullAuto: fullAuto, todo: todo != nil) }
-                instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
-                let brief = self.briefPrompt(account, chat: id, history: history, question: question).map { account.isLocal ? $0 + "\n\n" + SoloRun.localWorkNote : $0 }
-                let prompt = brief ?? SoloRun.context(rules: rules, transcript: transcript) + "\n[SOLO TURN]\n" + instruction
-                let freshPrompt = brief == nil ? fresh.map { SoloRun.context(rules: rules, transcript: $0) + "\n[SOLO TURN]\n" + instruction } : nil
+                let input = promptInput(account, chat: id, spaceRule: true)
+                var solo = SoloPrompt(turn, account, binding: workspace, helper: "",
+                                      project: SoloRun.ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments),
+                                      chat: id, input: input, request: offersRequest, note: extraNote, rules: rules)
+                if account.isLocal { solo.instruction += "\n" + SoloRun.localWorkNote }
+                if keepState { solo.keepState(id) }
+                if goalOn { solo.instruction += "\n" + ChatGoal.note(GoalLink.shared.goal(run: run.id), fullAuto: fullAuto, todo: todo != nil) }
+                solo.instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
+                let brief = SoloPrompt.brief(account, chat: id, input: input, history: history, question: question).map { account.isLocal ? $0 + "\n\n" + SoloRun.localWorkNote : $0 }
+                let prompt = solo.text(transcript, brief: brief)
+                let freshPrompt = solo.fresh(fresh, brief: brief)
                 let generation = run.generation
                 let progress: (AnswerProgress) -> Void = { update in
                     switch update {

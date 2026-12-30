@@ -18,7 +18,7 @@ assert hooked == [], hooked
 import glob, re
 expected = {'AgentRooms': 'a', 'Attachments': 'aaa', 'ChatFind': 'a', 'ChatGoal': 'a', 'ChatSearch': 'a', 'ChatTools': 'a',
             'DeviceSync': 'a', 'Enterprise': 'ab', 'Peer': 'b', 'ProjectChat': 'b', 'ProjectCreate': 'b',
-            'RoomDocuments': 'a', 'Route': 'a', 'SidebarProjects': 'a', 'Solo': 'a', 'SpaceView': 'b', 'SubRoomViews': 'a', 'TodoChatsApp': 'a'}
+            'RoomDocuments': 'a', 'Route': 'a', 'SidebarProjects': 'a', 'SpaceView': 'b', 'SubRoomViews': 'a', 'TodoChatsApp': 'a'}
 def blocks(text):
     lines, out, i = text.split('\n'), [], 0
     while i < len(lines):
@@ -41,9 +41,9 @@ for f in swift_files('app/modules/AIChat'):
         found[key] = b
 assert {k: len(v) for k, v in found.items()} == {k: len(v) for k, v in expected.items()}, ({k: len(v) for k, v in found.items()}, 'classify new extension Discussion blocks in docs/MODULES.md')
 # Meeting's two (b, a) are gone (E5b: MeetingRun, HeldMeetingRun and Discussion.swift's own body), Debate's and Vote's
-# (a, a) too (E5c1: DebateRun, VoteRun), Collaboration's (a) (E5c2: CollaborationRun), Solo's second (a) (E5e1: into SpaceView's)
-# and Delegate's (b) (E5d: SplitScheduler, Split's texts).
-assert sum(len(v) for v in found.values()) == 21, 'the C0 table has 28 rows, Meeting\'s, Debate\'s, Vote\'s, Collaboration\'s, Solo\'s second and Delegate\'s seven gone'
+# (a, a) too (E5c1: DebateRun, VoteRun), Collaboration's (a) (E5c2: CollaborationRun), Solo's second (a) (E5e1: into SpaceView's),
+# Delegate's (b) (E5d: SplitScheduler, Split's texts) and Solo's first (a) (8-6: SoloPrompt, the chat's part in promptInput).
+assert sum(len(v) for v in found.values()) == 20, 'the C0 table has 28 rows, Meeting\'s, Debate\'s, Vote\'s, Collaboration\'s, both of Solo\'s and Delegate\'s eight gone'
 # The chat side calls none of these by name: the app connects them (ChatLinksApp.swift) or the module reads them.
 direct = re.compile(r'PlanLink|DeviceSync\b(?!\.swift)|NativeSessions\.purgeRoom|WorkspaceBackup\.purgeRoom|RoomDocuments\.directory')
 chat = Path('app/modules/AIChat/Discussion.swift').read_text()

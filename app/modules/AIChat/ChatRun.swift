@@ -41,8 +41,8 @@ protocol RunHost: AnyObject {
 
 // What only SoloRun (one AI, the AIs called with @, a linked project's work) may do. Only SoloRun takes it, so the team runs
 // (Debate, Vote, Collaboration, Meeting, HeldMeeting) cannot reach these names: a linked project's answer and the summary of
-// several views go on in ProjectChat and Route (outside this plan, 7.1); the instruction and a local model's short prompt read
-// the chat's state (folders, members, Spaces, memory, ask_ai; ProjectChat builds them too); the reply so far as it is written,
+// several views go on in ProjectChat and Route (outside this plan, 7.1); what the instruction and a local model's short prompt
+// read from the chat (folders, members and picks, Spaces, memory, ask_ai) is one value, SoloPrompt.Input; the reply so far as it is written,
 // agent records, a Mac control grant's Stop, ask_ai outcomes and the Space card belong to the host's chat; the lock as saved
 // now (a chat that is gone is locked to nobody).
 protocol SoloHost: RunHost {
@@ -52,9 +52,7 @@ protocol SoloHost: RunHost {
                         binding: WorkspaceBinding, fresh: String?, keepState: Bool, note: String)
     func digestOpinions(_ turn: TurnContext, question: String, answers: [(Account, String)], rules: String, binding: WorkspaceBinding,
                         cancellation: DebateCancellation, id: UUID, index: Int)
-    func soloInstruction(_ turn: TurnContext, _ account: Account, binding: WorkspaceBinding, helper: String, project: SoloRun.ProjectPart?,
-                         chat id: UUID?, spaceRule: Bool, toolsBinding: WorkspaceBinding?) -> String
-    func briefPrompt(_ account: Account, chat id: UUID?, history: [ChatTurn], question: String) -> String?
+    func promptInput(_ account: Account, chat id: UUID?, spaceRule: Bool) -> SoloPrompt.Input
     func agentProgress(_ event: AgentProgress, room: UUID, index: Int)
     func screenAnswer(_ account: Account, room: UUID, index: Int) -> ChatApp.ScreenAnswer
     func notePeerOutcome(_ turn: TurnContext, _ account: Account, reply: String)

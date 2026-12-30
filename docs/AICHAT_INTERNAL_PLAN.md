@@ -727,6 +727,38 @@ protocol RunHost: AnyObject {
    - **B5** 멤버·picks 설정 함수(위 MARK 채팅 폴더·멤버·picks)를 `ChatPicks` 같은 주인으로. `configure(room:)`와 `model`을 쓰고 화면·휴대폰이
      부르므로 public 이름(I5)과 S1을 지키는 전달 방식을 그때 정한다.
 
+### 7.3 라운드 9 순서 (2026-12-29, 라운드 8 검토 뒤)
+
+라운드 8 검토(9f9728b6을 읽음)에서 나온 것. 동작은 바꾸지 않고(9-3의 카드 쓰는 시점만 finish 앞으로) 라운드 8의 의도를 채운다.
+크기 상한·줄 수 목표 없음(사용자 결정 2026-12-29). 가드 변경 없음. 위 "나중 후보" B4·B5와 7.1은 이번 순서 밖.
+
+1. **9-1 작은 정리** (검토 A1·A3·B3·B4)
+   - A1: `scheduler`·`splits`·`goals`의 `precondition(host == nil)`, `debateCancellation`의 `host == nil ?`, `hasWorkSlot`의 `host == nil`은
+     host가 weak라 host가 사라진 worker에서 참이 된다. 모두 `isWorker` 기준으로(`finish`가 이미 그렇게 함).
+   - A3: `SplitSchedulerHost.conversations`가 `{ get set }`이라 하위방을 `host.conversations.append` + `ChatStore.save`로 넣는다. 목록 주인은
+     `ConversationStore`(6.5)이므로 Store에 추가 함수 하나(`add`)를 두고 protocol은 `addChat`(또는 같은 일) + `conversations { get }`. 같은 꼴의
+     다른 곳(Discussion.swift 새 채팅 3곳, MeetingRunner, ProjectCreate, DeviceSync, RemoteChats, AgentRooms)은 이번 범위 밖(후보).
+   - B3: `ProjectSoloRun.run(…, cancellation:, host:)`의 `cancellation`은 `turn.cancellation`과 같은 값. 인자를 지우고 run 안에서 `turn.cancellation`.
+   - B4: `Discussion.ReviewFindings`·`Discussion.ReviewRequest`(Peer.swift `extension Discussion` 안)를 최상위 타입으로. SoloHost 시그니처에서
+     `Discussion.`이 빠진다.
+2. **9-2 peer는 SoloRun이 연다, SoloRun은 ChatRun이 아니다** (검토 B1·B2 앞부분)
+   - `beginPeer` → `SoloRun.run(…, solo:)` → `endPeer` 묶음이 startTurn의 `withPeer`(.opinion·.sorted 두 곳·.solo)와 `answerBusy`에 있다.
+     `finish`가 이미 `turn.shared.peerSession`을 닫으므로 뒤의 `endPeer`는 할 일이 없다. SoloRun이 시작할 때 peer를 열고(SoloHost에 `beginPeer`),
+     `finish`가 닫는다. `withPeer`와 answerBusy의 짝은 없어진다.
+   - SoloRun의 `ChatRun` 채택과 `host as? SoloHost` 실패 가지를 지운다(부르는 곳 없음). ChatRun.swift 설명 갱신.
+3. **9-3 `BusyPlanRun`** (검토 A2·B2 뒷부분)
+   - `answerBusy`(Route.swift `extension Discussion`)를 SoloHost를 받는 값 `BusyPlanRun`으로. 지금은 SoloRun이 finish한 뒤 busy 카드·TODO 문구를
+     써서, 화면·queue가 끝을 먼저 보고 카드가 뒤에 붙는다. 카드를 쓰고 나서 finish한다. 테스트 먼저: project_work.swift busy 케이스에
+     "채팅이 끝날 때(runningRooms에서 빠질 때) 이미 카드가 있다"는 확인.
+4. **9-4 `.sorted` 가지의 결정을 순수 함수로** (검토 B5)
+   - startTurn `.sorted`에서 판정 뒤의 결정(회의로 열기, `.meeting`→`.one`, 의견 AI 수, 누가 답할지, 답할 AI 없음, route note)을 값만 받는
+     static 함수로 빼고 테스트한다. lock·판정 호출·peer·run 시작은 바깥에 둔다.
+5. **9-5 조정자 소유 방식 하나로, Goal은 `hasWorkSlot`** (검토 B6), 라운드 9 끝
+   - RunScheduler `unowned`, Split·Goal `weak` → 셋 다 `weak`. `GoalSchedulerHost.splits`를 지우고 Goal의 빈자리 확인은 `hasWorkSlot`.
+   끝: `rg "host == nil" app/modules/AIChat/Discussion.swift`에 조정자·`hasWorkSlot`·`debateCancellation` 줄 없음, `rg "as\? SoloHost|: ChatRun" Solo.swift` 0,
+   `rg "func answerBusy|func withPeer" app/modules/AIChat` 0, `rg "Discussion\.Review(Findings|Request)" app/modules/AIChat` 0,
+   `rg "unowned" app/modules/AIChat/*Scheduler.swift` 0, `GoalSchedulerHost`에 `splits` 없음, 전체 테스트 통과.
+
 ---
 
 ## 8. E6 재측정 → `AIKnowledge` GO/NO-GO (판정)

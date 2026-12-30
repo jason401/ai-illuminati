@@ -1764,9 +1764,9 @@ do {
     m.latestUsage = ["solo-p-claude": usage(80, 40), "solo-p-codex": usage(90, 70), "solo-s-claude": usage(90, nil), "solo-s-codex": usage(90, 90), "solo-gemini": usage(90, 20)]
     let chat = Discussion(model: m)
     expect(chat.configuration.mode == 0, "new chat is a plain chat")
-    let autoFirst = chat.soloNext?.id
+    let autoFirst = chat.picks.soloNext?.id
     m.autoTeamPicks = [autoFirst ?? "": false]
-    expect(autoFirst != nil && chat.soloNext?.id != autoFirst && chat.autoOff.contains(autoFirst!), "an AI switched off in Settings is not picked automatically")
+    expect(autoFirst != nil && chat.picks.soloNext?.id != autoFirst && chat.picks.autoOff.contains(autoFirst!), "an AI switched off in Settings is not picked automatically")
     m.autoTeamPicks = [:]
     let lock = NSLock()
     var asked: [(String, String, WorkspaceBinding)] = []
@@ -1784,7 +1784,7 @@ do {
         return .success("TL;DR: Two videos\n\nFound: lens focusing lecture (youtube.com/watch?v=abc)")
     }
     // An open chat: any account, an Enterprise one first when the usage left is close.
-    expect(chat.soloNext?.id == "solo-s-claude", "a new chat starts with the Enterprise account that has the most left")
+    expect(chat.picks.soloNext?.id == "solo-s-claude", "a new chat starts with the Enterprise account that has the most left")
     m.accounts = [personalClaude, personalCodex, gemini]   // personal accounts only for the handoff below
     chat.draft = "Write the Methods from the shared data"
     chat.send(); waitFor(chat)
@@ -2459,13 +2459,13 @@ do {
     m.sharedFolders = []
     let chat = Discussion(model: m)
     chat.navigation.mentionQuery = ""
-    expect(chat.mentionCandidates().map(\.id) == ["at-claude", "at-codex", "at-codex-s", "at-gemini"], "the @ list has every account, Gemini too, in Settings order")
+    expect(chat.picks.mentionCandidates().map(\.id) == ["at-claude", "at-codex", "at-codex-s", "at-gemini"], "the @ list has every account, Gemini too, in Settings order")
     chat.navigation.mentionQuery = "gpt"
-    expect(chat.mentionCandidates().map(\.id) == ["at-codex", "at-codex-s"], "typing narrows the list")
+    expect(chat.picks.mentionCandidates().map(\.id) == ["at-codex", "at-codex-s"], "typing narrows the list")
     chat.navigation.mentionQuery = "제미"
-    expect(chat.mentionCandidates().map(\.id) == ["at-gemini"], "Korean names match too")
+    expect(chat.picks.mentionCandidates().map(\.id) == ["at-gemini"], "Korean names match too")
     chat.navigation.mentionQuery = "zzz"
-    expect(chat.mentionCandidates().isEmpty, "nothing matches: no list")
+    expect(chat.picks.mentionCandidates().isEmpty, "nothing matches: no list")
     chat.navigation.mentionQuery = nil
     let labels = Dictionary(uniqueKeysWithValues: m.accounts.map { ($0.id, chat.label($0)) })
     expect(Mentions.picked(in: "@\(labels["at-gemini"]!) hi", picked: ["at-codex", "at-gemini"], accounts: m.accounts, label: chat.label) == ["at-gemini"],
@@ -2552,7 +2552,7 @@ do {
     }
 
     chat.configure { $0.soloAccountID = "mb-codex" }
-    expect(chat.memberIDs == ["mb-codex"], "an account picked by hand in an older chat is its one member")
+    expect(chat.picks.memberIDs == ["mb-codex"], "an account picked by hand in an older chat is its one member")
     chat.toggleMember("mb-claude")
     expect(chat.configuration.memberIDs == ["mb-codex", "mb-claude"] && chat.configuration.soloAccountID == nil, "a second check makes two members, in order")
     chat.draft = "hello both"
@@ -2569,9 +2569,9 @@ do {
     expect(other.contains("\(labels["mb-codex"]!) handles any file changes"), "the other members only read files")
     expect(bindings["mb-codex"]?.roots.contains { $0.writable == true } == true && bindings["mb-claude"]?.roots.allSatisfy { $0.writable != true } == true,
            "the others get the folders read only, not just told so")
-    expect(chat.configuration.lastSoloAccountID == "mb-codex" && chat.crew(project: false)?.lead == "mb-codex", "the app keeps the lead it picked")
+    expect(chat.configuration.lastSoloAccountID == "mb-codex" && chat.picks.crew(project: false)?.lead == "mb-codex", "the app keeps the lead it picked")
     chat.configure { $0.leadID = "mb-claude" }
-    expect(chat.crew(project: false).map { $0.lead == "mb-claude" && $0.others == ["mb-codex"] } == true, "a lead picked by hand works")
+    expect(chat.picks.crew(project: false).map { $0.lead == "mb-claude" && $0.others == ["mb-codex"] } == true, "a lead picked by hand works")
     chat.configure { $0.leadID = nil }
 
     // Both write at the same time: each column shows its own reply so far; text arriving after a reply is
@@ -2614,11 +2614,11 @@ do {
     chat.draft = "@\(labels["mb-gemini"]!) only you"
     chat.draftMentions = ["mb-gemini"]
     chat.send(); waitFor(chat)
-    expect(asked.map(\.0) == ["mb-gemini"] && chat.memberIDs == ["mb-codex", "mb-claude"], "@ replaces the members for one message and keeps them")
+    expect(asked.map(\.0) == ["mb-gemini"] && chat.picks.memberIDs == ["mb-codex", "mb-claude"], "@ replaces the members for one message and keeps them")
 
     var empty = AIUsage(name: "u"); empty.fiveHour = UsageWindow(usedPercent: 100, resetsAt: nil); empty.weekly = UsageWindow(usedPercent: 10, resetsAt: nil)
     m.latestUsage["mb-claude"] = empty
-    expect(chat.standingMembers().isEmpty, "with only one member left, the usual single answer runs")
+    expect(chat.picks.standingMembers().isEmpty, "with only one member left, the usual single answer runs")
     m.latestUsage["mb-claude"] = full
 
     chat.toggleMember("mb-codex")
@@ -2833,9 +2833,9 @@ do {
     let pick = AppModel(); pick.accounts = gemmas
     let picker = Discussion(model: pick)
     let inMemory = LocalModel.loaded().flatMap { loaded in gemmas.first { LocalModel.matches(loaded.name, LocalModel.variant($0).model) } }
-    expect(inMemory != nil && picker.lastResort(usage: [:], excluded: [])?.id == inMemory?.id, "last resort: the Gemma already in memory")
+    expect(inMemory != nil && picker.picks.lastResort(usage: [:], excluded: [])?.id == inMemory?.id, "last resort: the Gemma already in memory")
     LocalModel.unload()
-    expect(LocalModel.loaded() == nil && picker.lastResort(usage: [:], excluded: [])?.id == e4b.id, "none in memory: the first Gemma (E4B)")
+    expect(LocalModel.loaded() == nil && picker.picks.lastResort(usage: [:], excluded: [])?.id == e4b.id, "none in memory: the first Gemma (E4B)")
     picker.configure { $0.mode = 4 }
     expect(picker.pickTeam().filter { $0.provider == .ollama }.map(\.id) == [e4b.id], "a vote takes one Gemma only")
     let twoMacs = MLXCluster.account(repo: "org/Big-4bit", title: "Big", pair: true, pipeline: true)
@@ -3849,14 +3849,14 @@ func testImageEngine() {
     chat.configure { $0.mode = 0; $0.soloAccountID = Illuminati.id; $0.memberIDs = [Illuminati.id] }
     chat.pickModel("picture:Tongyi-MAI/Z-Image-Turbo", room: room)
     asked = []
-    expect(chat.picturePick(room) == "Tongyi-MAI/Z-Image-Turbo" && chat.chatPicks(Illuminati.account, room: room).model == nil,
+    expect(chat.picks.picturePick(room) == "Tongyi-MAI/Z-Image-Turbo" && chat.chatPicks(Illuminati.account, room: room).model == nil,
            "the pick is a picture model, never a text model for an answer")
     expect(chat.startTurn(room: room, question: "16:9 주황 고양이가 달 위에 --seed 3") == nil, "a message to the picture model starts drawing")
     waitFor(chat)
     expect(asked == ["주황 고양이가 달 위에\nratio: 16:9\nseed: 3\nmodel: z-image-turbo"] && chat.current.turns.last?.finalImages?.count == 1,
            "drawn as written with the picked model: \(asked)")
     chat.pickModel(nil, room: room)
-    expect(chat.picturePick(room) == nil, "Auto again: Illuminati answers with a text model")
+    expect(chat.picks.picturePick(room) == nil, "Auto again: Illuminati answers with a text model")
     m.accounts = []
     chat.fakeModels.onDraw = nil
     chat.fakeModels.onPictures = nil

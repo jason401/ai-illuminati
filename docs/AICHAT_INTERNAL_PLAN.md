@@ -866,6 +866,17 @@ protocol RunHost: AnyObject {
    - 14-1 계산: `soloNext`, `autoOff`, `lastResort`, `memberIDs`, `standingMembers`, `crew`, `chatPicks`, `mentionCandidates`, `picturePick`,
      `pickAccountAuto`의 고르기 부분 → model·채팅 목록을 받는 값 `struct ChatPicks`. Discussion은 `picks`(계산 속성)로 만들어 넘기고,
      RunHost/SoloHost 요구사항은 Discussion이 전달.
+
+     **끝(14-1)**. `app/modules/AIChat/ChatPicks.swift`(internal `struct ChatPicks`, 기존 이름 없음)로 `soloNext`(static·`room:`·현재 채팅),
+     `memberIDs`, `autoOff`(static·인스턴스), `standingMembers`, `crew`, `chatPicks`, `picturePick`, `lastResort`(static·인스턴스),
+     `mentionCandidates`를 주석과 몸통 그대로 옮겼다. 읽는 값을 세어 init은 `model`, `chat: (UUID) -> Conversation`, `currentID`,
+     `mentionQuery`, `label` 다섯이다. Enterprise lock은 전처럼 채팅의 `enterpriseLock`에서 읽어서 따로 받지 않는다. `currentID`·`mentionQuery`는
+     클로저라 짧은 꼴과 @ 목록이 부를 때만 읽는다(worker 스레드의 `chatPicks`·`soloNext(room:)`가 창 상태를 더 읽지 않게).
+     Discussion은 `var picks`(부를 때마다 새로 만듦)와 SoloHost 요구사항 `chatPicks` 전달 한 줄만 둔다. 짧은 꼴(`memberIDs`, `crew(project:)`,
+     `soloNext`, `standingMembers()`)은 ChatPicks 안에 있어서 Discussion에 전달 함수가 없다. `pickAccountAuto`에는 고르는 계산이 없고 쓰기만 있어서
+     14-2로 둔다. 호출부는 앱 `Discussion.` 8곳(Solo 4 중 주석 1, ProjectChat 3, LocalIlluminati 주석 1)이 `ChatPicks.`로, 맨 이름과 `discussion.`
+     33곳(Discussion 16, ChatComposer 6, TodoChatsApp 4, Peer 3, RemoteChats 2, Route·SpaceView 각 1)이 `picks.`로 바뀌었고, 테스트 25곳이 `picks.`로
+     바뀌었다(ChatWindow·ChatRecords 주석의 `Discussion.picturePick`·`memberIDs`도 `ChatPicks.`로). 13 끝 조건과 같은 rg(`Discussion\.(soloNext|autoOff|lastResort)\b`)는 0이다.
    - 14-2 바꾸기: `toggleMember`, `pickAccount`, `pickModel`, `pickEffort`, `settleMembers`, `pickAccountAuto`의 쓰기 → ChatPicks가 바뀐 설정을
      계산하고 Discussion은 `configure(room:)`로 쓰기만. `soloBinding`·`openChatFolder`·`linkedProject`·`promptInput`은 폴더·프롬프트라 그대로.
    - 끝: MARK picks 부분은 넘기는 줄만(G4 앞 절반).

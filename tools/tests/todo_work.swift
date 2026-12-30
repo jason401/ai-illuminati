@@ -1969,7 +1969,7 @@ func testChatResetPace() {
     var asked: [String] = []
     chat.fakeModels.onWorkspace = { account, _, _, _, _ in lock.lock(); asked.append(account.id); lock.unlock(); return .success("ok") }
     chat.fakeModels.onAnswer = { _, _, _, _, _ in .success("ok") }
-    let shown = chat.soloNext?.id
+    let shown = chat.picks.soloNext?.id
     chat.draft = "next question"
     chat.send(); waitFor(chat)
     let turn = chat.current.turns.last

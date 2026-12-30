@@ -468,7 +468,7 @@ public enum RemoteChats {
         result["goal"] = GoalDock.remote(d, room)
         let config = d.configuration(of: room)
         let plain = config.mode == 0 && chat.meetingOf == nil
-        if plain { result["config"] = Self.config(d, members: d.memberIDs(room: room), model: config.model, effort: config.effort) }
+        if plain { result["config"] = Self.config(d, members: d.picks.memberIDs(room: room), model: config.model, effort: config.effort) }
         return result.merging(picks(d, plain: plain, project: chat.workspace?.project != nil, lock: chat.enterpriseLock)) { a, _ in a }
     }
 
@@ -532,7 +532,7 @@ public enum RemoteChats {
             d.pickAccount(id, room: room)
             return nil
         }
-        let members = d.memberIDs(room: room)
+        let members = d.picks.memberIDs(room: room)
         let account = members.count == 1 ? d.model.accounts.first { $0.id == members[0] } : nil
         if let force = body["refreshModels"] as? Bool {
             guard let account, body["modelAccount"] as? String == account.id else {

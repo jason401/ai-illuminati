@@ -170,7 +170,7 @@ struct ChatComposer<Model: ChatSettings>: View {
     // @ in plain chat: a numbered list of accounts above the text. 1–9 or Return picks, ↑↓ moves, Esc closes;
     // a picked name is one colored piece that ⌫ removes at once.
     private var mentionList: some View {
-        let list = discussion.mentionCandidates()
+        let list = discussion.picks.mentionCandidates()
         return VStack(alignment: .leading, spacing: 1) {
             ForEach(Array(list.enumerated()), id: \.element.id) { n, account in
                 let usage = discussion.model.latestUsage[account.id]
@@ -322,7 +322,7 @@ struct ChatComposer<Model: ChatSettings>: View {
         if query != discussion.navigation.mentionQuery { discussion.navigation.mentionIndex = 0 }
         discussion.navigation.mentionLocation = at
         discussion.navigation.mentionQuery = query
-        if discussion.mentionCandidates().isEmpty { discussion.navigation.mentionQuery = nil }
+        if discussion.picks.mentionCandidates().isEmpty { discussion.navigation.mentionQuery = nil }
     }
 
     private func mentionKey(_ event: NSEvent, _ editor: NSTextView) -> Bool {
@@ -376,7 +376,7 @@ struct ChatComposer<Model: ChatSettings>: View {
             }
         }
         guard discussion.navigation.mentionQuery != nil, flags.isEmpty else { return false }
-        let list = discussion.mentionCandidates()
+        let list = discussion.picks.mentionCandidates()
         guard !list.isEmpty else { return false }
         switch event.keyCode {
         case 36, 76, 48:                                  // Return, Enter, Tab
@@ -610,10 +610,10 @@ struct ChatComposer<Model: ChatSettings>: View {
     // Who answers. Auto shows only "Auto": the app picks (the tooltip says who it would be now); usage is in the menu.
     private var accountChip: some View {
         let config = discussion.configuration
-        let members = discussion.memberIDs
+        let members = discussion.picks.memberIDs
         let project = discussion.current.workspace?.project != nil
-        let crew = discussion.crew(project: project)
-        let next = discussion.soloNext
+        let crew = discussion.picks.crew(project: project)
+        let next = discussion.picks.soloNext
         let lock = discussion.current.enterpriseLock
         let spent = ChosenSpent.check(config.soloAccountID, accounts: discussion.model.accounts, usage: discussion.model.latestUsage, lock: lock)
         func name(_ id: String) -> String { discussion.model.accounts.first { $0.id == id }.map { discussion.label($0) } ?? id }

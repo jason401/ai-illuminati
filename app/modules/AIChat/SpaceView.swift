@@ -404,7 +404,7 @@ extension Discussion {
         let workers = spaceWorkers(for: manifest)
         if let id = manifest.worker, let chosen = workers.first(where: { $0.id == id }) { return chosen }
         if let origin = manifest.originChat.flatMap(UUID.init(uuidString:)), conversations.contains(where: { $0.id == origin }),
-           let account = soloNext(room: origin), workers.contains(where: { $0.id == account.id }) { return account }
+           let account = picks.soloNext(room: origin), workers.contains(where: { $0.id == account.id }) { return account }
         return AutoPick.choose(workers.filter { $0.isCloud }, usage: model.latestUsage, lock: spaceLock(manifest), current: nil)
     }
 }

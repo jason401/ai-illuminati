@@ -530,7 +530,7 @@ extension Discussion {
         guard mode != .off || (!reviewers.isEmpty && binding.project != nil) else { return nil }
         if mode == .auto { changeTurn(id, index) { $0.peerFolded = true } }
         let view = Self.peerView(binding)
-        let members = reviewers.isEmpty ? memberIDs(room: id) : reviewers
+        let members = reviewers.isEmpty ? picks.memberIDs(room: id) : reviewers
         let small = CollabLog.smallTalk(question)
         let session = PeerLink.Session(room: id, turn: turnID, members: members,
                                        review: !reviewers.isEmpty && binding.project != nil, reachable: { [weak self] asker in
@@ -542,7 +542,7 @@ extension Discussion {
             let picked = mode == .off
                 ? (accounts: self.peerAccount(for: asker, reviewers: members.filter { $0 != asker?.id }, room: id).map { [$0] } ?? [], note: nil)
                 : Peer.pick(asker: asker, to: request.to, count: request.count, members: members, accounts: self.model.accounts,
-                            usage: self.model.latestUsage, off: self.autoOff, lock: self.lock(of: id), label: self.label)
+                            usage: self.model.latestUsage, off: self.picks.autoOff, lock: self.lock(of: id), label: self.label)
             let note = picked.note.map { "[\($0)]\n" } ?? ""
             guard !picked.accounts.isEmpty, !cancellation.isCancelled else { return note + "No other AI is available. Continue on your own." }
             let askerName = asker.map(self.label) ?? "The AI"
@@ -650,7 +650,7 @@ extension Discussion {
             return peerAccount(for: account, reviewers: session.members.filter { $0 != account.id }, room: session.room).map { Peer.legacyRule(peer: label($0)) } ?? ""
         }
         let peers = Peer.pick(asker: account, to: nil, count: Peer.maxAtOnce, members: session.members, accounts: model.accounts,
-                              usage: model.latestUsage, off: autoOff, lock: lock(of: room ?? session.room), label: label).accounts
+                              usage: model.latestUsage, off: picks.autoOff, lock: lock(of: room ?? session.room), label: label).accounts
         guard !peers.isEmpty else { return "" }
         let reviewer = PeerLink.shared.reviewOffered(session) ? peerAccount(for: account, reviewers: session.members.filter { $0 != account.id }, room: session.room).map(label) : nil
         let meeting = session.convene == nil ? [] : session.meetable(account).map(label)

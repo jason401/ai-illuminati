@@ -538,7 +538,7 @@ func testPeerReview() {
     chat.configure { $0.mode = 0; $0.leadID = claude.id }
     chat.toggleMember(claude.id); chat.toggleMember(codex.id)
     chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
-    expect(chat.crew(project: true).map { $0.lead == claude.id && $0.others == [codex.id] } == true, "the lead works, the other member reviews")
+    expect(chat.picks.crew(project: true).map { $0.lead == claude.id && $0.others == [codex.id] } == true, "the lead works, the other member reviews")
     let room = chat.currentID
     var prompts: [String] = [], peerPrompts: [String] = [], peerViews: [WorkspaceBinding] = [], replies: [String] = []
     var step = 0, verdict = "1. README.md:1 says Second; the user asked for Third."
@@ -833,7 +833,7 @@ func testPeerReview() {
            && ChatMembers.autoReviewers([claude, codex], usage: [:], picks: [:], except: claude.id) { _ in true } == [codex.id],
            "automatic reviewers: switched off, signed out or the AI picked with @ are left out")
     chat.toggleMember(claude.id)
-    expect(chat.memberIDs.isEmpty, "members automatic again")
+    expect(chat.picks.memberIDs.isEmpty, "members automatic again")
     step = 6
     let autoReviews = peerPrompts.filter { $0.hasPrefix("[REVIEW]") }.count
     send("Change README to six.")
@@ -1627,9 +1627,9 @@ func testStartTurn() {
     chat.newConversation()
     chat.configure { $0.mode = 0 }
     chat.toggleMember("start-claude"); chat.toggleMember(gemma.id); chat.toggleMember(qwen.id)
-    expect(chat.memberIDs == ["start-claude", qwen.id], "a second local model takes the first one's place: \(chat.memberIDs)")
+    expect(chat.picks.memberIDs == ["start-claude", qwen.id], "a second local model takes the first one's place: \(chat.picks.memberIDs)")
     chat.toggleMember(qwen.id)
-    expect(chat.memberIDs == ["start-claude"] && chat.configuration.soloAccountID == "start-claude", "unchecking it leaves the cloud AI alone")
+    expect(chat.picks.memberIDs == ["start-claude"] && chat.configuration.soloAccountID == "start-claude", "unchecking it leaves the cloud AI alone")
     var older = ChatConfiguration(); older.memberIDs = [gemma.id, "start-codex", qwen.id]
     expect(ChatMembers.migrated(older, accounts: model.accounts, lock: nil) == [gemma.id, "start-codex"], "an older chat with two local models keeps the first")
     older.leadID = qwen.id
@@ -2020,7 +2020,7 @@ func testAutoMeeting() {
         }
         return .success("TL;DR: \(account.name)\n\n\(account.name) view.")
     } }
-    expect(chat.memberIDs.isEmpty, "the members are automatic")
+    expect(chat.picks.memberIDs.isEmpty, "the members are automatic")
     // Waits for the answer (at most 60 s). One that does not end fails here by name: the checks after it read what the
     // fake AIs write on their own threads.
     func hold(_ chat: Discussion, _ text: String) -> ChatTurn? {
@@ -3915,7 +3915,7 @@ func testGoalAutoNext() {
     paceModel.latestUsage = [a.id: reading(five: 40, week: 20), b.id: reading(five: 100, week: 100)]
     let paceChat = Discussion(model: paceModel)
     paceChat.configure { $0.mode = 0; $0.memberIDs = [a.id, b.id]; $0.lastSoloAccountID = a.id }
-    expect(paceChat.crew(project: true)?.lead == b.id && paceChat.crew(project: true, room: paceChat.currentID, fresh: false)?.lead == a.id,
+    expect(paceChat.picks.crew(project: true)?.lead == b.id && paceChat.picks.crew(project: true, room: paceChat.currentID, fresh: false)?.lead == a.id,
            "the lead: B for a new message (over twice A's pace), A kept for a resume")
     print("PASS: goal's next item checks Auto's account against 10% (moves before a failure, keeps at 40%, @ named stays, an app-picked lead moves within the members)")
 }

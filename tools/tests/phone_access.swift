@@ -460,7 +460,7 @@ func testPhoneServer() {
     expect(configure(["account": ""]) == 200 && chat.configuration(of: room).model == nil && chat.configuration(of: room).soloAccountID == nil
            && chips()["modelOff"] as? Bool == true && (chips()["members"] as? [String])?.isEmpty == true && configure(["model": opus]) == 409,
            "phone server: Auto takes the model back to Auto, and no model is picked without one account")
-    expect(configure(["account": "phone-claude"]) == 200 && chat.memberIDs(room: room) == ["phone-claude"] && chat.configuration(of: room).soloAccountID == "phone-claude",
+    expect(configure(["account": "phone-claude"]) == 200 && chat.picks.memberIDs(room: room) == ["phone-claude"] && chat.configuration(of: room).soloAccountID == "phone-claude",
            "phone server: one account picked on the phone answers alone")
     chat.configure(room: room) { $0.effort = nil }
     let fresh = call("GET", "/api/chat/new?account=phone-claude&model=\(opus)&effort=max").1["config"] as? [String: Any] ?? [:]

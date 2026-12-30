@@ -786,7 +786,7 @@ struct ProjectSoloRun {
                 end(); return
             }
             let paced = picked != nil ? nil
-                : AutoPick.paced(workers == nil && crew == nil ? eligible.filter { !Discussion.autoOff(host.model).contains($0.id) } : eligible, usage: host.model.latestUsage, lock: chatLock,
+                : AutoPick.paced(workers == nil && crew == nil ? eligible.filter { !ChatPicks.autoOff(host.model).contains($0.id) } : eligible, usage: host.model.latestUsage, lock: chatLock,
                                  current: preferred ?? previous, moment: newMessage ? .newMessage : .continuing)
             let account = picked ?? paced?.account
             newMessage = false
@@ -802,7 +802,7 @@ struct ProjectSoloRun {
                 if goalOn, lastError == nil, GoalLink.shared.goal(run: run.id)?.active == true,
                    let soon = Discussion.usableAgain(host.model.accounts.filter { $0.isCloud && Enterprise.permits($0, lock: chatLock)
                                                 && (workers?.contains($0.id) ?? true) && (crew?.contains($0.id) ?? true)
-                                                && (workers != nil || crew != nil || !Discussion.autoOff(host.model).contains($0.id)) }, usage: host.model.latestUsage) {
+                                                && (workers != nil || crew != nil || !ChatPicks.autoOff(host.model).contains($0.id)) }, usage: host.model.latestUsage) {
                     GoalLink.shared.change(run: run.id) { $0.resumeAt = soon }
                     end(L("모든 AI의 사용량이 떨어졌어요. Goal은 \(ChatTime.stamp(soon))에 자동으로 이어서 해요. 파일 변경은 보존했어요.",
                           "Every AI is out of usage. The goal goes on by itself at \(ChatTime.stamp(soon)). Changes are preserved.")); return
@@ -935,7 +935,7 @@ struct ProjectSoloRun {
                     } else if stale == 1 {
                         // Another AI takes over when one can; with nobody else the same one gets one more go.
                         let others = eligible.filter { $0.id != account.id }
-                        if AutoPick.choose(workers == nil && crew == nil ? others.filter { !Discussion.autoOff(host.model).contains($0.id) } : others, usage: host.model.latestUsage, lock: chatLock, current: nil, rank: .resetPace) != nil {
+                        if AutoPick.choose(workers == nil && crew == nil ? others.filter { !ChatPicks.autoOff(host.model).contains($0.id) } : others, usage: host.model.latestUsage, lock: chatLock, current: nil, rank: .resetPace) != nil {
                             excluded.insert(account.id); goalSetAside.insert(account.id); preferred = nil
                             why = "\(speaker) ended its answer with the goal open and nothing moved (no item changed, no commit). Take over the open items."
                             run.note(L("Goal 진전 없음 → 다른 AI로 교체", "Goal made no progress → another AI takes over"))

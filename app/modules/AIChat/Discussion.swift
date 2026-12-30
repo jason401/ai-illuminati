@@ -1253,7 +1253,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         }
         if extra.isEmpty, let typed = Pictures.direct(question) { return startDirectPicture(room: id, question: question, typed: typed, images: images) }
         // A picture model picked as the chat's model: every message is drawn as written (no @ to another AI).
-        if extra.isEmpty, mentioned.isEmpty, let repo = picturePick(id) {
+        if extra.isEmpty, mentioned.isEmpty, let repo = picks.picturePick(id) {
             return startDirectPicture(room: id, question: question, typed: question, images: images, model: repo)
         }
         let plain = configuration(of: id).mode == 0
@@ -1267,18 +1267,18 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                      "Only one local model can be called per message. Keep one @ local model.")
         }
         let project = conversation(id).workspace?.project != nil
-        let pickedMembers = plain && project ? memberIDs(room: id) : []
+        let pickedMembers = plain && project ? picks.memberIDs(room: id) : []
         let leadID = configuration(of: id).leadID
         let handLocal = plain && project ? ChatMembers.handPickedLocal(mentioned: mentioned, members: pickedMembers, leadID: leadID, accounts: model.accounts) : nil
         let todo = TodoStore.shared.current.items.first { $0.room == id && $0.state == .running }
         let todoRun = todo != nil
-        let crew = plain && mentioned.isEmpty ? self.crew(project: project, room: id, fresh: !todoRun && !ChatGoal.isResume(question)) : nil
+        let crew = plain && mentioned.isEmpty ? picks.crew(project: project, room: id, fresh: !todoRun && !ChatGoal.isResume(question)) : nil
         if let crew, configuration(of: id).lastSoloAccountID != crew.lead { configure(room: id) { $0.lastSoloAccountID = crew.lead } }
         let members = crew.map { project ? [$0.lead] : [$0.lead] + $0.others } ?? []
         let localChecker = handLocal == nil ? nil : ChatMembers.localReviewer(members: pickedMembers, accounts: model.accounts,
-            usage: model.latestUsage, lock: lock(of: id), off: autoOff, automatic: !todoRun)
+            usage: model.latestUsage, lock: lock(of: id), off: picks.autoOff, automatic: !todoRun)
         // No members checked in a project chat (alone or with @ one AI): its work is reviewed like a TODO's, by an AI the app picks.
-        let autoReview = plain && project && !todoRun && handLocal == nil && mentioned.count <= 1 && memberIDs(room: id).isEmpty
+        let autoReview = plain && project && !todoRun && handLocal == nil && mentioned.count <= 1 && picks.memberIDs(room: id).isEmpty
         let autoCheckers = autoReview ? ChatMembers.autoReviewers(model.accounts, usage: model.latestUsage, picks: model.autoTeamPicks,
                                                            except: mentioned.first) { self.autoAllowed($0, room: id) } : []
         let reviewers = handLocal != nil ? localChecker.map { [$0.id] } ?? [] : project ? crew?.others ?? autoCheckers : []
@@ -1286,14 +1286,14 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         // A project chat: each message is sorted into one (the lead answers, read only), all (several answer, read only),
         // work (the lead works, the others review) or a meeting before anyone starts (Route.swift), whatever number of
         // members it has. @ skips this: one picked AI handles it, two or more give opinions. A TODO's own run is its task.
-        let standing = plain && project && mentioned.isEmpty ? standingMembers(room: id) : []
+        let standing = plain && project && mentioned.isEmpty ? picks.standingMembers(room: id) : []
         // A way picked by the user (the chip, "/work", "Run as work") is not sorted. With @ the picked AIs answer that way:
         // @A @B + work, A works and B reviews; @A + work, A works and the other members review.
         // Members left automatic (none checked): a message that asks for a meeting holds one, one that asks several AIs
         // for views in so many words gets theirs (Route.asksMeeting, Route.askedViewers), each with AIs the app picks
         // (MeetingRun.autoTeam: two to four when that many can come); so does a project chat's message judged all. Not in a
         // TODO's own run: its text is a task, not a way.
-        let autoMembers = plain && mentioned.isEmpty && memberIDs(room: id).isEmpty
+        let autoMembers = plain && mentioned.isEmpty && picks.memberIDs(room: id).isEmpty
         let meeting = plain && (forced == .meeting || (forced == nil && !todoRun && Route.asksMeeting(question)))
         // Asking several AIs in so many words ("2명 의견 줘") works in a plain chat too, with as many as asked for.
         let asked = !meeting && autoMembers && forced == nil && !todoRun ? Route.askedViewers(question) : nil
@@ -1311,7 +1311,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         let opinionMembers = !mentioned.isEmpty ? mentioned : opinionLead.map { lead in [lead] + standing.filter { $0 != lead } } ?? []
         let doers = mentioned.isEmpty ? called : Array(mentioned.prefix(1))
         let checkers = handLocal != nil || mentioned.isEmpty ? reviewers : mentioned.count >= 2 ? Array(mentioned.dropFirst())
-            : autoReview ? autoCheckers : project ? memberIDs(room: id).filter { member in
+            : autoReview ? autoCheckers : project ? picks.memberIDs(room: id).filter { member in
                 member != mentioned[0] && model.accounts.contains { $0.id == member && $0.isCloud && permits($0, room: id) }
                 && model.latestUsage[member]?.needsLogin != true && (model.latestUsage[member]?.leftNow ?? 50) > 0
             } : []
@@ -1587,7 +1587,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     func pickTeam(room: UUID) -> [Account] {
         let configuration = configuration(of: room)
         let providers = configuration.order.filter { configuration.participants.contains($0) }
-        if configuration.mode == 0 { return soloNext(room: room).map { [$0] } ?? [] }
+        if configuration.mode == 0 { return picks.soloNext(room: room).map { [$0] } ?? [] }
         // Vote: every account votes (personal and school ones too), except the ones turned off.
         if configuration.mode == 4 {
             let skipped = configuration.voteSkippedIDs ?? []
@@ -1762,83 +1762,26 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
         return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
     }
 
-    // Who answers the next message if it were sent now (shown under the message box). In an Enterprise chat
-    // only accounts of its organization (Enterprise.swift).
-    var soloNext: Account? { soloNext(room: currentID) }
-    func soloNext(room: UUID) -> Account? { Self.soloNext(conversation(room), model: model) }
-    // From the chat's values alone, so SoloRun asks it through RunHost's `conversation` and `model`.
-    static func soloNext(_ chat: Conversation, model: any ChatSettings) -> Account? {
-        let config = configuration(of: chat), lock = chat.enterpriseLock, off = autoOff(model)
-        if let id = config.soloAccountID, let chosen = model.accounts.first(where: { $0.id == id }), Enterprise.permits(chosen, lock: lock) { return chosen }
-        // Every cloud AI switched off in Settings: Gemma on this Mac, as when they are all out of usage. A new message's pick,
-        // so it is the account the answer loop takes first.
-        return AutoPick.choose(model.accounts, usage: model.latestUsage, lock: lock, current: config.lastSoloAccountID, excluded: off,
-                               rank: .resetPace, moment: .newMessage)
-            ?? (off.isEmpty ? nil : lastResort(model, usage: model.latestUsage, excluded: []))
-    }
-
-    // The chat's members, in order: memberIDs, else what an older chat picked (see ChatMembers.migrated).
-    var memberIDs: [String] { memberIDs(room: currentID) }
-    func memberIDs(room: UUID) -> [String] {
-        ChatMembers.migrated(configuration(of: room), accounts: model.accounts, lock: conversation(room).enterpriseLock)
+    // Who answers and with which account and model, from the values of now (ChatPicks.swift). Made at each call, so it
+    // never keeps an old chat list or settings.
+    var picks: ChatPicks {
+        ChatPicks(model: model, chat: { self.conversation($0) }, currentID: { self.currentID }, mentionQuery: { self.navigation.mentionQuery },
+                  label: { self.label($0) })
     }
 
     // Saves the members worked out from an older chat's settings, so they no longer change with the account list.
     func settleMembers(room: UUID) {
         let config = configuration(of: room)
         guard config.memberIDs == nil, config.peerReview == true else { return }
-        let ids = memberIDs(room: room)
+        let ids = picks.memberIDs(room: room)
         configure(room: room) { c in
             c.memberIDs = ids.isEmpty ? nil : ids; c.soloAccountID = ids.count == 1 ? ids[0] : nil
             c.peerReview = nil; c.peerAccountID = nil; c.pendingReview = nil; c.nextReviewAt = nil; c.lastReviewSHA = nil; c.lastReviewAt = nil
         }
     }
 
-    // Accounts the app may not pick by itself (Settings by AI, "Picked automatically"); picking one by hand still works.
-    var autoOff: Set<String> { Self.autoOff(model) }
-    static func autoOff(_ model: any ChatSettings) -> Set<String> { Set(model.accounts.filter { !autoPicked($0, picks: model.autoTeamPicks) }.map(\.id)) }
-
-    // Members who take part in the next message: only when two or more are checked, skipping accounts that need
-    // sign-in or have no usage left (if fewer than two remain, the usual single answer runs).
-    func standingMembers() -> [String] { standingMembers(room: currentID) }
-    func standingMembers(room: UUID) -> [String] {
-        let ids = memberIDs(room: room)
-        guard ids.count >= 2 else { return [] }
-        let ready = ids.filter { id in
-            guard let account = model.accounts.first(where: { $0.id == id }) else { return false }
-            let usage = model.latestUsage[id]
-            return (account.isCloud || model.localEnabled) && usage?.needsLogin != true && (usage?.leftNow ?? 50) > 0
-        }
-        return ready.count >= 2 ? ready : []
-    }
-
-    // Who does the work among the members taking part, and who reviews. The lead is the one picked by hand, else the app
-    // picks it like Auto (AccountRule: the one who worked last while it keeps 10%, else the best pace; PickSource.app).
-    // nil: fewer than two members take part (or no lead in a project).
-    func crew(project: Bool) -> (lead: String, others: [String])? { crew(project: project, room: currentID) }
-    // `fresh`: the user's own new message (AccountRule may move for twice the pace); a goal's resume or a TODO's run keeps the lead.
-    func crew(project: Bool, room: UUID, fresh: Bool = true) -> (lead: String, others: [String])? {
-        let ready = standingMembers(room: room)
-        let config = configuration(of: room)
-        // In a project Illuminati works with hands like the others (it leads by the same ranking, AutoPick.choose) and reviews;
-        // a cloud member commits after it (it has no Git tools), so it leads only beside one.
-        let able = ready.compactMap { id in model.accounts.first { $0.id == id } }
-            .filter { !project || $0.isCloud || (ModelHub.isLocalAI($0) || $0.id == config.leadID) && ModelHub.localTools($0) }
-        guard let lead = able.first(where: { $0.id == config.leadID })
-                ?? AutoPick.choose(able, usage: model.latestUsage, lock: nil, current: config.lastSoloAccountID, rank: .resetPace, moment: fresh ? .newMessage : .continuing)
-                ?? able.first else { return nil }
-        let others = (project ? able.map(\.id) : ready).filter { $0 != lead.id }
-        if project && (others.isEmpty || lead.isLocal && !able.contains { $0.isCloud }) { return nil }
-        return (lead.id, others)
-    }
-
-    // The chat's own model and thinking for a call by `account` in this chat (the message box, mode 0): the model only
-    // for the account it was picked for. Calls the chat makes for others (meetings, ask_ai) do not ask.
-    func chatPicks(_ account: Account, room: UUID) -> (model: String?, effort: String?) {
-        let config = configuration(of: room)
-        guard config.mode == 0 else { return (nil, nil) }
-        return (config.soloAccountID == account.id && ChatModelChoices.pictureModel(config.model) == nil ? config.model : nil, config.effort)
-    }
+    // SoloHost: the chat's own model and thinking for a call (ChatPicks.chatPicks).
+    func chatPicks(_ account: Account, room: UUID) -> (model: String?, effort: String?) { picks.chatPicks(account, room: room) }
 
     // What an answer's instruction reads from chat `id` (SoloPrompt.Input), once for one call: SoloRun asks through SoloHost,
     // ProjectChat's work asks itself. Any thread; the chat is read on the main thread.
@@ -1850,14 +1793,6 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
                                 spaceRule: spaceRule, drawers: spaceRule && !spaceDrawers(chat: id ?? currentID).isEmpty,
                                 spaceLock: { self.spaceLock($0) }, memoryLock: { self.memoryLock($0, todos: TodoStore.shared.current) },
                                 peer: { turn, brief in self.peerInstruction(turn, account, room: id, brief: brief) })
-    }
-
-    // The picture model this chat's messages go to: Illuminati alone, a picture model picked, mode 0.
-    func picturePick(_ room: UUID) -> String? {
-        let config = configuration(of: room)
-        guard config.mode == 0, let id = config.soloAccountID,
-              model.accounts.contains(where: { $0.id == id && ModelHub.isLocalAI($0) }) else { return nil }
-        return ChatModelChoices.pictureModel(config.model)
     }
 
     // Who answers goes back to automatic, and with it the model (a model belongs to the account it was picked for).
@@ -1895,7 +1830,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // answered alone.
     func pickAccount(_ id: String, room: UUID) {
         settleMembers(room: room)
-        let same = memberIDs(room: room) == [id]
+        let same = picks.memberIDs(room: room) == [id]
         configure(room: room) { c in
             if !same { c.model = nil }
             c.memberIDs = [id]; c.soloAccountID = id; c.leadID = nil
@@ -1906,24 +1841,6 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     func pickModel(_ model: String?, room: UUID) { configure(room: room) { $0.model = model } }
     func pickEffort(_ level: String?, room: UUID) { configure(room: room) { $0.effort = level } }
 
-    // Illuminati when every cloud account is out, even when no model fits now (it answers with its smallest).
-    // An entry of the old kind (one model) still answers: the one in memory, else the first. A two-Mac MLX model starts only
-    // when it is asked by name, never on its own (ModelHub.localFallback).
-    func lastResort(usage: [String: AIUsage], excluded: Set<String>) -> Account? { Self.lastResort(model, usage: usage, excluded: excluded) }
-    static func lastResort(_ model: any ChatSettings, usage: [String: AIUsage], excluded: Set<String>) -> Account? {
-        ModelHub.localFallback(model.accounts.filter { $0.isLocal && model.localEnabled && !excluded.contains($0.id)
-            && usage[$0.id]?.needsLogin != true })
-    }
-
-    // The @ list: every account (Gemini too: it only never answers automatically), matching what was typed
-    // after @ by name or by the AI's name in English or Korean. At most 9, numbered 1–9.
-    func mentionCandidates() -> [Account] {
-        guard let query = navigation.mentionQuery?.lowercased() else { return [] }
-        let list = Mentions.offered(model.accounts, lock: current.enterpriseLock, localEnabled: model.localEnabled)
-            .filter { Mentions.matches($0, query: query, label: label($0)) }
-        return Array(list.prefix(9))
-    }
-
     // MARK: Meetings (Meeting.swift runs them): who meets, the hidden meeting chats and their fold in the sidebar.
     // Who meets: the AIs picked with @, else the chat's members (the ones taking part when two or more are ready);
     // with the members automatic (none checked), the app picks: up to `MeetingRun.most` of the AIs chosen for automatic
@@ -1931,12 +1848,12 @@ public final class Discussion: ObservableObject, RunSchedulerHost, SoloHost, Spl
     // and with usage left, one of each kind first, then the other accounts (MeetingRun.autoTeam). None of them can come: no
     // meeting, rather than calling AIs the user left out. Two accounts of one kind may meet: the discussion keys speakers by account.
     func meetingMembers(room: UUID, mentioned: [String], fallback: [Account]) -> [Account] {
-        let standing = standingMembers(room: room)
+        let standing = picks.standingMembers(room: room)
         let ids = !mentioned.isEmpty ? mentioned : standing
-        if mentioned.isEmpty && memberIDs(room: room).isEmpty {
+        if mentioned.isEmpty && picks.memberIDs(room: room).isEmpty {
             return MeetingRun.autoTeam(model.accounts, usage: model.latestUsage, picks: model.autoTeamPicks) { self.autoAllowed($0, room: room) }
         }
-        let chosen = !ids.isEmpty ? ids : memberIDs(room: room).isEmpty ? fallback.map(\.id) : memberIDs(room: room)
+        let chosen = !ids.isEmpty ? ids : picks.memberIDs(room: room).isEmpty ? fallback.map(\.id) : picks.memberIDs(room: room)
         var seen = Set<String>(), team: [Account] = []
         for id in chosen {
             // Called by hand (@ or checked), a model on this Mac meets too; the Settings switch only rules automatic picks.

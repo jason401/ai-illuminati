@@ -683,7 +683,7 @@ final class ChatModelChoices: ObservableObject {
         if memory?.pairs == true { ModelHub.refreshPeer { [weak self] in self?.readMemory() } }
     }
 
-    // Illuminati's: its text models, then the picture models on this Mac ("picture:<repo>", Discussion.picturePick), which
+    // Illuminati's: its text models, then the picture models on this Mac ("picture:<repo>", ChatPicks.picturePick), which
     // draw the chat's messages as written. The automatic pick never takes a picture model (it reads the local AI's models).
     struct Choice: Equatable { let id: String, title: String }
 

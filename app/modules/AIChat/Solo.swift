@@ -88,7 +88,7 @@ public enum AutoPick {
 
     // Claude, ChatGPT, Gemini and Illuminati accounts that may work in this chat (Illuminati while local models are on). In
     // an Enterprise chat (`lock`) only accounts of its organization. Accounts switched off in Settings → Chat come in as
-    // `excluded` (Discussion.autoOff).
+    // `excluded` (ChatPicks.autoOff).
     static func candidates(_ accounts: [Account], usage: [String: AIUsage], lock: EnterpriseLock?, excluded: Set<String> = []) -> [Account] {
         accounts.filter { account in
             (account.isCloud || ModelHub.isLocalAI(account) && ModelHub.localOn) && !excluded.contains(account.id)
@@ -285,7 +285,7 @@ struct SoloRun {
 
         var helper = ""
         if Self.asksAboutYouTube(question), let gemini = host.model.accounts.first(where: { ModelHub.info($0).abilities.contains(.youtube) }), !mentions.contains(gemini.id),
-           mentions.isEmpty ? Discussion.soloNext(host.conversation(id), model: host.model)?.id != gemini.id : true,   // Gemini answering itself searches on its own
+           mentions.isEmpty ? ChatPicks.soloNext(host.conversation(id), model: host.model)?.id != gemini.id : true,   // Gemini answering itself searches on its own
            host.model.latestUsage[gemini.id]?.needsLogin != true, AccountRule.spent(host.model.latestUsage[gemini.id]) == nil, host.permits(gemini, room: id),
            AICapabilities.rule(gemini, .web) != .off {
             host.changeTurn(id, index) { $0.status = L("Gemini가 유튜브를 찾는 중…", "Gemini is searching YouTube…") }
@@ -440,7 +440,7 @@ struct SoloRun {
             let account: Account
             if let id = manual, let chosen = host.model.accounts.first(where: { $0.id == id }), !excluded.contains(id), Enterprise.permits(chosen, lock: chatLock) {
                 account = chosen
-            } else if let chosen = AutoPick.paced(host.model.accounts, usage: usage, lock: chatLock, current: last, excluded: excluded.union(Discussion.autoOff(host.model)),
+            } else if let chosen = AutoPick.paced(host.model.accounts, usage: usage, lock: chatLock, current: last, excluded: excluded.union(ChatPicks.autoOff(host.model)),
                                                   moment: excluded.isEmpty ? .newMessage : .continuing) {
                 // Only this message's first pick may move to an account with much more left; a hand-over keeps the rule's usual way.
                 account = chosen.account
@@ -448,7 +448,7 @@ struct SoloRun {
                     handedOver = true
                     notes.append(AutoPick.switchNote(host.label(chosen.account)))
                 }
-            } else if lastError == nil, let local = Discussion.lastResort(host.model, usage: usage, excluded: excluded) {
+            } else if lastError == nil, let local = ChatPicks.lastResort(host.model, usage: usage, excluded: excluded) {
                 // Every cloud account is out: Gemma on this Mac answers (its data never leaves the Mac,
                 // so it may continue personal and Enterprise chats alike). Not after an error: that one stays.
                 account = local

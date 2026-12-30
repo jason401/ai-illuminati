@@ -415,7 +415,7 @@ public enum Illuminati {
 
     // Can Illuminati take work the app hands out by itself (auto answers, meetings, ask_ai): on, with a model that fits now
     // and is not small. A small model (about 4B) answers a chat only when asked by name or when every cloud AI is out
-    // (Discussion.lastResort), as other apps do: OpenClaw leaves models with a short window out of its automatic pick, and
+    // (ChatPicks.lastResort), as other apps do: OpenClaw leaves models with a short window out of its automatic pick, and
     // Open WebUI, Aider and Apple give small models titles, summaries and search words, not the chat.
     public static func ready(_ need: Need = Need()) -> Bool {
         guard LocalModel.enabled else { return false }

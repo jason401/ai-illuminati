@@ -583,7 +583,7 @@ extension Discussion {
         guard !anyRunning, current.turns.last?.id == turn.id else { return }
         if turn.routeJudged == true, turn.busyChoice == nil, let judged = turn.routeChoice, judged != route, let note = turn.routeNote {
             Route.recordCorrection(text: turn.question, judged: judged, note: note, fixed: route,
-                                   project: current.workspace?.project != nil, members: memberIDs(room: currentID).count)
+                                   project: current.workspace?.project != nil, members: picks.memberIDs(room: currentID).count)
         }
         // What the user is writing now (text, @ names, attached pictures) stays in the message box.
         let saved = draft, savedMentions = draftMentions, savedImages = pendingImages

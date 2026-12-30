@@ -178,7 +178,7 @@ AIChat에서 아래쪽 "기록·저장 층"을 새 모듈(가칭 `AIChatRecords`
 | ChatRecords.swift | 402 | 직접 참조는 없음. 다만 `ChatTurn`·`Conversation`을 위쪽이 extension으로 넓힌다(아래). 의존: AISpaces(`SpaceDraftNote`), AIProjects(`WorkStep`) |
 | ChatValues.swift | 203 | `SyncSnapshot.turns: [ChatTurn]`, `ChatImage.url`이 `ChatStore.dir` 사용 |
 | ChatStorage.swift | 151 | `StorageLink`(chat_storage 도구)가 `ChatLink.shared.conversations()`, `ChatLink.allowed`, `toolFailure` 사용 |
-| DeviceSync.swift | 545 | `start(discussion: Discussion)`(112행), `Discussion.modernModes`(173), `Discussion.loadState`/`loadStateTurn`(254), `Conversation.isEnterprise`(128, Enterprise.swift), `extension Discussion` 1곳(429–534) |
+| DeviceSync.swift | 545 | `start(discussion: Discussion)`(112행), `Discussion.modernModes`(173, AICHAT 8-2에서 삭제), `Discussion.loadState`/`loadStateTurn`(254), `Conversation.isEnterprise`(128, Enterprise.swift), `extension Discussion` 1곳(429–534) |
 | Memory.swift | 228 | `ChatLink.day`(143), `ChatLink.shared.conversations()`(201), `Conversation.isEnterprise`(183) |
 | ChatNotes.swift | 74 | 없음. 다만 ChatWindow.swift(2466, 2668)와 Solo.swift(836)가 내부 멤버(`shared`, `flush`, `open`, `text`, `rule`, `current`)를 씀 |
 | RoomDocuments.swift | 117 | `extension Discussion` 1곳(42–117, `ProjectProcess.inspect` 포함) |
@@ -193,9 +193,9 @@ AIChat에서 아래쪽 "기록·저장 층"을 새 모듈(가칭 `AIChatRecords`
   (260, 533, 2171 `turn.routeChoice`, 3081 `turn.columns`)를 고쳐야 한다. 세 파일 제외 조건과 충돌한다.
 - `ChatTurn`/`Conversation`이 남으면 그것에 기대는 DeviceSync, Memory, `SyncSnapshot`도 남아야 한다.
 - DeviceSync는 Discussion을 네 군데 부른다. `start`는 클로저 두 개로 주입하면 끊을 수 있지만(복사본에서 확인), 나머지는
-  Discussion의 정적 상태(`modernModes`, 상태 파일 경로)를 옮기거나 공개해야 한다.
+  Discussion의 정적 상태(`modernModes`(8-2에서 삭제), 상태 파일 경로)를 옮기거나 공개해야 한다.
 - 이게 풀리면 가능: (1) 위 4개 extension을 Chat 쪽 함수나 Chat 쪽 타입의 멤버로 바꾸는 별도 작업. 그림 draft TODO가
-  끝나 ChatWindow.swift를 고칠 수 있을 때. (2) `Discussion.modernModes`, `stateFile`/`stateTurnFile`/`loadState`를
+  끝나 ChatWindow.swift를 고칠 수 있을 때. (2) `Discussion.modernModes`(8-2에서 삭제), `stateFile`/`stateTurnFile`/`loadState`를
   기록 층의 경로 타입으로 내리는 작업. 그 뒤 ChatRecords, DeviceSync, Memory, `SyncSnapshot`을 다시 본다.
 
 ### 2차 시도: 줄인 목록 → GO (조건: 사용자 승인)

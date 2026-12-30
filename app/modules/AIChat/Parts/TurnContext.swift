@@ -20,22 +20,19 @@ struct TurnContext {
     let cancellation: DebateCancellation?
     let steer: SteerChannel?
     let models: ChatModelAccess          // this answer's model calls (tests set a fake on the chat, which the answer takes)
-    let answer: ((Account, String, TimeInterval) -> Result<String, ModelFailure>)?   // old modes 1 and 2 (tests set it)
     let pictures: TurnPictures
     let shared: TurnShared
 
     init(room: UUID? = nil, cancellation: DebateCancellation? = nil, steer: SteerChannel? = nil, models: ChatModelAccess = ChatModels(),
-         answer: ((Account, String, TimeInterval) -> Result<String, ModelFailure>)? = nil,
          pictures: TurnPictures = TurnPictures(), shared: TurnShared = TurnShared()) {
-        self.room = room; self.cancellation = cancellation; self.steer = steer; self.models = models; self.answer = answer
+        self.room = room; self.cancellation = cancellation; self.steer = steer; self.models = models
         self.pictures = pictures; self.shared = shared
     }
 
     // The values an answer starts with: what was prepared for it, the pictures in a new box (numbering a picture in the
     // answer must not change the chat's own count), and empty shared fields. Meeting, heldBy and digestViews are set by the answer.
-    func forWorker(room: UUID, cancellation: DebateCancellation?, steer: SteerChannel?, models: ChatModelAccess,
-                   answer: @escaping (Account, String, TimeInterval) -> Result<String, ModelFailure>) -> TurnContext {
-        var turn = TurnContext(room: room, cancellation: cancellation, steer: steer, models: models, answer: answer, pictures: pictures.copy())
+    func forWorker(room: UUID, cancellation: DebateCancellation?, steer: SteerChannel?, models: ChatModelAccess) -> TurnContext {
+        var turn = TurnContext(room: room, cancellation: cancellation, steer: steer, models: models, pictures: pictures.copy())
         turn.sessionRoom = sessionRoom; turn.materials = materials; turn.workspace = workspace
         turn.adversarial = adversarial; turn.speechLength = speechLength; turn.documentText = documentText
         return turn

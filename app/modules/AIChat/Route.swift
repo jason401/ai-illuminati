@@ -561,7 +561,7 @@ extension Discussion {
         let binding = turn.workspace ?? soloBinding(id)
         turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
         let peer = beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
-        SoloRun(config: config, mentions: answering, cancellation: cancellation, id: id, index: index,
+        SoloRun(config: config, mentions: answering, id: id, index: index,
                 extra: Route.opinionNote(project: binding.project?.root ?? "", alone: true) + Route.busyNote(holder: holder))
             .run(turn, question: question, history: history, rules: rules, host: self)
         endPeer(turn, peer)

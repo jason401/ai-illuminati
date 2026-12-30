@@ -9,9 +9,8 @@ import AIRuntime
 import AIWorkspace
 import AIProjects
 
-// The discussion: 1) everyone answers on their own, 2) everyone reads the others and improves
-// their answer once, 3) one AI (the one with the most usage left) writes the final answer,
-// 4) that AI updates the conversation's short summary, which is the context for the next question.
+// The chats and their answers: a plain chat with one AI (Solo), opinions, work and meetings (Route), and the team modes
+// tests turn on (DebateRun, CollaborationRun, VoteRun; startTurn's RunChoice picks one).
 // The chat rules from Settings go at the top of every message.
 public final class Discussion: ObservableObject, RunSchedulerHost {
     // Every chat (ConversationStore.swift).
@@ -255,7 +254,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         if ["help", "?", "도움말"].contains(typed.lowercased()) {
             var turn = ChatTurn(question: question)
             turn.askedAt = Date(); turn.answeredAt = Date()
-            turn.mode = configuration(of: id).mode; turn.modeVersion = Self.modernModes ? 2 : nil
+            turn.mode = configuration(of: id).mode; turn.modeVersion = 2
             let standard = ModelHub.pictureModel(.imageDraw)
             turn.final = PictureOptions.help(standard?.defaults ?? .init(), model: standard?.title)
             turn.finalBy = L("이 Mac", "This Mac")
@@ -284,7 +283,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         var turn = ChatTurn(question: question)
         turn.askedAt = Date()
         if !images.isEmpty { turn.images = images }      // the starting photo shows in the message, and counts as an Image
-        turn.mode = configuration(of: id).mode; turn.modeVersion = Self.modernModes ? 2 : nil
+        turn.mode = configuration(of: id).mode; turn.modeVersion = 2
         turn.status = L("이 Mac이 그림 그리는 중…", "This Mac is drawing…")
         if id == currentID { navigation.shownTurns += 1 }
         change(id, save: true) { c in
@@ -369,7 +368,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     public func reloadPictures(_ room: UUID, turn: UUID, done: (() -> Void)? = nil) {
         let owner = host ?? self
         guard let chat = owner.conversations.first(where: { $0.id == room }), let saved = chat.turns.first(where: { $0.id == turn }) else { done?(); return }
-        let roots = Self.modernModes && owner.configuration(of: room).mode == 0 ? owner.soloBinding(room).roots : chat.workspace?.roots ?? []
+        let roots = owner.configuration(of: room).mode == 0 ? owner.soloBinding(room).roots : chat.workspace?.roots ?? []
         let folders = Self.pictureFolders(room, roots: roots)
         let first = Pictures.nextNumber(chat.turns)
         DispatchQueue.global(qos: .userInitiated).async {
@@ -460,22 +459,16 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     @Published var useCodex = true
     @Published var useGemini = true
 
-    // Injected in tests so full-history sequencing can be checked without spending usage.
-    var answer: (Account, String, TimeInterval) -> Result<String, ModelFailure> = {
-        ModelHub.ask($0, ModelRequest(prompt: $1, timeout: $2, run: .app($0)), cancel: nil, progress: nil)
-    }
-
     // Only plain chat is offered; chats saved in a team mode open as plain chat (their old turns still show
     // as they were). The team engines remain for regression checks, which turn them on explicitly.
     static var availableModes = [0]
-    static var modernModes = true
 
     var configuration: ChatConfiguration { configuration(of: currentID) }
     func configuration(of room: UUID) -> ChatConfiguration { Self.configuration(of: conversation(room)) }
     static func configuration(of chat: Conversation) -> ChatConfiguration {
         // A new chat starts as a plain chat with one AI (mode 0).
-        var config = chat.configuration ?? ChatConfiguration(mode: Self.availableModes.contains(0) ? 0 : 1, modeVersion: Self.modernModes ? 2 : nil)
-        if Self.modernModes && config.modeVersion != 2 {
+        var config = chat.configuration ?? ChatConfiguration(mode: Self.availableModes.contains(0) ? 0 : 1, modeVersion: 2)
+        if config.modeVersion != 2 {
             config.mode = 1
             config.modeVersion = 2
         }
@@ -591,7 +584,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         store.forward = host.store
         _ = parts   // Bind while the weak host is alive.
         storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
-        answer = host.answer; models = host.models; turn = TurnContext(models: host.models)   // startTurn replaces it; hidden meetings keep it
+        models = host.models; turn = TurnContext(models: host.models)   // startTurn replaces it; hidden meetings keep it
         routeJudge = host.routeJudge
         useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
     }
@@ -606,7 +599,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
             return .init(question: message.text.trimmingCharacters(in: .whitespacesAndNewlines), mentioned: [], picked: nil, images: message.images ?? [])
         }
         let chat = conversation(room)
-        let plain = Self.modernModes && configuration(of: room).mode == 0
+        let plain = configuration(of: room).mode == 0
         var picked = message.route.flatMap(RouteChoice.init(rawValue:))
         var typed = message.text
         let offered = plain && chat.meetingOf == nil ? RouteChoice.offered(project: chat.workspace?.project != nil) : []
@@ -689,7 +682,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         let note = L("TODO에 전했어요. ", "Sent to the TODO. ") + (todos.waiting ?? L("차례가 오면 이 채팅에서 이어서 해요.", "It goes on in this chat when its turn comes."))
         var turn = ChatTurn(question: ready.question)
         turn.askedAt = Date(); turn.answeredAt = turn.askedAt
-        turn.mode = configuration(of: room).mode; turn.modeVersion = Self.modernModes ? 2 : nil
+        turn.mode = configuration(of: room).mode; turn.modeVersion = 2
         turn.final = note; turn.finalBy = "TODO"
         if room == currentID { navigation.shownTurns += 1 }
         change(room, save: true) { $0.turns.append(turn) }
@@ -1228,7 +1221,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
 
     // The ways the message box offers for the open chat (RouteChoice.offered); none in the team modes.
     var routeChoices: [RouteChoice] {
-        guard Self.modernModes && configuration.mode == 0, current.meetingOf == nil else { return [] }
+        guard configuration.mode == 0, current.meetingOf == nil else { return [] }
         return RouteChoice.offered(project: current.workspace?.project != nil)
     }
 
@@ -1252,7 +1245,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         if extra.isEmpty, mentioned.isEmpty, let repo = picturePick(id) {
             return startDirectPicture(room: id, question: question, typed: question, images: images, model: repo)
         }
-        let plain = Self.modernModes && configuration(of: id).mode == 0
+        let plain = configuration(of: id).mode == 0
         // Two or more members: in a plain chat they all answer every message (the lead first, the only one that may
         // change files); in a project chat the lead works and the others review (Peer.swift). @ replaces them for
         // this one message.
@@ -1343,10 +1336,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         turn.mentions = mentioned.isEmpty ? nil : mentioned
         let config = configuration(of: id)
         turn.mode = config.mode
-        turn.modeVersion = Self.modernModes ? 2 : nil
+        turn.modeVersion = 2
         turn.images = images.isEmpty ? nil : images
         let perAI = min(10, max(2, config.turnsPerAI ?? 4))
-        if (Self.modernModes && (1...2).contains(config.mode)) || (!Self.modernModes && config.mode == 3) {
+        if (1...2).contains(config.mode) {
             turn.turnsPerAI = perAI; turn.maxTurns = perAI * team.count
         }
         // A meeting needs only its own team (it may be Gemini alone, which does not answer this chat by itself).
@@ -1354,10 +1347,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
             turn.error = L("답할 수 있는 AI가 없어요. 참여 AI를 켜고, 설정에서 로그인됐는지 확인해 주세요.", "No AI is available. Enable a participant and check its sign-in in Settings.")
             return turn.error
         }
-        self.turn.sessionRoom = config.sessionsOn && (Self.modernModes || config.mode == 3) ? id : nil
+        self.turn.sessionRoom = config.sessionsOn ? id : nil
         let chat = conversation(id)
         self.turn.materials = chat.documents ?? []
-        let solo = Self.modernModes && config.mode == 0
+        let solo = config.mode == 0
         self.turn.workspace = solo ? soloBinding(id) : chat.workspace
         if !solo, var readOnly = self.turn.workspace, readOnly.project != nil {
             readOnly.project = nil
@@ -1365,7 +1358,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
             readOnly.roots = readOnly.roots.map { WorkspaceRoot(path: $0.path, directory: $0.directory) }
             self.turn.workspace = readOnly
         }
-        self.turn.adversarial = Self.modernModes && config.mode == 2
+        self.turn.adversarial = config.mode == 2
         self.turn.speechLength = SpeechLength.clamp(config.speechLength)
         // Mode 0 names its folders after the session marker, so a new file does not restart the session.
         self.turn.documentText = solo ? MaterialContext.overview(self.turn.materials) : self.turn.workspace?.description ?? MaterialContext.overview(self.turn.materials)
@@ -1388,16 +1381,6 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         }.joined(separator: "\n")
         pictures.next = Pictures.nextNumber(history)
         pictures.lock.unlock()
-        // Mode 1 sends the running summary, which only mode 1 updates. After messages in modes 2/3,
-        // add those exchanges in full so mode 1 (and its next summary) knows about them.
-        var summary = chat.summary
-        if config.mode == 1 {
-            let lastSummarized = history.lastIndex { ($0.mode ?? 1) == 1 && $0.final != nil }
-            let since = history[(lastSummarized.map { $0 + 1 } ?? 0)...].filter { ($0.mode ?? 1) != 1 }
-            if !since.isEmpty {
-                summary += (summary.isEmpty ? "" : "\n\n") + "[요약 이후 다른 방식으로 나눈 대화 원문]\n" + Self.transcript(Array(since))
-            }
-        }
         // One more turn shown, so the oldest shown one does not drop off the top while the
         // view scrolls to the new one (that left the transcript blank until the next scroll).
         if id == currentID { navigation.shownTurns += 1 }
@@ -1409,19 +1392,18 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         let meetingID = meeting ? openMeeting(for: id, turn: turn, history: history) : UUID()
         let cancellation = DebateCancellation()
         let worker = scheduler.makeWorker(room: id)
-        worker.runCancellation = (Self.modernModes || config.mode == 3) ? cancellation : nil
+        worker.runCancellation = cancellation
         // Steering for a plain chat's answer (not a meeting or a TODO's run); only one AI answering alone uses it (Solo).
         if plain && !meeting && !todoRun { worker.steer = scheduler.steerChannel(room: id, index: index) }
         // The values prepared above, its pictures in a new box (TurnPictures.copy).
-        worker.turn = self.turn.forWorker(room: id, cancellation: worker.runCancellation, steer: worker.steer, models: worker.models, answer: worker.answer)
+        worker.turn = self.turn.forWorker(room: id, cancellation: worker.runCancellation, steer: worker.steer, models: worker.models)
         scheduler.register(worker, room: id)
-        let usage = model.latestUsage
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         // Work in a project chat while another chat or TODO is changing the project does not wait: the plan is answered read
         // only and a card asks the user (answerBusy). Only the chat's goal, a loop the user set going, waits for its turn
         // (acquireWaiting, naming who it waits for). A TODO's own run still fails as busy: its scheduler tries again without counting.
         let waitBusy = project && !todoRun && goalLive
-        let debateLeader = Self.modernModes && !team.isEmpty && !team.contains(where: { $0.provider == config.leader }) ? team[0].provider : config.leader
+        let debateLeader = !team.isEmpty && !team.contains(where: { $0.provider == config.leader }) ? team[0].provider : config.leader
         runAnswer(on: worker, id, index) {
             // Only work that may write takes the repository lock, once its route is known: meetings, opinions and
             // one-member answers read the project, so other chats can talk while a TODO or chat is changing it.
@@ -1431,10 +1413,20 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                 do { projectLocks = try ProjectWork.acquire(worker.turn.workspace); return true }
                 catch { worker.finish(worker.turn, id, index, error: error.localizedDescription); return false }
             }
-            if meeting {
+            // One AI's answer (SoloRun) with ask_ai and its reviewers beside it (Peer.swift): opened before, closed after.
+            func withPeer(_ turn: TurnContext, reviewers: [String] = [], binding: WorkspaceBinding, _ run: SoloRun) {
+                let peer = worker.beginPeer(turn, id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
+                run.run(turn, question: question, history: history, rules: rules, host: worker)
+                worker.endPeer(turn, peer)
+            }
+            let choice = Self.runChoice(meeting: meeting, pickedOpinion: pickedOpinion, solo: solo, sorting: sorting, mode: config.mode)
+            // The team modes take the lock before they start; one AI's answer takes it once its route is known (acquireWaiting).
+            if [.vote, .collaboration, .debate].contains(choice) && !lock() { return }
+            switch choice {
+            case .meeting:
                 MeetingRun(team: meetingTeam, room: meetingID, id: id, index: index)
                     .run(worker.turn, question: question, history: history, rules: rules, host: worker)
-            } else if pickedOpinion {
+            case .opinion:
                 // Two or more picked with @ in a project chat: each gives an opinion, read only. "Run as work" sends it again without the @.
                 let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
                 let note = Self.routeNote(.all, by: nil, names: mentioned.map(name), forced: true)
@@ -1442,12 +1434,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                 var turn = worker.turn; turn.digestViews = true
                 let binding = turn.workspace ?? worker.soloBinding(id)
                 turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
-                let peer = worker.beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
-                SoloRun(config: config, mentions: mentioned, cancellation: cancellation, id: id, index: index,
-                        extra: Route.opinionNote(project: binding.project?.root ?? "", alone: false))
-                    .run(turn, question: question, history: history, rules: rules, host: worker)
-                worker.endPeer(turn, peer)
-            } else if solo && sorting {
+                withPeer(turn, binding: turn.workspace ?? binding, SoloRun(config: config, mentions: mentioned, id: id, index: index,
+                                                                         extra: Route.opinionNote(project: binding.project?.root ?? "", alone: false)))
+            case .sorted:
                 var route = forced ?? (autoViews ? .all : .one), by: String? = autoViews ? L("규칙", "rule") : nil, waited = false
                 var judgedBy: String?
                 if judging {
@@ -1507,22 +1496,16 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                 let binding = worker.turn.workspace ?? worker.soloBinding(id)
                 if route != .work {
                     var turn = worker.turn; turn.digestViews = route == .all; turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
-                    let peer = worker.beginPeer(turn, id: id, index: index, question: question, binding: turn.workspace ?? binding, cancellation: cancellation)
                     // Whoever answers this chat now (Auto, or the one checked): no name, so Solo picks it as for any message (AccountRule, kept, noted).
-                    SoloRun(config: config, mentions: handLocal == nil && !picked && opinionMembers.isEmpty && called.isEmpty ? [] : answering,
-                            cancellation: cancellation, id: id, index: index,
-                            extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1))
-                        .run(turn, question: question, history: history, rules: rules, host: worker)
-                    worker.endPeer(turn, peer)
+                    withPeer(turn, binding: turn.workspace ?? binding,
+                             SoloRun(config: config, mentions: handLocal == nil && !picked && opinionMembers.isEmpty && called.isEmpty ? [] : answering,
+                                     id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1)))
                 } else {
-                    let peer = worker.beginPeer(worker.turn, id: id, index: index, question: question, reviewers: checkers, binding: binding, cancellation: cancellation)
-                    SoloRun(config: config, mentions: doers, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: checkers,
-                            cancellation: cancellation, id: id, index: index,
-                            extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra)
-                        .run(worker.turn, question: question, history: history, rules: rules, host: worker)
-                    worker.endPeer(worker.turn, peer)
+                    withPeer(worker.turn, reviewers: checkers, binding: binding,
+                             SoloRun(config: config, mentions: doers, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: checkers,
+                                     id: id, index: index, extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra))
                 }
-            } else if solo {
+            case .solo:
                 var waited = false
                 do {
                     guard let got = try worker.acquireWaiting(worker.turn, id, index, wait: waitBusy, holder: holder, cancellation: cancellation) else { return SoloRun.end(worker.turn, id, index, stopped: true, host: worker) }
@@ -1538,45 +1521,43 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
                 // a review of what changed, and the lead fixes what is right.
                 let binding = worker.turn.workspace ?? worker.soloBinding(id)
                 if let localNote { worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.work.route; $0.routeNote = localNote } }
-                let peer = worker.beginPeer(worker.turn, id: id, index: index, question: question, reviewers: reviewers, binding: binding, cancellation: cancellation)
-                SoloRun(config: config, mentions: called, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: reviewers,
-                        cancellation: cancellation, id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra)
-                    .run(worker.turn, question: question, history: history, rules: rules, host: worker)
-                worker.endPeer(worker.turn, peer)
-            } else if !lock() {
-                return
-            } else if Self.modernModes && config.mode == 4 {
+                withPeer(worker.turn, reviewers: reviewers, binding: binding,
+                         SoloRun(config: config, mentions: called, pickedBy: PickSource.lead(crew?.lead, set: leadID, local: handLocal), reviewers: reviewers,
+                                 id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra))
+            case .vote:
                 VoteRun(team: team, leader: team.first { $0.id == config.leaderAccountID } ?? team.first { $0.provider == config.leader } ?? team[0],
                         id: id, index: index).run(worker.turn, question: question, history: history, rules: rules, host: worker)
-            } else if Self.modernModes && config.mode == 3 {
+            case .collaboration:
                 CollaborationRun(team: team, leader: config.leaderAccountID, fallbackLeader: config.leader, id: id, index: index)
                     .run(worker.turn, question: question, history: history, rules: rules, host: worker)
-            } else if Self.modernModes || config.mode == 3 {
+            case .debate:
                 DebateRun(team: team, leader: debateLeader, perAI: perAI, id: id, index: index)
-                    .run(worker.turn, question: question, history: history, rules: rules, host: worker)
-            } else if config.mode == 2 {
-                SequentialRun(team: team, leader: config.leader, id: id, index: index)
-                    .run(worker.turn, question: question, history: history, rules: rules, host: worker)
-            } else {
-                LegacyRun(team: team, summary: summary, usage: usage, id: id, index: index)
                     .run(worker.turn, question: question, history: history, rules: rules, host: worker)
             }
         }
         return nil
     }
 
+    // Which run answers a message (startTurn), in this order: a meeting, opinions picked with @, one AI's answer (sorted
+    // by its route or not), then the team modes by number (vote, collaboration, the moderated debate of modes 1 and 2).
+    enum RunChoice: Equatable { case meeting, opinion, sorted, solo, vote, collaboration, debate }
+    static func runChoice(meeting: Bool, pickedOpinion: Bool, solo: Bool, sorting: Bool, mode: Int) -> RunChoice {
+        if meeting { return .meeting }
+        if pickedOpinion { return .opinion }
+        if solo { return sorting ? .sorted : .solo }
+        if mode == 4 { return .vote }
+        if mode == 3 { return .collaboration }
+        return .debate
+    }
+
     // Per AI, the logged-in account with the most usage left (accounts at 0% are skipped).
     func pickTeam() -> [Account] { pickTeam(room: currentID) }
     func pickTeam(room: UUID) -> [Account] {
         let configuration = configuration(of: room)
-        var providers = zip(Account.Provider.allCases.filter { $0.traits.kind == .cloud }, [useClaude, useCodex, useGemini])
-            .compactMap { $1 ? $0 : nil }
-        if Self.modernModes || configuration.mode >= 2 {
-            providers = configuration.order.filter { configuration.participants.contains($0) }
-        }
-        if Self.modernModes && configuration.mode == 0 { return soloNext(room: room).map { [$0] } ?? [] }
+        let providers = configuration.order.filter { configuration.participants.contains($0) }
+        if configuration.mode == 0 { return soloNext(room: room).map { [$0] } ?? [] }
         // Vote: every account votes (personal and school ones too), except the ones turned off.
-        if Self.modernModes && configuration.mode == 4 {
+        if configuration.mode == 4 {
             let skipped = configuration.voteSkippedIDs ?? []
             // Two-Mac MLX models start only when asked by name: a vote would take the other Mac for one ballot.
             let voters = model.accounts.filter { account in
@@ -1587,7 +1568,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
             let gemma = voters.first { $0.isLocal }
             return voters.filter { $0.isCloud || $0.id == gemma?.id }
         }
-        if Self.modernModes && configuration.mode == 3 {
+        if configuration.mode == 3 {
             let picked = model.accounts.filter { account in
                 (configuration.accountIDs?.contains(account.id) ?? false)
                 && model.latestUsage[account.id]?.needsLogin != true && (model.latestUsage[account.id]?.leftNow ?? 50) > 0
@@ -1935,14 +1916,14 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     // for the account it was picked for. Calls the chat makes for others (meetings, ask_ai) do not ask.
     func chatPicks(_ account: Account, room: UUID) -> (model: String?, effort: String?) {
         let config = configuration(of: room)
-        guard Self.modernModes, config.mode == 0 else { return (nil, nil) }
+        guard config.mode == 0 else { return (nil, nil) }
         return (config.soloAccountID == account.id && ChatModelChoices.pictureModel(config.model) == nil ? config.model : nil, config.effort)
     }
 
     // The picture model this chat's messages go to: Illuminati alone, a picture model picked, mode 0.
     func picturePick(_ room: UUID) -> String? {
         let config = configuration(of: room)
-        guard Self.modernModes, config.mode == 0, let id = config.soloAccountID,
+        guard config.mode == 0, let id = config.soloAccountID,
               model.accounts.contains(where: { $0.id == id && ModelHub.isLocalAI($0) }) else { return nil }
         return ChatModelChoices.pictureModel(config.model)
     }

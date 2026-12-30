@@ -1499,6 +1499,21 @@ func testProjectCreate() {
     print("PASS: new project (names and places, gh missing/logged out/offline, card first, deny makes nothing, folder + first commit + GitHub + push + linked chat, retry pushes only, foreign origin refused, Enterprise chats without it; paper: template commit, adopt without overwriting or raw data, link as is)")
 }
 
+// startTurn's choice of run (Discussion.runChoice): one line per branch, in the order the rule checks them.
+func testRunChoice() {
+    func pick(meeting: Bool = false, opinion: Bool = false, solo: Bool = false, sorting: Bool = false, mode: Int = 1) -> Discussion.RunChoice {
+        Discussion.runChoice(meeting: meeting, pickedOpinion: opinion, solo: solo, sorting: sorting, mode: mode)
+    }
+    expect(pick(meeting: true, opinion: true, solo: true, sorting: true, mode: 4) == .meeting, "run choice: a meeting comes first")
+    expect(pick(opinion: true, solo: true, sorting: true, mode: 0) == .opinion, "run choice: opinions picked with @ before one AI's answer")
+    expect(pick(solo: true, sorting: true, mode: 0) == .sorted, "run choice: one AI's answer sorted by its route")
+    expect(pick(solo: true, mode: 0) == .solo && pick(solo: true, mode: 3) == .solo, "run choice: one AI's answer, whatever the mode number")
+    expect(pick(sorting: true, mode: 4) == .vote, "run choice: mode 4 votes (sorting is for one AI's answer only)")
+    expect(pick(mode: 3) == .collaboration, "run choice: mode 3 collaborates")
+    expect(pick(mode: 1) == .debate && pick(mode: 2) == .debate, "run choice: modes 1 and 2 debate (old modes 1 and 2 are gone)")
+    print("PASS: run choice per branch, in order")
+}
+
 // startTurn: a turn in a chat that is not open, started without the message box (TODO work and "Ask again"
 // use it). The open chat, its draft and its pictures stay as they were; the background chat uses its own
 // settings; a busy chat or three answering chats refuse; "Ask again" keeps the user's draft and is sent anyway.

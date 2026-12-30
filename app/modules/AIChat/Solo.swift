@@ -179,13 +179,12 @@ extension ChatTurn {
 // The single-AI answer as a run value (docs/AICHAT_INTERNAL_PLAN.md 7, E5e2): one AI, or the AIs called with @ side by side,
 // with the account rules (AccountRule, ChosenSpent, hand-overs). It uses only its TurnContext and RunHost; a linked project
 // goes on in ProjectChat's `runProjectSolo` and several views in `Route.digestOpinions`, both through RunHost.
-// `cancellation` stays a field: worker.runCancellation (turn.cancellation) is nil in the old modes, the Stop token is not.
+// Its Stop token is the turn's own (`turn.cancellation`, the worker's run token).
 struct SoloRun: ChatRun {
     let config: ChatConfiguration
     var mentions: [String] = []
     var pickedBy: PickSource = .user
     var reviewers: [String] = []
-    let cancellation: DebateCancellation
     let id: UUID
     let index: Int
     var extra = ""
@@ -194,6 +193,10 @@ struct SoloRun: ChatRun {
     // nobody is picked automatically and the next message is automatic again. `pickedBy`: who put the first of them there
     // (project work only: a lead the app picked goes on like Auto's account, PickSource).
     func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {
+        // Every worker's turn has the run's Stop token (startTurn); without it Stop could not reach this answer.
+        guard let cancellation = turn.cancellation else {
+            return host.finish(turn, id, index, error: L("멈춤 버튼과 이어지지 않은 답이라 시작하지 않았어요.", "This answer has no Stop token, so it did not start."))
+        }
         let origin = host.conversation(id).origin
         let offersRequest = Discussion.canRequestInput(host.conversation(id), room: id)
         let previous = Self.previous(origin: origin, history: history)

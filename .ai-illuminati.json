@@ -208,6 +208,7 @@
     "test-failure-tail": {"executable": "/usr/bin/python3", "args": ["-c", "import pathlib,sys; r=pathlib.Path.home()/'Library/Logs/AI Illuminati/test-failures'; d=sorted(p for p in r.iterdir() if p.is_dir())[-1]; print(d); [print('==',f.name,'\\n'+chr(10).join([l for l in f.read_text(errors='replace').splitlines() if not l.startswith((' ','|','app/','[#'))][-60:])) for f in sorted(d.iterdir())]"]},
     "test-report-last":{"executable": "/usr/bin/python3", "args": ["tools/tests/run_log.py", "report", "--last", "2"]},
     "test-only-seal-rollback": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testPermissionSeal,testPhonePermissions,testPhonePermPage,testModelHubAPI,testRunConditions,testPeerReview,testRouteJudged,testPhoneServer,testToolHub,testPickedRoute,testStartTurn,testAutoMeeting,testOpinionDigest", "/bin/zsh", "tools/tests/run_mode2.sh"]},
-    "test-only-phone": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testPhoneAccess,testPhoneServer", "/bin/zsh", "tools/tests/run_mode2.sh"]}
+    "test-only-phone": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testPhoneAccess,testPhoneServer", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "test-only-8-2": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testRunChoice,testStartTurn,testRouteJudged,testPickedRoute,testCollabLog,testOpinionDigest,testFailureRecovery,testChatGoal,testPhoneServer,testRoomDrafts,testUnreadChats,testProjectMemory,testDeviceSync", "/bin/zsh", "tools/tests/run_mode2.sh"]}
   }
 }

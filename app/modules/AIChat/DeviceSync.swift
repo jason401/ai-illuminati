@@ -260,7 +260,7 @@ public final class DeviceSync: ObservableObject {
     // The mode the chat runs in (an unversioned saved mode is an old number: Discussion.configuration).
     static func mode(_ config: ChatConfiguration?) -> Int {
         guard let config else { return 0 }
-        return !Discussion.modernModes || config.modeVersion == 2 ? config.mode : 1
+        return config.modeVersion == 2 ? config.mode : 1
     }
 
     static func encoder() -> JSONEncoder {
@@ -583,7 +583,7 @@ extension Discussion {
         chat.summary = snap.summary
         // Versioned like a new chat here, or the mode would be read as an old number (plain chat became a discussion).
         let config = ChatConfiguration(mode: Self.availableModes.contains(snap.mode) ? snap.mode : Self.availableModes[0],
-                                       modeVersion: Self.modernModes ? 2 : nil)
+                                       modeVersion: 2)
         chat.configuration = config
         chat.enterpriseLock = snap.enterpriseLock   // an Enterprise chat stays one here (older copies have no lock: open)
         chat.origin = SyncOrigin(device: device, deviceName: deviceName, chat: snap.id, lastTurn: snap.turns.last?.id,

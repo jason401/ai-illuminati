@@ -149,7 +149,6 @@ func testDeviceSync() {
     expect(DeviceSync.load(listed.first { $0.chat == newer }!) == nil, "a newer copy is not guessed at")
 
     // Continue on this Mac: a new chat with the turns, summary, state and side, but no folders or sessions.
-    Discussion.modernModes = true
     Discussion.availableModes = [0, 1, 2, 3, 4]
     let m = AppModel()
     m.accounts = [personal]

@@ -348,9 +348,9 @@ func testProjectMemory() {
 
     let todos = TodoStore.shared
     TodoStore.shared = TodoStore(url: fixture.appendingPathComponent("todos.json"))
-    let modes = Discussion.availableModes, modern = Discussion.modernModes
-    Discussion.availableModes = [0]; Discussion.modernModes = true
-    defer { TodoStore.shared = todos; Discussion.availableModes = modes; Discussion.modernModes = modern }
+    let modes = Discussion.availableModes
+    Discussion.availableModes = [0]
+    defer { TodoStore.shared = todos; Discussion.availableModes = modes }
     let schoolLock = locked.enterpriseLock!
     let otherOrg = EnterpriseLock(organization: "other", name: "Other", lockedAt: Date())
     m.accounts = [claude, codex, school]

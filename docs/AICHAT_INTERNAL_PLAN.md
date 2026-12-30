@@ -429,7 +429,8 @@ protocol RunHost: AnyObject {
 - **RunHost 범위**: 실행 여럿이 쓰는 것만 둔다. 한 실행 종류만 쓰는 것은 그 역할의 host protocol(예: `SoloHost: RunHost`)로, 계산만 하는 것은 static으로.
   숫자 상한은 두지 않는다(사용자 결정 2026-12-29, `test_run_host.py` 삭제).
 - `startTurn`의 if 사슬(1.4)은 `let run: ChatRun = …` 고르기 + `run.run(turn, …, host: worker)`이 된다. 고르는 규칙은 그대로.
-- `ChatRun`인 것(`startTurn`의 가지): `MeetingRun`, `DebateRun`, `VoteRun`, `CollaborationRun`, `SequentialRun`, `LegacyRun`(옛 mode 1 `run`),
+  (8-2: 고르기는 순수 함수 `Discussion.runChoice(…) -> RunChoice`, 그 뒤 `switch`.)
+- `ChatRun`인 것(`startTurn`의 가지): `MeetingRun`, `DebateRun`, `VoteRun`, `CollaborationRun`, `SequentialRun`, `LegacyRun`(옛 mode 1 `run`; 둘은 8-2에서 삭제),
   `SoloRun`. `HeldMeetingRun`은 답 중간에 AI가 여는 회의라 `ChatRun`을 따르되 `holdMeeting`이 부른다.
 - **`ChatRun`이 아닌 것**: 위임과 Goal(1.4). 위임은 `SplitScheduler`, Goal은 `GoalScheduler`로, 둘 다 `RunScheduler`(E4d) 위의 조정자다.
   `ChatGoal.settle`은 이미 `struct ChatGoal`에 있다.
@@ -465,7 +466,8 @@ protocol RunHost: AnyObject {
   Debate·Vote `extension Discussion` 1+1 → 0, 단어 `Discussion` 5→9·1→2(static 참조 `Discussion.describe`·`transcript`·`headlineRule`·
   `isOutOfUsage`·`aiNames`가 늘어난 것; 인스턴스 접근은 0), E2 `own` 줄 22 → 20.
   **E5c2 끝(2026-12-29)**: `struct CollaborationRun`(Collaboration.swift; 모델 호출 `call`과 결과 폴더 `directory`는 그 private 메서드·static)과
-  새 파일 LegacyRun.swift의 `struct LegacyRun`(옛 mode 1: `askAll`은 그 메서드)·`struct SequentialRun`(옛 mode 2: `proposedOrder`는 그 static).
+  새 파일 LegacyRun.swift의 `struct LegacyRun`(옛 mode 1: `askAll`은 그 메서드)·`struct SequentialRun`(옛 mode 2: `proposedOrder`는 그 static)
+  (LegacyRun.swift·`turn.answer`는 8-2에서 삭제).
   셋 다 `TurnContext`와 `RunHost`만 쓰고, Collaboration의 멈춤은 `turn.cancellation`(startTurn이 같은 토큰을 이미 turn에 둠). 옛 모드의
   `request`는 `LegacyRun.request`(static, SequentialRun도 부름)로 `turn.answer`를 부른다(worker의 turn에는 늘 있음; Discussion의 `request`는 삭제).
   Collaboration은 E5c1의 예상과 달리 `requestDebate`를 쓰지 않는다: 호출 종류 `.collaboration`·effort·읽기 전용 여부가 달라 prompt·동작을 그대로
@@ -507,7 +509,7 @@ protocol RunHost: AnyObject {
   `briefPrompt`·`smallLocal`·`lastQuestion`·`memoryRule`·`projectMemoryRule`). 채팅 상태를 넓게 읽고 ProjectChat·테스트가 채팅에서 부르므로
   `own` 줄은 유지(이유 글은 가드 hash 대상이라 그대로; 바꾸려면 사용자 승인). E2 `own` 줄 19 그대로, 단어 `Discussion` 2 → 25(static 참조만).
 - **라운드 7 상태(2026-12-29)**: 끝. E5b·E5c1·E5c2·E5e1·E5e2로 `startTurn`의 모든 가지가 `ChatRun` 값이다(MeetingRun·DebateRun·VoteRun·
-  CollaborationRun·SequentialRun·LegacyRun·SoloRun, HeldMeetingRun). 다음은 **라운드 8**: E5d `SplitScheduler`(위임), E5f `GoalScheduler`(Goal).
+  CollaborationRun·SequentialRun·LegacyRun·SoloRun, HeldMeetingRun; SequentialRun·LegacyRun은 8-2에서 삭제). 다음은 **라운드 8**: E5d `SplitScheduler`(위임), E5f `GoalScheduler`(Goal).
   둘은 `ChatRun`이 아니므로 `RunSchedulerHost`(E4d) 위의 조정자로 둔다. 라운드 8 순서와 같이 하는 수정은 7.2.
 - **E5f Goal → `GoalScheduler`**: `goalAfterRun`·`resumeGoal`·`pauseGoal`·`continueGoal`·`dropGoal`. Goal은 Solo 위에서 도는 루프라 Solo 뒤.
 - 각 단계 끝: 그 파일의 E2 `own` 줄 삭제.
@@ -526,7 +528,7 @@ protocol RunHost: AnyObject {
 |---|---|
 | `RunHost`가 커져 Discussion 전체를 다시 감쌈 | 한 실행만 쓰는 줄은 역할별 host protocol로, 계산만 하는 것은 static으로 뺀다 |
 | 실행 고르는 if 사슬의 조건 순서가 바뀜 | 사슬은 그대로 두고 각 가지의 호출만 바꾼다. `testStartTurn`·`testRouteJudged`·`testPickedRoute` |
-| 취소·멈춤 전달(`runCancellation`, `stoppedBy`)이 빠짐 | `TurnContext.cancellation`만 쓰게 하고, mode2의 "stopped" 사례(462행)와 Goal 멈춤 테스트 |
+| 취소·멈춤 전달(`runCancellation`, `stoppedBy`)이 빠짐 | `TurnContext.cancellation`만 쓰게 하고, mode2의 "stopped" 사례(8-2부터 mode 1 토론)와 Goal 멈춤 테스트 |
 | 위임의 화면 확장은 실행이 아니라서 안 줄어듦 | 남는 `own` 줄은 이유와 함께 목록에 남긴다 |
 
 ### 7.1 E5 뒤 남는 것 (이 문서 범위 밖, 후보)
@@ -543,6 +545,13 @@ protocol RunHost: AnyObject {
    끝(743648d): `TurnShared.end()`로 finish는 한 번만, `runAnswer(on:)`가 run 뒤 끝 안 낸 실행을 끝냄(모든 run은 동기라 이른 끝 없음), host가 사라진 worker는 `isWorker`로 아무것도 안 끝냄.
 2. **8-2 옛 mode 1·2 삭제(C1·C2·C3)**: `modernModes`·`SequentialRun`·`LegacyRun`과 그 테스트, SoloRun의 `cancellation` 필드(→ `turn.cancellation`),
    실행 고르기를 순수 함수로.
+   끝: 먼저 확인 — 앱에서 `modernModes`를 false로 만드는 곳 없음(대입은 테스트만), 저장된 mode는 모두 `configuration(of:)`의 이주(modeVersion
+   nil → mode 1·v2, 그 뒤 `availableModes`)를 거침(startTurn·pickTeam·RemoteChats·ChatTools·ChatGoal; DeviceSync `mode()`·`continueFromDevice`도 v2).
+   `modernModes`·LegacyRun.swift(`LegacyRun`·`SequentialRun`)·`TurnContext.answer`·`Discussion.answer`(옛 mode만 부름) 삭제, 옛 mode 1 요약
+   (`summary`) 조립과 `useClaude/useCodex/useGemini` 기본 팀 가지도 삭제(필드는 테스트가 써서 남김). SoloRun의 `cancellation` 필드 → run 안에서
+   `turn.cancellation`. `Discussion.runChoice(meeting:pickedOpinion:solo:sorting:mode:) -> RunChoice`(순서 그대로) + `switch`, 팀 모드의 `lock()`은
+   switch 앞 한 번, SoloRun의 beginPeer/endPeer는 `withPeer` 하나. 테스트: 옛 mode 2 순서 사례 삭제, 옛 mode 3 토론 사례(같은 `DebateRun`)는 mode 1로,
+   옛 1↔2 전환 사례는 새 mode 1↔2로, 안 불리던 `chat.answer` 고정(phone·unread)은 `onWorkspace`로, `testRunChoice` 추가.
 3. **8-3·8-4 E5d `SplitScheduler`**: 위 E5d.
 4. **8-5 역할별 host(B2·C5)**: `RunHost`(공통) + `SoloHost: RunHost`(Solo·프로젝트 전용 9줄), `sessionNote` 쓰기는 함수로.
 5. **8-6·8-7 프로젝트 실행 값(B1·B6)**: `runProjectSolo`·`digestOpinions`를 값으로(`ProjectRun`은 AIProjects에 이미 있는 이름이라 다른 이름),
@@ -659,7 +668,7 @@ E5b (권장 E5f) → E6a → E6b
 | E5a | [E5a] ChatRun·RunHost 측정과 정의 | E4d | 실행 파일들이 Discussion·ChatRecords에서 쓰는 이름 재측정, ChatRun.swift(`ChatRun`, `RunHost`), Discussion이 RunHost를 따름 | `RunHost` 요구사항 수와 이유를 7절에 기록, 동작 변화 0 |
 | E5b | [E5b] MeetingRun + MeetingRunner | E5a | `runMeeting`·`holdMeeting` → `MeetingRun`·`HeldMeetingRun`, KnowledgeReview·ProjectMemoryCleanup은 `MeetingRunner.runBackgroundMeeting`으로, public `meets`·`autoPicked`는 Discussion.swift 본체로, `runDebate`는 임시로 RunHost 줄, Meeting.swift `own` 줄 삭제 | Meeting.swift에 `extension Discussion` 0, 두 파일의 단어 `Discussion` 감소 수 기록, `testAutoMeeting`·`testMeetingTool`·`testMeetingFold`·`testKnowledgeReview`·`testProjectMemoryCleanup` 통과 |
 | E5c1 | [E5c1] DebateRun·VoteRun | E5b | `runDebate`·`runVote` → 실행 값, startTurn 가지와 E5b의 임시 `runDebate` RunHost 줄을 `DebateRun`으로, own 줄 삭제 | Debate·Vote에 `extension Discussion` 0, mode2 mode 3·4 사례 통과 |
-| E5c2 | [E5c2] CollaborationRun·SequentialRun·LegacyRun | E5c1 | `runCollaboration`·`runSequential`·옛 mode 1 `run` → 실행 값(`request`는 `turn.answer`로), own 줄 삭제 | Collaboration에 `extension Discussion` 0, mode2 mode 2 사례·`testCollabLog`·`testOpinionDigest` 통과 |
+| E5c2 | [E5c2] CollaborationRun·SequentialRun·LegacyRun(뒤 둘은 8-2에서 삭제) | E5c1 | `runCollaboration`·`runSequential`·옛 mode 1 `run` → 실행 값(`request`는 `turn.answer`로), own 줄 삭제 | Collaboration에 `extension Discussion` 0, mode2 mode 2 사례·`testCollabLog`·`testOpinionDigest` 통과 |
 | E5d | [E5d] 위임 → SplitScheduler | E5c2 | 부분 방 실행·합치기와 `splitRecords`·`splitPlans` → `SplitScheduler`, 화면 확장은 View로 바꾸거나 이유와 함께 목록에 남김 | Delegate.swift에 `extension Discussion` 0, `testDelegate`·`testAgentRooms`·`testSubRoomScreens`·`testTodoSplitExecution` 통과 |
 | E5e1 | [E5e1] Solo.swift의 실행 아닌 helper 빼기 | E5d | 화면·설정 함수, `spaceLock` 등을 주인 파일·타입으로 | Solo.swift 줄 감소 기록, `testSpace`·`testStartTurn`·`testLocalLeadPicked` 통과 |
 | E5e2 | [E5e2] SoloRun | E5e1 | `runSolo`와 Solo 전용 실행 helper → `SoloRun` | Solo.swift의 실행 부분에 `extension Discussion` 0(남는 확장은 이유 기록), `testSoloContextGrows`·`testPeerReview`·`testRouteJudged`·`testPickedRoute`·`testFailureRecovery` 통과 |

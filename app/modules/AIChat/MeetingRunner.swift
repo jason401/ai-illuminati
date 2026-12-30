@@ -223,7 +223,7 @@ struct MeetingRunner {
         let token = DebateCancellation()
         let worker = chat.scheduler.makeWorker(room: room)
         worker.runCancellation = token
-        let base = TurnContext(room: room, cancellation: token, models: worker.models, answer: worker.answer)
+        let base = TurnContext(room: room, cancellation: token, models: worker.models)
         worker.turn = backgroundTurn(base, room: room)
         guard chat.scheduler.registerWorker(worker, for: room) else {
             removeMeetings(of: room, in: chat)

@@ -10,7 +10,7 @@ import AISpaces
 // (TurnContext.forWorker): what a test hands requestDebate / collectPictures / sharePictures on a chat outside an answer.
 func answerTurn(_ chat: Discussion) -> TurnContext {
     let own = chat.turn
-    var turn = TurnContext(room: own.room, cancellation: own.cancellation, steer: own.steer, models: chat.models, answer: own.answer,
+    var turn = TurnContext(room: own.room, cancellation: own.cancellation, steer: own.steer, models: chat.models,
                            pictures: own.pictures, shared: own.shared)
     turn.sessionRoom = own.sessionRoom; turn.documentText = own.documentText; turn.materials = own.materials; turn.workspace = own.workspace
     turn.adversarial = own.adversarial; turn.meeting = own.meeting; turn.heldBy = own.heldBy; turn.speechLength = own.speechLength

@@ -543,7 +543,7 @@ extension Discussion {
               conversation(room).queued?.isEmpty != false, !todoHolds(room) else { return }
         let chat = conversation(room)
         guard var goal = chat.goal, goal.active, chat.workspace?.project != nil, chat.meetingOf == nil, chat.subOf == nil,
-              Self.modernModes, configuration(of: room).mode == 0 else { return }
+              configuration(of: room).mode == 0 else { return }
         func pause(_ why: String) { goal.pausedBy = "error"; goal.pauseReason = String(why.prefix(300)); change(room, save: true) { $0.goal = goal } }
         if let at = goal.resumeAt {
             if at > Date() {

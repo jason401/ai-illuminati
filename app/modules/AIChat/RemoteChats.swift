@@ -467,7 +467,7 @@ public enum RemoteChats {
         result["notes"] = notes(room)
         result["goal"] = GoalDock.remote(d, room)
         let config = d.configuration(of: room)
-        let plain = Discussion.modernModes && config.mode == 0 && chat.meetingOf == nil
+        let plain = config.mode == 0 && chat.meetingOf == nil
         if plain { result["config"] = Self.config(d, members: d.memberIDs(room: room), model: config.model, effort: config.effort) }
         return result.merging(picks(d, plain: plain, project: chat.workspace?.project != nil, lock: chat.enterpriseLock)) { a, _ in a }
     }
@@ -520,7 +520,7 @@ public enum RemoteChats {
     // answers, nor in a meeting record. Returns why nothing changed.
     public static func configure(_ d: Discussion, room: UUID, _ body: [String: Any]) -> String? {
         guard d.host == nil, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
-        guard chat.meetingOf == nil, Discussion.modernModes, d.configuration(of: room).mode == 0 else {
+        guard chat.meetingOf == nil, d.configuration(of: room).mode == 0 else {
             return L("이 대화에서는 고를 수 없어요.", "This chat has no such choice.")
         }
         guard !d.runningRooms.contains(room), !d.importingMaterials else { return L("답하는 중에는 바꿀 수 없어요.", "Cannot change it while answering.") }
@@ -706,8 +706,7 @@ public enum RemoteChats {
                                 refreshModels: Bool? = nil) -> [String: Any] {
         let group = project.flatMap { id in projectGroups(d).first { $0.id == id } }
         let lock = group.flatMap { SidebarProjects.lock(of: $0, todo: TodoStore.shared.snapshot) }
-        var out = picks(d, plain: Discussion.modernModes, project: group != nil, lock: lock)
-        guard Discussion.modernModes else { return out }
+        var out = picks(d, plain: true, project: group != nil, lock: lock)
         let chosen = Mentions.offered(d.model.accounts, lock: lock, localEnabled: d.model.localEnabled).first { $0.id == account }
         if let chosen, let refreshModels { ModelHub.refreshModels(chosen, force: refreshModels) }
         let picked = chosen == nil ? nil : model.flatMap { ModelHub.isModelName($0) ? $0 : nil }

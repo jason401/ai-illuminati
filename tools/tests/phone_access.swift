@@ -297,8 +297,6 @@ func testPhoneServer() {
     model.accounts = [Account(id: "phone-claude", provider: .claude, name: "Phone Claude")]
     let chat = Discussion(model: model)
     chat.configure { $0.mode = 0; $0.soloAccountID = "phone-claude" }
-    var asked: [String] = []
-    chat.answer = { _, prompt, _ in asked.append(prompt); return .success("phone answer") }
     chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("phone answer") }
     chat.fakeModels.onAnswer = { _, _, _, _, _ in .success("phone answer") }
     let server = PhoneServer.shared
@@ -730,8 +728,8 @@ func testPhoneServer() {
     expect(call("POST", "/api/chat/\(room.uuidString)/send", ["text": "  "]).0 == 409, "phone server: nothing to send is refused")
     expect(call("GET", "/api/nothing").0 == 404, "phone server: unknown paths")
     // Stop and "Send now" from the phone, as the Mac's message box has them: Stop leaves the queue waiting, Send now sends it.
-    let gate = DispatchSemaphore(value: 0), keptAnswer = chat.answer
-    chat.answer = { _, _, _ in _ = gate.wait(timeout: .now() + 5); return .success("held answer") }
+    let gate = DispatchSemaphore(value: 0), keptWorkspace = chat.fakeModels.onWorkspace
+    chat.fakeModels.onWorkspace = { _, _, _, _, _ in _ = gate.wait(timeout: .now() + 5); return .success("held answer") }
     func running() -> Bool {
         let deadline = Date().addingTimeInterval(3)
         while !chat.runningRooms.contains(room) && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
@@ -762,7 +760,7 @@ func testPhoneServer() {
            "phone stop: the stopped answer's queue goes at once")
     expect(call("POST", "/api/chat/\(UUID().uuidString)/stop", [:]).0 == 409 && call("POST", "/api/chat/nope/flush", [:]).0 == 400,
            "phone stop: an unknown chat is refused")
-    chat.answer = keptAnswer
+    chat.fakeModels.onWorkspace = keptWorkspace
     // The search below expects the chat's first turn as its best match: take these turns out again.
     if let at = chat.conversations.firstIndex(where: { $0.id == room }) { chat.conversations[at].turns.removeSubrange(stopBase...) }
     let stopPage = String(decoding: RemotePage.html(), as: UTF8.self)

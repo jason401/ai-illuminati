@@ -206,7 +206,7 @@ extension Discussion {
         }
         let mentioned = asker.map { [$0.id] } ?? []
         let forced: RouteChoice? = chat.workspace?.project != nil ? .work : nil
-        let plain = Self.modernModes && configuration(of: room).mode == 0
+        let plain = configuration(of: room).mode == 0
         let queuedText = (plain ? asker.map { "@" + label($0) + " " + body } : nil) ?? body
         let queued = QueuedMessage(text: queuedText, mentions: mentioned.isEmpty ? nil : mentioned, route: forced?.rawValue)
         if runningRooms.contains(room) {

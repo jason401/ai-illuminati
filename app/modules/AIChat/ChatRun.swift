@@ -36,7 +36,7 @@ protocol RunHost: AnyObject {
                        steering: SteerChannel?, progress: ((AnswerProgress) -> Void)?) -> Result<String, ModelFailure>
     func sharePictures(_ turn: TurnContext, _ images: [ChatImage], by speaker: String)
     func pictureRule(_ account: Account, chat id: UUID?) -> String
-    // CollaborationRun, LegacyRun and SequentialRun call the model themselves (their own call kinds, or `turn.answer`):
+    // CollaborationRun calls the model itself (its own call kind):
     // the chat's Enterprise gate before each call, and the session line a collaboration session writes under the toolbar.
     func permits(_ account: Account, room: UUID) -> Bool
     var sessionNote: String { get set }

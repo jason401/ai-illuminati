@@ -234,7 +234,6 @@ for old in [1, 2, 3, 4] {
 }
 hiddenDefault.change(hiddenDefault.currentID) { $0.configuration = nil }
 expect(hiddenDefault.configuration.participants.contains(.gemini) && hiddenDefault.useGemini, "Gemini takes part by default in new chats")
-Discussion.modernModes = false
 Discussion.availableModes = [1, 2, 3]
 // No real AI judges a message in tests: the judge says work, as a project chat with fewer than two members did before it
 // was judged; the route tests replace this (testRouteJudged) or give a chat its own `routeJudge`.
@@ -243,68 +242,12 @@ let model = AppModel()
 model.accounts = Account.Provider.allCases.map {
     Account(id: "test-" + $0.rawValue, provider: $0, name: $0.title, dir: nil)
 }
-let discussion = Discussion(model: model)
-discussion.useGemini = true
-discussion.configure {
-    $0.participants = [.claude, .codex, .gemini]
-    $0.mode = 2
-    $0.order = [.codex, .claude, .gemini]
-    $0.leader = .claude
-}
-var calls: [(Account.Provider, String)] = []
-var schedule = "gemini,codex,claude"
-discussion.answer = { account, prompt, _ in
-    calls.append((account.provider, prompt))
-    if prompt.contains("당신은 대화 진행자입니다") { return .success(schedule) }
-    return .success("발언-\(account.provider.rawValue)-\(calls.count)")
-}
-discussion.draft = "첫 질문 원문"
-discussion.send()
-waitFor(discussion)
-expect(calls.map { $0.0 } == [.codex, .claude, .gemini, .claude], "first order or representative wrong")
-expect(calls[1].1.contains("발언-codex-1"), "second AI missing first AI's words")
-expect(calls[2].1.contains("발언-claude-2"), "third AI missing second AI's words")
-expect(discussion.configuration.order == [.gemini, .codex, .claude], "representative order not applied")
-expect(discussion.current.summary.isEmpty && discussion.current.turns[0].final == nil, "mode2 must not summarize")
-expect(discussion.current.turns[0].entries.count == 3, "each participant should speak once")
-
-calls.removeAll()
-schedule = "claude,claude,gemini" // invalid duplicate: preserve current order
-discussion.draft = "두 번째 질문 원문"
-discussion.send()
-waitFor(discussion)
-expect(calls.map { $0.0 } == [.gemini, .codex, .claude, .claude], "next order not used")
-expect(calls[0].1.contains("첫 질문 원문") && calls[0].1.contains("발언-gemini-3"), "previous full dialogue lost")
-expect(calls[0].1.contains("두 번째 질문 원문"), "latest question missing")
-expect(discussion.configuration.order == [.gemini, .codex, .claude], "invalid schedule must preserve order")
-expect(discussion.current.turns.last?.orderNote?.contains(L("실패", "failed")) == true, "invalid order must be visible")
-let savedID = discussion.currentID
-let reloaded = Discussion(model: model)
-reloaded.useGemini = true
-reloaded.open(savedID)
-expect(reloaded.configuration.mode == 2 && reloaded.configuration.leader == .claude, "configuration not persisted")
-expect(reloaded.current.turns.count == 2, "full history not persisted")
-
-// Failure of one participant must not skip later participants.
-calls.removeAll()
-discussion.answer = { account, prompt, _ in
-    calls.append((account.provider, prompt))
-    if account.provider == .gemini { return .failure(.timedOut) }
-    if prompt.contains("당신은 대화 진행자입니다") { return .success("gemini,codex,claude") }
-    return .success("계속 발언")
-}
-discussion.draft = "실패에도 계속"
-discussion.send()
-waitFor(discussion)
-expect(discussion.current.turns.last?.entries.count == 3, "failure stopped later participants")
-expect(discussion.current.turns.last?.entries.first?.failed == true, "failed entry not recorded")
-
 let decoder = JSONDecoder()
 decoder.dateDecodingStrategy = .iso8601
 let legacy = Data(#"{"id":"00000000-0000-0000-0000-000000000001","title":"old","createdAt":"2026-10-14T00:00:00Z","updatedAt":"2026-10-14T00:00:00Z","turns":[{"id":"00000000-0000-0000-0000-000000000002","question":"old question","status":"","entries":[]}],"summary":"old summary"}"#.utf8)
 let old = try decoder.decode(Conversation.self, from: legacy)
 expect(old.configuration == nil && old.turns[0].mode == nil, "old chats must remain readable as mode1")
-print("PASS: sequential full context, next-turn order, invalid order fallback, failure continuation, persistence, legacy decoding")
+print("PASS: legacy decoding")
 
 let originalLanguage = AppLanguage.current
 let originalRules = UserDefaults.app.object(forKey: "chatRules")
@@ -337,12 +280,13 @@ UserDefaults.app.set("My custom rules", forKey: "chatRules")
 expect(AppModel().chatRules == "My custom rules", "custom saved rules must be kept")
 print("PASS: macOS language, default rule localization at launch, old setting removed, custom rule preservation")
 
-// Mode 3: parallel opening, then repeat speakers, complete history, moderator termination and synthesis.
+// The moderated debate (mode 1, DebateRun; the old mode 3): parallel opening, then repeat speakers, complete history,
+// moderator termination and synthesis.
 // The opening runs the AIs at the same time, so the fakes below guard shared counters with a lock.
 let testLock = NSLock()
 let debate = Discussion(model: model)
 debate.useGemini = true
-debate.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3; $0.turnsPerAI = 4; $0.leader = .claude }
+debate.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 1; $0.turnsPerAI = 4; $0.leader = .claude }
 var decisions = 0
 var debateCalls: [String] = []
 var openingSeen: [String] = []
@@ -391,12 +335,12 @@ expect(!webMismatch, "only speeches may search the web; moderation and the final
 expect(speeches.last?.contains("check it yourself with a search") == true, "speakers must verify before disputing")
 expect(!speeches.contains { $0.contains("Do not use tools") }, "speeches must not forbid the web search they are given")
 expect(debate.current.turns[0].maxTurns == 12 && debate.current.turns[0].turnsPerAI == 4, "per-AI limit not saved")
-expect(debate.current.turns[0].final != nil && debate.current.summary.isEmpty, "mode3 final or full-history behavior wrong")
+expect(debate.current.turns[0].final != nil && debate.current.summary.isEmpty, "debate final or full-history behavior wrong")
 
 // Per-AI limit: the moderator keeps asking for Claude, but Claude stops after 2 turns; the others fill the rest.
 let capped = Discussion(model: model)
 capped.useGemini = true
-capped.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3; $0.turnsPerAI = 2 }
+capped.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 1; $0.turnsPerAI = 2 }
 var spokenBy: [String: Int] = [:]
 var finalCount = 0
 capped.fakeModels.onAnswer = { account, prompt, _, _, _ in
@@ -425,7 +369,7 @@ expect(ChatTurn.Entry(round: 1, speaker: "x", text: String(repeating: "a", count
 // An AI whose usage is used up is left out after its failed reply; the others carry on.
 let exhausted = Discussion(model: model)
 exhausted.useGemini = true
-exhausted.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3; $0.turnsPerAI = 3 }
+exhausted.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 1; $0.turnsPerAI = 3 }
 var exhaustedCalls: [String: Int] = [:]
 var exhaustedDecisions = 0
 exhausted.fakeModels.onAnswer = { account, prompt, _, _, _ in
@@ -447,7 +391,7 @@ expect(exhausted.current.turns[0].entries.filter { !$0.failed }.count == 5, "the
 let broken = Discussion(model: model)
 
 broken.useGemini = true
-broken.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3 }
+broken.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 1 }
 var brokenCalls = 0
 broken.fakeModels.onAnswer = { _, prompt, _, _, _ in
     testLock.lock(); defer { testLock.unlock() }
@@ -461,7 +405,7 @@ expect(broken.current.turns[0].entries.count == 3 && brokenCalls == 5, "invalid 
 let stopped = Discussion(model: model)
 
 stopped.useGemini = true
-stopped.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 3 }
+stopped.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 1 }
 var stoppedCalls = 0
 stopped.fakeModels.onAnswer = { _, _, _, token, _ in
     testLock.lock(); stoppedCalls += 1; testLock.unlock()
@@ -491,7 +435,7 @@ let named = DebateRun.namedFirst("야, 재미나이한테 반론의 기회라도
 expect(named.first == .gemini && named.count == model.accounts.count, "named AI must open the first lap")
 expect(DebateRun.namedFirst("부처님이랑 예수님", team: model.accounts).map(\.provider) == model.accounts.map(\.provider), "order unchanged without names")
 expect(debateCalls.contains { $0.contains("Speak only as yourself") }, "speakers must be told not to speak for others")
-print("PASS: mode3 parallel opening, moderator tasks and board, early finish, moderator completion, per-AI cap, invalid decision, named first speaker, stop prevents calls, actual process cancellation")
+print("PASS: debate (mode 1) parallel opening, moderator tasks and board, early finish, moderator completion, per-AI cap, invalid decision, named first speaker, stop prevents calls, actual process cancellation")
 
 // Attachment storage uses normalized private copies, not references to the user's original.
 let imageChat = Discussion(model: model)
@@ -584,22 +528,22 @@ do {
            "local models are named Local in the chat, not Ollama")
 }
 
-// Switching modes inside one chat: 1 → 2 → 1. Mode 1 must see what was said in mode 2.
+// Switching modes inside one chat: 1 → 2 → 1. Each message keeps its own mode, and the next one sees what was said in mode 2.
 do {
     let chat = Discussion(model: model)
     chat.useGemini = true
     chat.newConversation()
+    chat.configure { $0.participants = [.claude, .codex, .gemini]; $0.mode = 1; $0.turnsPerAI = 2 }
     var prompts: [String] = []
-    // Mode 1 calls this fake concurrently; protect the captured array just like
-    // the mode 3 fakes above. Unsynchronized append can corrupt Swift's storage.
+    // The opening runs the AIs at the same time: protect the captured array.
     let promptLock = NSLock()
-    chat.answer = { account, prompt, _ in
+    chat.fakeModels.onAnswer = { account, prompt, _, _, _ in
         promptLock.lock(); defer { promptLock.unlock() }
         prompts.append(prompt)
-        if prompt.contains("당신은 대화 진행자입니다") { return .success("claude,codex,gemini") }
+        if prompt.contains("[MODE3 MODERATION]") { return .success(#"{"action":"finish","reason":"done"}"#) }
+        if prompt.contains("[MODE3 FINAL]") { return .success("Final") }
         return .success("답-\(account.provider.rawValue)-\(prompts.count)")
     }
-    chat.setMode(1)
     chat.draft = "모드1 첫 질문"
     chat.send(); waitFor(chat)
     chat.setMode(2)
@@ -611,8 +555,8 @@ do {
     chat.setMode(1)
     chat.draft = "다시 모드1 질문"
     chat.send(); waitFor(chat)
-    expect(chat.current.turns.map { $0.mode ?? 1 } == [1, 2, 1], "each message must keep its own mode")
-    expect(prompts.first?.contains("요약 이후 다른 방식으로 나눈 대화 원문") == true, "mode 1 must get the mode 2 exchange")
+    expect(chat.current.turns.map(\.mode) == [1, 2, 1] && chat.current.turns.allSatisfy { $0.modeVersion == 2 },
+           "each message must keep its own mode")
     expect(prompts.first?.contains(mode2Words) == true && prompts.first?.contains("모드2 질문") == true, "mode 2 words missing in mode 1")
     print("PASS: mode switch mid-chat keeps per-message mode and carries mode 2 context into mode 1")
 }
@@ -674,7 +618,6 @@ do {
 
 // New mode semantics, large Office import, all-account collaboration and artifacts.
 do {
-    Discussion.modernModes = true
     let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("material-fixtures")
     let room = UUID()
     let word = try! MaterialReader.read(root.appendingPathComponent("large.docx"), room: room)
@@ -1603,7 +1546,6 @@ do {
 // Mode 4 vote: listed choices kept as written, one independent ballot per AI, app-side count,
 // invalid ballots, moderator-drafted choices, ties and the choice parser.
 do {
-    Discussion.modernModes = true
     Discussion.availableModes = [1, 2, 3, 4]
     let m = AppModel()
     m.accounts = [Account.Provider.claude, .codex, .gemini].map { Account(id: "vote-\($0.rawValue)-fake", provider: $0, name: $0.title, dir: nil) }
@@ -1760,7 +1702,6 @@ do {
 // sides), handoff when an account hits its limit, Gemini's YouTube search, the chat's own folder and the
 // read-only shared folders.
 do {
-    Discussion.modernModes = true
     Discussion.availableModes = [0, 1, 2, 3, 4]
     func usage(_ five: Double?, _ week: Double?, login: Bool = false) -> AIUsage {
         var u = AIUsage(name: "u")
@@ -2307,7 +2248,6 @@ func testClaudeAgentStream() {
 // Plain chat, part 2: replies stream in as they are written, a long chat is handed over as the chat state
 // plus the recent turns, and a reply cut off by a usage limit is continued by the next account.
 do {
-    Discussion.modernModes = true
     Discussion.availableModes = [0, 1, 2, 3, 4]
     func line(_ object: [String: Any]) -> Data { try! JSONSerialization.data(withJSONObject: object) + Data([0x0A]) }
     var seen: [AnswerProgress] = []
@@ -2433,7 +2373,6 @@ do {
 
 // Several chats at once: each message runs on its own worker, so other chats stay usable meanwhile.
 do {
-    Discussion.modernModes = true
     Discussion.availableModes = [0, 1, 2, 3, 4]
     let m = AppModel()
     m.accounts = [Account(id: "multi-claude", provider: .claude, name: "Claude (multi)", dir: nil)]
@@ -2493,7 +2432,6 @@ do {
 // Plain chat, part 3: @ calls one or more accounts for one message, Gemini included; they answer at the same
 // time without seeing each other; the next message is automatic again and sees both replies.
 do {
-    Discussion.modernModes = true
     Discussion.availableModes = [0, 1, 2, 3, 4]
     let m = AppModel()
     m.accounts = [Account(id: "at-claude", provider: .claude, name: "Claude", dir: nil, school: false),
@@ -2579,7 +2517,6 @@ do {
 // at the same time like @ (only the first may change files); @ replaces them for one message; accounts out of
 // usage sit out, and fewer than two left means the usual single answer.
 do {
-    Discussion.modernModes = true
     Discussion.availableModes = [0]
     let m = AppModel()
     m.accounts = [Account(id: "mb-claude", provider: .claude, name: "Claude", dir: nil, school: false),
@@ -2684,7 +2621,6 @@ do {
 // Then any model: the recommended list, fit by memory, ollama.com's list, registry sizes, download, delete,
 // and text-only models getting no pictures.
 do {
-    Discussion.modernModes = true
     Discussion.availableModes = [0, 1, 2, 3, 4]
     let port = 18_000 + Int.random(in: 0..<2000)
     let script = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("fake_ollama.py")
@@ -3751,7 +3687,7 @@ func testImageEngine() {
     chat.fakeModels.onPictures = nil
     // A worker's pictures are its own box (TurnPictures.copy): numbering pictures in its answer leaves the host's count.
     let numbering = Discussion(workerFor: chat, room: room)
-    numbering.turn = chat.turn.forWorker(room: room, cancellation: nil, steer: nil, models: chat.models, answer: chat.answer)
+    numbering.turn = chat.turn.forWorker(room: room, cancellation: nil, steer: nil, models: chat.models)
     let (hostNext, hostNumber) = (chat.turn.pictures.next, chat.turn.pictures.number)
     numbering.turn.pictures.next += 3; numbering.sharePictures(answerTurn(numbering), harvest.images, by: "Claude")
     expect(chat.turn.pictures.next == hostNext && chat.turn.pictures.number == hostNumber && numbering.turn.pictures.next == hostNext + 3
@@ -4008,7 +3944,6 @@ func testRoomDrafts() {
     model.accounts = [Account(id: "draft-claude", provider: .claude, name: "Draft Claude")]
     let chat = Discussion(model: model)
     chat.configure { $0.mode = 0; $0.soloAccountID = "draft-claude" }
-    chat.answer = { _, _, _ in .success("ok") }
     chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("ok") }
     chat.fakeModels.onAnswer = { _, _, _, _, _ in .success("ok") }
     let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 8, pixelsHigh: 8, bitsPerSample: 8, samplesPerPixel: 4,
@@ -4315,8 +4250,7 @@ func testUnreadChats() {
     chat.configure { $0.mode = 0; $0.soloAccountID = "unread-claude" }
     let gate = DispatchSemaphore(value: 0)
     var hold = false
-    chat.answer = { _, _, _ in if hold { gate.wait() }; return .success("ok") }
-    chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("ok") }
+    chat.fakeModels.onWorkspace = { _, _, _, _, _ in if hold { _ = gate.wait(timeout: .now() + 5) }; return .success("ok") }
     chat.fakeModels.onAnswer = { _, _, _, _, _ in .success("ok") }
     func settle() {
         let deadline = Date().addingTimeInterval(5)
@@ -5185,6 +5119,7 @@ runTest("testDelegate", testDelegate)
 runTest("testSubRoomScreens", testSubRoomScreens)
 runTest("testDisconnectProjectFolder", testDisconnectProjectFolder)
 runTest("testStartTurn", testStartTurn)
+runTest("testRunChoice", testRunChoice)
 runTest("testQueuedMessages", testQueuedMessages)
 runTest("testPartialSaves", testPartialSaves)
 runTest("testRoomDrafts", testRoomDrafts)

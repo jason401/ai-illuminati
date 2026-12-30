@@ -836,11 +836,12 @@ protocol RunHost: AnyObject {
      계산하고 Discussion은 `configure(room:)`로 쓰기만. `soloBinding`·`openChatFolder`·`linkedProject`·`promptInput`은 폴더·프롬프트라 그대로.
    - 끝: MARK picks 부분은 넘기는 줄만(G4 앞 절반).
 5. **15 PeerReview** (라운드 9 검토 B3, TODO 2, 가장 위험)
-   - 15-1 변경 스냅샷: Peer.swift `ProjectSnapshot` 주변의 `documents`·`editedFolders`·`take`·`changes`·`gitChanges`·`documentChanges` 중
-     Discussion 인스턴스를 읽지 않는 것을 `ProjectSnapshot`(이미 있는 값) static/메서드로. Discussion 상태를 읽는 것이 있으면 인자로.
-   - 15-2 리뷰 실행: `peerAccount`, `peerAnswer`, `beginPeer`, `notePeerOutcome`, `endPeer`, `peerInstruction`, `reviewChanges`, `requestedReview`,
-     `markReview` → `final class PeerReview`(host weak, 좁은 `PeerHost` protocol: 먼저 이 함수들이 읽는 Discussion 이름을 센다). SoloHost
-     구현은 Peer.swift `extension Discussion`에서 PeerReview로 넘기기만(E2 줄 유지). `testPeerReview`가 경로를 지키고, 부족한 경우가 있으면 테스트 먼저.
+   - 변경 스냅샷(`ProjectSnapshot`: `documents`·`editedFolders`·`take`·`changes`·`documentChanges`)은 이미 Peer.swift 786~의 따로 된 값이라 할 일 없음
+     (계획 때 잘못 셈, 7.4 쓴 뒤 확인).
+   - 15-1 ask_ai 세션: `peerAccount`, `peerAnswer`, `peerInstruction`, `beginPeer`, `notePeerOutcome`, `endPeer` → `final class PeerReview`(host weak,
+     좁은 `PeerHost` protocol: 먼저 이 함수들이 읽는 Discussion 이름을 센다). Discussion은 `peers: PeerReview`(lazy, host 전용 여부는 지금 호출처럼).
+   - 15-2 리뷰 카드: `reviewChanges`, `requestedReview`, `markReview` → PeerReview. SoloHost 구현은 Peer.swift `extension Discussion`에서
+     PeerReview로 넘기기만(E2 줄 유지). `testPeerReview`가 경로를 지키고, 부족한 경우가 있으면 테스트 먼저.
    - 끝: Peer.swift `extension Discussion`에 몸통 없이 넘기는 줄만(G4 뒤 절반).
 6. **16 남은 extension 판정과 마감** (TODO 2)
    - 16-1 SplitBoard: `splitRecords`·`splitPlans`(`@Published`)와 `splitWatch`를 화면용 `final class SplitBoard: ObservableObject`로. Discussion은

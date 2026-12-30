@@ -55,12 +55,14 @@ struct FakeModels: ChatModelAccess {
     var onPictures: ((Account, String, [URL], TimeInterval, RunCancellation, Bool) -> Answer)?
     var onCollaboration: ((Account, String, [URL], RunCancellation) -> Answer)?
     var onDraw: ((String, URL?, RunCancellation, @escaping (Int, Int) -> Void) -> Result<ImageEngine.Picture, ModelFailure>)?
+    var onCall: ((Account, ChatCall) -> Void)?   // sees every call first (its session's fresh prompt too), answers none
     let real = ChatModels()
 
     func answer(_ account: Account, prompt: String, timeout: TimeInterval, cancel: RunCancellation, web: Bool) -> Answer {
         onAnswer?(account, prompt, timeout, cancel, web) ?? real.answer(account, prompt: prompt, timeout: timeout, cancel: cancel, web: web)
     }
     func ask(_ account: Account, _ call: ChatCall, cancel: RunCancellation, progress: ((RunProgress) -> Void)?) -> Answer {
+        onCall?(account, call)
         switch call.kind {
         case .workspace(let binding): if let onWorkspace { return onWorkspace(account, call.prompt, binding, cancel, progress) }
         case .pictures: if let onPictures { return onPictures(account, call.prompt, call.images, call.timeout, cancel, call.web) }

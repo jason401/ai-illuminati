@@ -400,7 +400,7 @@ draw·드래그, ChatSidebar·ChatComposer 호출부) → E4b `ConversationStore
 `runFinished`·`afterRun`·`enqueue`·`steerRead`·`flushQueue`·`registerWorker`·`runToken`을 갖고, worker 만들기 4곳(startTurn, 그림 바로 그리기,
 holdMeeting, MeetingRunner.open)은 모두 `scheduler.makeWorker`를 거친다. Discussion은 `lazy var scheduler`(host만, `assert(host == nil)`)와
 `RunSchedulerHost`(RunHost를 넓힌 protocol: runningRooms·stoppingRooms·hasWorkSlot·steering·prepare·sendToTodo·startTurn·selectImageLeader와 끝난 뒤
-처리 5개)로 연결한다. 남긴 것: `runningRooms`·`stoppingRooms`·`steering`(`@Published`, 화면이 봄), `subWaiting`·`joinWaiting`(Delegate가 씀, E5d),
+처리 5개)로 연결한다. 남긴 것: `runningRooms`·`stoppingRooms`·`steering`(`@Published`, 화면이 봄), `subWaiting`·`joinWaiting`(Delegate가 씀, E5d; 8-3에서 SplitScheduler로),
 `maxRunning`·`hasWorkSlot`, `stop(room:)`·`sendQueueNow`·`editQueued`·`removeQueued`·`cancelAll`(forwarding). S1 변화 없음. Discussion.swift 2,207줄(기록만).
 
 ---
@@ -477,6 +477,16 @@ protocol RunHost: AnyObject {
   E2 `own` 줄 20 → 19, data_folder_rule 23 블록.
 - **E5d 위임 → `SplitScheduler`**: `openSubRoom`·`queueSub`·`drainSubs`·`checkJoin`·`splitTurnEnded`·`stopSplits`와 `splitRecords`·`splitPlans`.
   카드·사이드바 화면(SubRoomViews, AgentRooms)은 `discussion`을 받는 View로 바꾸거나, 길면 E2 목록에 남기고 7.1에 적는다.
+  **(1/2) 끝(8-3)**: 새 파일 SplitScheduler.swift의 `final class SplitScheduler`(host는 weak `SplitSchedulerHost`, 10줄: `conversations`·
+  `navigation`·`runningRooms`·`stoppingRooms`·`importingMaterials`·`conversation`·`change`·`startTurn`·`runToken`·`splitCard`; RunSchedulerHost는
+  넓히지 않고 `splitTurnEnded` 대신 `splits` 하나). Discussion은 `lazy var splits`(`scheduler`처럼 host만, `precondition`). 옮긴 것:
+  `openSubRoom`·`queueSub`·`drainSubs`·`splitTurnEnded`·`stopSplits`·`stopSub`·`checkJoin`과 `subWaiting`·`joinWaiting`(이름 그대로, 부르는 곳은
+  `splits.xxx`; 화면·휴대폰이 부르는 public 이름이 없어 Discussion 전달 줄은 안 남김). 함수 안의 `host == nil` 검사는 SplitScheduler가 host에만
+  있어서 뺌. **`splitRecords`·`splitPlans`는 Discussion에 남김**: 화면 5곳(SubRoomViews·ChatSidebar·SidebarFeed·Inbox·RemoteChats)과
+  ChatGoal·ProjectChat이 Discussion의 `@Published`로 보고, 채우는 쪽(`watchSplits`의 SplitStore 알림, 위임 도구의 승인 카드)도 화면 상태라
+  실행 조정과 따로다. 옮기면 ObservableObject 전달만 늘고 얻는 것이 없어서, 8-4(카드·복구·버리기)에서 남은 `extension Discussion`과 함께 다시 본다.
+  남은 것(8-4): Delegate.swift의 `subTeam`·`splitCard`·`resumeSplit`·`canRestart`·`canResume`·`discardSplit(Later)`·`cleanupSplits`·`recoverSplits`·`note`,
+  static `subNote`·`delegateNote`·`subQuestion`, module_extensions.txt의 Delegate `own` 줄.
 - **E5e1 Solo의 실행 아닌 helper 빼기**: Solo.swift의 화면·설정 함수와 `spaceLock` 등(약 25개, 실행이 아님)을 그 주인 파일·타입으로. 실행을 옮기기 전에
   실행 아닌 것부터 뺀다. **E5e2 `SoloRun`**: `runSolo`와 Solo 전용 실행 helper. ProjectChat의 Solo 경로(`runProjectSolo`)와 `Route.digestOpinions`는
   SoloRun이 부르는 함수로 남긴다(ProjectChat·Route의 확장은 7.1).

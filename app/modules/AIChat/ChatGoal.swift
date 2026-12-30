@@ -561,7 +561,7 @@ extension Discussion {
                            "A local model is picked, so the goal does not go on. Pick a cloud AI and press Go on."))
         }
         // No free place now (other chats answering): later, nothing counted.
-        guard runningRooms.count + subWaiting.count < Self.maxRunning, !importingMaterials else {
+        guard runningRooms.count + splits.subWaiting.count < Self.maxRunning, !importingMaterials else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.resumeGoal(room) }
             return
         }

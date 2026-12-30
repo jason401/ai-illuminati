@@ -214,7 +214,7 @@ extension Discussion {
             return
         }
         if startTurn(room: room, question: body, mentioned: mentioned, forced: forced) != nil {
-            let kept = chat.subOf == nil ? subWaiting.count : 0
+            let kept = chat.subOf == nil ? splits.subWaiting.count : 0
             if runningRooms.count + kept >= Self.maxRunning || importingMaterials {
                 change(room, save: true) { $0.queued = ($0.queued ?? []) + [queued] }
                 jobWakeWaiting.insert(room)

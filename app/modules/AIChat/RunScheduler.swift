@@ -25,7 +25,7 @@ protocol RunSchedulerHost: RunHost {
     func goalAfterRun(_ room: UUID, stopped: Bool)
     func removeMeetings(of id: UUID) -> Int
     func noteFinished(_ room: UUID, stopped: Bool)
-    func splitTurnEnded(_ room: UUID, stopped: Bool)
+    var splits: SplitScheduler { get }   // sub-rooms (SplitScheduler.swift)
     func drainJobWakes()
 }
 
@@ -94,7 +94,7 @@ final class RunScheduler {
         }
         host.noteFinished(room, stopped: stopped)
         afterRun(room, stopped: stopped)
-        host.splitTurnEnded(room, stopped: stopped || cancelled)
+        host.splits.splitTurnEnded(room, stopped: stopped || cancelled)
         host.drainJobWakes()
     }
 

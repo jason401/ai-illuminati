@@ -106,13 +106,13 @@ extension Discussion {
         }
         SplitStore.shared.changePart(link) { $0.state = .ready; $0.question = nil }
         SplitStore.shared.change(link.room, link.split) { $0.paused = false; $0.delivered = false }
-        queueSub(part.room, question: said)
+        splits.queueSub(part.room, question: said)
         return "Sub-room \(link.n) starts again with your message."
     }
     // Stops one sub-room (main thread); its work tree stays.
     func cancelSub(_ link: SubRoomLink) {
         guard let part = SplitStore.shared.split(link.room, link.split)?.parts.first(where: { $0.n == link.n }) else { return }
-        stopSub(part.room)
+        splits.stopSub(part.room)
         SplitStore.shared.changePart(link) { if !$0.ended { $0.state = .cancelled } }
     }
     // "Allow for this split": the same command (CommandIdentity key) from any sub-room of this split runs without asking

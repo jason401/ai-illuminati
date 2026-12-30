@@ -338,7 +338,7 @@ func testMeetingRunnerSlot() {
     }
     defer {
         chat.runningRooms = []
-        chat.subWaiting = []
+        chat.splits.subWaiting = []
         chat.importingMaterials = false
         memory.update { $0 = previousMemory }
         for (i, url) in moved.enumerated() {
@@ -365,10 +365,10 @@ func testMeetingRunnerSlot() {
 
     let four = Set(Array(full).prefix(Discussion.maxRunning - 1))
     chat.runningRooms = four
-    chat.subWaiting = [(UUID(), "waiting sub")]
+    chat.splits.subWaiting = [(UUID(), "waiting sub")]
     expect(!KnowledgeReviewLink.run(in: chat) && !KnowledgeReviewLink.running && chat.runningRooms == four,
            "manual KnowledgeReviewLink.run respects slots reserved for waiting sub-rooms")
-    chat.subWaiting = []
+    chat.splits.subWaiting = []
     chat.runningRooms = []
     chat.importingMaterials = true
     expect(!KnowledgeReviewLink.run(in: chat) && !KnowledgeReviewLink.running,

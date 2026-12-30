@@ -187,7 +187,7 @@ func testDelegate() {
     expect(cardSplit?.joinAdded == true && cardSplit?.auto == false && cardSplit?.closed == true, "join turn marked, approved by the user, cleaned up after the push")
     cardRoomCheck: do {
         guard let subRoom = cardSplit?.parts.first?.room else { break cardRoomCheck }
-        chat.splitTurnEnded(subRoom, stopped: false); chat.checkJoin(cardRoom)
+        chat.splits.splitTurnEnded(subRoom, stopped: false); chat.splits.checkJoin(cardRoom)
         spin(1) { false }
         expect(chat.conversation(cardRoom).turns.count == 2 && !chat.anyRunning, "a second end or check adds no second join turn")
     }
@@ -257,11 +257,11 @@ func testDelegate() {
 
     // Places: sub-rooms waiting for one keep it from other chats and TODOs.
     let saved = chat.runningRooms
-    chat.subWaiting = [(UUID(), "waiting")]
+    chat.splits.subWaiting = [(UUID(), "waiting")]
     chat.runningRooms = saved.union((saved.count..<(Discussion.maxRunning - 1)).map { _ in UUID() })
     let other = chat.addProjectChat(stop, title: "other", open: false)
     expect(chat.startTurn(room: other, question: "x") != nil && chat.maxAnswering == Discussion.maxRunning - 1, "a place kept for a sub-room is not another chat's or a TODO's")
-    chat.subWaiting = []; chat.runningRooms = saved
+    chat.splits.subWaiting = []; chat.runningRooms = saved
 
     // 4) A restart: no split goes on by itself; each leftover is a card on its main room, once.
     let moved = mainRoom(fixture("moved"), fullAuto: true)

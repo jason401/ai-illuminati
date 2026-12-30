@@ -12,7 +12,7 @@ import AIProjects
 // The chats and their answers: a plain chat with one AI (Solo), opinions, work and meetings (Route), and the team modes
 // tests turn on (DebateRun, CollaborationRun, VoteRun; startTurn's RunChoice picks one).
 // The chat rules from Settings go at the top of every message.
-public final class Discussion: ObservableObject, RunSchedulerHost {
+public final class Discussion: ObservableObject, RunSchedulerHost, SplitSchedulerHost {
     // Every chat (ConversationStore.swift).
     let store = ConversationStore()
     private var storeChange: AnyCancellable?
@@ -39,7 +39,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     // set and only that chat), so the run state below (active…, pictures, cancellation) is per chat; the
     // worker hands every change back to the host, which the window shows.
     static let maxRunning = 5
-    public var hasWorkSlot: Bool { host == nil && !importingMaterials && runningRooms.count + subWaiting.count < Self.maxRunning }
+    public var hasWorkSlot: Bool { host == nil && !importingMaterials && runningRooms.count + splits.subWaiting.count < Self.maxRunning }
     @Published public var runningRooms: Set<UUID> = []
     @Published public var stoppingRooms: Set<UUID> = []
     // Chats whose answer ended unseen: room → end time. State in Parts/UnreadRooms.swift, list built by UnreadChats.swift.
@@ -51,11 +51,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     // (steering, one Claude answering alone), else queued in the chat (Conversation.queued) and sent together at the end.
     var steer: SteerChannel?                        // a worker: its answer's channel (nil: nothing can be written into it)
     @Published var steering: [UUID: [(message: QueuedMessage, text: String)]] = [:]   // offered to the answer, not read yet
-    // Sub-rooms (Delegate.swift) approved but not answering yet, in order: their places are kept from other chats and TODOs.
-    var subWaiting: [(room: UUID, question: String)] = []
-    var joinWaiting: Set<UUID> = []                  // main rooms whose join turn found no free place yet
     // The splits as the cards and the sidebar show them (SubRoomViews.swift): read again on each SplitStore change, and
-    // a split waiting for the user's card by its approval request.
+    // a split waiting for the user's card by its approval request. They stay here, not in SplitScheduler: the screens
+    // observe them as this object's @Published values (docs/AICHAT_INTERNAL_PLAN.md 7, E5d).
     @Published var splitRecords: [UUID: [Split]] = [:]
     @Published var splitPlans: [UUID: Split] = [:]
     var agentSavedAt: [UUID: Date] = [:]
@@ -70,6 +68,11 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
     lazy var scheduler: RunScheduler = {
         precondition(host == nil, "a worker's scheduler calls go to its host")
         return RunScheduler(host: self)
+    }()
+    // Sub-rooms' hidden chats, places in line, join turns and Stop (SplitScheduler.swift); like `scheduler`, only the host has one.
+    lazy var splits: SplitScheduler = {
+        precondition(host == nil, "a worker's split calls go to its host")
+        return SplitScheduler(host: self)
     }()
     // For the open chat (a worker: always its own chat).
     var running: Bool {
@@ -1235,7 +1238,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost {
         guard id != Self.legacyHistoryRoom else { return L("이전 기록은 읽기 전용이에요.", "Archived history is read only.") }
         if runningRooms.contains(id) { return L("이 대화는 아직 답하는 중이에요.", "This chat is still answering.") }
         // Places kept for approved sub-rooms count for every other chat; a sub-room only needs a free place.
-        let kept = conversation(id).subOf == nil ? subWaiting.count : 0
+        let kept = conversation(id).subOf == nil ? splits.subWaiting.count : 0
         guard runningRooms.count + kept < Self.maxRunning, !importingMaterials else {
             return L("동시에 \(Self.maxRunning)개 대화까지 답할 수 있어요. 하나가 끝나면 보낼 수 있어요.",
                      "Up to \(Self.maxRunning) chats can answer at once. Send when one finishes.")

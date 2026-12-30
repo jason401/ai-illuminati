@@ -188,123 +188,6 @@ extension Discussion {
         return Array(team.prefix(count))
     }
 
-    // A hidden chat for part `part` of split `split` (on the main thread): attached to the main room like a meeting, with
-    // the main room's lock and full auto setting; it writes only its own work tree, the main repository is read only.
-    func openSubRoom(_ part: Split.Part, split: Split, turn: UUID) {
-        guard let tree = part.tree, var project = try? ProjectProcess.inspect(tree.path) else { return }
-        let main = conversation(split.room)
-        project.id = main.workspace?.project?.id   // the work tree belongs to the main room's project
-        var room = Conversation(id: part.room)
-        room.title = L("하위방 \(part.n): ", "Sub-room \(part.n): ") + String(part.goal.prefix(40))
-        room.meetingOf = MeetingLink(room: split.room, turn: turn)
-        room.subOf = SubRoomLink(room: split.room, split: split.id, n: part.n)
-        room.enterpriseLock = main.enterpriseLock
-        room.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: tree.path, directory: true, writable: true), WorkspaceRoot(path: split.repo, directory: true)],
-                                          project: project, fullAuto: main.workspace?.fullAuto)
-        var config = ChatConfiguration()
-        config.mode = 0; config.modeVersion = 2; config.soloAccountID = part.account
-        room.configuration = config
-        conversations.append(room)
-        ChatStore.save(room)
-        navigation.childrenClosed.remove(split.room)
-    }
-
-    // A sub-room's turn, or a place in line for one (main thread). Sub-rooms keep the places they were approved with:
-    // waiting ones count against other chats and TODOs (startTurn, maxAnswering), never against each other.
-    func queueSub(_ room: UUID, question: String) {
-        subWaiting.removeAll { $0.room == room }
-        subWaiting.append((room, question))
-        drainSubs()
-    }
-    func drainSubs() {
-        guard host == nil else { return }
-        while let next = subWaiting.first, runningRooms.count < Self.maxRunning, !importingMaterials {
-            subWaiting.removeFirst()
-            guard let link = conversation(next.room).subOf, conversations.contains(where: { $0.id == next.room }) else { continue }
-            let account = conversation(next.room).configuration?.soloAccountID
-            if let reason = startTurn(room: next.room, question: next.question, mentioned: account.map { [$0] } ?? [], forced: .work) {
-                SplitStore.shared.changePart(link) { $0.state = .failed; $0.error = reason; $0.live = false }
-            } else {
-                SplitStore.shared.changePart(link) { $0.state = .running; $0.live = true; $0.question = nil; $0.error = nil; $0.started = Date(); $0.finished = nil }
-            }
-        }
-    }
-
-    // A chat's turn ended (main thread, after its queue had its go): a sub-room's part ends with it, a main room
-    // stopped stops its sub-rooms, and a main room whose sub-rooms all ended gets its join turn.
-    func splitTurnEnded(_ room: UUID, stopped: Bool) {
-        guard host == nil else { return }
-        if let link = conversation(room).subOf {
-            if !runningRooms.contains(room) {
-                let error = conversation(room).turns.last?.error
-                SplitStore.shared.changePart(link) { part in
-                    part.live = false
-                    part.finished = part.finished ?? Date()
-                    if part.state == .running {
-                        if stopped { part.state = .cancelled }
-                        else { part.state = .failed; part.error = error ?? "The sub-room's turn ended without sub_report." }
-                    }
-                }
-            }
-            checkJoin(link.room)
-        } else if stopped {
-            stopSplits(of: room, why: L("메인방을 멈춰서 하위방도 멈췄어요.", "The main room was stopped, so its sub-rooms stopped too."))
-        } else {
-            checkJoin(room)
-        }
-        drainSubs()
-        for waiting in joinWaiting where waiting != room { checkJoin(waiting) }
-    }
-
-    // Stop goes down to the sub-rooms: each running or waiting one stops, its work tree stays, and the split waits for the
-    // user (Continue or Discard on the card; no join turn meanwhile).
-    func stopSplits(of main: UUID, why: String) {
-        var stoppedAny = false
-        for split in SplitStore.shared.splits(main) where split.active {
-            for part in split.parts {
-                stopSub(part.room)
-                if !part.ended { stoppedAny = true }
-            }
-            SplitStore.shared.change(main, split.id) { s in
-                s.paused = true
-                for i in s.parts.indices where !s.parts[i].ended { s.parts[i].state = .cancelled }
-            }
-        }
-        if stoppedAny {
-            splitCard(main, headline: L("하위방 멈춤 · 작업 폴더는 남김", "Sub-rooms stopped · work trees kept"),
-                      text: why + "\n\n" + L("작업 폴더와 브랜치는 그대로 있어요. 이어하기 또는 버리기를 고를 수 있어요.", "Their work trees and branches stay. You can continue or discard them."))
-        }
-    }
-    func stopSub(_ room: UUID) {
-        subWaiting.removeAll { $0.room == room }
-        change(room, save: true) { $0.queued = nil }
-        if runningRooms.contains(room), let token = runToken(room) { stoppingRooms.insert(room); token.cancel() }
-    }
-
-    // Once per split: every part ended (reported, blocked, failed, cancelled), no sub-room answering, the main room not
-    // answering and its AI not told yet (delegate_result). Marked in the record before the turn starts, so a second
-    // report or a restart never adds another; without a free place it is tried again when one frees.
-    func checkJoin(_ main: UUID) {
-        guard host == nil, conversations.contains(where: { $0.id == main }) else { joinWaiting.remove(main); return }
-        guard !runningRooms.contains(main) else { return }
-        for split in SplitStore.shared.splits(main) where !split.closed && !split.joinAdded && !split.delivered && !split.paused && split.finished {
-            guard split.parts.contains(where: { $0.state != .merged }),
-                  !split.parts.contains(where: { part in runningRooms.contains(part.room) || subWaiting.contains { $0.room == part.room } }) else { continue }
-            SplitStore.shared.change(main, split.id) { $0.joinAdded = true }
-            let question = L("하위 작업 결과가 도착했어요. 합쳐 주세요.", "The sub-rooms' results have arrived. Please merge them.")
-            let extra = "[Sub-rooms ended]\n" + split.report() + "\nMerge each reported part with git_merge_sub, run the full test, then git_push. delegate_result gives the same."
-            if startTurn(room: main, question: question, forced: .work, extra: extra) != nil {
-                SplitStore.shared.change(main, split.id) { $0.joinAdded = false }
-                joinWaiting.insert(main)
-            } else {
-                SplitStore.shared.change(main, split.id) { $0.delivered = true }
-                joinWaiting.remove(main)
-            }
-            return
-        }
-        joinWaiting.remove(main)
-    }
-
     // A note on the main room's latest message (main thread or not): the split's card, stops, restart findings.
     func splitCard(_ main: UUID, headline: String, text: String, failed: Bool = false) {
         let apply = {
@@ -326,11 +209,11 @@ extension Discussion {
         SplitStore.shared.change(main, id) { $0.paused = false; $0.delivered = false; $0.joinAdded = false }
         for part in parts {
             SplitStore.shared.changePart(SubRoomLink(room: main, split: id, n: part.n)) { $0.state = .ready }
-            queueSub(part.room, question: part.state == .failed
+            splits.queueSub(part.room, question: part.state == .failed
                 ? L("끝나지 않은 하위 작업을 이어서 하고, 끝나면 sub_report로 보고해 주세요.", "Please continue the sub-room's unfinished work and end with sub_report.")
                 : L("멈췄던 하위 작업을 이어서 해 주세요.", "Please continue the sub-room's work that was stopped."))
         }
-        checkJoin(main)
+        splits.checkJoin(main)
     }
     func canRestart(_ part: Split.Part) -> Bool { part.restartable && conversations.contains { $0.id == part.room } }
     func canResume(_ split: Split) -> Bool { split.parts.contains(where: canRestart) }
@@ -660,7 +543,7 @@ public final class DelegateLink: ToolProvider {
                           + L(". 충돌을 풀고 git_commit으로 커밋한 뒤 다시 sub_report 해 주세요.", ". Resolve them, commit with git_commit and sub_report again.")
                     SplitStore.shared.changePart(link) { $0.state = .ready; $0.conflicts = conflicts.isEmpty ? nil : conflicts; $0.sha = nil }
                     SplitStore.shared.change(main, current.id) { $0.paused = false; $0.delivered = false }
-                    onMain { host.queueSub(part.room, question: ask) }
+                    onMain { host.splits.queueSub(part.room, question: ask) }
                     return text("Main merged into sub-room \(n)'s branch" + (conflicts.isEmpty ? "." : "; conflicts left for it: " + conflicts.joined(separator: ", ")) + " It runs again; wait with delegate_result.")
                 } catch { return toolFailure(error.localizedDescription) }
             default:   // git_merge_sub
@@ -704,10 +587,10 @@ public final class DelegateLink: ToolProvider {
         let made = split
         let show = {
             let turnID = turn ?? host.conversation(main).turns.last?.id ?? UUID()
-            for part in made.parts where part.state == .ready { host.openSubRoom(part, split: made, turn: turnID) }
+            for part in made.parts where part.state == .ready { host.splits.openSubRoom(part, split: made, turn: turnID) }
             host.splitCard(main, headline: L("하위 작업 나눔 · ", "Work split · ") + (made.auto ? L("자동 승인됨", "approved automatically") : L("승인됨", "approved")),
                            text: plan + (made.auto ? "\n\n" + L("완전 자동이라 자동 승인됐어요.", "Approved automatically (full auto).") : ""))
-            for part in made.parts where part.state == .ready { host.queueSub(part.room, question: Discussion.subQuestion(part)) }
+            for part in made.parts where part.state == .ready { host.splits.queueSub(part.room, question: Discussion.subQuestion(part)) }
         }
         if Thread.isMainThread { show() } else { DispatchQueue.main.sync(execute: show) }
         let after = SplitStore.shared.split(main, id) ?? made

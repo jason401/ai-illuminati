@@ -229,13 +229,13 @@ public final class CoordinatorLink: ToolProvider {
     }
 
     // Why a step may not run now beside the others: as many running as allowed, or a running or in-review (not merged yet)
-    // step whose scope overlaps (its files would conflict at the merge). nil: it may.
-    static func refusal(_ id: String, in ledger: Ledger) -> String? {
+    // step whose scope overlaps (its files would conflict at the merge) somewhere other than the shared files. nil: it may.
+    static func refusal(_ id: String, in ledger: Ledger, shared: Set<String> = []) -> String? {
         guard let step = ledger.step(id) else { return "No step \(id)." }
         let running = ledger.steps.filter { $0.state == .running }
         if running.count >= Ledger.mostRunning { return "\(running.count) steps run already (at most \(Ledger.mostRunning)): hand this out after one ends." }
         for other in ledger.steps where other.id != id && (other.state == .running || (other.state == .review && other.merged == nil)) {
-            guard let (mine, theirs) = Scope.firstOverlap(step.scope, other.scope) else { continue }
+            guard let (mine, theirs) = Scope.firstOverlap(step.scope, other.scope, shared: shared) else { continue }
             if step.onMain || other.onMain {
                 let main = step.onMain ? id : other.id
                 return "\(main) works in the main work tree and runs alone (\(other.id) \(other.state.rawValue)). Dispatch \(id) after \(other.id) is merged."
@@ -291,7 +291,10 @@ public final class CoordinatorLink: ToolProvider {
         guard ledger.paused == nil else { throw ProjectError.make("The coordinator is paused (\(ledger.paused ?? "")); the user's next message lets it go on.") }
         guard [.planned, .failed].contains(step.state) else { throw ProjectError.make("\(id) is \(step.state.rawValue): only a planned or failed step is handed out.") }
         guard step.attempts < Ledger.mostAttempts else { throw ProjectError.make("\(id) failed \(step.attempts) times and is not handed out again. Change the plan: a different step, or drop it.") }
-        if let why = Self.refusal(id, in: ledger) { throw ProjectError.make(why) }
+        // Read now from the main work tree, so an edit of the list counts from the next dispatch.
+        let shared = Scope.shared(root: room.project.root)
+        let ignored = shared.ignored.isEmpty ? "" : " Note: \(Scope.sharedList) ignores \(shared.ignored.joined(separator: ", ")) (only exact files are shared)."
+        if let why = Self.refusal(id, in: ledger, shared: shared.files) { throw ProjectError.make(why + ignored) }
         let slots = "No answering place is free for an agent now (two stay for the user's chats). You are woken when a running agent ends; hand it out then."
         guard main({ chats.freeAgentSlots }) > 0 else { throw ProjectError.make(slots) }
         let mainHead = try ProjectProcess.git(["rev-parse", "HEAD"], root: room.project.root)
@@ -322,7 +325,7 @@ public final class CoordinatorLink: ToolProvider {
             let saved = try store.update { l in
                 guard l.paused == nil, l.room == coordinator, available(l, for: "dispatch", item: step.item, mainStep: step.onMain) else { throw ProjectError.make("Plan changed.") }
                 // Again inside the save: two dispatches at once never both pass.
-                if let why = Self.refusal(id, in: l) { throw ProjectError.make(why) }
+                if let why = Self.refusal(id, in: l, shared: shared.files) { throw ProjectError.make(why + ignored) }
                 guard (l.step(id)?.attempts ?? 0) < Ledger.mostAttempts else { throw ProjectError.make("\(id) failed \(Ledger.mostAttempts) times and is not handed out again.") }
                 if l.step(id)?.state == .failed { try l.move(id, to: .planned) }
                 try l.move(id, to: .running)
@@ -344,8 +347,8 @@ public final class CoordinatorLink: ToolProvider {
         }
         if let refused { throw ProjectError.make(refused) }
         center.noteActed(room: coordinator)
-        if tree == nil { return Self.reply("\(id) handed to its agent in the main work tree (it runs alone). You are woken when it ends; end this answer.") }
-        return Self.reply("\(id) handed to its agent (work tree \(tree?.branch ?? "")). You are woken when it ends. Hand out other steps whose scopes do not overlap now, or end this answer.")
+        if tree == nil { return Self.reply("\(id) handed to its agent in the main work tree (it runs alone). You are woken when it ends; end this answer." + ignored) }
+        return Self.reply("\(id) handed to its agent (work tree \(tree?.branch ?? "")). You are woken when it ends. Hand out other steps whose scopes do not overlap now, or end this answer." + ignored)
     }
 
     // A step in review into the main work tree: strict (nothing outside its scope), conflicts checked against main as it is

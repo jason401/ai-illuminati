@@ -1,0 +1,7 @@
+# Shared files (docs/COORDINATOR.md "Shared files"): coordinator steps whose scopes overlap only on these run at the same
+# time; git merges most added lines, and a real conflict comes back as a planned step for its agent to resolve.
+# One repo-relative file per line. Exact files only: folder and glob lines are ignored.
+CHANGELOG.md
+docs/USAGE.md
+tools/test_map.txt
+tools/tests/mode2.swift   # runTest lines: every new test registers here

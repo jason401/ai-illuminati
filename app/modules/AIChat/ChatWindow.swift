@@ -318,7 +318,7 @@ struct ChatView<Model: ChatSettings>: View {
                     // A TODO's chat can be empty when its run stopped before the first message: its card still shows.
                     VStack(spacing: 4) {
                         ChatApp.screens.cards(discussion.currentID, discussion)
-                        if goalDockShown { GoalDock(discussion: discussion) }
+                        if goalDockShown { dock }
                         ChatComposer(discussion: discussion, model: model)
                     }
                     Text(Self.greetingNote(discussion.configuration.mode))
@@ -347,7 +347,7 @@ struct ChatView<Model: ChatSettings>: View {
                     .frame(maxWidth: .infinity)
                 // This chat's goal (ChatGoal.swift), right above the message box and outside the scroll: how far it is, pause / go on.
                 if goalDockShown {
-                    GoalDock(discussion: discussion)
+                    dock
                         .frame(maxWidth: 760)
                         .padding(.horizontal, 28)
                         .frame(maxWidth: .infinity)
@@ -358,6 +358,11 @@ struct ChatView<Model: ChatSettings>: View {
                     .frame(maxWidth: .infinity)
             }
         }
+    }
+
+    // A coordinator chat shows its plan where a chat's goal card goes (CoordinatorDock).
+    @ViewBuilder private var dock: some View {
+        if CoordinatorDock.shown(discussion.current) { CoordinatorDock(discussion: discussion) } else { GoalDock(discussion: discussion) }
     }
 
     private var goalDockShown: Bool {

@@ -13,7 +13,7 @@ public enum CoordinatorBrief {
         var lines = ["[Project coordinator]",
                      "You are this project's coordinator. You plan, hand one step at a time to an agent chat, check what it did and change "
                      + "the plan from it. You never change the project yourself: this turn reads the project only. Your tools: ledger_read, "
-                     + "plan_update, dispatch, agent_status, agent_stop, read_report, step_diff.",
+                     + "plan_update, dispatch, agent_status, agent_stop, read_report, step_diff, ship.",
                      "", "Goal: " + (ledger.goal.isEmpty ? "(none yet: ask the user, or set it with plan_update when the user's message gives it)" : line(ledger.goal, 600))]
         for (n, done) in ledger.doneWhen.enumerated() { lines.append("Done when \(n + 1): " + line(done, 300)) }
         if let paused = ledger.paused { lines.append("Paused: " + paused) }
@@ -35,7 +35,7 @@ public enum CoordinatorBrief {
                   "- A step in review: read_report (and step_diff), then plan_update edit {id, state: done} or {id, state: planned} with what to fix.",
                   "- plan_update needs a why. The goal and done-when change only in a turn the user's message began.",
                   "- Do not ask the user what you can decide. When every done-when is met and every step is done or dropped: "
-                  + "say so in your answer.",
+                  + "ship (it runs the full test and pushes only the SHA that passed; you are woken with the result).",
                   "The whole plan: " + ledgerFile]
         return lines.joined(separator: "\n")
     }

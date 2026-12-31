@@ -11,7 +11,7 @@ public final class CoordinatorLink: ToolProvider {
     var center: CoordinatorCenter { CoordinatorCenter.shared }
     public var active: Bool { CoordinatorCenter.enabled }
     public func tools() -> [[String: Any]] { [] }
-    static let names: Set<String> = ["ledger_read", "plan_update", "dispatch", "agent_status", "agent_stop", "read_report", "step_diff"]
+    static let names: Set<String> = ["ledger_read", "plan_update", "dispatch", "agent_status", "agent_stop", "read_report", "step_diff", "ship"]
     static let diffLimit = 20_000
 
     private func main<T>(_ work: () throws -> T) rethrows -> T { Thread.isMainThread ? try work() : try DispatchQueue.main.sync(execute: work) }
@@ -46,6 +46,8 @@ public final class CoordinatorLink: ToolProvider {
              "inputSchema": stepArg],
             ["name": "step_diff", "description": "Read a step's changes from Git. step (its base to its commit) or range (sha, sha..sha, sha..HEAD); mode: diff (default), log, stat; paths: only these. Read only, cut at 20000 characters.",
              "inputSchema": ["type": "object", "properties": ["step": string, "range": string, "mode": ["type": "string", "enum": ["diff", "log", "stat"]], "paths": strings], "additionalProperties": false]],
+            ["name": "ship", "description": "When every step is done or dropped and the done-when is met: the app checks the work tree is clean, runs the project's full test command (test) and pushes exactly the SHA that passed. It runs in the background; you are woken with the result (a gate event). Agents never push.",
+             "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]],
         ]
     }
 
@@ -62,6 +64,7 @@ public final class CoordinatorLink: ToolProvider {
             case "agent_status": return status(ledger, only: Self.text(arguments, "step"))
             case "agent_stop": return try stop(Self.text(arguments, "step"), why: Self.text(arguments, "why"), coordinator: context.room, store: store)
             case "read_report": return try report(Self.text(arguments, "step"), ledger: ledger, root: room.project.root)
+            case "ship": return try ship(room: room, coordinator: context.room, store: store, ledger: ledger)
             default: return try diff(arguments, ledger: ledger, root: room.project.root)
             }
         } catch { return ProjectTools.failure(error.localizedDescription) }
@@ -88,7 +91,7 @@ public final class CoordinatorLink: ToolProvider {
         for edit in edits where Self.text(edit, "state") == "done" {
             let id = Self.text(edit, "id")
             guard let step = before?.step(id), step.state == .review, let base = step.base else { continue }
-            let check = try AgentCheck.compute(root: room.project.root, base: base, scope: step.scope)
+            let check = try AgentCheck.compute(root: room.project.root, base: base, head: step.commit ?? "HEAD", scope: step.scope)
             guard !check.commits.isEmpty else { throw ProjectError.make("\(id) cannot be done: Git shows no commit after its base. Nothing was changed.") }
             guard check.outside.isEmpty else { throw ProjectError.make("\(id) cannot be done: it changed files outside its scope (\(check.outside.prefix(10).joined(separator: ", "))). Mark it planned with what to fix, or widen the scope of a new step. Nothing was changed.") }
             checks[id] = check
@@ -113,7 +116,7 @@ public final class CoordinatorLink: ToolProvider {
                     guard l.steps[i].state == .review else { throw ProjectError.make("\(id) is \(l.steps[i].state.rawValue): only a step in review is marked done or planned. Nothing was changed.") }
                     if state == "done" {
                         guard let check = checks[id] else { throw ProjectError.make("\(id) could not be checked. Nothing was changed.") }
-                        l.steps[i].commit = check.commits.last
+                        if l.steps[i].commit == nil { l.steps[i].commit = check.commits.last }
                         try l.move(id, to: .done)
                     } else { try l.move(id, to: .planned) }
                     done.append("\(id) → \(state)")
@@ -151,6 +154,9 @@ public final class CoordinatorLink: ToolProvider {
                 ?? chats.agentRoom(project: room.project, title: "\(id) \(step.title)", coordinator: coordinator, step: id, lock: room.lock)
             let run = UUID()
             let saved = try store.update { l in
+                // Again inside the save: two dispatches at once never both pass.
+                if let busy = l.steps.first(where: { $0.state == .running }) { throw ProjectError.make("\(busy.id) is still running: one step at a time.") }
+                guard (l.step(id)?.attempts ?? 0) < Ledger.mostAttempts else { throw ProjectError.make("\(id) failed \(Ledger.mostAttempts) times and is not handed out again.") }
                 if l.step(id)?.state == .failed { try l.move(id, to: .planned) }
                 try l.move(id, to: .running)
                 guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
@@ -170,6 +176,18 @@ public final class CoordinatorLink: ToolProvider {
         if let refused { throw ProjectError.make(refused) }
         center.noteActed(room: coordinator)
         return Self.reply("\(id) handed to its agent. You are woken when it ends; end this answer now unless something else needs doing.")
+    }
+
+    // The checks that need no lock or test are made now, so a plain mistake comes back at once; the gate makes them again.
+    private func ship(room: CoordinatorRoom, coordinator: UUID, store: LedgerStore, ledger: Ledger) throws -> [String: Any] {
+        try CoordinatorShip.allDone(store)
+        guard !CoordinatorShip.running(room.project.groupKey) else { throw ProjectError.make("A ship is already running for this project.") }
+        try store.update { $0.events.append(LedgerEvent(kind: .gate, text: "ship started", seen: true)) }
+        DispatchQueue.global(qos: .utility).async {
+            _ = CoordinatorShip.ship(project: room.project, store: store, room: coordinator, fullAuto: room.fullAuto)
+        }
+        center.noteActed(room: coordinator)
+        return Self.reply("Ship started: the full test runs, then the tested SHA is pushed if it passed. End this answer; you are woken with the result.")
     }
 
     private func status(_ ledger: Ledger, only: String) -> [String: Any] {
@@ -201,7 +219,7 @@ public final class CoordinatorLink: ToolProvider {
         guard let step = ledger.step(id) else { throw ProjectError.make("No step \(id).") }
         var lines: [String] = []
         if let base = step.base {
-            let check = try AgentCheck.compute(root: root, base: base, scope: step.scope)
+            let check = try AgentCheck.compute(root: root, base: base, head: step.commit ?? "HEAD", scope: step.scope)
             if !check.outside.isEmpty { lines.append("WARNING: files changed outside the scope: " + check.outside.joined(separator: ", ")) }
             if check.dirty { lines.append("WARNING: uncommitted changes are left in the project.") }
             lines.append("Git after base \(base.prefix(9)): \(check.commits.count) commit(s) \(check.commits.map { String($0.prefix(9)) }.joined(separator: " ")); changed: \(check.changed.joined(separator: ", "))")
@@ -235,7 +253,7 @@ public final class CoordinatorLink: ToolProvider {
         let args: [String]
         switch Self.text(arguments, "mode") {
         case "log": args = ["log", "--oneline", "--no-color", range.contains("..") ? range : range + "^!"]
-        case "stat": args = ["show", "--stat", "--no-color", "--format=%h %s", range.contains("..") ? String(range.split(separator: ".").last ?? "") : range]
+        case "stat": args = range.contains("..") ? ["diff", "--stat", "--no-color", "--no-ext-diff", range] : ["show", "--stat", "--no-color", "--format=%h %s", range]
         default: args = ["diff", "--no-color", "--no-ext-diff", range.contains("..") ? range : range + "^!"]
         }
         let out = try ProjectProcess.git(args + (paths.isEmpty ? [] : ["--"] + paths), root: root)

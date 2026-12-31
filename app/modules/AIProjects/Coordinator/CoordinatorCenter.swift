@@ -23,6 +23,8 @@ public final class CoordinatorCenter: ObservableObject {
     public weak var chats: CoordinatorChats?
     // An agent's turn ended (main thread, after its chat left the answering places): the run and its room.
     public var onFinished: ((Running) -> Void)?
+    // A ship ended (CoordinatorShip, any thread): the project's groupKey; its coordinator is woken to read the gate event.
+    public var onGate: ((String) -> Void)?
     // The ledgers by project groupKey, for the plan panel; updated on the main thread after every save.
     @Published public private(set) var ledgers: [String: Ledger] = [:]
     private var published: [String: Int] = [:]       // main thread: the newest revision shown per project
@@ -114,6 +116,12 @@ public final class CoordinatorCenter: ObservableObject {
         try ledger.move(id, to: .failed)
         if let i = ledger.steps.firstIndex(where: { $0.id == id }) { ledger.steps[i].lastFailure = "lost: the app stopped while it ran (not counted)" }
         ledger.events.append(LedgerEvent(kind: .lost, step: id, text: "lost when the app stopped; not counted as a failure"))
+    }
+
+    // The plan panel opened (main thread): the saved ledger, shown before any change of this session. A later save is newer.
+    public func refresh(project: String) {
+        guard ledgers[project] == nil, let ledger = store(project: project).load() else { return }
+        ledgers[project] = ledger
     }
 
     public func store(project: String) -> LedgerStore {

@@ -33,7 +33,14 @@ final class CoordinatorChatsApp: CoordinatorChats {
     func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID {
         guard let host else { preconditionFailure("CoordinatorChatsApp without its host") }
         let room = host.addProjectChat(project, title: title, open: false, lock: lock)
-        host.change(room, save: true) { $0.coordinatorAgent = CoordinatorAgentLink(room: coordinator, step: step) }
+        // Attached like a sub-room (meetingOf): listed under the coordinator chat, read only for the user, deleted with it;
+        // full auto as the coordinator chat, so its commands need no card when the coordinator's do not.
+        let fullAuto = host.conversations.first { $0.id == coordinator }?.workspace?.fullAuto
+        host.change(room, save: true) { c in
+            c.coordinatorAgent = CoordinatorAgentLink(room: coordinator, step: step)
+            c.meetingOf = MeetingLink(room: coordinator, turn: host.conversation(coordinator).turns.last?.id ?? UUID())
+            c.workspace?.fullAuto = fullAuto
+        }
         return room
     }
 
@@ -50,6 +57,9 @@ final class CoordinatorChatsApp: CoordinatorChats {
         // The lead and reviewer the same way a TODO's crew is picked (usage, lock, automatic picks).
         let lock = host.lock(of: room)
         guard let crew = host.crew(lock: lock, allowed: [], local: false) else { return host.noCrew([], lock: lock) }
+        // Full auto as the coordinator chat is now (the user may have turned it off since this agent chat was made).
+        let fullAuto = host.conversations.first { $0.id == link.room }?.workspace?.fullAuto
+        if chat.workspace?.fullAuto != fullAuto { host.change(room, save: true) { $0.workspace?.fullAuto = fullAuto } }
         let members = [crew.lead.id] + (review ? crew.reviewer.map { [$0.id] } ?? [] : [])
         host.setCrew(room: room, members: members, lead: crew.lead.id)
         guard CoordinatorCenter.shared.register(run: run, room: room, step: link.step, project: project.groupKey) else {
@@ -87,6 +97,6 @@ final class CoordinatorChatsApp: CoordinatorChats {
         guard chat.coordinatorOf != nil, let project = chat.workspace?.project else { return nil }
         let open = chat.turns.last.flatMap { $0.answeredAt == nil ? $0 : nil }
         return CoordinatorRoom(project: project, openTurn: open?.id, userStarted: open.map { !CoordinatorBrief.isWake($0.question) } ?? false,
-                               lock: chat.enterpriseLock)
+                               lock: chat.enterpriseLock, fullAuto: chat.workspace?.isFullAuto == true)
     }
 }

@@ -34,7 +34,7 @@ final class CoordinatorScheduler {
     private var flushing = false
     private var woken: Set<UUID> = []            // the coordinator chat's open turn is a wake
     private var quiet: [UUID: Int] = [:]         // woken turns in a row that changed nothing
-    private var waitingBusy: Set<UUID> = []      // a step went back because another chat was changing the project
+    private var waitingBusy: [UUID: UUID] = [:]  // coordinator chat → its agent chat that found the project busy (another chat's end frees it)
     private var requests: [UUID: String] = [:]   // a needs-you line for the coordinator chat, put on its last turn when it is idle
     private var timers: [UUID: UUID] = [:]
 
@@ -80,7 +80,7 @@ final class CoordinatorScheduler {
         switch outcome {
         case .ignored: return
         case .waitUsage: wakeAtReset(room)
-        case .waitBusy: waitingBusy.insert(room); schedule(room, after: Self.retryDelay)
+        case .waitBusy: waitingBusy[room] = ended.room; schedule(room, after: Self.retryDelay)
         case .failed(let gaveUp):
             wake(room)   // first, so the needs-you line goes on the woken turn (the Inbox reads the chat's last turn)
             if gaveUp, let s = store.load()?.step(ended.step) {
@@ -89,6 +89,11 @@ final class CoordinatorScheduler {
             }
         case .review, .stopped: wake(room)
         }
+    }
+
+    // A ship ended (CoordinatorCenter.onGate, main thread): the coordinator reads the gate event in its next turn.
+    func gateEnded(project: String) {
+        if let room = coordinatorRoom(project: project) { wake(room) }
     }
 
     // A run ended in any chat (RunScheduler.runFinished, main thread): a woken turn's stall count, a needs-you line waiting for
@@ -117,7 +122,10 @@ final class CoordinatorScheduler {
             _ = center.takeActed(room: room)   // the user's turn: its changes do not count for a later wake
         }
         if let text = requests[room], !host.runningRooms.contains(room), !wanted.contains(room) { putRequest(room, text) }
-        if !waitingBusy.isEmpty { wanted.formUnion(waitingBusy); waitingBusy = [] }
+        // Another chat ended (not the agent that found the project busy, nor its coordinator): the writer may be done.
+        for (coordinator, agent) in waitingBusy where room != agent && room != coordinator {
+            waitingBusy[coordinator] = nil; wanted.insert(coordinator)
+        }
         if !wanted.isEmpty { gather() }
     }
 
@@ -150,7 +158,7 @@ final class CoordinatorScheduler {
         // Still answering: afterRun wakes it. No free place: afterRun of any chat, or the retry.
         if host.runningRooms.contains(room) { return }
         guard host.hasWorkSlot else { schedule(room, after: Self.retryDelay); return }
-        wanted.remove(room)
+        wanted.remove(room); timers[room] = nil; waitingBusy[room] = nil
         let news = ledger.events.filter { !$0.seen }.suffix(8).map { "\($0.kind.rawValue)\($0.step.map { " " + $0 } ?? ""): \($0.text.prefix(160))" }
         let question = CoordinatorBrief.wakeMark + " " + (news.isEmpty ? "Check the plan and go on." : news.joined(separator: " · "))
         if host.startTurn(room: room, question: question, mentioned: [], images: [], forced: .one, extra: "") != nil {
@@ -202,7 +210,8 @@ final class CoordinatorScheduler {
                 _ = try? store.update { try CoordinatorCenter.lose(&$0, step: step.id) }
                 changed = true
             }
-            if changed { wake(chat.id) }
+            // Also what the app quit before the coordinator read: a report, a step in review, a usage or busy wait.
+            if changed || ledger.events.contains(where: { !$0.seen }) || ledger.steps.contains(where: { $0.state == .review }) { wake(chat.id) }
         }
     }
 }

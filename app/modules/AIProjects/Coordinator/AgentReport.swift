@@ -71,10 +71,11 @@ public struct AgentCheck: Codable, Equatable {
     public var outside: [String]
     public var dirty: Bool
 
-    public static func compute(root: String, base: String, scope: [String], token: DebateCancellation? = nil) throws -> AgentCheck {
+    // `head`: the step's own commit once it is known, so later work of other steps never counts as this one's.
+    public static func compute(root: String, base: String, head: String = "HEAD", scope: [String], token: DebateCancellation? = nil) throws -> AgentCheck {
         func git(_ args: [String]) throws -> String { try ProjectProcess.git(args, root: root, token: token) }
-        let commits = try git(["rev-list", "--reverse", base + "..HEAD"]).split(whereSeparator: \.isNewline).map(String.init)
-        let changed = try git(["diff", "-z", "--name-only", "--no-renames", base + "..HEAD"]).split(separator: "\0").map(String.init).filter { !$0.isEmpty }
+        let commits = try git(["rev-list", "--reverse", base + ".." + head]).split(whereSeparator: \.isNewline).map(String.init)
+        let changed = try git(["diff", "-z", "--name-only", "--no-renames", base + ".." + head]).split(separator: "\0").map(String.init).filter { !$0.isEmpty }
         let dirty = !(try git(["status", "--porcelain"])).isEmpty
         return AgentCheck(commits: commits, changed: changed, outside: changed.filter { !Scope.matches($0, scope) }, dirty: dirty)
     }

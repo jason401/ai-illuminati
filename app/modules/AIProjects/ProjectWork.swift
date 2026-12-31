@@ -941,6 +941,21 @@ public final class GitLink: ToolProvider {
         guard try git(["status", "--porcelain"]).isEmpty else { throw ProjectError.make(L("커밋하지 않은 변경이 있어 받지 않았어요.", "There are uncommitted changes; nothing pulled.")) }
         return try git(["pull", "--ff-only", "--no-rebase", binding.remote, "main"], timeout: 180)
     }
+    static func pushable(_ branch: String) -> Bool {
+        branch == "main" || branch.hasPrefix("feature/") || branch.hasPrefix("codex/") || branch.hasPrefix("fix/")
+    }
+    // The coordinator's push gate (CoordinatorShip), holding the repository lock: pushes exactly `sha` to `branch`, only while
+    // that branch is checked out at that SHA, and checks the remote has it. No card, as git_push.
+    static func pushVerified(_ binding: ProjectBinding, sha: String, branch: String, token: DebateCancellation?) throws -> String {
+        func git(_ argv: [String], timeout: TimeInterval = 120) throws -> String { try ProjectWork.git(argv, root: binding.root, token: token, timeout: timeout) }
+        guard pushable(branch), try git(["branch", "--show-current"]) == branch, try git(["rev-parse", "HEAD"]) == sha else {
+            throw ProjectError.make("HEAD or the branch changed after the test; nothing was pushed.")
+        }
+        let output = try git(["push", binding.remote, sha + ":refs/heads/" + branch], timeout: 180)
+        let remote = try git(["ls-remote", binding.remote, "refs/heads/" + branch], timeout: 60).split(separator: "\t").first.map(String.init)
+        guard remote == sha else { throw ProjectError.make("The remote does not show \(sha.prefix(9)) on \(branch) after the push.") }
+        return output
+    }
     private func execute(_ name: String, _ args: [String: Any], _ run: ProjectRun, _ generation: Int, app: Bool = false) throws -> String {
         func git(_ argv: [String], timeout: TimeInterval = 120) throws -> String { try run.validate(generation); return try ProjectWork.git(argv, root: run.binding.root, token: run.attempt, timeout: min(timeout, run.deadline.timeIntervalSinceNow)) }
         func clean() throws { guard try git(["status", "--porcelain"]).isEmpty else { throw ProjectError.make("Working tree is not clean; preserve edits and do not pull/switch/stash.") } }
@@ -1000,7 +1015,7 @@ public final class GitLink: ToolProvider {
             run.committed = true; return result
         case "git_push":
             let branch = try git(["branch", "--show-current"])
-            guard branch == "main" || branch.hasPrefix("feature/") || branch.hasPrefix("codex/") || branch.hasPrefix("fix/") else { throw ProjectError.make("Push supports main or a feature/fix/codex branch. Use the publish tool for stable.") }
+            guard Self.pushable(branch) else { throw ProjectError.make("Push supports main or a feature/fix/codex branch. Use the publish tool for stable.") }
             if run.deferPush && !app {
                 run.pushWanted = true
                 let first = run.reviewPending?() == true
@@ -1040,32 +1055,21 @@ public final class GitLink: ToolProvider {
             return try git(name == "git_branch" ? ["switch", "-c", branch] : ["switch", branch])
         case "project_run":
             guard let selected = args["name"] as? String else { throw ProjectError.make("Choose a registered command name.") }
-            let url = URL(fileURLWithPath: run.binding.root).appendingPathComponent(".ai-illuminati.json")
-            guard url.resolvingSymlinksInPath().path.hasPrefix(run.binding.root + "/") else { throw ProjectError.make("Project config leaves the repository.") }
-            guard let data = try? Data(contentsOf: url) else {
-                throw ProjectError.make("No .ai-illuminati.json in the project yet. Create it with {\"version\":1,\"commands\":{\"\(selected)\":{\"executable\":\"/absolute/path\",\"args\":[...]}}} and call project_run again; the user approves the exact command.")
-            }
-            guard data.count < 64_000, let config = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let commands = config["commands"] as? [String: [String: Any]], let command = commands[selected],
-                  let exe = command["executable"] as? String, exe.hasPrefix("/"), let argv = command["args"] as? [String] else { throw ProjectError.make("Unknown or invalid named project command. Add it to .ai-illuminati.json (absolute executable, args array) and call project_run again.") }
+            let prepared = try ProjectCommands.prepare(selected, root: run.binding.root)
             let status = run.binding.isDocuments ? "" : try git(["status", "--short"])
-            let tree = try ProjectWork.runStamps(run.binding.root)
-            if run.fullAuto { run.note("project_run (full auto): " + exe + " " + argv.joined(separator: " ")) }
+            if run.fullAuto { run.note("project_run (full auto): " + prepared.line) }
             else {
-                let line = exe + " " + argv.joined(separator: " ")
-                try approve("프로젝트 실행 / Run project command", "Runs outside the AI sandbox as your user.\n" + run.binding.root + "\n" + line + "\n" + status,
-                            command: selected + ": " + line, same: CommandIdentity.key(executable: exe, args: argv, tree: run.binding.root, config: data, permission: "user"))
+                try approve("프로젝트 실행 / Run project command", "Runs outside the AI sandbox as your user.\n" + run.binding.root + "\n" + prepared.line + "\n" + status,
+                            command: selected + ": " + prepared.line, same: prepared.identity)
             }
-            guard try Data(contentsOf: url) == data, try ProjectWork.runStamps(run.binding.root) == tree else { throw ProjectError.make("Command changed after approval. Request it again.") }
             // "[n/m] name" lines show under the current step; their times go to project-timings for later estimates.
             let progress = RunProgress(command: selected) { text in if !run.setSub(text) { run.note(text) } }
             defer { run.setSub(nil) }
             let deadline = min(run.deadline, Date().addingTimeInterval(2700))
             do {
-                let reply = try ProjectWork.oneRun(run.binding.root, until: deadline, token: run.attempt,
-                                                   waiting: { run.note(L("project_run: 이 저장소의 다른 명령이 끝나길 기다리는 중", "project_run: waiting for another command in this repository")) }) {
-                    try ProjectProcess.run(exe, argv, cwd: run.binding.root, token: run.attempt, deadline: deadline, guarded: run.fullAuto, onLine: progress.line)
-                }
+                let reply = try ProjectCommands.run(prepared, token: run.attempt, deadline: deadline, guarded: run.fullAuto,
+                                                    waiting: { run.note(L("project_run: 이 저장소의 다른 명령이 끝나길 기다리는 중", "project_run: waiting for another command in this repository")) },
+                                                    onLine: progress.line)
                 RunTimings.record(root: run.binding.root, command: selected, progress.finish(reply.status == 0 ? "ok" : "failed", exit: reply.status))
                 return "exit=\(reply.status)\n" + reply.output
             } catch {

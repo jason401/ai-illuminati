@@ -31,7 +31,8 @@ struct ChatComposer<Model: ChatSettings>: View {
     private func meetingBar(_ link: MeetingLink) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "person.3").foregroundColor(.secondary)
-            Text(discussion.current.agentOf != nil ? L("에이전트 기록 · 읽기 전용", "Agent record · read only")
+            Text(discussion.current.coordinatorAgent != nil ? L("Coordinator의 에이전트 대화 · 읽기 전용", "Coordinator's agent chat · read only")
+                 : discussion.current.agentOf != nil ? L("에이전트 기록 · 읽기 전용", "Agent record · read only")
                  : L("회의 기록 · 읽기 전용", "Meeting record · read only")).font(.system(size: 13)).foregroundColor(.secondary)
             Spacer()
             if discussion.conversations.contains(where: { $0.id == link.room }) {

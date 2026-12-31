@@ -373,6 +373,7 @@ import AIWorkspace
                 ProjectCenter.shared.requests = [request]
             }
         }
+        if CommandLine.arguments.contains("--coordinator") { try coordinatorScene(chat: chat) }
         if let scene = ProcessInfo.processInfo.environment["CHAT_TODO_GOAL"] {
             try todoGoal(scene, chat: chat)
         }
@@ -731,4 +732,51 @@ import AIWorkspace
         view.cacheDisplay(in: view.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])!.write(to: url)
     }
+}
+
+// --coordinator: a project's coordinator chat with its plan panel above the message box, one step in each state, its agent
+// chats folded under it (CHAT_SIDEBAR=1 shows them); CHAT_COORDINATOR_OPEN=1 unfolds the plan, CHAT_COORDINATOR_PAUSED=1 pauses it.
+private func coordinatorScene(chat: Discussion) throws {
+    UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
+    let env = ProcessInfo.processInfo.environment
+    let repo = ProjectBinding(root: "/tmp/preview/AI Illuminati", common: "/tmp/preview/AI Illuminati/.git", remote: "origin", remoteURL: "")
+    var coordinator = Conversation(title: "Coordinator")
+    coordinator.workspace = WorkspaceBinding(roots: [], project: repo, fullAuto: true)
+    coordinator.coordinatorOf = repo.groupKey
+    var asked = ChatTurn(question: "Mendeley 논문 폴더 동기화: refs.bib, pdfs, notes를 프로젝트 폴더에 맞춰 줘")
+    asked.final = "계획을 S1~S6으로 나눴어. S1부터 에이전트에게 맡길게."; asked.finalBy = "Claude (School)"; asked.answeredAt = Date()
+    var woken = ChatTurn(question: CoordinatorBrief.wakeMark + " report S3: done, waits for your review.")
+    woken.final = "S3 커밋이 범위 안에 있어. 검토하고 S4를 보낼게."; woken.finalBy = "Claude (School)"; woken.answeredAt = Date()
+    coordinator.turns = [asked, woken]
+    var ledger = Ledger(project: repo.groupKey, room: coordinator.id, goal: "Mendeley 논문 폴더 동기화 (refs.bib · pdfs · notes)",
+                        doneWhen: ["refs.bib가 Mendeley 폴더와 같음", "PDF 이름 규칙대로 저장", "full test 통과"])
+    let titles = ["refs.bib 읽기", "PDF 이름 규칙", "refs.bib 쓰기", "notes 동기화", "폴더 감시", "오래된 PDF 정리"]
+    let states: [StepState] = [.done, .done, .review, .running, .failed, .dropped]
+    var agents: [Conversation] = []
+    for (n, title) in titles.enumerated() {
+        var step = LedgerStep(id: "S\(n + 1)", title: title, brief: "b", scope: ["app/Mendeley/"])
+        let path: [StepState] = [.done: [.running, .review, .done], .review: [.running, .review], .running: [.running], .failed: [.running, .failed], .dropped: [.dropped]][states[n]] ?? []
+        var agent = Conversation(title: "S\(n + 1) " + title)
+        agent.workspace = WorkspaceBinding(roots: [], project: repo); agent.updatedAt = Date().addingTimeInterval(-Double(600 - n * 60))
+        if states[n] != .dropped { agents.append(agent); step.room = agent.id }
+        if [.done, .review].contains(states[n]) { step.commit = ["4d0d467e", "9a1b2c3d", "85de65b1"][n] }
+        if states[n] == .failed { step.attempts = 1; step.lastFailure = "reported failed: the watcher needs a permission" }
+        ledger.steps.append(step)
+        for state in path { try ledger.move(step.id, to: state) }
+    }
+    ledger.decisions = [LedgerDecision(by: "user", what: "goal: Mendeley 동기화", why: "사용자 요청"),
+                        LedgerDecision(by: "Claude (School)", what: "drop S6", why: "notes 형식이 정해진 뒤에 하기로"),
+                        LedgerDecision(by: "Claude (School)", what: "S2 → done", why: "커밋이 범위 안, 테스트 통과")]
+    if env["CHAT_COORDINATOR_PAUSED"] == "1" { ledger.paused = "no progress" }
+    try CoordinatorCenter.shared.store(project: repo.groupKey).update(new: ledger) { _ in }
+    CoordinatorDock.startsUnfolded = env["CHAT_COORDINATOR_OPEN"] == "1"
+    // The agent chats are this coordinator's (folded under it in the sidebar).
+    let linked = agents.enumerated().map { n, a -> Conversation in
+        var a = a; a.coordinatorAgent = CoordinatorAgentLink(room: coordinator.id, step: "S\(n + 1)")
+        a.meetingOf = MeetingLink(room: coordinator.id, turn: woken.id); return a
+    }
+    var other = Conversation(title: "사이드바 정렬 고치기"); other.workspace = WorkspaceBinding(roots: [], project: repo)
+    other.turns = [ChatTurn(question: "사이드바 정렬이 깨져")]; other.updatedAt = Date()
+    chat.conversations = [other, coordinator] + linked; chat.currentID = coordinator.id
+    if env["CHAT_COORDINATOR_OPEN"] == "1" { chat.toggleChildren(coordinator.id) }
 }

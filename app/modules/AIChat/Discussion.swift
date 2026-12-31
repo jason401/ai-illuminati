@@ -1668,6 +1668,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // A room under a chat still working: a sub-room's turn, a subagent, a meeting being held.
     func childWorking(_ room: Conversation) -> Bool {
         if room.agentOf != nil { return agentRunning(room) }
+        if room.coordinatorAgent != nil { return runningRooms.contains(room.id) }
         if let link = room.subOf { return runningRooms.contains(room.id) || part(link)?.live == true }
         return meetingRunning(room)
     }

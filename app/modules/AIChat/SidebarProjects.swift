@@ -92,6 +92,11 @@ public enum SidebarProjects {
             groups[key(project)]!.lists.append(list.id)
         }
         for (id, name) in names where groups[id] != nil { groups[id]!.name = name }
+        // A project's coordinator chat stays first in its project (its agent chats fold under it).
+        for id in groups.keys where groups[id]!.chats.contains(where: { $0.coordinatorOf != nil }) {
+            let chats = groups[id]!.chats
+            groups[id]!.chats = chats.filter { $0.coordinatorOf != nil } + chats.filter { $0.coordinatorOf == nil }
+        }
         let projects = groups.values.sorted { a, b in
             if a.pinned != b.pinned { return a.pinned }
             if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }

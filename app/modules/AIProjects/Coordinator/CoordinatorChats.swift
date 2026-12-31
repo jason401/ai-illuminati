@@ -29,8 +29,9 @@ public struct CoordinatorRoom: Equatable {
     public var openTurn: UUID?                // the newest message while its answer is open
     public var userStarted: Bool              // that turn began with the user's message, not a wake (CoordinatorBrief.wakeMark)
     public var lock: EnterpriseLock?
-    public init(project: ProjectBinding, openTurn: UUID?, userStarted: Bool, lock: EnterpriseLock?) {
-        self.project = project; self.openTurn = openTurn; self.userStarted = userStarted; self.lock = lock
+    public var fullAuto: Bool                 // ship runs the full test without a card
+    public init(project: ProjectBinding, openTurn: UUID?, userStarted: Bool, lock: EnterpriseLock?, fullAuto: Bool = false) {
+        self.project = project; self.openTurn = openTurn; self.userStarted = userStarted; self.lock = lock; self.fullAuto = fullAuto
     }
 }
 

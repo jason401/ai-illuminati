@@ -1,7 +1,7 @@
 AgentCheck | struct AgentCheck
 AgentCheck.changed | var changed: [String]
 AgentCheck.commits | var commits: [String]
-AgentCheck.compute(root:base:scope:token:) | static func compute(root: String, base: String, scope: [String], token: DebateCancellation? = nil) throws -> AgentCheck
+AgentCheck.compute(root:base:head:scope:token:) | static func compute(root: String, base: String, head: String = "HEAD", scope: [String], token: DebateCancellation? = nil) throws -> AgentCheck
 AgentCheck.dirty | var dirty: Bool
 AgentCheck.init(from:) | init(from decoder: any Decoder) throws
 AgentCheck.outside | var outside: [String]
@@ -106,6 +106,8 @@ CoordinatorCenter.ledgers | @Published var ledgers: [String : Ledger] { get set 
 CoordinatorCenter.lose(_:step:) | static func lose(_ ledger: inout Ledger, step id: String) throws
 CoordinatorCenter.noteActed(room:) | func noteActed(room: UUID)
 CoordinatorCenter.onFinished | var onFinished: ((CoordinatorCenter.Running) -> Void)?
+CoordinatorCenter.onGate | var onGate: ((String) -> Void)?
+CoordinatorCenter.refresh(project:) | func refresh(project: String)
 CoordinatorCenter.register(run:room:step:project:) | @discardableResult func register(run: UUID, room: UUID, step: String, project: String) -> Bool
 CoordinatorCenter.registered(room:) | func registered(room: UUID) -> CoordinatorCenter.Running?
 CoordinatorCenter.run(room:) | func run(room: UUID) -> UUID?
@@ -130,11 +132,18 @@ CoordinatorLink.shared | static let shared: CoordinatorLink
 CoordinatorLink.tools() | func tools() -> [[String : Any]]
 CoordinatorLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 CoordinatorRoom | struct CoordinatorRoom
-CoordinatorRoom.init(project:openTurn:userStarted:lock:) | init(project: ProjectBinding, openTurn: UUID?, userStarted: Bool, lock: EnterpriseLock?)
+CoordinatorRoom.fullAuto | var fullAuto: Bool
+CoordinatorRoom.init(project:openTurn:userStarted:lock:fullAuto:) | init(project: ProjectBinding, openTurn: UUID?, userStarted: Bool, lock: EnterpriseLock?, fullAuto: Bool = false)
 CoordinatorRoom.lock | var lock: EnterpriseLock?
 CoordinatorRoom.openTurn | var openTurn: UUID?
 CoordinatorRoom.project | var project: ProjectBinding
 CoordinatorRoom.userStarted | var userStarted: Bool
+CoordinatorShip | enum CoordinatorShip
+CoordinatorShip.Result | enum Result
+CoordinatorShip.Result.pushed(_:) | case pushed(String)
+CoordinatorShip.Result.refused(_:) | case refused(String)
+CoordinatorShip.running(_:) | static func running(_ project: String) -> Bool
+CoordinatorShip.ship(project:store:room:fullAuto:token:) | static func ship(project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation? = nil) -> CoordinatorShip.Result
 CoordinatorTurnEnd | enum CoordinatorTurnEnd
 CoordinatorTurnEnd.busy | case busy
 CoordinatorTurnEnd.error(_:) | case error(String)
@@ -331,6 +340,15 @@ ProjectChatSummary | struct ProjectChatSummary
 ProjectChatSummary.init(id:updatedAt:project:lock:enterprise:openTurn:) | init(id: UUID, updatedAt: Date, project: ProjectBinding?, lock: EnterpriseLock?, enterprise: Bool, openTurn: UUID?)
 ProjectChats | enum ProjectChats
 ProjectChats.list | static var list: () -> [ProjectChatSummary]
+ProjectCommands | enum ProjectCommands
+ProjectCommands.Prepared | struct Prepared
+ProjectCommands.Prepared.args | let args: [String]
+ProjectCommands.Prepared.executable | let executable: String
+ProjectCommands.Prepared.identity | var identity: String { get }
+ProjectCommands.Prepared.line | var line: String { get }
+ProjectCommands.Prepared.name | let name: String
+ProjectCommands.prepare(_:root:) | static func prepare(_ name: String, root: String) throws -> ProjectCommands.Prepared
+ProjectCommands.run(_:token:deadline:guarded:waiting:onLine:) | static func run(_ prepared: ProjectCommands.Prepared, token: DebateCancellation?, deadline: Date, guarded: Bool, waiting: () -> Void = {}, onLine: ((String) -> Void)? = nil) throws -> ProjectProcess.Reply
 ProjectCreator | enum ProjectCreator
 ProjectCreator.Plan | struct Plan
 ProjectCreator.Plan.init(from:) | init(from decoder: any Decoder) throws

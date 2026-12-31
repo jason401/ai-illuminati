@@ -164,6 +164,7 @@ extension Discussion {
         DelegateLink.shared.host = self
         CoordinatorChatsApp.link(self)
         CoordinatorCenter.shared.onFinished = { [weak self] in self?.coordinators.agentFinished($0) }
+        CoordinatorCenter.shared.onGate = { [weak self] project in DispatchQueue.main.async { self?.coordinators.gateEnded(project: project) } }
         ProjectCenter.shared.preapproved = { DelegateLink.shared.preapproved($0) }
         // ask_user / run_outside_sandbox end with the room's answer (Esc, Stop).
         AskLink.shared.answerToken = { [weak self] in self?.runToken($0) }

@@ -336,6 +336,8 @@ func testCoordinatorChatsApp() {
     expect(chat.conversation(agent).sidebarParent == coordinator && chat.conversation(agent).coordinatorAgent?.step == "S1",
            "the agent chat folds under the coordinator chat")
     expect(!Discussion.canRequestInput(chat.conversation(agent), room: agent), "an agent chat never asks the user itself")
+    expect(chat.conversation(agent).meetingOf?.room == coordinator && chat.meetings(of: coordinator).map(\.id) == [agent],
+           "it is attached to the coordinator chat like a sub-room (listed under it, deleted with it)")
 
     let run = UUID()
     var sawPrompt = false, sawRun = false, sawTools = Set<String>(), sawGoal = true, sawDefer = true, sawPolicy = false
@@ -491,13 +493,32 @@ func testCoordinatorGuards() {
     expect(coordinatorFailed(f.call("step_diff", ["range": "HEAD; rm -rf /"])) && CoordinatorLink.validRange("abcd1234..HEAD") && !CoordinatorLink.validRange("--output=x"),
            "step_diff takes only a sha range")
     expect(coordinatorFailed(f.call("step_diff", ["range": f.git(["rev-parse", "HEAD"]), "paths": ["../x"]])), "step_diff paths stay inside the project")
+    let start = f.git(["rev-parse", "HEAD"])
+    for name in ["one.txt", "two.txt"] {
+        try! name.write(to: f.root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        _ = f.git(["add", name]); _ = f.git(["commit", "-q", "-m", name])
+    }
+    let stat = coordinatorText(f.call("step_diff", ["range": start + "..HEAD", "mode": "stat"]))
+    expect(stat.contains("one.txt") && stat.contains("two.txt"), "step_diff stat covers every commit of the range: \(stat)")
     ledger = f.store.load()!
     expect(ledger.steps.first { $0.id == "S1" }?.state == .dropped, "dropped: \(ledger.steps)")
     f.closeTurn()
 
-    // Off: no tools, and the chat answers like any project chat.
+    // The coordinator chat stays first in its project in the sidebar.
+    let plain = f.chat.addProjectChat(f.project, title: "Newer chat", open: false)
+    f.chat.change(plain, save: true) { $0.turns = [ChatTurn(question: "newer")]; $0.updatedAt = Date().addingTimeInterval(60) }
+    let grouped = SidebarProjects.group(f.chat.conversations, todo: TodoData(), pinned: [])
+    expect(grouped.projects.first { $0.id == SidebarProjects.key(f.project) }?.chats.first?.id == f.room, "the coordinator chat is first in its project")
+
+    // Off: no tools, no wakes, and the chat answers like any project chat.
     _ = f.openTurn("hello")
     UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey)
+    let turnsOff = f.chat.conversation(f.room).turns.count
+    f.closeTurn()
+    f.chat.coordinators.wake(f.room)
+    coordinatorSpin(CoordinatorScheduler.gatherDelay + 0.5) { false }
+    expect(f.chat.conversation(f.room).turns.count == turnsOff && f.chat.runningRooms.isEmpty, "off: the coordinator is not woken")
+    _ = f.openTurn("hello again")
     expect(CoordinatorLink.shared.tools(context: f.context()).isEmpty && coordinatorFailed(f.call("ledger_read")), "off: no coordinator tools")
     expect(RunPolicy.make(RunFacts.collect(chat: f.chat.conversation(f.room), room: f.room, question: "x")).origin == .user, "off: the coordinator chat is a plain chat")
     UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
@@ -680,4 +701,79 @@ func testCoordinatorStall() {
     coordinatorSpin(30) { f.chat.runningRooms.isEmpty && f.chat.conversation(f.room).turns.count == CoordinatorScheduler.stallTurns + 1 }
     let ledger = f.store.load()!
     expect(ledger.paused == nil && ledger.events.contains { $0.kind == .user }, "the user's message lets it go on")
+}
+
+// Stage 4: the push gate pushes only a SHA that passed the full test, from a clean tree, with every step done or dropped.
+func testCoordinatorShip() {
+    let base = coordinatorFolder("ship")
+    let root = base.appendingPathComponent("repo"), origin = base.appendingPathComponent("origin.git"), mode = base.appendingPathComponent("mode.sh")
+    func git(_ args: [String], at folder: URL? = nil) -> String { try! ProjectProcess.git(args, root: (folder ?? root).path) }
+    _ = git(["init", "-q", "--bare", origin.path], at: base); _ = git(["init", "-q", "-b", "main", root.path], at: base)
+    _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"]); _ = git(["remote", "add", "origin", origin.path])
+    try! "First\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "."]); _ = git(["commit", "-q", "-m", "Initial"]); _ = git(["push", "-q", "-u", "origin", "main"])
+    let project = try! ProjectProcess.inspect(root.path)
+    let store = LedgerStore(project: project.groupKey, base: coordinatorFolder("ship-ledger"))
+    var ledger = Ledger(project: project.groupKey, room: UUID(), goal: "Ship it")
+    ledger.steps = [LedgerStep(id: "S1", title: "Done", brief: "b", scope: ["a"]), LedgerStep(id: "S2", title: "Dropped", brief: "b", scope: ["b"])]
+    try! ledger.move("S1", to: .running); try! ledger.move("S1", to: .review); try! ledger.move("S1", to: .done); try! ledger.move("S2", to: .dropped)
+    try! store.update(new: ledger) { _ in }
+    let savedGate = CoordinatorCenter.shared.onGate
+    var gates = 0
+    CoordinatorCenter.shared.onGate = { if $0 == project.groupKey { gates += 1 } }
+    defer { CoordinatorCenter.shared.onGate = savedGate }
+    func remote() -> String { git(["rev-parse", "refs/heads/main"], at: origin) }
+    func ship(fullAuto: Bool = true) -> CoordinatorShip.Result { CoordinatorShip.ship(project: project, store: store, room: ledger.room, fullAuto: fullAuto) }
+    func refused(_ result: CoordinatorShip.Result, _ words: String) -> Bool { if case .refused(let why) = result { return why.contains(words) }; return false }
+    func setMode(_ script: String) { try! script.write(to: mode, atomically: true, encoding: .utf8) }
+    let pushedBefore = remote()
+
+    // No test command registered.
+    _ = git(["commit", "-q", "--allow-empty", "-m", "Work"])
+    let none = ship()
+    expect(refused(none, "register \"test\""), "no test command: refused and told to register one: \(none)")
+    let config = #"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["\#(mode.path)"]}}}"#
+    try! config.write(to: root.appendingPathComponent(".ai-illuminati.json"), atomically: true, encoding: .utf8)
+    _ = git(["add", ".ai-illuminati.json"]); _ = git(["commit", "-q", "-m", "Test command"])
+
+    // A dirty tree.
+    setMode("exit 0\n")
+    try! "x".write(to: root.appendingPathComponent("left.txt"), atomically: true, encoding: .utf8)
+    expect(refused(ship(), "uncommitted"), "a dirty tree is refused")
+    try! FileManager.default.removeItem(at: root.appendingPathComponent("left.txt"))
+
+    // The test fails.
+    setMode("echo broken; exit 1\n")
+    let failed = ship()
+    expect(refused(failed, "failed (exit 1)") && remote() == pushedBefore, "a failing test pushes nothing: \(failed)")
+
+    // A commit made while the test runs: the tested SHA is no longer HEAD.
+    setMode("/usr/bin/git -C '\(root.path)' -c user.name=x -c user.email=x@example.invalid commit -q --allow-empty -m during\nexit 0\n")
+    let moved = ship()
+    expect(refused(moved, "HEAD moved") && remote() == pushedBefore, "a SHA that changed during the test is not pushed: \(moved)")
+
+    // A step not done yet (planned), then one left in review.
+    setMode("exit 0\n")
+    try! store.update { l in l.steps.append(LedgerStep(id: "S3", title: "Review", brief: "b", scope: ["c"])) }
+    expect(refused(ship(), "S3 is planned"), "a planned step is work not done: refused")
+    try! store.update { l in try l.move("S3", to: .running); try l.move("S3", to: .review) }
+    expect(refused(ship(), "S3 is review"), "a step in review is refused")
+    try! store.update { try $0.move("S3", to: .done) }
+
+    // Without full auto the full test asks first; a refused card pushes nothing.
+    var asked: Result<CoordinatorShip.Result, Never>?
+    DispatchQueue.global().async { let r = ship(fullAuto: false); DispatchQueue.main.async { asked = .success(r) } }
+    coordinatorSpin(20) { !ProjectCenter.shared.requests.isEmpty }
+    if let card = ProjectCenter.shared.requests.first { ProjectCenter.shared.decide(card.id, allow: false) }
+    coordinatorSpin(20) { asked != nil }
+    if case .success(let r) = asked { expect(refused(r, "not approved") && remote() == pushedBefore, "a refused card pushes nothing: \(r)") } else { expect(false, "the card was answered") }
+
+    // Everything passes: exactly the tested SHA reaches the remote.
+    let head = git(["rev-parse", "HEAD"])
+    let ok = ship()
+    expect(ok == .pushed(head) && remote() == head, "a passing test pushes the tested SHA: \(ok)")
+    let events = store.load()!.events.filter { $0.kind == .gate }
+    expect(events.count == 8 && events.last?.text.contains(head) == true && events.dropLast().allSatisfy { $0.text.hasPrefix("not shipped") },
+           "every gate result is recorded: \(events.map(\.text))")
+    expect(gates == 8, "the coordinator is woken after every gate: \(gates)")
 }

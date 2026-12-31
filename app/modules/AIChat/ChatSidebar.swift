@@ -559,6 +559,12 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                                                              : L("눌러서 프로젝트 정보·할 일 보드", "Click for the project info and TODO board")]).joined(separator: "\n"))
         .contextMenu {
             if let binding = group.bindings.first { Button(L("이 프로젝트에 새 대화", "New chat in this project")) { newChat(in: group, binding) } }
+            if CoordinatorCenter.enabled, let binding = group.bindings.first(where: { !$0.isFolderless && !$0.isDocuments }) {
+                Button(L("Coordinator 열기", "Open Coordinator")) {
+                    discussion.openCoordinator(project: binding)
+                    if folds.isFolded("project." + group.id) { folds.toggle("project." + group.id) }
+                }
+            }
             Button(L("프로젝트 정보", "Project info")) { discussion.openBoard(project: group.id, tab: .info) }
             Button(L("할 일 보드", "TODO board")) { discussion.openBoard(project: group.id, tab: .todo) }
             Button(L("이름 바꾸기…", "Rename…")) { ChatApp.screens.renameProject(group.id, group.name) }
@@ -609,16 +615,18 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         let state = feed.state
         let attached = discussion.meetings(of: conversation.id)
         let subs = discussion.subRooms(of: conversation.id)
-        let meetings = attached.filter { $0.subOf == nil && $0.agentOf == nil }
+        let steps = attached.filter { $0.coordinatorAgent != nil }.sorted { $0.createdAt < $1.createdAt }
+        let meetings = attached.filter { $0.subOf == nil && $0.agentOf == nil && $0.coordinatorAgent == nil }
         let agents = attached.filter { $0.agentOf != nil }.map { ($0, discussion.agentRunning($0)) }
             .sorted { $0.1 != $1.1 ? $0.1 : $0.0.createdAt > $1.0.createdAt }.map(\.0)
         let children = ChatChildren(subs: subs.count, meetings: meetings.count, agents: agents.count,
-                                    working: attached.filter { discussion.childWorking($0) }.count)
+                                    working: attached.filter { discussion.childWorking($0) }.count, steps: steps.count)
         let shown = children.total > 0 && discussion.childrenShown(conversation.id)
         let selectedChild = todo != nil && state.openTodoChat == conversation.id && state.currentID != conversation.id ? state.currentID : nil
         chatRow(conversation, children: children, shown: shown, depth: depth, todo: todo, pieceNumber: pieceNumber, projects: projects)
         below()
-        if shown || selectedChild != nil {
+        if shown || selectedChild != nil || steps.contains(where: { $0.id == state.currentID }) {
+            ForEach(shown ? steps : steps.filter { $0.id == state.currentID }) { stepRow($0, coordinator: conversation, depth: depth) }
             ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) }
             let all = state.meetingsAll.contains(conversation.id)
             // The open meeting or record stays listed even when it is older than the newest 5 or 8.
@@ -633,6 +641,19 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 AgentRoomRow(room: $0, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth)
             }
         }
+    }
+
+    // A coordinator's agent chat: its step's state (the plan panel's colors) and title, a spinner while it answers.
+    private func stepRow(_ room: Conversation, coordinator: Conversation, depth: Int) -> some View {
+        let step = coordinator.coordinatorOf.flatMap { CoordinatorCenter.shared.ledgers[$0] }.flatMap { l in room.coordinatorAgent.flatMap { l.step($0.step) } }
+        return ChildRoomRow(room: room, title: room.title, help: room.title + (step.map { " · " + CoordinatorDock.label($0.state) } ?? ""),
+                            key: "step." + room.id.uuidString, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) {
+            Circle().fill(step.map { CoordinatorDock.color($0.state) } ?? Color.secondary).frame(width: 7, height: 7)
+        } trailing: {
+            if feed.state.runningRooms.contains(room.id) { ProgressView().controlSize(.mini).help(L("작업 중", "Working")) }
+            else if let step { Text(CoordinatorDock.label(step.state)) }
+        }
+        .onAppear { if let key = coordinator.coordinatorOf { CoordinatorCenter.shared.refresh(project: key) } }
     }
 
     // A meeting held for the chat above: its topic and when, or a spinner while it is held (its chat is read only).
@@ -679,6 +700,10 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             } else if let todo {
                 Image(systemName: "checkmark.square").font(.system(size: 10)).foregroundColor(todo.color).frame(width: ChatViewSize.sidebarChatIconWidth)
                     .help(L("TODO 작업방 · ", "TODO chat · ") + todo.title)
+            } else if conversation.coordinatorOf != nil {
+                Image(systemName: "list.bullet.rectangle")
+                    .font(.system(size: 10, weight: .semibold)).foregroundColor(.accentColor).frame(width: ChatViewSize.sidebarChatIconWidth)
+                    .help(L("Coordinator: 이 프로젝트의 계획을 세우고 작업 대화에 일을 나눠 줘요", "Coordinator: plans this project and hands work to agent chats"))
             } else if conversation.isProjectChat && depth == 0 {
                 Image(systemName: "chevron.left.forwardslash.chevron.right")
                     .font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary).frame(width: ChatViewSize.sidebarChatIconWidth)

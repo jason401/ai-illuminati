@@ -66,3 +66,23 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   (`Ledger.paused = "no progress"`) with a needs-you line; the user's next message lets it go on. After a restart each
   running step is registered again (still answering), settled from its last answer (ended meanwhile) or lost (failed, not
   counted), then the coordinator is woken once.
+
+## Stage 4: the push gate, the plan panel and the switch (v1)
+- `ProjectCommands` (AIProjects): `prepare` reads a registered command and the bytes of `.ai-illuminati.json` and stamps the
+  work tree, the caller approves, `run` checks both again and runs it one at a time per repository. project_run uses it
+  unchanged in behavior.
+- `CoordinatorShip.ship` (the coordinator's `ship` tool starts it on a background queue and returns at once): every step
+  done or dropped → repository lock → main or a feature/fix/codex branch, no half merge, clean tree → HEAD recorded → the
+  `test` command (a card unless the coordinator chat is in full auto) exits 0 → HEAD and the tree unchanged →
+  `GitLink.pushVerified` pushes exactly that SHA and checks the remote has it. Any failure pushes nothing. Every result is a
+  `gate` event and `onGate` wakes the coordinator. A project without a `test` command is refused with how to register one.
+- `CoordinatorDock` (AIChat): in a coordinator chat with the switch on, the plan sits where the goal card goes, above the
+  message box: `Plan done/total` and the goal (folded: the running step), done-when, one row per step (state dot: planned
+  gray, running blue, review orange, done green, failed red, dropped faint; ×attempts; commit; a button to its agent chat),
+  the last three decisions, and a paused line. Read only; it reads `CoordinatorCenter.ledgers` (`refresh` loads the saved one).
+  Preview: `zsh tools/tests/render_chat.sh <out> --coordinator` (`CHAT_COORDINATOR_OPEN=1`, `CHAT_COORDINATOR_PAUSED=1`,
+  `CHAT_SIDEBAR=1`).
+- Settings ▸ AIs working together ▸ "Coordinator (experimental)". On, the project folder's menu has "Open Coordinator"
+  (`Discussion.openCoordinator`). The coordinator chat is first in its project with its own icon; its agent chats are attached
+  like sub-rooms (`meetingOf` with `coordinatorAgent`): listed under it with their step's state, read only for the user,
+  deleted with it. Off: no panel, no tools, no wakes; agent turns already running finish; the ledger files stay.

@@ -1,0 +1,245 @@
+import Foundation
+import AIAccounts
+import AIWorkspace
+
+// The coordinator chat's tools (docs/COORDINATOR.md): read and change the plan, hand a step to an agent, watch and stop it,
+// read what it did. Only for the project's coordinator chat, while its newest message is being answered, with the switch on.
+// The rules are kept here, not in the prompt: one step runs at a time, a step failed twice is not handed out again, the goal
+// changes only in a turn the user's message began, a step is done only when Git shows a commit and nothing outside its scope.
+public final class CoordinatorLink: ToolProvider {
+    public static let shared = CoordinatorLink()
+    var center: CoordinatorCenter { CoordinatorCenter.shared }
+    public var active: Bool { CoordinatorCenter.enabled }
+    public func tools() -> [[String: Any]] { [] }
+    static let names: Set<String> = ["ledger_read", "plan_update", "dispatch", "agent_status", "agent_stop", "read_report", "step_diff"]
+    static let diffLimit = 20_000
+
+    private func main<T>(_ work: () throws -> T) rethrows -> T { Thread.isMainThread ? try work() : try DispatchQueue.main.sync(execute: work) }
+
+    // The coordinator chat answering this very message, and its project.
+    private func scope(_ context: ToolContext) -> CoordinatorRoom? {
+        guard CoordinatorCenter.enabled, context.origin == .member, let turn = context.turn, let chats = center.chats else { return nil }
+        guard let room = main({ chats.coordinator(room: context.room) }), room.openTurn == turn else { return nil }
+        return room
+    }
+
+    public func tools(context: ToolContext) -> [[String: Any]] {
+        guard scope(context) != nil else { return [] }
+        let string: [String: Any] = ["type": "string"], strings: [String: Any] = ["type": "array", "items": string]
+        let stepArg: [String: Any] = ["type": "object", "properties": ["step": string], "required": ["step"], "additionalProperties": false]
+        return [
+            ["name": "ledger_read", "description": "The whole plan: goal, done-when, every step with its state, scope, attempts, commit, report, recent decisions and events.",
+             "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]],
+            ["name": "plan_update",
+             "description": "Change the plan. add: new steps {title, brief (what to do and how to check it, for an agent that never saw this chat), scope (paths, folders ending in /, globs), review (a reviewer of another company checks the agent)}. edit: {id, title?, brief?, scope?, review?} for planned or failed steps, or {id, state: \"done\" | \"planned\"} for a step in review (done needs a commit and nothing outside its scope; planned = fix it, put what to fix in brief). drop: ids of planned or failed steps. goal, done_when: only when the user's message began this turn. why: required, one line for the record.",
+             "inputSchema": ["type": "object", "properties": [
+                "add": ["type": "array", "items": ["type": "object", "properties": ["title": string, "brief": string, "scope": strings, "review": ["type": "boolean"]], "required": ["title", "brief", "scope"], "additionalProperties": false]],
+                "edit": ["type": "array", "items": ["type": "object", "properties": ["id": string, "title": string, "brief": string, "scope": strings, "review": ["type": "boolean"], "state": ["type": "string", "enum": ["done", "planned"]]], "required": ["id"], "additionalProperties": false]],
+                "drop": strings, "goal": string, "done_when": strings, "why": string], "required": ["why"], "additionalProperties": false]],
+            ["name": "dispatch", "description": "Hand a planned (or once failed) step to an agent chat. It works on the project, commits and reports; you are woken when it ends. Refused while another step runs.",
+             "inputSchema": stepArg],
+            ["name": "agent_status", "description": "Each running step: its agent chat, how long it has run and whether it still answers. step: only that one.",
+             "inputSchema": ["type": "object", "properties": ["step": string], "additionalProperties": false]],
+            ["name": "agent_stop", "description": "Stop a running step's agent. The step stays running until its turn is seen to end, then goes back to planned (not counted as a failure).",
+             "inputSchema": ["type": "object", "properties": ["step": string, "why": string], "required": ["step", "why"], "additionalProperties": false]],
+            ["name": "read_report", "description": "A step's report from its agent and what Git shows after its base: commits, changed files, files outside its scope, uncommitted changes.",
+             "inputSchema": stepArg],
+            ["name": "step_diff", "description": "Read a step's changes from Git. step (its base to its commit) or range (sha, sha..sha, sha..HEAD); mode: diff (default), log, stat; paths: only these. Read only, cut at 20000 characters.",
+             "inputSchema": ["type": "object", "properties": ["step": string, "range": string, "mode": ["type": "string", "enum": ["diff", "log", "stat"]], "paths": strings], "additionalProperties": false]],
+        ]
+    }
+
+    public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
+        guard Self.names.contains(name) else { return ProjectTools.failure("Unknown tool: " + name) }
+        guard let room = scope(context) else { return ProjectTools.failure("Coordinator tools work only in a project's coordinator chat while it answers, with the coordinator turned on.") }
+        let store = center.store(project: room.project.groupKey)
+        guard let ledger = store.load() else { return ProjectTools.failure("This project has no coordinator plan (\(store.url.path)).") }
+        do {
+            switch name {
+            case "ledger_read": return Self.reply(String(decoding: try LedgerStore.encoder.encode(ledger), as: UTF8.self) + "\n\nFor a person: " + store.markdownURL.path)
+            case "plan_update": return try planUpdate(arguments, room: room, coordinator: context.room, store: store, asker: context.asker)
+            case "dispatch": return try dispatch(Self.text(arguments, "step"), room: room, coordinator: context.room, store: store)
+            case "agent_status": return status(ledger, only: Self.text(arguments, "step"))
+            case "agent_stop": return try stop(Self.text(arguments, "step"), why: Self.text(arguments, "why"), coordinator: context.room, store: store)
+            case "read_report": return try report(Self.text(arguments, "step"), ledger: ledger, root: room.project.root)
+            default: return try diff(arguments, ledger: ledger, root: room.project.root)
+            }
+        } catch { return ProjectTools.failure(error.localizedDescription) }
+    }
+
+    static func reply(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": false] }
+    static func text(_ arguments: [String: Any], _ key: String) -> String { (arguments[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    static func list(_ value: Any?) -> [String]? {
+        (value as? [Any]).map { $0.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
+    }
+
+    private func planUpdate(_ arguments: [String: Any], room: CoordinatorRoom, coordinator: UUID, store: LedgerStore, asker: Account?) throws -> [String: Any] {
+        let why = Self.text(arguments, "why")
+        guard !why.isEmpty else { throw ProjectError.make("plan_update needs a why.") }
+        let goal = arguments["goal"] as? String, doneWhen = Self.list(arguments["done_when"])
+        if (goal != nil || doneWhen != nil) && !room.userStarted {
+            throw ProjectError.make("The goal and done-when change only in a turn the user's message began; this turn was started by the app. Nothing was changed.")
+        }
+        let adds = (arguments["add"] as? [[String: Any]]) ?? [], edits = (arguments["edit"] as? [[String: Any]]) ?? []
+        let drops = Self.list(arguments["drop"]) ?? []
+        // A step marked done: Git must show a commit after its base and nothing outside its scope (checked before the save).
+        let before = store.load()
+        var checks: [String: AgentCheck] = [:]
+        for edit in edits where Self.text(edit, "state") == "done" {
+            let id = Self.text(edit, "id")
+            guard let step = before?.step(id), step.state == .review, let base = step.base else { continue }
+            let check = try AgentCheck.compute(root: room.project.root, base: base, scope: step.scope)
+            guard !check.commits.isEmpty else { throw ProjectError.make("\(id) cannot be done: Git shows no commit after its base. Nothing was changed.") }
+            guard check.outside.isEmpty else { throw ProjectError.make("\(id) cannot be done: it changed files outside its scope (\(check.outside.prefix(10).joined(separator: ", "))). Mark it planned with what to fix, or widen the scope of a new step. Nothing was changed.") }
+            checks[id] = check
+        }
+        let by = asker.map { $0.name } ?? "coordinator"
+        var done: [String] = []
+        try store.update { l in
+            if let goal { l.goal = goal.trimmingCharacters(in: .whitespacesAndNewlines); done.append("goal") }
+            if let doneWhen { l.doneWhen = doneWhen; done.append("done when") }
+            if goal != nil || doneWhen != nil { l.decisions.append(LedgerDecision(by: "user", what: "goal: " + l.goal + (l.doneWhen.isEmpty ? "" : " | done when: " + l.doneWhen.joined(separator: "; ")), why: why)) }
+            for add in adds {
+                let title = Self.text(add, "title"), brief = Self.text(add, "brief")
+                guard !title.isEmpty, !brief.isEmpty else { throw ProjectError.make("A new step needs a title and a brief. Nothing was changed.") }
+                let step = LedgerStep(id: l.nextStepID, title: String(title.prefix(200)), brief: brief, scope: Self.list(add["scope"]) ?? [], review: add["review"] as? Bool ?? false)
+                l.steps.append(step); done.append("add \(step.id)")
+            }
+            for edit in edits {
+                let id = Self.text(edit, "id")
+                guard let i = l.steps.firstIndex(where: { $0.id == id }) else { throw ProjectError.make("No step \(id). Nothing was changed.") }
+                let state = Self.text(edit, "state")
+                if !state.isEmpty {
+                    guard l.steps[i].state == .review else { throw ProjectError.make("\(id) is \(l.steps[i].state.rawValue): only a step in review is marked done or planned. Nothing was changed.") }
+                    if state == "done" {
+                        guard let check = checks[id] else { throw ProjectError.make("\(id) could not be checked. Nothing was changed.") }
+                        l.steps[i].commit = check.commits.last
+                        try l.move(id, to: .done)
+                    } else { try l.move(id, to: .planned) }
+                    done.append("\(id) → \(state)")
+                }
+                let fields = ["title", "brief", "scope", "review"].filter { edit[$0] != nil }
+                if !fields.isEmpty {
+                    guard [.planned, .failed].contains(l.steps[i].state) else { throw ProjectError.make("\(id) is \(l.steps[i].state.rawValue): only planned or failed steps change. Nothing was changed.") }
+                    if edit["title"] != nil { l.steps[i].title = String(Self.text(edit, "title").prefix(200)) }
+                    if edit["brief"] != nil { l.steps[i].brief = Self.text(edit, "brief") }
+                    if let scope = Self.list(edit["scope"]) { l.steps[i].scope = scope }
+                    if let review = edit["review"] as? Bool { l.steps[i].review = review }
+                    done.append("edit \(id) (\(fields.joined(separator: ", ")))")
+                }
+            }
+            for id in drops { try l.move(id, to: .dropped); done.append("drop \(id)") }
+            guard !done.isEmpty else { throw ProjectError.make("Nothing to change.") }
+            l.decisions.append(LedgerDecision(by: by, what: done.joined(separator: ", "), why: why))
+        }
+        center.noteActed(room: coordinator)
+        return Self.reply("Plan changed: " + done.joined(separator: ", ") + ".")
+    }
+
+    private func dispatch(_ id: String, room: CoordinatorRoom, coordinator: UUID, store: LedgerStore) throws -> [String: Any] {
+        guard let chats = center.chats else { throw ProjectError.make("The chats are not ready.") }
+        guard let ledger = store.load(), let step = ledger.step(id) else { throw ProjectError.make("No step \(id).") }
+        guard ledger.paused == nil else { throw ProjectError.make("The coordinator is paused (\(ledger.paused ?? "")); the user's next message lets it go on.") }
+        guard [.planned, .failed].contains(step.state) else { throw ProjectError.make("\(id) is \(step.state.rawValue): only a planned or failed step is handed out.") }
+        guard step.attempts < Ledger.mostAttempts else { throw ProjectError.make("\(id) failed \(step.attempts) times and is not handed out again. Change the plan: a different step, or drop it.") }
+        if let busy = ledger.steps.first(where: { $0.state == .running }) { throw ProjectError.make("\(busy.id) is still running: one step at a time.") }
+        let base = try ProjectProcess.git(["rev-parse", "HEAD"], root: room.project.root)
+        // On the main thread from the save to the start, so the agent's end (main thread too) never comes before the step runs.
+        let refused: String? = try main {
+            guard chats.freeAgentSlots > 0 else { return "No answering place is free for an agent now (two stay for the user's chats). Try again after a chat ends." }
+            let agent = step.room.flatMap { chats.exists(room: $0) ? $0 : nil }
+                ?? chats.agentRoom(project: room.project, title: "\(id) \(step.title)", coordinator: coordinator, step: id, lock: room.lock)
+            let run = UUID()
+            let saved = try store.update { l in
+                if l.step(id)?.state == .failed { try l.move(id, to: .planned) }
+                try l.move(id, to: .running)
+                guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
+                l.steps[i].run = run; l.steps[i].room = agent; l.steps[i].base = base; l.steps[i].dispatchedAt = Date(); l.steps[i].commit = nil
+                l.events.append(LedgerEvent(kind: .dispatch, step: id, run: run, text: "handed to its agent chat at \(base.prefix(9))", seen: true))
+            }
+            guard let current = saved.step(id) else { return "No step \(id)." }
+            if let why = chats.dispatch(room: agent, run: run, brief: CoordinatorBrief.agent(current, ledger: saved), review: current.review) {
+                _ = try? store.update { l in
+                    try l.move(id, to: .planned)
+                    l.events.append(LedgerEvent(kind: .dispatch, step: id, run: run, text: "not started: " + why, seen: true))
+                }
+                return why
+            }
+            return nil
+        }
+        if let refused { throw ProjectError.make(refused) }
+        center.noteActed(room: coordinator)
+        return Self.reply("\(id) handed to its agent. You are woken when it ends; end this answer now unless something else needs doing.")
+    }
+
+    private func status(_ ledger: Ledger, only: String) -> [String: Any] {
+        let steps = ledger.steps.filter { only.isEmpty ? $0.state == .running : $0.id == only }
+        guard !steps.isEmpty else { return Self.reply(only.isEmpty ? "No step is running." : "No step \(only).") }
+        let chats = center.chats
+        return Self.reply(steps.map { s in
+            let answering = s.room.map { room in main { chats?.isAnswering(room: room) == true } } ?? false
+            let minutes = s.dispatchedAt.map { Int(Date().timeIntervalSince($0) / 60) }
+            return "\(s.id) \(s.state.rawValue)\(s.stopping ? " (stopping)" : "") · agent chat \(s.room?.uuidString ?? "none") · "
+                + (answering ? "answering" : "not answering") + (minutes.map { " · \($0) min since handed out" } ?? "")
+        }.joined(separator: "\n"))
+    }
+
+    private func stop(_ id: String, why: String, coordinator: UUID, store: LedgerStore) throws -> [String: Any] {
+        guard !why.isEmpty else { throw ProjectError.make("agent_stop needs a why.") }
+        guard let step = store.load()?.step(id), step.state == .running, let agent = step.room else { throw ProjectError.make("\(id) is not running.") }
+        try store.update { l in
+            guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
+            l.steps[i].stopping = true
+            l.events.append(LedgerEvent(kind: .stop, step: id, run: step.run, text: "stop asked: " + why, seen: true))
+        }
+        main { center.chats?.stop(room: agent) }
+        center.noteActed(room: coordinator)
+        return Self.reply("Stopping \(id). It goes back to planned once its turn has ended.")
+    }
+
+    private func report(_ id: String, ledger: Ledger, root: String) throws -> [String: Any] {
+        guard let step = ledger.step(id) else { throw ProjectError.make("No step \(id).") }
+        var lines: [String] = []
+        if let base = step.base {
+            let check = try AgentCheck.compute(root: root, base: base, scope: step.scope)
+            if !check.outside.isEmpty { lines.append("WARNING: files changed outside the scope: " + check.outside.joined(separator: ", ")) }
+            if check.dirty { lines.append("WARNING: uncommitted changes are left in the project.") }
+            lines.append("Git after base \(base.prefix(9)): \(check.commits.count) commit(s) \(check.commits.map { String($0.prefix(9)) }.joined(separator: " ")); changed: \(check.changed.joined(separator: ", "))")
+        } else { lines.append("Not handed out yet.") }
+        lines.append("State: \(step.state.rawValue), attempts \(step.attempts)" + (step.lastFailure.map { ", last failure: " + $0 } ?? ""))
+        if let r = step.report {
+            lines.append("Report: status \(r.status.rawValue), commit \(r.commit ?? "none"), changed \(r.changed.joined(separator: ", "))")
+            lines.append("Tests: " + (r.tests.isEmpty ? "none" : r.tests.map { $0.command + ($0.passed.map { $0 ? " pass" : " fail" } ?? "") }.joined(separator: ", ")))
+            if let unsure = r.unsure { lines.append("Unsure: " + unsure) }
+            if let outside = r.outside { lines.append("Outside: " + outside) }
+            lines.append("Answer's end:\n" + String(r.raw.suffix(3000)))
+        }
+        return Self.reply(lines.joined(separator: "\n"))
+    }
+
+    // Fixed argument lists only: a revision is a hex sha, sha..sha or sha..HEAD; a path never starts with "-" or climbs out.
+    static func validRange(_ range: String) -> Bool {
+        let sha = "[0-9a-fA-F]{4,40}"
+        return range.range(of: "^\(sha)(\\.\\.(\(sha)|HEAD))?$", options: .regularExpression) != nil
+    }
+    private func diff(_ arguments: [String: Any], ledger: Ledger, root: String) throws -> [String: Any] {
+        var range = Self.text(arguments, "range")
+        let id = Self.text(arguments, "step")
+        if !id.isEmpty {
+            guard let step = ledger.step(id), let base = step.base else { throw ProjectError.make("\(id) has no base yet (never handed out).") }
+            range = base + ".." + (step.commit ?? "HEAD")
+        }
+        guard Self.validRange(range) else { throw ProjectError.make("Give a step or a range: sha, sha..sha or sha..HEAD.") }
+        let paths = Self.list(arguments["paths"]) ?? []
+        guard paths.allSatisfy({ !$0.hasPrefix("-") && !$0.hasPrefix("/") && !$0.split(separator: "/").contains("..") }) else { throw ProjectError.make("Paths are relative to the project, inside it.") }
+        let args: [String]
+        switch Self.text(arguments, "mode") {
+        case "log": args = ["log", "--oneline", "--no-color", range.contains("..") ? range : range + "^!"]
+        case "stat": args = ["show", "--stat", "--no-color", "--format=%h %s", range.contains("..") ? String(range.split(separator: ".").last ?? "") : range]
+        default: args = ["diff", "--no-color", "--no-ext-diff", range.contains("..") ? range : range + "^!"]
+        }
+        let out = try ProjectProcess.git(args + (paths.isEmpty ? [] : ["--"] + paths), root: root)
+        let cut = out.count > Self.diffLimit ? String(out.prefix(Self.diffLimit)) + "\n… (cut at \(Self.diffLimit) characters; give paths to see the rest)" : out
+        return Self.reply(cut.isEmpty ? "(no changes)" : cut)
+    }
+}

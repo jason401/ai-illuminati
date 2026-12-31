@@ -16,6 +16,22 @@ public protocol CoordinatorChats: AnyObject {
     func ended(room: UUID) -> CoordinatorTurnEnd
     func isAnswering(room: UUID) -> Bool
     func stop(room: UUID)
+    // The chat is still there (the user may have deleted an agent chat).
+    func exists(room: UUID) -> Bool
+    // When the chat's last turn was asked (restart: did it end after the step was handed out).
+    func lastAsked(room: UUID) -> Date?
+    // The project's coordinator chat `room` (stage 3): its project, its open turn and whether the user's message began it.
+    func coordinator(room: UUID) -> CoordinatorRoom?
+}
+
+public struct CoordinatorRoom: Equatable {
+    public var project: ProjectBinding
+    public var openTurn: UUID?                // the newest message while its answer is open
+    public var userStarted: Bool              // that turn began with the user's message, not a wake (CoordinatorBrief.wakeMark)
+    public var lock: EnterpriseLock?
+    public init(project: ProjectBinding, openTurn: UUID?, userStarted: Bool, lock: EnterpriseLock?) {
+        self.project = project; self.openTurn = openTurn; self.userStarted = userStarted; self.lock = lock
+    }
 }
 
 public enum CoordinatorTurnEnd: Equatable {

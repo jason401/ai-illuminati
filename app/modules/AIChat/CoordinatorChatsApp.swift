@@ -76,4 +76,17 @@ final class CoordinatorChatsApp: CoordinatorChats {
 
     func isAnswering(room: UUID) -> Bool { host?.runningRooms.contains(room) == true }
     func stop(room: UUID) { host?.runToken(room)?.cancel() }
+    func exists(room: UUID) -> Bool { host?.conversations.contains { $0.id == room } == true }
+    func lastAsked(room: UUID) -> Date? {
+        guard let host, exists(room: room) else { return nil }
+        return host.conversation(room).turns.last?.askedAt
+    }
+    func coordinator(room: UUID) -> CoordinatorRoom? {
+        guard let host, exists(room: room) else { return nil }
+        let chat = host.conversation(room)
+        guard chat.coordinatorOf != nil, let project = chat.workspace?.project else { return nil }
+        let open = chat.turns.last.flatMap { $0.answeredAt == nil ? $0 : nil }
+        return CoordinatorRoom(project: project, openTurn: open?.id, userStarted: open.map { !CoordinatorBrief.isWake($0.question) } ?? false,
+                               lock: chat.enterpriseLock)
+    }
 }

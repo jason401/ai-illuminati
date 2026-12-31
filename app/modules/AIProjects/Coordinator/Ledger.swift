@@ -16,6 +16,7 @@ public struct Ledger: Codable, Equatable {
     public var updated = Date()
 
     public static let mostDecisions = 200, mostEvents = 500
+    public static let mostAttempts = 2        // a step that failed this often is not handed out again
 
     public init(project: String, room: UUID, goal: String = "", doneWhen: [String] = []) {
         self.project = project; self.room = room; self.goal = goal; self.doneWhen = doneWhen
@@ -112,7 +113,7 @@ public struct LedgerEvent: Codable, Equatable {
     public var run: UUID?
     public var text: String
     public var seen = false                   // the coordinator's prompt showed it
-    public init(at: Date = Date(), kind: Kind, step: String? = nil, run: UUID? = nil, text: String) {
-        self.at = at; self.kind = kind; self.step = step; self.run = run; self.text = text
+    public init(at: Date = Date(), kind: Kind, step: String? = nil, run: UUID? = nil, text: String, seen: Bool = false) {
+        self.at = at; self.kind = kind; self.step = step; self.run = run; self.text = text; self.seen = seen
     }
 }

@@ -12,7 +12,7 @@ import AIProjects
 // The chats and their answers: a plain chat with one AI (Solo), opinions, work and meetings (Route), and the team modes
 // tests turn on (DebateRun, CollaborationRun, VoteRun; startTurn's RunChoice picks one).
 // The chat rules from Settings go at the top of every message.
-public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, SplitSchedulerHost, GoalSchedulerHost {
+public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, SplitSchedulerHost, GoalSchedulerHost, CoordinatorSchedulerHost {
     // Every chat (ConversationStore.swift).
     let store: ConversationStore
     private var storeChange: AnyCancellable?
@@ -83,6 +83,11 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     lazy var goals: GoalScheduler = {
         precondition(!isWorker, "a worker's goal calls go to its host")
         return GoalScheduler(host: self)
+    }()
+    // Project coordinators' wakes, gathered, and their recovery after a restart (CoordinatorScheduler.swift); only the host has one.
+    lazy var coordinators: CoordinatorScheduler = {
+        precondition(!isWorker, "a worker's coordinator calls go to its host")
+        return CoordinatorScheduler(host: self)
     }()
     // Both initializers bind peers before concurrent replies or stand-in calls can race on first access.
     private(set) lazy var peers = PeerReview(host: self)
@@ -576,6 +581,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         PaperInbox.shared.start(conversations)
         // Goals left open when the app quit (GoalScheduler.swift) go on once the accounts' usage is known.
         goals.resumeAtLaunch()
+        // Coordinators' steps left running when the app quit: still answering, ended meanwhile or lost (CoordinatorScheduler).
+        coordinators.recoverAtLaunch()
         // Splits left from before (SplitScheduler.swift): checked against Git and shown as cards, never continued by themselves.
         splitChange = splitBoard.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         splitBoard.watch()
@@ -1244,6 +1251,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let todo = RunFacts.runningTodo(id)
         let policy = RunPolicy.make(RunFacts.collect(chat: conversation(id), room: id, question: question))
         let appWork = policy.appWork
+        // A project's coordinator chat: every turn reads only (one AI's view, so no lock, backup or Git writes) with its plan
+        // made again from the ledger (CoordinatorScheduler.brief).
+        let coordinator = policy.origin == .coordinator
+        let forced: RouteChoice? = coordinator ? .one : forced
         let plan: TurnPlan
         switch TurnPlan.select(self, room: id, question: question, mentioned: mentioned, forced: forced, todo: todo, appWork: appWork) {
         case .rejected(let reason): return reason
@@ -1318,8 +1329,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // only and a card asks the user (BusyPlanRun). Only the chat's goal, a loop the user set going, waits for its turn
         // (RunScheduler.acquireWaiting, naming who it waits for). A TODO's own run still fails as busy: its scheduler tries again without counting.
         let waitBusy = project && !appWork && chat.goal?.live == true
+        let extra = coordinator ? coordinators.brief(room: id, question: question) + (extra.isEmpty ? "" : "\n" + extra) : extra
         let answer = AnswerRun(plan: plan, id: id, index: index, config: config, forced: forced, appWork: appWork,
-                               waitBusy: waitBusy, holder: holder, meetingID: meetingID, perAI: perAI, extra: extra)
+                               waitBusy: waitBusy, holder: holder, meetingID: meetingID, perAI: perAI, extra: extra, coordinator: coordinator)
         let turnID = turn.id
         scheduler.launch(context, room: id, index: index) { worker in
             answer.run(context, question: question, history: history, rules: rules, cancellation: cancellation, worker: worker) {
@@ -1335,6 +1347,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         if case .coordinatorAgent(let run) = policy.origin { scheduler.noteCoordinatorRun(run, room: id) }
         return nil
     }
+    func noteCoordinatorRun(_ run: UUID, room: UUID) { scheduler.noteCoordinatorRun(run, room: room) }
 
     // Which run answers a message (startTurn), in this order: a meeting, opinions picked with @, one AI's answer (sorted
     // by its route or not), then the team modes by number (vote, collaboration, the moderated debate of modes 1 and 2).

@@ -344,6 +344,8 @@ public struct Conversation: Identifiable, Codable {
     public var agentOf: AgentRoomLink?
     // A project coordinator's agent chat (CoordinatorChatsApp): the coordinator chat and the step it works on; folded under it.
     var coordinatorAgent: CoordinatorAgentLink?
+    // A project's coordinator chat (CoordinatorChats): the project's groupKey. One per project; its plan is the ledger.
+    var coordinatorOf: String?
     // Messages sent while it answered, waiting for the answer to end (Discussion.flushQueue sends them together).
     public var queued: [QueuedMessage]?
     // What the user asked this project chat to finish (ChatGoal.swift): the work goes on until every item is done or blocked.

@@ -1,8 +1,53 @@
 import Foundation
 
-// What the coordinator's agents and the coordinator itself are told (docs/COORDINATOR.md). The coordinator's own prompt
-// comes with stage 3; the agent's rules are fixed here, so every agent turn gets the same ones.
+// What the coordinator's agents and the coordinator itself are told (docs/COORDINATOR.md). Both are made again for every
+// turn from the ledger (the coordinator keeps no memory of its own between turns), in fixed forms.
 public enum CoordinatorBrief {
+    // A turn the app started (an agent ended, a gate result, a retry): not the user's message, so it may not change the goal.
+    public static let wakeMark = "[Coordinator woken by the app]"
+    public static func isWake(_ question: String) -> Bool { question.hasPrefix(wakeMark) }
+
+    // The coordinator turn's extra: its role, the goal, the steps, recent decisions, the events it has not seen and the rules.
+    public static func prompt(_ ledger: Ledger, ledgerFile: String) -> String {
+        func line(_ text: String, _ most: Int) -> String { String(text.replacingOccurrences(of: "\n", with: " ").prefix(most)) }
+        var lines = ["[Project coordinator]",
+                     "You are this project's coordinator. You plan, hand one step at a time to an agent chat, check what it did and change "
+                     + "the plan from it. You never change the project yourself: this turn reads the project only. Your tools: ledger_read, "
+                     + "plan_update, dispatch, agent_status, agent_stop, read_report, step_diff.",
+                     "", "Goal: " + (ledger.goal.isEmpty ? "(none yet: ask the user, or set it with plan_update when the user's message gives it)" : line(ledger.goal, 600))]
+        for (n, done) in ledger.doneWhen.enumerated() { lines.append("Done when \(n + 1): " + line(done, 300)) }
+        if let paused = ledger.paused { lines.append("Paused: " + paused) }
+        lines += ["", "Steps (id | state | title | scope | attempts | commit | last failure):"]
+        if ledger.steps.isEmpty { lines.append("(none)") }
+        for s in ledger.steps {
+            lines.append("\(s.id) | \(s.state.rawValue)\(s.stopping ? " (stopping)" : "") | \(line(s.title, 120)) | \(s.scope.joined(separator: ", ")) | \(s.attempts) | \(s.commit.map { String($0.prefix(9)) } ?? "-") | \(line(s.lastFailure ?? "-", 300))")
+        }
+        let decisions = ledger.decisions.suffix(10)
+        if !decisions.isEmpty {
+            lines += ["", "Recent decisions (oldest first):"]
+            for d in decisions { lines.append("- (\(d.by)) \(line(d.what, 200)) — \(line(d.why, 200))") }
+        }
+        let unseen = ledger.events.filter { !$0.seen }
+        lines += ["", "New events since your last turn:"] + (unseen.isEmpty ? ["(none)"] : unseen.map { "- \($0.kind.rawValue)\($0.step.map { " " + $0 } ?? ""): \(line($0.text, 600))" })
+        lines += ["", "Rules:",
+                  "- Keep each step small, with a narrow scope (paths, folders ending in /, globs). Only one step runs at a time.",
+                  "- A step that failed twice cannot be handed out again: change the plan (a new, different step) instead.",
+                  "- A step in review: read_report (and step_diff), then plan_update edit {id, state: done} or {id, state: planned} with what to fix.",
+                  "- plan_update needs a why. The goal and done-when change only in a turn the user's message began.",
+                  "- Do not ask the user what you can decide. When every done-when is met and every step is done or dropped: "
+                  + "say so in your answer.",
+                  "The whole plan: " + ledgerFile]
+        return lines.joined(separator: "\n")
+    }
+
+    // The agent's message: one step, its scope and the goal it serves (the rules come with agentNote).
+    public static func agent(_ step: LedgerStep, ledger: Ledger) -> String {
+        var text = "Goal of the plan: \(ledger.goal)\nStep \(step.id): \(step.title)\n\(step.brief)\n\nScope (change only these): "
+            + (step.scope.isEmpty ? "(none given: change nothing, report what you would change under outside)" : step.scope.joined(separator: ", "))
+        if let failure = step.lastFailure, step.attempts > 0 { text += "\nThe last try failed: \(failure.prefix(600))" }
+        return text
+    }
+
     // Added to every agent turn (the turn's extra): one step, commit only, the report block at the end.
     public static let agentNote = """
     [Coordinator's agent]

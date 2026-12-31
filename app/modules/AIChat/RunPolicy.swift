@@ -43,6 +43,8 @@ struct RunFacts: Equatable {
         f.meeting = chat.meetingOf != nil
         f.coordinatorRun = CoordinatorCenter.shared.run(room: room)
         f.agentRoom = chat.coordinatorAgent != nil
+        // Off, a coordinator chat answers like any project chat (the switch off is the app as before).
+        f.coordinatorChat = chat.coordinatorOf != nil && chat.workspace?.project != nil && CoordinatorCenter.enabled
         return f
     }
 }

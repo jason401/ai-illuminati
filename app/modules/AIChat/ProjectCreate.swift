@@ -14,6 +14,21 @@ extension Discussion {
         }
     }
 
+    // The project's coordinator chat (docs/COORDINATOR.md), one per project: opened when there is one, else made in full
+    // auto with an empty plan (a plan left from a deleted coordinator chat moves to the new one).
+    @discardableResult
+    func openCoordinator(project: ProjectBinding, open: Bool = true) -> UUID {
+        if let chat = conversations.first(where: { $0.coordinatorOf == project.groupKey }) {
+            if open { self.open(chat.id) }
+            return chat.id
+        }
+        let room = addProjectChat(project, title: "Coordinator", open: false, lock: projectLock(project.groupKey, todos: TodoStore.shared.current))
+        change(room, save: true) { c in c.coordinatorOf = project.groupKey; c.workspace?.fullAuto = true }
+        _ = try? CoordinatorCenter.shared.store(project: project.groupKey).update(new: Ledger(project: project.groupKey, room: room)) { $0.room = room }
+        if open { self.open(room); navigation.focusRequest += 1 }
+        return room
+    }
+
     // A chat linked to a new project, as "Link folder" makes it (full auto unless turned off).
     @discardableResult
     func addProjectChat(_ project: ProjectBinding, title: String, open: Bool, lock: EnterpriseLock? = nil) -> UUID {

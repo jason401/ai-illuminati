@@ -107,6 +107,7 @@ struct AnswerRun {
     let meetingID: UUID
     let perAI: Int
     let extra: String
+    var coordinator = false   // the project's coordinator chat: its read-only turn gets its brief (extra) instead of the opinion note
 
     func run(_ context: TurnContext, question: String, history: [ChatTurn], rules: String,
              cancellation: DebateCancellation, worker: any AnswerHost, openMeeting: () -> UUID?) {
@@ -137,7 +138,7 @@ struct AnswerRun {
             let binding = turn.workspace ?? worker.soloBinding(id)
             turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
             SoloRun(config: config, mentions: plan.sorting.opinionMembers, id: id, index: index,
-                    extra: Route.opinionNote(project: binding.project?.root ?? "", alone: false), peer: ([], turn.workspace ?? binding))
+                    extra: coordinator ? extra : Route.opinionNote(project: binding.project?.root ?? "", alone: false), peer: ([], turn.workspace ?? binding))
                 .run(turn, question: question, history: history, rules: rules, solo: worker)
         case .sorted:
             let options = plan.sorting
@@ -197,7 +198,7 @@ struct AnswerRun {
                 var turn = context; turn.digestViews = route == .all; turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
                 // Whoever answers this chat now (Auto, or the one checked): no name, so Solo picks it as for any message (AccountRule, kept, noted).
                 SoloRun(config: config, mentions: mentions,
-                        id: id, index: index, extra: Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1),
+                        id: id, index: index, extra: coordinator ? extra : Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1),
                         peer: ([], turn.workspace ?? binding))
                     .run(turn, question: question, history: history, rules: rules, solo: worker)
             } else {

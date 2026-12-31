@@ -390,3 +390,294 @@ func testCoordinatorChatsApp() {
     expect(git(["rev-parse", "refs/heads/main"], at: origin) == initialHead, "nothing was pushed")
     expect(chat.conversation(agent).goal == nil && chat.conversation(agent).turns.last?.inputRequest == nil, "no goal and no needs-you in the agent chat")
 }
+
+// Stage 3: the coordinator chat (read-only turns, its tools, its scheduler) with fake AIs.
+
+private func coordinatorText(_ reply: [String: Any]) -> String { ((reply["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
+private func coordinatorFailed(_ reply: [String: Any]) -> Bool { reply["isError"] as? Bool == true }
+@discardableResult private func coordinatorSpin(_ seconds: TimeInterval, until done: () -> Bool) -> Bool {
+    let deadline = Date().addingTimeInterval(seconds)
+    while Date() < deadline && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    return done()
+}
+
+// A repository with a remote, two signed-in accounts, the chats, the switch on and a coordinator chat with an empty plan.
+private struct CoordinatorFixture {
+    let root: URL, origin: URL, project: ProjectBinding, chat: Discussion, room: UUID
+    var store: LedgerStore { CoordinatorCenter.shared.store(project: project.groupKey) }
+    func git(_ args: [String], at folder: URL? = nil) -> String { try! ProjectProcess.git(args, root: (folder ?? root).path) }
+    // The coordinator chat's tools as its open turn sees them.
+    func context(turn: UUID? = nil) -> ToolContext {
+        let open = turn ?? (Thread.isMainThread ? chat.conversation(room).turns.last?.id : DispatchQueue.main.sync { chat.conversation(room).turns.last?.id })
+        return ToolContext(room: room, roots: [WorkspaceRoot(path: root.path, directory: true)], turn: open)
+    }
+    func call(_ name: String, _ arguments: [String: Any] = [:], turn: UUID? = nil) -> [String: Any] {
+        CoordinatorLink.shared.call(name, arguments, context: context(turn: turn))
+    }
+    // An open turn in the coordinator chat without running an answer (the tools' scope reads it).
+    func openTurn(_ question: String) -> UUID {
+        let turn = ChatTurn(question: question, askedAt: Date())
+        chat.change(room, save: true) { $0.turns.append(turn) }
+        return turn.id
+    }
+    func closeTurn() { if let i = chat.conversation(room).turns.indices.last { chat.changeTurn(room, i, save: true) { $0.answeredAt = Date(); $0.final = "ok" } } }
+
+    init(_ name: String) {
+        UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
+        let base = coordinatorFolder(name)
+        root = base.appendingPathComponent("repo"); origin = base.appendingPathComponent("origin.git")
+        _ = try! ProjectProcess.git(["init", "-q", "--bare", origin.path], root: base.path)
+        _ = try! ProjectProcess.git(["init", "-q", "-b", "main", root.path], root: base.path)
+        for args in [["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["remote", "add", "origin", origin.path]] {
+            _ = try! ProjectProcess.git(args, root: root.path)
+        }
+        try! "First\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        for args in [["add", "."], ["commit", "-q", "-m", "Initial"], ["push", "-q", "-u", "origin", "main"]] { _ = try! ProjectProcess.git(args, root: root.path) }
+        project = try! ProjectProcess.inspect(root.path)
+        let model = AppModel()
+        model.accounts = [Account(id: "co-lead", provider: .claude, name: "Lead"), Account(id: "co-reviewer", provider: .codex, name: "Reviewer")]
+        for account in model.accounts {
+            var usage = AIUsage(name: account.name)
+            usage.fiveHour = UsageWindow(usedPercent: 10, resetsAt: nil); usage.weekly = UsageWindow(usedPercent: 10, resetsAt: nil)
+            model.latestUsage[account.id] = usage
+        }
+        chat = Discussion(model: model)
+        room = chat.openCoordinator(project: project, open: false)
+    }
+    func done() { UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey) }
+}
+
+// The coordinator's tools enforce the plan's rules: why, the goal only from the user's turn, one step at a time, two
+// failures, done only with a commit inside the scope; off, there are none and the chat answers as any project chat.
+func testCoordinatorGuards() {
+    let f = CoordinatorFixture("guards")
+    defer { f.done() }
+    expect(f.chat.conversation(f.room).coordinatorOf == f.project.groupKey && f.chat.conversation(f.room).workspace?.fullAuto == true, "the coordinator chat is made in full auto for its project")
+    expect(f.chat.openCoordinator(project: f.project, open: false) == f.room, "one coordinator chat per project")
+    expect(f.store.load()?.room == f.room, "its empty plan is saved")
+    expect(CoordinatorLink.shared.tools(context: f.context()).isEmpty, "no tools while it does not answer")
+
+    let userTurn = f.openTurn("Sync the papers")
+    let names = Set(CoordinatorLink.shared.tools(context: f.context()).compactMap { $0["name"] as? String })
+    expect(names == CoordinatorLink.names, "the coordinator's tools while it answers: \(names)")
+    let policy = RunPolicy.make(RunFacts.collect(chat: f.chat.conversation(f.room), room: f.room, question: "x"))
+    expect(policy.origin == .coordinator, "the coordinator chat's turn is the coordinator's")
+    expect(GitLink.shared.tools(context: f.context()).isEmpty, "no Git tools without a project run (its turn reads only)")
+    expect(CoordinatorLink.shared.tools(context: ToolContext(room: f.room, roots: [], turn: UUID())).isEmpty, "an earlier answer's session gets nothing")
+    var side = f.context(); side.origin = .side
+    expect(CoordinatorLink.shared.tools(context: side).isEmpty, "a side answer gets nothing")
+
+    expect(coordinatorFailed(f.call("plan_update", ["add": [["title": "A", "brief": "B", "scope": ["a/"]]]])), "plan_update without a why is refused")
+    let set = f.call("plan_update", ["goal": "Sync the papers", "done_when": ["refs.bib written"], "why": "the user asked",
+                                     "add": [["title": "Parse", "brief": "Parse refs.bib", "scope": ["app/Bib/"]], ["title": "Write", "brief": "Write refs.bib", "scope": ["refs.bib"]]]])
+    expect(!coordinatorFailed(set), "the user's turn sets the goal and adds steps: \(coordinatorText(set))")
+    var ledger = f.store.load()!
+    expect(ledger.goal == "Sync the papers" && ledger.steps.map(\.id) == ["S1", "S2"] && ledger.decisions.contains { $0.by == "user" }, "the goal is the user's decision: \(ledger.decisions)")
+    f.closeTurn()
+    _ = userTurn
+
+    _ = f.openTurn(CoordinatorBrief.wakeMark + " report S1")
+    let wakeGoal = f.call("plan_update", ["goal": "Something else", "why": "I think so"])
+    expect(coordinatorFailed(wakeGoal) && f.store.load()!.goal == "Sync the papers", "a woken turn cannot change the goal: \(coordinatorText(wakeGoal))")
+    expect(coordinatorFailed(f.call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])), "a planned step cannot be marked done")
+    try! f.store.update { try $0.move("S1", to: .running) }
+    let second = f.call("dispatch", ["step": "S2"])
+    expect(coordinatorFailed(second) && coordinatorText(second).contains("S1"), "one step at a time: \(coordinatorText(second))")
+    expect(coordinatorFailed(f.call("plan_update", ["edit": [["id": "S1", "title": "New"]], "why": "x"])), "a running step's text does not change")
+    try! f.store.update { l in try l.move("S1", to: .failed); l.steps[0].attempts = Ledger.mostAttempts }
+    let third = f.call("dispatch", ["step": "S1"])
+    expect(coordinatorFailed(third) && coordinatorText(third).contains("not handed out again"), "a step failed twice is refused: \(coordinatorText(third))")
+    expect(!coordinatorFailed(f.call("plan_update", ["drop": ["S1"], "why": "replaced"])), "a failed step can be dropped")
+    expect(coordinatorFailed(f.call("step_diff", ["range": "HEAD; rm -rf /"])) && CoordinatorLink.validRange("abcd1234..HEAD") && !CoordinatorLink.validRange("--output=x"),
+           "step_diff takes only a sha range")
+    expect(coordinatorFailed(f.call("step_diff", ["range": f.git(["rev-parse", "HEAD"]), "paths": ["../x"]])), "step_diff paths stay inside the project")
+    ledger = f.store.load()!
+    expect(ledger.steps.first { $0.id == "S1" }?.state == .dropped, "dropped: \(ledger.steps)")
+    f.closeTurn()
+
+    // Off: no tools, and the chat answers like any project chat.
+    _ = f.openTurn("hello")
+    UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey)
+    expect(CoordinatorLink.shared.tools(context: f.context()).isEmpty && coordinatorFailed(f.call("ledger_read")), "off: no coordinator tools")
+    expect(RunPolicy.make(RunFacts.collect(chat: f.chat.conversation(f.room), room: f.room, question: "x")).origin == .user, "off: the coordinator chat is a plain chat")
+    UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
+    f.closeTurn()
+}
+
+// One round with fake AIs: plan, dispatch, the agent commits and reports, the coordinator wakes, marks it done, hands out
+// the next step, which fails twice: no third dispatch, and a needs-you line. The coordinator's turns read only.
+func testCoordinatorRound() {
+    let f = CoordinatorFixture("round")
+    defer { f.done() }
+    let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
+    defer { CoordinatorScheduler.gatherDelay = savedGather }
+    let initial = f.git(["rev-parse", "HEAD"])
+    let lock = NSLock()
+    var coordinatorTurns: [String] = [], agentPrompts: [String] = [], notes: [String] = []
+    var readOnly = true, coordinatorTools = Set<String>(), agentTools = Set<String>()
+    func note(_ text: String) { lock.lock(); notes.append(text); lock.unlock() }
+    f.chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
+        if prompt.hasPrefix("[REVIEW]") { return .success("No issues") }
+        if prompt.contains("[Coordinator's agent]") {
+            lock.lock(); agentPrompts.append(prompt); lock.unlock()
+            let agent = DispatchQueue.main.sync { f.chat.conversations.first { $0.coordinatorAgent != nil && prompt.contains("Step \($0.coordinatorAgent!.step):") }?.id }
+            let context = ToolContext(room: agent ?? UUID(), roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
+            agentTools = Set(GitLink.shared.tools(context: context).compactMap { $0["name"] as? String })
+            if prompt.contains("Step S1:") {
+                try! FileManager.default.createDirectory(at: f.root.appendingPathComponent("app/Bib"), withIntermediateDirectories: true)
+                try! "parser\n".write(to: f.root.appendingPathComponent("app/Bib/Parser.swift"), atomically: true, encoding: .utf8)
+                let commit = GitLink.shared.call("git_commit", ["paths": ["app/Bib/Parser.swift"], "message": "S1"], context: context)
+                if coordinatorFailed(commit) { note("S1 commit failed: \(coordinatorText(commit))") }
+                return .success("Parsed.\n[report]\nstatus: done\ncommit: \(f.git(["rev-parse", "HEAD"]))\nchanged: app/Bib/Parser.swift\ntests: test-quick pass\nunsure: none\noutside: none\n[/report]")
+            }
+            return .success("Could not.\n[report]\nstatus: failed\ncommit: none\nunsure: the bib file is missing\n[/report]")
+        }
+        guard prompt.contains("[Project coordinator]") else { return .success("ok") }
+        // The coordinator: read only, its brief in the prompt, its tools on its open turn.
+        if binding.project != nil || binding.projectRunID != nil || binding.level != .view { readOnly = false }
+        let context = f.context()
+        coordinatorTools.formUnion(CoordinatorLink.shared.tools(context: context).compactMap { $0["name"] as? String })
+        if !GitLink.shared.tools(context: context).isEmpty { readOnly = false }
+        let question = DispatchQueue.main.sync { f.chat.conversation(f.room).turns.last?.question ?? "" }
+        lock.lock(); coordinatorTurns.append(question); lock.unlock()
+        let ledger = f.store.load()!
+        func call(_ name: String, _ args: [String: Any]) -> [String: Any] { CoordinatorLink.shared.call(name, args, context: context) }
+        if !CoordinatorBrief.isWake(question) {
+            _ = call("plan_update", ["goal": "Sync the papers", "why": "the user asked",
+                                     "add": [["title": "Parse", "brief": "Parse refs.bib", "scope": ["app/Bib/"]], ["title": "Write", "brief": "Write refs.bib", "scope": ["refs.bib"]]]])
+            let sent = call("dispatch", ["step": "S1"])
+            if coordinatorFailed(sent) { note("dispatch S1: \(coordinatorText(sent))") }
+            return .success("Planned S1, S2; S1 handed out.")
+        }
+        if ledger.step("S1")?.state == .review {
+            let report = call("read_report", ["step": "S1"])
+            if !coordinatorText(report).contains("1 commit") { note("read_report: \(coordinatorText(report))") }
+            let done = call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "commit inside the scope"])
+            if coordinatorFailed(done) { note("done S1: \(coordinatorText(done))") }
+            _ = call("dispatch", ["step": "S2"])
+            return .success("S1 done, S2 handed out.")
+        }
+        if ledger.step("S2")?.state == .failed {
+            let again = call("dispatch", ["step": "S2"])
+            if ledger.step("S2")!.attempts >= Ledger.mostAttempts {
+                if !coordinatorFailed(again) { note("a third dispatch passed") }
+                if !coordinatorFailed(call("plan_update", ["goal": "Other", "why": "x"])) { note("a woken turn changed the goal") }
+                _ = call("plan_update", ["drop": ["S2"], "why": "failed twice; the user looks at it"])
+            }
+            return .success("Handled S2.")
+        }
+        return .success("Nothing to do.")
+    }
+    expect(f.chat.startTurn(room: f.room, question: "Sync the papers: parse and write refs.bib") == nil, "the user's message starts the coordinator")
+    let finished = coordinatorSpin(180) {
+        guard let s2 = f.store.load()?.step("S2") else { return false }
+        return s2.state == .dropped && f.chat.runningRooms.isEmpty
+    }
+    let ledger = f.store.load()!
+    expect(finished, "the round ends with S2 dropped: \(ledger.steps.map { "\($0.id) \($0.state) \($0.attempts)" }) turns \(coordinatorTurns) notes \(notes)")
+    expect(notes.isEmpty, "every tool did what was asked: \(notes)")
+    expect(readOnly, "the coordinator's turns read only: no project run, no Git tools")
+    expect(coordinatorTools == CoordinatorLink.names, "the coordinator's turn has its tools: \(coordinatorTools)")
+    expect(coordinatorTurns.count >= 4 && coordinatorTurns.dropFirst().allSatisfy(CoordinatorBrief.isWake), "the coordinator was woken after each agent: \(coordinatorTurns)")
+    expect(agentPrompts.first?.contains("Scope (change only these): app/Bib/") == true && agentPrompts.count == 3, "each agent got its step and scope: \(agentPrompts.count)")
+    expect(!agentTools.contains("git_push") && agentTools.contains("git_commit"), "agents commit and have no push: \(agentTools)")
+    let s1 = ledger.step("S1"), s2 = ledger.step("S2")
+    expect(s1?.state == .done && s1?.commit == f.git(["rev-parse", "HEAD"]), "S1 is done with its commit: \(String(describing: s1))")
+    expect(s2?.attempts == Ledger.mostAttempts && s2?.lastFailure?.contains("the bib file is missing") == true, "S2 failed twice with the agent's reason: \(String(describing: s2))")
+    expect(ledger.events.contains { $0.kind == .report && $0.step == "S1" } && ledger.events.allSatisfy(\.seen), "reports are recorded and shown")
+    let requests = f.chat.conversation(f.room).turns.compactMap(\.inputRequest)
+    expect(requests.contains { $0.contains("S2") && $0.contains("Write") }, "the second failure asks the user: \(requests)")
+    expect(f.git(["rev-parse", "refs/heads/main"], at: f.origin) == initial, "nothing was pushed")
+    expect(ledger.goal == "Sync the papers", "the goal stays the user's")
+}
+
+// While the coordinator answers, two agents' ends become one woken turn after it.
+func testCoordinatorWakeMerge() {
+    let f = CoordinatorFixture("merge")
+    defer { f.done() }
+    let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
+    defer { CoordinatorScheduler.gatherDelay = savedGather }
+    var woken = 0
+    f.chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in
+        if prompt.contains("[Project coordinator]") && prompt.contains(CoordinatorBrief.wakeMark) { woken += 1 }
+        return .success("ok")
+    }
+    try! f.store.update { l in l.events.append(LedgerEvent(kind: .report, step: "S1", text: "one")) }
+    f.chat.runningRooms.insert(f.room)   // the coordinator answers
+    f.chat.coordinators.wake(f.room)
+    try! f.store.update { l in l.events.append(LedgerEvent(kind: .report, step: "S2", text: "two")) }
+    f.chat.coordinators.wake(f.room)
+    coordinatorSpin(0.5) { false }
+    expect(woken == 0 && f.chat.conversation(f.room).turns.isEmpty, "no turn while it answers")
+    f.chat.runningRooms.remove(f.room)
+    f.chat.coordinators.afterRun(f.room)
+    coordinatorSpin(30) { woken > 0 && f.chat.runningRooms.isEmpty }
+    coordinatorSpin(0.5) { false }
+    let turns = f.chat.conversation(f.room).turns
+    expect(woken == 1 && turns.count == 1, "one woken turn for both ends: \(woken), \(turns.count)")
+    expect(turns.first.map { $0.question.contains("one") && $0.question.contains("two") } == true, "it names both events: \(turns.first?.question ?? "")")
+}
+
+// After a restart: a step still answering is registered again, one that ended meanwhile is read from its answer, one with
+// no trace is lost (failed, not counted).
+func testCoordinatorRestart() {
+    let f = CoordinatorFixture("restart")
+    defer { f.done() }
+    let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
+    defer { CoordinatorScheduler.gatherDelay = savedGather }
+    f.chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("ok") }
+    let app = CoordinatorCenter.shared.chats!
+    let base = f.git(["rev-parse", "HEAD"])
+    let rooms = (1...3).map { app.agentRoom(project: f.project, title: "S\($0)", coordinator: f.room, step: "S\($0)", lock: nil) }
+    let runs = (0..<3).map { _ in UUID() }
+    let handed = Date().addingTimeInterval(-60)
+    try! f.store.update { l in
+        for n in 0..<3 {
+            var step = LedgerStep(id: "S\(n + 1)", title: "Step \(n + 1)", brief: "b", scope: ["s\(n + 1).txt"])
+            step.run = runs[n]; step.room = rooms[n]; step.base = base; step.dispatchedAt = handed
+            l.steps.append(step)
+            try l.move(step.id, to: .running)
+        }
+    }
+    try! "two\n".write(to: f.root.appendingPathComponent("s2.txt"), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "s2.txt"]); _ = f.git(["commit", "-q", "-m", "S2"])
+    let done = ChatTurn(question: "S2", final: "Done.\n[report]\nstatus: done\ncommit: x\n[/report]", askedAt: Date().addingTimeInterval(-30), answeredAt: Date())
+    f.chat.change(rooms[1], save: true) { $0.turns.append(done) }
+    f.chat.runningRooms.insert(rooms[0])   // still answering
+    f.chat.coordinators.recover()
+    var ledger = f.store.load()!
+    expect(ledger.step("S1")?.state == .running && CoordinatorCenter.shared.run(room: rooms[0]) == runs[0], "a step still answering is registered again")
+    expect(ledger.step("S2")?.state == .review && ledger.step("S2")?.commit == f.git(["rev-parse", "HEAD"]), "a step that ended meanwhile is read from its answer: \(String(describing: ledger.step("S2")))")
+    expect(ledger.step("S3")?.state == .failed && ledger.step("S3")?.attempts == 0 && ledger.events.contains { $0.kind == .lost && $0.step == "S3" },
+           "a step with no trace is lost, not counted: \(String(describing: ledger.step("S3")))")
+    f.chat.runningRooms.remove(rooms[0])
+    CoordinatorCenter.shared.cancel(room: rooms[0], run: runs[0])
+    coordinatorSpin(30) { !f.chat.conversation(f.room).turns.isEmpty && f.chat.runningRooms.isEmpty }
+    expect(f.chat.conversation(f.room).turns.first.map { CoordinatorBrief.isWake($0.question) } == true, "the coordinator is woken once after the recovery")
+    ledger = f.store.load()!
+    expect(ledger.steps.filter { $0.state == .running }.map(\.id) == ["S1"], "nothing else changed: \(ledger.steps.map { "\($0.id) \($0.state)" })")
+}
+
+// Three woken turns that change nothing pause the coordinator and ask the user; the user's message lets it go on.
+func testCoordinatorStall() {
+    let f = CoordinatorFixture("stall")
+    defer { f.done() }
+    let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
+    defer { CoordinatorScheduler.gatherDelay = savedGather }
+    f.chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("Nothing to do.") }
+    for n in 1...CoordinatorScheduler.stallTurns {
+        f.chat.coordinators.wake(f.room)
+        coordinatorSpin(30) { f.chat.conversation(f.room).turns.count == n && f.chat.runningRooms.isEmpty }
+        coordinatorSpin(0.2) { false }
+    }
+    let turns = f.chat.conversation(f.room).turns
+    expect(turns.count == CoordinatorScheduler.stallTurns, "one turn per wake: \(turns.count)")
+    expect(f.store.load()?.paused == "no progress" && turns.last?.inputRequest != nil, "three idle wakes pause it and ask the user: \(String(describing: turns.last?.inputRequest))")
+    f.chat.coordinators.wake(f.room)
+    coordinatorSpin(0.5) { false }
+    expect(f.chat.conversation(f.room).turns.count == CoordinatorScheduler.stallTurns, "a paused coordinator is not woken")
+    expect(f.chat.startTurn(room: f.room, question: "go on with S1") == nil, "the user writes")
+    coordinatorSpin(30) { f.chat.runningRooms.isEmpty && f.chat.conversation(f.room).turns.count == CoordinatorScheduler.stallTurns + 1 }
+    let ledger = f.store.load()!
+    expect(ledger.paused == nil && ledger.events.contains { $0.kind == .user }, "the user's message lets it go on")
+}

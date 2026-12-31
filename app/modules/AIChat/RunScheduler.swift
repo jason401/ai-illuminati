@@ -27,6 +27,7 @@ protocol RunSchedulerHost: RunHost {
     func publishFinishedRoom(_ room: UUID)
     func noteFinished(_ room: UUID, stopped: Bool)
     var splits: SplitScheduler { get }   // sub-rooms (SplitScheduler.swift)
+    var coordinators: CoordinatorScheduler { get }   // project coordinators' wakes (CoordinatorScheduler.swift)
     func drainJobWakes(after room: UUID, paused: Bool)
 }
 
@@ -127,6 +128,7 @@ final class RunScheduler {
         // After its place is free (the coordinator may hand out the next step at once) and before the queue takes it:
         // a coordinator's agent turn ended. CoordinatorCenter passes it on only for the run it registered, once.
         if let coordinated = run.coordinatorRun { CoordinatorCenter.shared.finished(room: room, run: coordinated) }
+        host.coordinators.afterRun(room)
         restoreQueue(room, run: run, paused: pause)
         host.splits.splitTurnEnded(room, stopped: stopped || cancelled)
         host.drainJobWakes(after: room, paused: pause)

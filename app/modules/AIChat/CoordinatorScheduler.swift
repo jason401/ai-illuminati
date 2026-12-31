@@ -1,0 +1,208 @@
+import Foundation
+import AIAccounts
+import AIChatRecords
+import AILocalization
+import AIProjects
+
+// When a project's coordinator chat answers without the user (docs/COORDINATOR.md): an agent's turn ended, a step waits for a
+// usage reset or a busy project, the app started again. Like GoalScheduler it is a loop over the chat's runs, on the host
+// Discussion (`coordinators`, made on first use; a worker never has one), reaching the chats through its host.
+// Wakes are gathered: while the coordinator answers, or several agents end at once, one turn follows. A woken turn that
+// changes nothing three times in a row pauses the coordinator until the user writes (the goal's "nothing moved", not a limit).
+protocol CoordinatorSchedulerHost: AnyObject {
+    var conversations: [Conversation] { get }
+    var runningRooms: Set<UUID> { get }
+    var hasWorkSlot: Bool { get }
+    var model: any ChatSettings { get }
+    func conversation(_ room: UUID) -> Conversation
+    func changeTurn(_ room: UUID, _ index: Int, save: Bool, _ edit: @escaping (inout ChatTurn) -> Void)
+    func startTurn(room id: UUID, question: String, mentioned: [String], images: [ChatImage], forced: RouteChoice?, extra: String) -> String?
+    func noteCoordinatorRun(_ run: UUID, room: UUID)   // an agent's answer found running after a restart tells its end again
+}
+
+final class CoordinatorScheduler {
+    private weak var host: (any CoordinatorSchedulerHost)?
+    static var gatherDelay: TimeInterval = 1
+    static var retryDelay: TimeInterval = 60
+    static var launchDelay: TimeInterval = 30
+    static let stallTurns = 3
+    var center: CoordinatorCenter { CoordinatorCenter.shared }
+
+    init(host: any CoordinatorSchedulerHost) { self.host = host }
+
+    private var wanted: Set<UUID> = []           // coordinator chats to wake once they and a place are free
+    private var flushing = false
+    private var woken: Set<UUID> = []            // the coordinator chat's open turn is a wake
+    private var quiet: [UUID: Int] = [:]         // woken turns in a row that changed nothing
+    private var waitingBusy: Set<UUID> = []      // a step went back because another chat was changing the project
+    private var requests: [UUID: String] = [:]   // a needs-you line for the coordinator chat, put on its last turn when it is idle
+    private var timers: [UUID: UUID] = [:]
+
+    private func coordinatorRoom(project: String) -> UUID? {
+        host?.conversations.first { $0.coordinatorOf == project }?.id
+    }
+    private func ledger(_ room: UUID) -> (LedgerStore, Ledger)? {
+        guard let host, let project = host.conversations.first(where: { $0.id == room })?.coordinatorOf else { return nil }
+        let store = center.store(project: project)
+        return store.load().map { (store, $0) }
+    }
+
+    // startTurn of a coordinator chat (main thread): the turn's brief from the ledger. A user's message is recorded, lets a
+    // paused coordinator go on and starts the stall count again. The events shown are marked seen.
+    func brief(room: UUID, question: String) -> String {
+        guard let (store, _) = ledger(room) else {
+            return "[Project coordinator]\nThis project has no coordinator plan yet. Answer the user; the project is read only for this turn."
+        }
+        let user = !CoordinatorBrief.isWake(question)
+        if user { quiet[room] = 0; requests[room] = nil }
+        var shown: Ledger?
+        _ = try? store.update { l in
+            if user {
+                l.paused = nil
+                l.events.append(LedgerEvent(kind: .user, text: String(question.prefix(300)), seen: true))
+            }
+            shown = l
+            for i in l.events.indices { l.events[i].seen = true }
+        }
+        return CoordinatorBrief.prompt(shown ?? store.load() ?? Ledger(project: "", room: room), ledgerFile: store.markdownURL.path)
+    }
+
+    // An agent's turn ended (CoordinatorCenter.onFinished, main thread, after its place is free).
+    func agentFinished(_ ended: CoordinatorCenter.Running) {
+        guard let host, let room = coordinatorRoom(project: ended.project), let (store, ledger) = ledger(room),
+              let step = ledger.step(ended.step) else { return }
+        let end = center.chats?.ended(room: ended.room) ?? .none
+        let root = host.conversation(room).workspace?.project?.root
+        var check: AgentCheck?
+        if case .text = end, let root, let base = step.base { check = try? AgentCheck.compute(root: root, base: base, scope: step.scope) }
+        var outcome = CoordinatorCenter.Settled.ignored
+        do { try store.update { l in outcome = try CoordinatorCenter.settle(&l, ended: ended, end: end, check: check) } } catch { return }
+        switch outcome {
+        case .ignored: return
+        case .waitUsage: wakeAtReset(room)
+        case .waitBusy: waitingBusy.insert(room); schedule(room, after: Self.retryDelay)
+        case .failed(let gaveUp):
+            wake(room)   // first, so the needs-you line goes on the woken turn (the Inbox reads the chat's last turn)
+            if gaveUp, let s = store.load()?.step(ended.step) {
+                ask(room, L("\(s.id) '\(s.title)' \(Ledger.mostAttempts)번 실패: \(String((s.lastFailure ?? "").prefix(200))). 계획을 바꾸거나 직접 봐 주세요.",
+                            "\(s.id) '\(s.title)' failed \(Ledger.mostAttempts) times: \(String((s.lastFailure ?? "").prefix(200))). Change the plan or look at it yourself."))
+            }
+        case .review, .stopped: wake(room)
+        }
+    }
+
+    // A run ended in any chat (RunScheduler.runFinished, main thread): a woken turn's stall count, a needs-you line waiting for
+    // the chat to be idle, and the gathered wakes (a place may be free now; a busy project may be free).
+    func afterRun(_ room: UUID) {
+        guard let host else { return }
+        if woken.remove(room) != nil, let (store, ledger) = ledger(room) {
+            let acted = center.takeActed(room: room)
+            let running = ledger.steps.contains { $0.state == .running }
+            let last = host.conversation(room).turns.last
+            if let error = last?.error, ModelFailures.isOutOfUsage(.failed(error)) {
+                wakeAtReset(room)   // the coordinator itself was out of usage: not a turn that moved nothing
+            } else if acted || running {
+                quiet[room] = 0
+            } else {
+                let count = (quiet[room] ?? 0) + 1
+                quiet[room] = count
+                if count >= Self.stallTurns {
+                    quiet[room] = 0
+                    _ = try? store.update { $0.paused = "no progress" }
+                    ask(room, L("Coordinator가 \(Self.stallTurns)번 깨어났지만 계획이 바뀌지 않았어요. 메시지를 보내면 다시 이어서 해요.",
+                                "The coordinator woke \(Self.stallTurns) times and changed nothing. Send a message to let it go on."))
+                }
+            }
+        } else if host.conversations.first(where: { $0.id == room })?.coordinatorOf != nil {
+            _ = center.takeActed(room: room)   // the user's turn: its changes do not count for a later wake
+        }
+        if let text = requests[room], !host.runningRooms.contains(room), !wanted.contains(room) { putRequest(room, text) }
+        if !waitingBusy.isEmpty { wanted.formUnion(waitingBusy); waitingBusy = [] }
+        if !wanted.isEmpty { gather() }
+    }
+
+    // A needs-you line on the coordinator chat's last turn, once no turn of it runs or is about to start.
+    private func ask(_ room: UUID, _ text: String) {
+        requests[room] = text
+        if host?.runningRooms.contains(room) == false && !wanted.contains(room) { putRequest(room, text) }
+    }
+    private func putRequest(_ room: UUID, _ text: String) {
+        guard let host, let last = host.conversation(room).turns.indices.last else { return }
+        requests[room] = nil
+        host.changeTurn(room, last, save: true) { $0.inputRequest = text }
+    }
+
+    // Wake a coordinator chat once it and a place are free; wakes asked for close together become one turn.
+    func wake(_ room: UUID) { wanted.insert(room); gather() }
+    private func gather() {
+        guard !flushing else { return }
+        flushing = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.gatherDelay) { [weak self] in
+            guard let self else { return }
+            self.flushing = false
+            for room in self.wanted { self.startWake(room) }
+        }
+    }
+
+    private func startWake(_ room: UUID) {
+        guard let host, CoordinatorCenter.enabled, host.conversations.contains(where: { $0.id == room }) else { wanted.remove(room); return }
+        guard let (_, ledger) = ledger(room), ledger.paused == nil else { wanted.remove(room); return }
+        // Still answering: afterRun wakes it. No free place: afterRun of any chat, or the retry.
+        if host.runningRooms.contains(room) { return }
+        guard host.hasWorkSlot else { schedule(room, after: Self.retryDelay); return }
+        wanted.remove(room)
+        let news = ledger.events.filter { !$0.seen }.suffix(8).map { "\($0.kind.rawValue)\($0.step.map { " " + $0 } ?? ""): \($0.text.prefix(160))" }
+        let question = CoordinatorBrief.wakeMark + " " + (news.isEmpty ? "Check the plan and go on." : news.joined(separator: " · "))
+        if host.startTurn(room: room, question: question, mentioned: [], images: [], forced: .one, extra: "") != nil {
+            schedule(room, after: Self.retryDelay)
+            return
+        }
+        woken.insert(room)
+        _ = center.takeActed(room: room)
+    }
+
+    private func schedule(_ room: UUID, after delay: TimeInterval) {
+        let ticket = UUID()
+        timers[room] = ticket
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.timers[room] == ticket else { return }
+            self.timers[room] = nil
+            self.wake(room)
+        }
+    }
+    private func wakeAtReset(_ room: UUID) {
+        guard let host else { return }
+        let soon = Discussion.usableAgain(host.model.accounts.filter(\.isCloud), usage: host.model.latestUsage) ?? Date().addingTimeInterval(900)
+        schedule(room, after: max(Self.retryDelay, soon.timeIntervalSinceNow + 5))
+    }
+
+    // After the app starts (and its chats load): each running step is still answering (registered again), ended while the app
+    // was away (settled from its last answer) or lost (failed, not counted). Then its coordinator is woken once.
+    func recoverAtLaunch(after delay: TimeInterval = launchDelay) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.recover() }
+    }
+    func recover() {
+        guard let host, CoordinatorCenter.enabled, let chats = center.chats else { return }
+        for chat in host.conversations {
+            guard let project = chat.coordinatorOf, let (store, ledger) = ledger(chat.id) else { continue }
+            var changed = false
+            for step in ledger.steps where step.state == .running {
+                guard let run = step.run, let agent = step.room else { continue }
+                if center.run(room: agent) == run { continue }
+                let ended = CoordinatorCenter.Running(run: run, room: agent, step: step.id, project: project)
+                if chats.isAnswering(room: agent) {
+                    if center.register(run: run, room: agent, step: step.id, project: project) { host.noteCoordinatorRun(run, room: agent) }
+                    continue
+                }
+                if let asked = chats.lastAsked(room: agent), let since = step.dispatchedAt, asked >= since.addingTimeInterval(-1),
+                   case .text = chats.ended(room: agent) {
+                    agentFinished(ended)
+                    continue
+                }
+                _ = try? store.update { try CoordinatorCenter.lose(&$0, step: step.id) }
+                changed = true
+            }
+            if changed { wake(chat.id) }
+        }
+    }
+}

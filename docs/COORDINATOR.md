@@ -41,3 +41,28 @@ only, and the coordinator's push gate pushes.
 run, then starts a work turn with the brief and `agentNote`; a refused start leaves nothing registered. `freeAgentSlots`
 keeps two answering places for the user's chats. The turn's end is passed on by `RunScheduler.runFinished` after the
 place is free and before the queue starts the next message (`ActiveRun.coordinatorRun`, set right after launch).
+
+## Stage 3: the coordinator chat and one round (behind the switch)
+- `Conversation.coordinatorOf` (the project's groupKey) marks the project's one coordinator chat; `Discussion.openCoordinator`
+  opens it or makes it in full auto with an empty ledger (a ledger left from a deleted coordinator chat moves to the new one).
+  Off, it answers like any project chat (`RunFacts.coordinatorChat` needs the switch).
+- Its every turn reads only: `startTurn` answers it as one AI's view (`forced: .one` → the opinion view: no project run, lock,
+  backup or Git writes) and gives it `CoordinatorBrief.prompt` (role, goal, done when, the step table, the last 10 decisions,
+  the events it has not seen, the rules) instead of the opinion note; the events shown are marked seen. Made again every turn.
+- `CoordinatorLink` (AIProjects, listed by ToolHub) gives that chat, on its open turn, as a member, with the switch on:
+  `ledger_read`, `plan_update` (why required; goal and done-when only in a turn the user's message began, decided `by: user`;
+  title/brief/scope/review only for planned or failed steps; `state: done|planned` only from review, done only with a commit
+  after the base and nothing outside the scope), `dispatch` (planned or failed, fewer than 2 attempts, nothing else running,
+  a free agent place; base = HEAD; the step's agent chat is reused while it exists), `agent_status`, `agent_stop` (stopping;
+  running until its end is seen, then planned), `read_report` (report and `AgentCheck`, warnings first), `step_diff` (fixed
+  `git diff`/`log --oneline`/`show --stat` with a sha range, paths inside the project, 20000 characters). Named `step_diff`,
+  not `git_diff`, so it never shares a name with GitLink's tool.
+- `CoordinatorScheduler` (AIChat, on the host Discussion): an agent's end goes through `CoordinatorCenter.settle` (out of
+  usage → planned, woken after the first reset; busy project → planned, woken when a chat ends or after 60 s; stopped →
+  planned; done report with a commit → review; anything else → failed, attempts + 1) and wakes the coordinator with a turn
+  that starts with `CoordinatorBrief.wakeMark`. Wakes are gathered: while the coordinator answers, or when several come at
+  once, one turn follows. The second failure of a step puts a needs-you line on the coordinator chat's woken turn. Three
+  woken turns in a row that change nothing (no plan_update, dispatch or agent_stop, no agent running) pause it
+  (`Ledger.paused = "no progress"`) with a needs-you line; the user's next message lets it go on. After a restart each
+  running step is registered again (still answering), settled from its last answer (ended meanwhile) or lost (failed, not
+  counted), then the coordinator is woken once.

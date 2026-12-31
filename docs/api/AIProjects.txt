@@ -78,32 +78,63 @@ AutoApproval.waitKey | static let waitKey: String
 AutoApproval.waitTitle(_:) | static func waitTitle(_ seconds: TimeInterval) -> String
 AutoApproval.waits | static let waits: [TimeInterval]
 CoordinatorBrief | enum CoordinatorBrief
+CoordinatorBrief.agent(_:ledger:) | static func agent(_ step: LedgerStep, ledger: Ledger) -> String
 CoordinatorBrief.agentNote | static let agentNote: String
+CoordinatorBrief.isWake(_:) | static func isWake(_ question: String) -> Bool
+CoordinatorBrief.prompt(_:ledgerFile:) | static func prompt(_ ledger: Ledger, ledgerFile: String) -> String
+CoordinatorBrief.wakeMark | static let wakeMark: String
 CoordinatorCenter | final class CoordinatorCenter
 CoordinatorCenter.Running | struct Running
+CoordinatorCenter.Running.init(run:room:step:project:) | init(run: UUID, room: UUID, step: String, project: String)
 CoordinatorCenter.Running.project | var project: String
 CoordinatorCenter.Running.room | var room: UUID
 CoordinatorCenter.Running.run | var run: UUID
 CoordinatorCenter.Running.step | var step: String
+CoordinatorCenter.Settled | enum Settled
+CoordinatorCenter.Settled.failed(gaveUp:) | case failed(gaveUp: Bool)
+CoordinatorCenter.Settled.ignored | case ignored
+CoordinatorCenter.Settled.review | case review
+CoordinatorCenter.Settled.stopped | case stopped
+CoordinatorCenter.Settled.waitBusy | case waitBusy
+CoordinatorCenter.Settled.waitUsage | case waitUsage
 CoordinatorCenter.cancel(room:run:) | func cancel(room: UUID, run: UUID)
 CoordinatorCenter.chats | weak var chats: (any CoordinatorChats)?
 CoordinatorCenter.enabled | static var enabled: Bool { get }
 CoordinatorCenter.enabledKey | static let enabledKey: String
 CoordinatorCenter.finished(room:run:) | func finished(room: UUID, run: UUID)
 CoordinatorCenter.ledgers | @Published var ledgers: [String : Ledger] { get set }
+CoordinatorCenter.lose(_:step:) | static func lose(_ ledger: inout Ledger, step id: String) throws
+CoordinatorCenter.noteActed(room:) | func noteActed(room: UUID)
 CoordinatorCenter.onFinished | var onFinished: ((CoordinatorCenter.Running) -> Void)?
 CoordinatorCenter.register(run:room:step:project:) | @discardableResult func register(run: UUID, room: UUID, step: String, project: String) -> Bool
 CoordinatorCenter.registered(room:) | func registered(room: UUID) -> CoordinatorCenter.Running?
 CoordinatorCenter.run(room:) | func run(room: UUID) -> UUID?
+CoordinatorCenter.settle(_:ended:end:check:) | static func settle(_ ledger: inout Ledger, ended: CoordinatorCenter.Running, end: CoordinatorTurnEnd, check: AgentCheck?) throws -> CoordinatorCenter.Settled
 CoordinatorCenter.shared | static let shared: CoordinatorCenter
 CoordinatorCenter.store(project:) | func store(project: String) -> LedgerStore
+CoordinatorCenter.takeActed(room:) | func takeActed(room: UUID) -> Bool
 CoordinatorChats | protocol CoordinatorChats : AnyObject
 CoordinatorChats.agentRoom(project:title:coordinator:step:lock:) | func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID
+CoordinatorChats.coordinator(room:) | func coordinator(room: UUID) -> CoordinatorRoom?
 CoordinatorChats.dispatch(room:run:brief:review:) | func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String?
 CoordinatorChats.ended(room:) | func ended(room: UUID) -> CoordinatorTurnEnd
+CoordinatorChats.exists(room:) | func exists(room: UUID) -> Bool
 CoordinatorChats.freeAgentSlots | var freeAgentSlots: Int { get }
 CoordinatorChats.isAnswering(room:) | func isAnswering(room: UUID) -> Bool
+CoordinatorChats.lastAsked(room:) | func lastAsked(room: UUID) -> Date?
 CoordinatorChats.stop(room:) | func stop(room: UUID)
+CoordinatorLink | final class CoordinatorLink
+CoordinatorLink.active | var active: Bool { get }
+CoordinatorLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+CoordinatorLink.shared | static let shared: CoordinatorLink
+CoordinatorLink.tools() | func tools() -> [[String : Any]]
+CoordinatorLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+CoordinatorRoom | struct CoordinatorRoom
+CoordinatorRoom.init(project:openTurn:userStarted:lock:) | init(project: ProjectBinding, openTurn: UUID?, userStarted: Bool, lock: EnterpriseLock?)
+CoordinatorRoom.lock | var lock: EnterpriseLock?
+CoordinatorRoom.openTurn | var openTurn: UUID?
+CoordinatorRoom.project | var project: ProjectBinding
+CoordinatorRoom.userStarted | var userStarted: Bool
 CoordinatorTurnEnd | enum CoordinatorTurnEnd
 CoordinatorTurnEnd.busy | case busy
 CoordinatorTurnEnd.error(_:) | case error(String)
@@ -143,6 +174,7 @@ Ledger.goal | var goal: String
 Ledger.init(from:) | init(from decoder: any Decoder) throws
 Ledger.init(project:room:goal:doneWhen:) | init(project: String, room: UUID, goal: String = "", doneWhen: [String] = [])
 Ledger.markdown | var markdown: String { get }
+Ledger.mostAttempts | static let mostAttempts: Int
 Ledger.mostDecisions | static let mostDecisions: Int
 Ledger.mostEvents | static let mostEvents: Int
 Ledger.move(_:to:) | mutating func move(_ id: String, to state: StepState) throws
@@ -172,7 +204,7 @@ LedgerEvent.Kind.stop | case stop
 LedgerEvent.Kind.user | case user
 LedgerEvent.Kind.wait | case wait
 LedgerEvent.at | var at: Date
-LedgerEvent.init(at:kind:step:run:text:) | init(at: Date = Date(), kind: LedgerEvent.Kind, step: String? = nil, run: UUID? = nil, text: String)
+LedgerEvent.init(at:kind:step:run:text:seen:) | init(at: Date = Date(), kind: LedgerEvent.Kind, step: String? = nil, run: UUID? = nil, text: String, seen: Bool = false)
 LedgerEvent.init(from:) | init(from decoder: any Decoder) throws
 LedgerEvent.kind | var kind: LedgerEvent.Kind
 LedgerEvent.run | var run: UUID?

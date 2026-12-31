@@ -121,7 +121,7 @@ enum Peer {
         }
         if let reviewer {
             text += "\n[Review is on] " + requestRule(reviewer)
-                + " It does not review again on its own; after fixing you may send only the fixed parts back with ask_ai (purpose \"review\", to \"\(reviewer)\")."
+                + " Check fixes yourself by default. For a user-requested recheck or a remaining risk, send only the fixed parts with ask_ai (purpose \"review\", to \"\(reviewer)\")."
         }
         return text
     }
@@ -130,7 +130,7 @@ enum Peer {
     // full test runs once, after the fixes. Without the call the review still runs after the answer, as before.
     static func requestRule(_ reviewer: String) -> String {
         "When this answer changes the project, call request_review once the changes are done and your quick checks pass"
-            + " (build and the tests of the changed files), before the full test: \(reviewer) reads the changes. It waits at most"
+            + " (use project_run test-quick if registered, otherwise focused checks). Do not start a full suite as a quick check. Before the full test, \(reviewer) reads the changes. It waits at most"
             + " \(Int(reviewWait / 60)) minutes and returns the findings, or says to go on without a review. Fix what is right, then run the"
             + " full test once and finish. Without the call, \(reviewer) reviews after your answer and you fix its findings then."
     }
@@ -192,8 +192,8 @@ enum Peer {
         \(review)
         [End of review]
         Judge each point yourself. Fix what is right now, the same way you make any change (tests, commit, push as the
-        project rules say), and leave what is wrong or not worth it. \(by) does not review again on its own. If you want
-        your fixes checked, send only the fixed parts (what changed, file and line or the diff) with ask_ai
+        project rules say), and leave what is wrong or not worth it. \(by) does not review again on its own. If the user asked for
+        a recheck or a specific risk remains, send only the fixed parts (what changed, file and line or the diff) with ask_ai
         (purpose "review", to "\(by)"); it counts toward this answer's ask_ai limit. Otherwise check your fixes yourself.
         Reply briefly: which points you took and fixed, which you left and why. Do not repeat your earlier reply.
         End with this line exactly, counting the review's \(points) point\(points == 1 ? "" : "s"): Review: taken N, left M
@@ -332,7 +332,15 @@ enum Peer {
 public final class PeerLink: ToolProvider {
     public static let shared = PeerLink()
     struct Request { var message: String; var to: String?; var count: Int; var purpose: Peer.Purpose; var call = 0 }
+    // Never retain completed reviews. Even an identical question can concern a new edit.
+    struct PendingReview: Hashable {
+        let asker: String
+        let message: String
+        let to: String?
+        let count: Int
+    }
     final class Session {
+        var pendingReviews: [PendingReview: Int] = [:] // protected by PeerLink.lock
         let room: UUID
         let turn: UUID?              // the message this session belongs to: tool sessions made for an older one cannot use it
         let members: [String]        // the chat's members, asked first
@@ -431,7 +439,8 @@ public final class PeerLink: ToolProvider {
                     "message": ["type": "string"],
                     "to": ["type": "string", "description": "An AI's name as listed, \"different_kind\" (default) or \"any\""],
                     "count": ["type": "integer", "minimum": 1, "maximum": Peer.maxAtOnce, "description": "How many AIs to ask at the same time (default 1)"],
-                    "purpose": ["type": "string", "enum": Peer.Purpose.allCases.map(\.rawValue)]],
+                    "purpose": ["type": "string", "enum": Peer.Purpose.allCases.map(\.rawValue)],
+                    "independent": ["type": "boolean", "description": "For review only. Set true for an explicit independent recheck even if an identical review is still running."]],
                     "required": ["message"], "additionalProperties": false]]]
     }
 
@@ -447,16 +456,33 @@ public final class PeerLink: ToolProvider {
         let message = (arguments["message"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !message.isEmpty else { return toolFailure("Write the message for the other AI.") }
         let key = context.asker?.id ?? ""
+        let purpose = Peer.Purpose(rawValue: arguments["purpose"] as? String ?? "") ?? .opinion
+        let to = arguments["to"] as? String
+        let count = (arguments["count"] as? NSNumber)?.intValue ?? 1
+        let pending = !session.legacy && purpose == .review && arguments["independent"] as? Bool != true
+            ? PendingReview(asker: key, message: message, to: to, count: count) : nil
         lock.lock()
-        let allowed = session.asked[key, default: 0] < limit
-        if allowed { session.asked[key, default: 0] += 1 }
+        if let pending, let active = session.pendingReviews[pending] {
+            lock.unlock()
+            return text("Identical review already in progress (ask_ai call \(active)). Use that call's result. No new call was made.")
+        }
+        guard session.asked[key, default: 0] < limit else {
+            lock.unlock()
+            return text("You already asked other AIs \(limit) times in this answer (the limit). Continue on your own.")
+        }
+        session.asked[key, default: 0] += 1
         let call = session.asked[key, default: 0]
+        if let pending { session.pendingReviews[pending] = call }
         lock.unlock()
-        guard allowed else { return text("You already asked other AIs \(limit) times in this answer (the limit). Continue on your own.") }
+        defer {
+            if let pending {
+                lock.lock()
+                session.pendingReviews.removeValue(forKey: pending)
+                lock.unlock()
+            }
+        }
         if session.legacy { return text(session.ask(context.asker, Request(message: String(message.prefix(40_000)), to: nil, count: 1, purpose: .opinion, call: call))) }
-        let request = Request(message: String(message.prefix(40_000)), to: arguments["to"] as? String,
-                              count: (arguments["count"] as? NSNumber)?.intValue ?? 1,
-                              purpose: Peer.Purpose(rawValue: arguments["purpose"] as? String ?? "") ?? .opinion, call: call)
+        let request = Request(message: String(message.prefix(40_000)), to: to, count: count, purpose: purpose, call: call)
         return text("[ask_ai call \(call)]\n" + session.ask(context.asker, request))
     }
 }

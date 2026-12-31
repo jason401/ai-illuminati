@@ -5,6 +5,43 @@ import AILocalization
 @testable import AIWorkspace
 @testable import AIChat
 
+// Issue the same review again while the first tool call is still inside session.ask.
+// Re-entering synchronously makes the overlap deterministic without sleeps or model calls.
+private func checkOverlappingReviews(_ account: Account, other: Account) {
+    let room = UUID()
+    let context = ToolContext(room: room, roots: [], asker: account)
+    let request = ["message": "Review README.md", "purpose": "review", "to": "G"]
+    func ask(_ arguments: [String: Any], _ caller: ToolContext) -> String {
+        let reply = PeerLink.shared.call("ask_ai", arguments, context: caller)
+        return (reply["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+    }
+    var calls = 0, duplicate = "", separate = "", different = "", another = ""
+    let session = PeerLink.Session(room: room) { _, _ in
+        calls += 1
+        if calls == 1 {
+            duplicate = ask(request, context)
+            print("WORK_SAMPLE fixture=overlap submitted=2 peer=\(calls)")
+            var explicit: [String: Any] = request
+            explicit["independent"] = true
+            separate = ask(explicit, context)
+            var next = request
+            next["to"] = "Gemini"
+            different = ask(next, context)
+            var nextCaller = context
+            nextCaller.asker = other
+            another = ask(request, nextCaller)
+        }
+        return "reviewed"
+    }
+    PeerLink.shared.open(session)
+    defer { PeerLink.shared.close(session) }
+    _ = ask(request, context)
+    expect(duplicate.contains("in progress (ask_ai call 1)") && calls == 4, "only overlapping identical reviews are coalesced")
+    expect(separate.contains("call 2]") && different.contains("call 3]") && another.contains("call 1]"),
+           "explicit rechecks, other targets and other callers remain independent")
+    expect(ask(request, context).contains("call 4]") && calls == 5, "a completed review is never reused, duplicates cost no budget")
+}
+
 // ask_ai (Peer.swift): an answering AI asks other AIs on this Mac; those it asks cannot ask on (depth 1).
 func testAskAI() {
     func usage(_ five: Double, _ week: Double) -> AIUsage {
@@ -16,6 +53,7 @@ func testAskAI() {
     func text(_ reply: [String: Any]) -> String { ((reply["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
     let claude = Account(id: "ask-claude", provider: .claude, name: "C"), codex = Account(id: "ask-codex", provider: .codex, name: "G")
     let gemini = Account(id: "ask-gemini", provider: .gemini, name: "Gem"), claude2 = Account(id: "ask-claude-2", provider: .claude, name: "C2")
+    checkOverlappingReviews(claude, other: gemini)
     var school = Account(id: "ask-school", provider: .claude, name: "학교"); school.school = true
     var schoolCodex = Account(id: "ask-school-codex", provider: .codex, name: "학교"); schoolCodex.school = true
     let label = { (a: Account) in a.name }

@@ -876,7 +876,8 @@ func testRequestReview() {
     chat.configure { $0.mode = 0; $0.leadID = claude.id }
     chat.toggleMember(claude.id); chat.toggleMember(codex.id); chat.toggleMember(gemini.id)
     chat.change(chat.currentID) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
-    chat.routeJudge = { _ in (.work, "Judge") }
+    var judgments = 0
+    chat.routeJudge = { _ in judgments += 1; return (.work, "Judge") }
     let room = chat.currentID, lock = NSLock()
     var leadPrompts: [String] = [], reviewers: [String] = [], replies: [String] = [], again: [String] = [], offered: [String] = []
     var verdict = "No issues", failures = 0, delay: TimeInterval = 0, step = 0, change = true, took: TimeInterval = 0
@@ -910,17 +911,20 @@ func testRequestReview() {
     var problems: [Any] = []
     let observer = NotificationCenter.default.addObserver(forName: .projectWorkEnded, object: nil, queue: nil) { problems.append($0.userInfo?["problem"] as Any) }
     defer { NotificationCenter.default.removeObserver(observer) }
-    func send(_ message: String) {
+    func send(_ message: String, sample: String? = nil) {
+        let baseline = (leadPrompts.count, reviewCount(), judgments)
         chat.draft = message; chat.send()
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline && (chat.anyRunning || chat.current.turns.last?.final == nil) { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
+        if let sample {
+            print("WORK_SAMPLE fixture=\(sample) lead=\(leadPrompts.count - baseline.0) peer=\(reviewCount() - baseline.1) judge=\(judgments - baseline.2) reviewWaitMS=\(Int(took * 1000))")
+        }
     }
     func reviewCount() -> Int { lock.lock(); defer { lock.unlock() }; return reviewers.count }
 
     // Findings: they come back to the lead in the same answer; no review and no fix pass after it.
     verdict = "1. README.md:1 should say Third."
-    send("Change the README.")
-    print("WORK_SAMPLE fixture=inline lead=\(leadPrompts.count) peer=\(reviewCount()) reviewWaitMS=\(Int(took * 1000))")
+    send("Change the README.", sample: "inline")
     let found = chat.current.turns.last
     expect(leadPrompts.first?.contains("request_review") == true && offered.first == "request_review" && offered.contains("ask_ai"),
            "the lead is told to ask for the review itself, before its full test")
@@ -953,8 +957,7 @@ func testRequestReview() {
     let wait = Peer.reviewWait
     // `took` also has the snapshot's git calls before the wait: a wide margin under the reviewer's delay.
     Peer.reviewWait = 1; delay = 4
-    send("Change it a fourth time.")
-    print("WORK_SAMPLE fixture=delayed timeoutMS=1000 reviewWaitMS=\(Int(took * 1000))")
+    send("Change it a fourth time.", sample: "delayed")
     let slow = chat.current.turns.last
     expect(replies.last?.contains("no result within") == true && took < 3 && slow?.error == nil && slow?.unreviewed == true
            && slow?.plan?.first?.text.contains(L("검토 없이 진행", "Went on without a review")) == true, "a late review does not hold the lead")
@@ -963,6 +966,12 @@ func testRequestReview() {
     expect(chat.current.turns.last?.peerNotes?.first?.headline?.contains(L("문제 없음", "no issues")) == true && leadPrompts.count == 4,
            "the late result shows on its card; the lead is not called again")
     Peer.reviewWait = wait; delay = 0
+
+    // A clean review without a fallback or a fix.
+    let cleanBefore = reviewCount()
+    send("Change README with no findings.", sample: "inline-clean")
+    expect(reviewCount() == cleanBefore + 1 && replies.last?.contains("no issues") == true
+           && leadPrompts.count == 5, "a clean inline review needs no extra calls")
 
     // Nothing changed yet: nothing to review, and the call is not used up.
     change = false

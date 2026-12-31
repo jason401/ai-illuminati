@@ -89,12 +89,23 @@ private func testChatHeader() {
         let right = slot.maxX - (open ? ChatViewSize.panelWidth : 0)
         for pinned in [false, true] {
             let layout = ChatHeaderLayout(width: slot.maxX, slot: slot, pinned: pinned, panel: open, titleWidth: 220, marksWidth: 80)
-            expect(layout.marks.maxX == right, "marks end at the chat edge with or without the panel")
+            expect(layout.marks.maxX == right - (open ? ChatHeaderLayout.panelGap : 0),
+                   "marks leave a gap before the panel and otherwise use the whole slot")
             let left = pinned ? ChatViewSize.sidebarWidth + 1 : 0
             expect(abs(layout.title.midX - (left + right) / 2) < 1 && layout.title.minX >= slot.minX,
                    "the title centers over the chat, from the window edge when the sidebar is hidden or peeking")
         }
     }
+    // With both panels present, the last 28pt of title and 8pt of separation must fit after the inset.
+    let left = ChatViewSize.sidebarWidth + 1
+    let threshold = left + 28 + 8 + 80 + ChatHeaderLayout.panelGap + ChatViewSize.panelWidth
+    func atWidth(_ width: CGFloat) -> ChatHeaderLayout {
+        ChatHeaderLayout(width: width, slot: slot, pinned: true, panel: true, titleWidth: 220, marksWidth: 80)
+    }
+    let exact = atWidth(threshold)
+    expect(exact.title.minX == left && exact.title.width == 28 && exact.title.maxX == exact.marks.minX - 8,
+           "the title stays inside the chat when exactly 28pt fit")
+    expect(atWidth(threshold - 1).title.minX == slot.minX, "one point less falls back beside the sidebar button")
     let floating = ChatHeaderLayout(width: 560, slot: slot, pinned: true, panel: true, titleWidth: 100, marksWidth: 50)
     expect(floating.title.minX == slot.minX && floating.title.width >= 28, "overlapping floating panels leave space beside the button")
     let narrow = ChatHeaderLayout(width: 560, slot: slot, pinned: false, panel: false, titleWidth: 800, marksWidth: 130)

@@ -578,6 +578,14 @@ import AIWorkspace
             let toolbar = window.toolbar!
             let header = toolbar.items.last!.view as! ChatHeader
             let path = header.path, controls = header.controls
+            func checkMarksGap(open: Bool) {
+                let marks = controls.convert(controls.bounds, to: nil)
+                let toggle = header.toggle.convert(header.toggle.bounds, to: nil)
+                let edge = open ? window.frame.width - ChatViewSize.panelWidth : toggle.minX + ChatHeaderLayout.notesGlyphInset
+                let gap = edge - marks.maxX
+                print("width \(window.frame.width), notes \(open), marks end \(marks.maxX), edge \(edge), visual inset \(gap)")
+                precondition(abs(gap - 11.5) < 0.01)
+            }
             func click(_ view: NSView, x: CGFloat, count: Int = 1, delay: Double = 0.2) {
                 let point = view.convert(NSPoint(x: x, y: view.bounds.midY), to: nil)
                 for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -661,11 +669,12 @@ import AIWorkspace
                     let title = path.convert(path.bounds, to: nil), marks = controls.convert(controls.bounds, to: nil)
                     let slot = header.convert(header.bounds, to: nil)
                     print("\(stem) slot \(slot) title \(title) marks \(marks)")
+                    checkMarksGap(open: open)
                     try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent(stem + ".png"))
                     let right = window.frame.width - (open ? ChatViewSize.panelWidth : 0)
                     let center = ((pinned ? ChatViewSize.sidebarWidth + 1 : 0) + right) / 2
                     precondition(abs(title.midX - center) < 1)
-                    precondition(abs(marks.maxX - (open ? right : slot.maxX - 30)) < 1 && slot.maxX > window.frame.width - 40)
+                    precondition(slot.maxX > window.frame.width - 40)
                 }
             }
             AutoApproval.stop()
@@ -696,6 +705,8 @@ import AIWorkspace
             print("busy: \(path.convert(path.bounds, to: nil)) \(controls.convert(controls.bounds, to: nil))")
             try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("header-busy-\(theme).png"))
             print("busy path \(path.frame.width) controls \(controls.frame.width) intrinsic \(controls.intrinsicContentSize.width)")
+            let closedWidth = controls.frame.width
+            checkMarksGap(open: false)
             precondition(toolbar.visibleItems?.contains { $0.view === header } == true && path.window === window)
             precondition(controls.convert(controls.bounds, to: nil).maxX <= window.frame.width)
             click(header.toggle, x: 12)
@@ -703,11 +714,14 @@ import AIWorkspace
             settle(window, 0.3)
             try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("header-busy-notes-\(theme).png"))
             let narrowMarks = controls.convert(controls.bounds, to: nil)
-            let sidebar = try sidebarItem(window)
-            precondition(narrowMarks.minX >= sidebar.convert(sidebar.bounds, to: nil).maxX && narrowMarks.maxX == window.frame.width - ChatViewSize.panelWidth)
-            precondition(controls.fittingSize.width <= narrowMarks.width, "the compact row fits without overlapping the sidebar button")
+            checkMarksGap(open: true)
             print("narrow marks \(narrowMarks), fitting \(controls.fittingSize), intrinsic \(controls.intrinsicContentSize)")
-            click(header.toggle, x: 12)
+            let sidebar = try sidebarItem(window)
+            precondition(narrowMarks.minX >= sidebar.convert(sidebar.bounds, to: nil).maxX)
+            precondition(controls.fittingSize.width <= narrowMarks.width, "the compact row fits without overlapping the sidebar button")
+            click(header.toggle, x: 12, delay: 0.4)
+            checkMarksGap(open: false)
+            precondition(controls.frame.width == closedWidth, "closing Notes restores the original marks")
             chat.running = false
             chat.conversations[1] = project
             model.accounts = []

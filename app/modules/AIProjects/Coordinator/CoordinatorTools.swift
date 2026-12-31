@@ -131,9 +131,9 @@ public final class CoordinatorLink: ToolProvider {
         try store.update { l in
             // Stop or a ship may have started during the Git checks above.
             guard l.room == coordinator, l.paused == nil, l.pendingOperation == nil else { throw ProjectError.make("The plan was paused or an operation started. Nothing was changed.") }
-            if let goal { l.goal = goal.trimmingCharacters(in: .whitespacesAndNewlines); done.append("goal") }
-            if let doneWhen { l.doneWhen = doneWhen; done.append("done when") }
-            if goal != nil || doneWhen != nil { l.decisions.append(LedgerDecision(by: "user", what: "goal: " + l.goal + (l.doneWhen.isEmpty ? "" : " | done when: " + l.doneWhen.joined(separator: "; ")), why: why)) }
+            let userGoal = goal != nil || doneWhen != nil
+            if let goal { l.goal = goal.trimmingCharacters(in: .whitespacesAndNewlines); done.append("goal: " + l.goal) }
+            if let doneWhen { l.doneWhen = doneWhen; done.append("done when: " + doneWhen.joined(separator: "; ")) }
             for add in adds {
                 let title = Self.text(add, "title"), brief = Self.text(add, "brief")
                 guard !title.isEmpty, !brief.isEmpty else { throw ProjectError.make("A new step needs a title and a brief. Nothing was changed.") }
@@ -166,8 +166,7 @@ public final class CoordinatorLink: ToolProvider {
                 }
             }
             for id in drops { try l.move(id, to: .dropped); done.append("drop \(id)") }
-            // Only a why: the decision itself is the record (the message needs no work, or why it cannot be done).
-            l.decisions.append(LedgerDecision(by: by, what: done.isEmpty ? "note" : done.joined(separator: ", "), why: why))
+            l.record(LedgerDecision(by: userGoal ? "user" : by, what: done.isEmpty ? "note" : done.joined(separator: ", "), why: why))
         }
         center.noteActed(room: coordinator)
         return Self.reply(done.isEmpty ? "Recorded: " + why : "Plan changed: " + done.joined(separator: ", ") + ".")
@@ -330,7 +329,7 @@ public final class CoordinatorLink: ToolProvider {
             guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
             l.pendingOperation = nil
             l.steps[i].merged = merged; l.steps[i].conflicts = nil
-            l.decisions.append(LedgerDecision(by: by, what: "merge \(id) → \(merged.prefix(9))", why: "reviewed; inside its scope"))
+            l.record(LedgerDecision(by: by, what: "merge \(id) → \(merged.prefix(9))", why: "reviewed; inside its scope"))
             l.events.append(LedgerEvent(kind: .gate, step: id, text: "merged into main: \(merged.prefix(9))", seen: true))
         }
         center.noteActed(room: coordinator)
@@ -352,7 +351,7 @@ public final class CoordinatorLink: ToolProvider {
             try l.move(id, to: .done)
             guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
             l.steps[i].merged = sha
-            l.decisions.append(LedgerDecision(by: by, what: "\(id) done on main at \(sha.prefix(9))", why: "reviewed; committed on main, nothing left uncommitted"))
+            l.record(LedgerDecision(by: by, what: "\(id) done on main at \(sha.prefix(9))", why: "reviewed; committed on main, nothing left uncommitted"))
             l.events.append(LedgerEvent(kind: .gate, step: id, text: "done on main: \(sha.prefix(9))", seen: true))
         }
         center.noteActed(room: coordinator)

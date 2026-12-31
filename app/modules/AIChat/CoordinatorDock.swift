@@ -25,10 +25,18 @@ struct CoordinatorDock: View {
     // Shown instead of the goal card in a coordinator chat while the switch is on.
     static func shown(_ chat: Conversation) -> Bool { chat.coordinatorOf != nil && CoordinatorCenter.enabled }
 
+    static func showsPlan(_ ledger: Ledger, saveFailed: Bool) -> Bool {
+        saveFailed || ledger.paused != nil || ledger.pendingOperation != nil || !ledger.goal.isEmpty || !ledger.steps.isEmpty
+    }
+
+    static func recentChanges(_ ledger: Ledger) -> [LedgerDecision] {
+        ledger.decisions.filter { $0.what != "note" }.suffix(3).reversed()
+    }
+
     var body: some View {
         let chat = discussion.current
         if let key = chat.coordinatorOf {
-            Group {
+            VStack(spacing: 4) {
                 if center.saveFailures.contains(key) {
                     HStack {
                         Text(L("계획 저장 오류 · 자동 진행 보류", "Plan storage error · automation paused")).foregroundStyle(.orange)
@@ -68,7 +76,7 @@ struct CoordinatorDock: View {
                     } else if CoordinatorShip.running(key) || ledger.steps.contains(where: { $0.state == .running }) {
                         Button(L("프로젝트 작업 중지", "Stop project work")) { discussion.coordinators.stop(chat.id) }
                     }
-                    card(ledger)
+                    if Self.showsPlan(ledger, saveFailed: center.saveFailures.contains(key)) { card(ledger) }
                 }
             }
             .onAppear { center.refresh(project: key) }
@@ -133,7 +141,7 @@ struct CoordinatorDock: View {
                 if ledger.steps.count > shownRows {
                     ScrollView { rows.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: CGFloat(shownRows) * 19)
                 } else { rows }
-                let decisions = ledger.decisions.suffix(3).reversed()
+                let decisions = Self.recentChanges(ledger)
                 if !decisions.isEmpty {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(decisions.enumerated()), id: \.offset) { _, d in

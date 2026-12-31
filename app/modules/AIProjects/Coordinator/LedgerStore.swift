@@ -62,26 +62,28 @@ public final class LedgerStore {
             var savedOK = false
             defer { if recording && !savedOK { onFailure?() } }
             guard var ledger = try read() ?? new else { throw ProjectError.make("This project has no coordinator plan yet.") }
+            // Preserve notes made between goals in JSONL when the next plan starts.
+            let priorNotes = ledger.hasPlan ? 0 : ledger.decisions.prefix { $0.what == "note" }.count
             recording = false
             try edit(&ledger)
             recording = true
             guard ledger.project == project else { throw ProjectError.make("Wrong project for this plan.") }
             ledger.updated = Date()
-            let old = ledger.trim()
+            let old = ledger.trim(priorNotes: priorNotes)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             // The archive gets the trimmed lines first; if the ledger then fails to save, they are taken back out, so a retry
             // does not archive them twice.
             let archived = (try? FileManager.default.attributesOfItem(atPath: archiveURL.path)[.size] as? UInt64) ?? nil
-            let trimming = !old.decisions.isEmpty || !old.events.isEmpty
+            let trimming = !old.decisions.isEmpty || !old.events.isEmpty || !old.history.isEmpty
             if trimming && archived == nil && FileManager.default.fileExists(atPath: archiveURL.path) {
                 throw ProjectError.make("Cannot establish archive size.")
             }
             do {
-                if trimming { try archive(old.decisions, old.events) }
+                if trimming { try archive(old.decisions, old.events, old.history) }
                 try Self.encoder.encode(ledger).write(to: url, options: .atomic)
             }
             catch {
-                if !old.decisions.isEmpty || !old.events.isEmpty { truncateArchive(to: archived ?? 0) }
+                if trimming { truncateArchive(to: archived ?? 0) }
                 throw error
             }
             try? Data(ledger.markdown.utf8).write(to: markdownURL, options: .atomic)
@@ -99,11 +101,12 @@ public final class LedgerStore {
         try? handle.close()
     }
 
-    private func archive(_ decisions: [LedgerDecision], _ events: [LedgerEvent]) throws {
+    private func archive(_ decisions: [LedgerDecision], _ events: [LedgerEvent], _ history: [LedgerArchive]) throws {
         let line = JSONEncoder(); line.dateEncodingStrategy = .iso8601; line.outputFormatting = .sortedKeys
         var text = ""
         for d in decisions { text += "{\"decision\":" + String(decoding: try line.encode(d), as: UTF8.self) + "}\n" }
         for e in events { text += "{\"event\":" + String(decoding: try line.encode(e), as: UTF8.self) + "}\n" }
+        for item in history { text += "{\"history\":" + String(decoding: try line.encode(item), as: UTF8.self) + "}\n" }
         if !FileManager.default.fileExists(atPath: archiveURL.path) { FileManager.default.createFile(atPath: archiveURL.path, contents: nil) }
         let handle = try FileHandle(forWritingTo: archiveURL)
         defer { try? handle.close() }

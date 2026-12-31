@@ -31,7 +31,7 @@ public protocol CoordinatorChats: AnyObject {
 public struct CoordinatorRoom: Equatable {
     public var project: ProjectBinding
     public var openTurn: UUID?                // the newest message while its answer is open
-    public var userStarted: Bool              // that turn began with the user's message (or the app's reminder about it), not a wake
+    public var userStarted: Bool              // only a turn begun by the user's message
     public var lock: EnterpriseLock?
     public var fullAuto: Bool                 // ship runs the full test without a card
     public init(project: ProjectBinding, openTurn: UUID?, userStarted: Bool, lock: EnterpriseLock?, fullAuto: Bool = false) {

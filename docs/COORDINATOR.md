@@ -16,14 +16,16 @@ meeting or judged route), no push at the turn's end, no sub-rooms, no goal, no n
 leaves git_pull/git_push/git_publish_stable/git_branch/git_switch out of its tools and refuses them by name: it commits
 only, and the coordinator's push gate pushes.
 
-## Stage 2: the ledger and the chat connection (no screen uses them yet)
+## Stage 2: the ledger and the chat connection
 `app/modules/AIProjects/Coordinator/`:
-- `Ledger` (goal, done when, steps, decisions, events, paused). A step's state changes only through `Ledger.move` along
+- `Ledger` keeps the active goal, done-when, steps and decisions separate from shipped work in `history`.
+  Version 1 ledgers without that field load with empty history. A step's state changes only through `Ledger.move` along
   planned→running, running→review/failed/planned (usage limit, busy project), review→done/planned, failed→planned,
   planned/failed→dropped.
 - `LedgerStore`: `<support>/coordinator/<SHA-256 of the project's groupKey, 16 hex>/ledger.json`, outside the repository.
-  `update` reads, changes and writes whole (atomic) under one lock and writes `ledger.md` beside it. Over 200 decisions or
-  500 events the oldest go to `ledger-archive.jsonl`. A file that does not read is renamed `ledger.broken-<time>.json` and
+  `update` reads, changes and writes whole (atomic) under one lock and writes `ledger.md` beside it, including a short
+  History section for the last ten shipped goals. Beyond 200 active decisions, 500 events or 50 shipped goals the oldest
+  entries go to `ledger-archive.jsonl`. A file that does not read is renamed `ledger.broken-<time>.json` and
   `load` returns nil; it is never written over.
 - `AgentReport.parse`: the last `[report] … [/report]` block of the agent's answer (status, commit, changed, tests, unsure,
   outside); no block or an unclosed one is `unknown`; the last 8000 characters are always kept in `raw`.
@@ -78,10 +80,16 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   `test` command (a card unless the coordinator chat is in full auto) exits 0 → HEAD and the tree unchanged →
   `GitLink.pushVerified` pushes exactly that SHA and checks the remote has it. Any failure pushes nothing. Every result is a
   `gate` event and `onGate` wakes the coordinator. A project without a `test` command is refused with how to register one.
+- On a verified push, the same save that records the gate result moves the goal, completion criteria, done and dropped
+  steps (ID, title, state, commit and merged SHA) and current decisions into a dated `LedgerArchive` with the pushed SHA.
+  The active plan clears. Events stay available for the result wake, which can report success without asking for input.
+  Step numbers continue across goals even after older history moves to disk. A refused ship keeps the plan intact.
 - `CoordinatorDock` (AIChat): in a coordinator chat with the switch on, the plan sits where the goal card goes, above the
   message box: `Plan done/total` and the goal (folded: the running step), done-when, one row per step (state dot: planned
   gray, running blue, review orange, done green, failed red, dropped faint; ×attempts; commit; a button to its agent chat),
-  the last three decisions, and a paused line. Read only; it reads `CoordinatorCenter.ledgers` (`refresh` loads the saved one).
+  the last three plan changes (skipping notes), and a paused line. Counts cover current, non-dropped steps only.
+  With no goal or steps the panel hides unless an operation is pending, the plan is paused or a storage error needs attention.
+  It reads `CoordinatorCenter.ledgers` (`refresh` loads the saved one).
   Preview: `zsh tools/tests/render_chat.sh <out> --coordinator` (`CHAT_COORDINATOR_OPEN=1`, `CHAT_COORDINATOR_PAUSED=1`,
   `CHAT_SIDEBAR=1`).
 - Settings ▸ AIs working together ▸ "Coordinator (experimental)". On, the project folder's menu has "Open Coordinator"
@@ -106,7 +114,8 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   first (`SubWork.resync`) and the agent's brief names the files with conflict markers. Merged: `merged` = the new main HEAD,
   done. `plan_update state: done` stays only for an older step without a work tree.
 - After a passing `ship` the merged and the dropped steps' work trees and branches go (`SubWork.remove`: only when their
-  work is in the pushed main, so a dropped step's own commits stay on its branch).
+  work is in the pushed main, so a dropped step's own commits stay on its branch). History keeps the path and branch
+  for any tree the cleanup did not remove.
 - `step_diff` ranges: a hex sha or `HEAD`, each with `~n` or `^`, alone or `a..b` (models write `HEAD~3..HEAD`).
 
 ## After real use (2026-12-31)
@@ -119,11 +128,12 @@ caught an answer that changed nothing.
   HEAD and what is left uncommitted there is part of its work; its agent finishes and commits it, then runs the full test.
   `merge` on a main step checks its commit is on the checked-out branch and the work tree is clean, and marks it done.
 - The coordinator's brief names the main work tree's state (`CoordinatorScheduler.mainState`: clean, or the uncommitted and
-  staged files) and the rules: every user message gets a plan_update (a `why` alone records a decision: no work needed, or why
-  it cannot be done), never give the user commands to run, finish uncommitted work with a main step.
-- A user's message whose answer changed nothing (no plan_update, dispatch, agent_stop, merge or ship) is reminded once
-  (`CoordinatorBrief.nudge`, a wake that still speaks for that message, so it may set the goal); still nothing, a needs-you
-  line asks the user.
+  staged files). Agents finish uncommitted work with a main step. The coordinator never hands the user commands to run.
+- Answer questions and discussion directly. Use `plan_update` for work requests, then dispatch. An unchanged user turn
+  triggers no reminder or needs-you line. The three-wake stall rule still applies to turns started by the app.
+- One `plan_update` records one reason for all its changes, including goal, done-when and added steps together.
+  A `why` alone optionally records a note. Notes between goals move to `ledger-archive.jsonl` when the next plan starts.
+  Consecutive decisions with the same `what` and `why` are stored once.
 - Each coordinator turn's record ends ("작업 기록") with the tools its AI was offered and called, or why they were not listed
   (`CoordinatorCenter.takeTrace`). `testChatThroughCLI` checks the real launch: the CLI's tool list from the app's socket has
   the coordinator tools and its plan_update reaches the ledger.

@@ -70,11 +70,11 @@ public enum CoordinatorShip {
         } catch { result = .refused(error.localizedDescription) }
         // Pushed: the merged and the dropped steps' work trees go (SubWork.remove keeps any whose work is not in the pushed
         // main, so a dropped step's unmerged commits stay findable on its branch).
-        var removed = 0
+        var removed = Set<String>()
         if case .pushed = result, let ledger = store.load() {
             for step in ledger.steps where (step.state == .done && step.merged != nil) || step.state == .dropped {
                 guard let tree = step.tree, FileManager.default.fileExists(atPath: tree.path) else { continue }
-                if (try? SubWork.remove(project, tree, token: token)) != nil { removed += 1 }
+                if (try? SubWork.remove(project, tree, token: token)) != nil { removed.insert(step.id) }
             }
         }
         _ = try? store.update { l in
@@ -84,8 +84,9 @@ public enum CoordinatorShip {
             if token.isCancelled { l.paused = "Ship cancelled" }
             switch result {
             case .pushed(let sha):
+                l.archiveShipped(sha, removedTrees: removed)
                 l.events.append(LedgerEvent(kind: .gate, text: "shipped: the full test passed" + (reused ? " (an earlier run on this same SHA, not run again)" : "")
-                                            + " and \(sha) was pushed" + (removed > 0 ? "; \(removed) merged work tree(s) removed" : "")))
+                                            + " and \(sha) was pushed" + (removed.isEmpty ? "" : "; \(removed.count) work tree(s) removed")))
             case .refused(let why): l.events.append(LedgerEvent(kind: .gate, text: "not shipped: " + why))
             }
         }

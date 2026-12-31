@@ -118,6 +118,10 @@ func testLedgerStore() {
     let read = store.load()!
     expect(read.goal == "Sync the papers" && read.steps.map(\.id) == ["S1"] && read.room == room, "the ledger reads back")
     expect(read.nextStepID == "S2", "the app numbers the next step")
+    var legacy = try! JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as! [String: Any]
+    legacy.removeValue(forKey: "history")
+    try! JSONSerialization.data(withJSONObject: legacy).write(to: store.url)
+    expect(store.load() == read && read.version == 1 && read.history.isEmpty, "version 1 without history still reads")
     let md = (try? String(contentsOf: store.markdownURL, encoding: .utf8)) ?? ""
     expect(md.contains("Sync the papers") && md.contains("| S1 | planned | Read the bib | app/Bib/ |"), "ledger.md is written beside it: \(md)")
 
@@ -162,6 +166,19 @@ func testLedgerStore() {
     let archive = ((try? String(contentsOf: store.archiveURL, encoding: .utf8)) ?? "").split(separator: "\n")
     expect(archive.count == 50 + 100 && archive.first?.hasPrefix("{\"decision\":") == true && archive.contains { $0.contains("\"w0-0\"") || $0.contains("\"w1-0\"") },
            "the older ones are archived as JSON lines: \(archive.count)")
+
+    // A run of goals without steps can evict the last numbered step.
+    try! store.update { l in
+        try l.move("S1", to: .dropped)
+        l.archiveShipped("first")
+        for n in 1...Ledger.mostHistory { l.goal = "goal \(n)"; l.archiveShipped("sha\(n)") }
+    }
+    let capped = store.load()!
+    expect(capped.history.count == Ledger.mostHistory && capped.history.first?.goal == "goal 1" && capped.nextStepID == "S2",
+           "history keeps the newest goals without reusing an evicted step number")
+    let archiveText = try! String(contentsOf: store.archiveURL, encoding: .utf8)
+    expect(archiveText.split(separator: "\n").last?.contains("\"history\":") == true && archiveText.contains("\"shipped\":\"first\""),
+           "older goals go to JSON lines")
 
     // A ledger that does not read is kept aside, never written over.
     try! Data("{ broken".utf8).write(to: store.url)
@@ -475,6 +492,9 @@ func testCoordinatorGuards() {
     expect(!coordinatorFailed(set), "the user's turn sets the goal and adds steps: \(coordinatorText(set))")
     var ledger = f.store.load()!
     expect(ledger.goal == "Sync the papers" && ledger.steps.map(\.id) == ["S1", "S2"] && ledger.decisions.contains { $0.by == "user" }, "the goal is the user's decision: \(ledger.decisions)")
+    expect(ledger.decisions.count == 1 && ledger.decisions.first?.why == "the user asked"
+           && ledger.decisions.first?.what == "goal: Sync the papers, done when: refs.bib written, add S1, add S2",
+           "one update lists all changes with a single reason: \(ledger.decisions)")
     f.closeTurn()
     _ = userTurn
 
@@ -730,8 +750,12 @@ func testCoordinatorShip() {
     _ = git(["add", "."]); _ = git(["commit", "-q", "-m", "Initial"]); _ = git(["push", "-q", "-u", "origin", "main"])
     let project = try! ProjectProcess.inspect(root.path)
     let store = LedgerStore(project: project.groupKey, base: coordinatorFolder("ship-ledger"))
-    var ledger = Ledger(project: project.groupKey, room: UUID(), goal: "Ship it")
+    var ledger = Ledger(project: project.groupKey, room: UUID(), goal: "Ship it", doneWhen: ["tests pass"])
+    ledger.decisions = [LedgerDecision(by: "user", what: "goal: Ship it", why: "ready")]
     ledger.steps = [LedgerStep(id: "S1", title: "Done", brief: "b", scope: ["a"]), LedgerStep(id: "S2", title: "Dropped", brief: "b", scope: ["b"])]
+    let retained = try! SubWork.create(project, split: "co-dropped-s2", n: 1)
+    _ = git(["commit", "-q", "--allow-empty", "-m", "Unmerged work"], at: URL(fileURLWithPath: retained.path))
+    ledger.steps[1].tree = retained
     try! ledger.move("S1", to: .running); try! ledger.move("S1", to: .review); try! ledger.move("S1", to: .done); try! ledger.move("S2", to: .dropped)
     try! store.update(new: ledger) { _ in }
     let savedGate = CoordinatorCenter.shared.onGate
@@ -785,13 +809,38 @@ func testCoordinatorShip() {
     if case .success(let r) = asked { expect(refused(r, "not approved") && remote() == pushedBefore, "a refused card pushes nothing: \(r)") } else { expect(false, "the card was answered") }
 
     // Everything passes: exactly the tested SHA reaches the remote.
+    let before = store.load()!
+    expect(before.history.isEmpty && before.goal == ledger.goal && before.steps.count == 3, "refusals keep the active plan")
     let head = git(["rev-parse", "HEAD"])
     let ok = ship()
     expect(ok == .pushed(head) && remote() == head, "a passing test pushes the tested SHA: \(ok)")
-    let events = store.load()!.events.filter { $0.kind == .gate }
+    let after = store.load()!, item = after.history.first
+    expect(after.goal.isEmpty && after.doneWhen.isEmpty && after.steps.isEmpty && after.decisions.isEmpty && after.nextStepID == "S4",
+           "ship clears just this plan and keeps numbering")
+    expect(after.history.count == 1 && item?.goal == before.goal && item?.doneWhen == before.doneWhen
+           && item?.decisions == before.decisions && item?.shipped == head && item.map { (before.updated...after.updated).contains($0.date) } == true,
+           "ship archives the goal, criteria, decisions, date and tested SHA")
+    expect(item?.steps.map(\.id) == ["S1", "S2", "S3"] && item?.steps.map(\.title) == ["Done", "Dropped", "Review"]
+           && item?.steps.map(\.state) == [.done, .dropped, .done], "done and dropped steps remain in history")
+    expect(item?.steps.first { $0.id == "S2" }?.tree == retained && FileManager.default.fileExists(atPath: retained.path),
+           "an unmerged dropped branch and its work tree remain findable")
+    let markdown = try! String(contentsOf: store.markdownURL, encoding: .utf8)
+    expect(markdown.contains("## History") && markdown.contains("Ship it") && markdown.contains(String(head.prefix(9))), "ledger.md summarizes history")
+    expect(!CoordinatorDock.showsPlan(after, saveFailed: false), "history alone leaves the dock hidden")
+    let events = after.events.filter { $0.kind == .gate }
     expect(events.count == 8 && events.last?.text.contains(head) == true && events.dropLast().allSatisfy { $0.text.hasPrefix("not shipped") },
            "every gate result is recorded: \(events.map(\.text))")
     expect(gates == 8, "the coordinator is woken after every gate: \(gates)")
+    try! store.update { $0.record(LedgerDecision(by: "coordinator", what: "note", why: "between goals")) }
+    let next = try! store.update { l in
+        l.goal = "Next"
+        let step = LedgerStep(id: l.nextStepID, title: "Next task", brief: "b", scope: ["d"])
+        l.steps.append(step)
+        l.record(LedgerDecision(by: "user", what: "goal: Next, add S4", why: "new work"))
+    }
+    let records = try! String(contentsOf: store.archiveURL, encoding: .utf8)
+    expect(next.steps.map(\.id) == ["S4"] && next.decisions.map(\.why) == ["new work"] && records.contains("between goals"),
+           "a fresh plan continues the numbers and leaves earlier notes in JSONL")
     testCoordinatorSafety()
 
 }
@@ -988,6 +1037,7 @@ func testCoordinatorParallel() {
         let context = f.context()
         func call(_ name: String, _ args: [String: Any]) -> [String: Any] { CoordinatorLink.shared.call(name, args, context: context) }
         var ledger = f.store.load()!
+        if !ledger.history.isEmpty { return .success("Shipped.") }
         if ledger.steps.isEmpty {
             _ = call("plan_update", ["goal": "Three modules", "why": "the user asked",
                                      "add": ["S1", "S2", "S3", "S4"].map { ["title": $0, "brief": "Add \($0).txt", "scope": [modules[$0]! + "/"]] }])
@@ -1008,7 +1058,7 @@ func testCoordinatorParallel() {
     }
     expect(f.chat.startTurn(room: f.room, question: "Add the three modules") == nil, "the user's message starts the coordinator")
     let shipped = coordinatorSpin(240) {
-        f.store.load()!.events.contains { $0.kind == .gate && $0.text.hasPrefix("shipped") } && f.chat.runningRooms.isEmpty
+        f.store.load()!.events.contains { $0.kind == .gate && $0.text.hasPrefix("shipped") && $0.seen } && f.chat.runningRooms.isEmpty
     }
     let ledger = f.store.load()!
     expect(shipped, "the plan ships: \(ledger.steps.map { "\($0.id) \($0.state)" }) events \(ledger.events.suffix(6).map(\.text)) notes \(notes)")
@@ -1018,10 +1068,14 @@ func testCoordinatorParallel() {
     expect(Set(merges) == ["S1", "S2", "S3"] && merges.count == 3, "each step was merged once: \(merges)")
     let head = f.git(["rev-parse", "HEAD"])
     expect(f.git(["rev-parse", "refs/heads/main"], at: f.origin) == head, "the tested HEAD was pushed")
-    expect(ledger.step("S4")?.state == .dropped && ledger.steps.filter { $0.id != "S4" }.allSatisfy { s in s.merged != nil && f.git(["merge-base", "--is-ancestor", s.commit ?? "x", head]) == "" },
+    expect(f.chat.conversation(f.room).turns.last?.inputRequest == nil, "the ship result wake does not ask for input on an archived plan")
+    let archived = ledger.history.last?.steps ?? []
+    expect(ledger.steps.isEmpty && archived.count == 4 && archived.last?.state == .dropped && archived.last?.id == "S4"
+           && archived.dropLast().allSatisfy { s in s.merged != nil && f.git(["merge-base", "--is-ancestor", s.commit ?? "x", head]) == "" },
            "every merged step's commit is in the pushed main; the blocked one was dropped")
     expect(["app/A/S1.txt", "app/B/S2.txt", "docs/S3.txt"].allSatisfy { FileManager.default.fileExists(atPath: f.root.appendingPathComponent($0).path) }, "all three files are in main")
-    expect(ledger.steps.allSatisfy { s in s.tree.map { !FileManager.default.fileExists(atPath: $0.path) } == true }, "the merged and dropped work trees were removed after the push")
+    expect(archived.allSatisfy { $0.tree == nil } && roots.allSatisfy { !FileManager.default.fileExists(atPath: $0) },
+           "the merged and dropped work trees were removed after the push")
     expect(f.git(["branch", "--list", "sub/*"]).isEmpty, "and their branches")
 }
 
@@ -1063,6 +1117,7 @@ func testCoordinatorMainStep() {
         let context = f.context()
         func call(_ name: String, _ args: [String: Any]) -> [String: Any] { CoordinatorLink.shared.call(name, args, context: context) }
         let ledger = f.store.load()!
+        if !ledger.history.isEmpty { return .success("Shipped.") }
         if ledger.steps.isEmpty {
             let planned = call("plan_update", ["goal": "Finish the stopped work", "why": "the user asked",
                                                "add": [["title": "Finish and commit", "brief": "Finish the staged work and commit it", "main": true],
@@ -1075,6 +1130,7 @@ func testCoordinatorMainStep() {
             return .success("S1 handed out.")
         }
         if ledger.step("S1")?.state == .review {
+            if ledger.step("S1")?.tree != nil || ledger.step("S1")?.scope != ["*"] { note("wrong main step tree or scope") }
             if !coordinatorFailed(call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])) { note("a main step was marked done without merge") }
             let done = call("merge", ["step": "S1"])
             if coordinatorFailed(done) { note("merge S1: \(coordinatorText(done))") }
@@ -1085,7 +1141,7 @@ func testCoordinatorMainStep() {
         return .success("ok")
     }
     expect(f.chat.startTurn(room: f.room, question: "Codex stopped half way: check it and finish it") == nil, "the user's message starts the coordinator")
-    let shipped = coordinatorSpin(180) { f.store.load()!.events.contains { $0.kind == .gate && $0.text.hasPrefix("shipped") } && f.chat.runningRooms.isEmpty }
+    let shipped = coordinatorSpin(180) { f.store.load()!.events.contains { $0.kind == .gate && $0.text.hasPrefix("shipped") && $0.seen } && f.chat.runningRooms.isEmpty }
     let ledger = f.store.load()!
     expect(shipped, "the main step ships: \(ledger.steps.map { "\($0.id) \($0.state)" }) events \(ledger.events.suffix(6).map(\.text)) notes \(notes)")
     expect(notes.isEmpty, "every tool did what was asked: \(notes)")
@@ -1093,8 +1149,9 @@ func testCoordinatorMainStep() {
            "the coordinator saw the staged work in its brief: \(briefs.first?.components(separatedBy: "\n").filter { $0.hasPrefix("Main work tree") } ?? [])")
     expect(agentRoots == [f.project.root], "the main step's agent worked in the main work tree: \(agentRoots)")
     let head = f.git(["rev-parse", "HEAD"])
-    expect(ledger.step("S1")?.state == .done && ledger.step("S1")?.tree == nil && ledger.step("S1")?.merged == head && ledger.step("S1")?.scope == ["*"],
-           "the main step is done with its commit on main: \(String(describing: ledger.step("S1")))")
+    let main = ledger.history.last?.steps.first
+    expect(main?.id == "S1" && main?.state == .done && main?.merged == head && main?.commit == head,
+           "the main step is archived with its commit on main: \(String(describing: main))")
     expect(f.git(["status", "--porcelain"]).isEmpty && (try? String(contentsOf: f.root.appendingPathComponent("codex.txt"), encoding: .utf8)) == "done\n", "the staged work was finished and committed")
     expect(f.git(["rev-parse", "refs/heads/main"], at: f.origin) == head && tested == [head], "the SHA the agent tested was pushed")
     expect(ledger.events.last { $0.kind == .gate && $0.text.hasPrefix("shipped") }?.text.contains("not run again") == true, "ship reused the agent's full test on that SHA")
@@ -1104,54 +1161,65 @@ func testCoordinatorMainStep() {
     let later = CoordinatorShip.ship(project: f.project, store: f.store, room: f.room, fullAuto: true)
     expect(later == .pushed(f.git(["rev-parse", "HEAD"])) && f.store.load()!.events.last?.text.contains("not run again") == false,
            "a SHA the test did not pass on is tested before the push: \(later)")
+    expect(f.store.load()?.history == ledger.history, "shipping again without a plan creates no empty history entry")
 }
 
-// The user's message answered with no change to the plan: reminded once (it may still set the goal), then the user is asked.
-// Every coordinator turn's record ends with the tools it was offered and called; its route note says Coordinator.
+// Keep the registered test name. Questions used to trigger a reminder, then a needs-you line.
 func testCoordinatorNudge() {
     let f = CoordinatorFixture("nudge")
     defer { f.done() }
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
-    var questions: [String] = [], planInReminder = true
+    var empty = f.store.load()!
+    expect(!CoordinatorDock.showsPlan(empty, saveFailed: false) && CoordinatorDock.showsPlan(empty, saveFailed: true),
+           "the empty plan stays hidden unless storage failed")
+    empty.pendingOperation = "ship"
+    expect(CoordinatorDock.showsPlan(empty, saveFailed: false), "an interrupted operation stays visible")
+    empty.pendingOperation = nil; empty.paused = "Stopped"
+    expect(CoordinatorDock.showsPlan(empty, saveFailed: false), "a pause stays visible")
+    empty.paused = nil; empty.steps = [LedgerStep(id: "S1", title: "A", brief: "B", scope: ["a"])]
+    expect(CoordinatorDock.showsPlan(empty, saveFailed: false), "steps alone show the plan")
+
     f.chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in
         guard prompt.contains("[Project coordinator]") else { return .success("ok") }
-        let question = DispatchQueue.main.sync { f.chat.conversation(f.room).turns.last?.question ?? "" }
-        questions.append(question)
-        guard CoordinatorBrief.isNudge(question) else { return .success("Here is how to commit it: git commit -am x") }
-        let context = f.context()
-        _ = CoordinatorLink.shared.tools(context: context)
-        if planInReminder { _ = CoordinatorLink.shared.call("plan_update", ["goal": "Finish the work", "why": "the user asked"], context: context) }
-        return .success("Planned.")
+        let question = DispatchQueue.main.sync { f.chat.conversation(f.room).turns.last?.question }
+        if question == "Finish the work" {
+            let context = f.context()
+            _ = CoordinatorLink.shared.tools(context: context)
+            _ = CoordinatorLink.shared.call("plan_update", ["goal": "Finish the work", "why": "the user asked"], context: context)
+            return .success("Planned.")
+        }
+        return .success("Here is the status.")
     }
-    expect(f.chat.startTurn(room: f.room, question: "Finish what Codex left") == nil, "the user's message starts the coordinator")
-    coordinatorSpin(30) { questions.count >= 2 && f.chat.runningRooms.isEmpty && f.chat.conversation(f.room).turns.count >= 2 }
-    coordinatorSpin(1) { false }
-    var turns = f.chat.conversation(f.room).turns
-    expect(questions.count == 2 && CoordinatorBrief.isNudge(questions[1]) && questions[1].contains("Finish what Codex left"),
-           "a user's message that changed nothing is reminded once, quoting it: \(questions)")
-    let ledger = f.store.load()!
-    expect(ledger.goal == "Finish the work" && ledger.decisions.contains { $0.by == "user" }, "the reminder may set the goal from the user's message: \(ledger.goal)")
-    expect(turns.first?.routeNote?.hasPrefix("Coordinator") == true, "the coordinator's turn says Coordinator, not an opinion picked by the user: \(turns.first?.routeNote ?? "")")
-    expect(turns.first?.projectLog?.contains { $0.contains("never asked for") } == true, "a turn that never asked for its tools says so: \(turns.first?.projectLog ?? [])")
-    expect(turns.last?.projectLog?.contains { $0.hasPrefix("coordinator tools listed:") && $0.contains("plan_update") && $0.contains("dispatch") } == true
-           && turns.last?.projectLog?.contains("plan_update → ok") == true, "the reminder's record lists its tools and its call: \(turns.last?.projectLog ?? [])")
-    expect(turns.last?.inputRequest?.contains(L("기다리고", "waiting for you")) == true, "planned but nothing runs: the user is asked: \(turns.last?.inputRequest ?? "")")
+    func send(_ question: String, count: Int) {
+        expect(f.chat.startTurn(room: f.room, question: question) == nil, "user turn starts")
+        expect(coordinatorSpin(30) { f.chat.runningRooms.isEmpty && f.chat.conversation(f.room).turns.count >= count }, "answer ends")
+        coordinatorSpin(0.3) { false }   // allow a queued reminder to run
+        let turns = f.chat.conversation(f.room).turns
+        expect(turns.count == count && turns.last?.question == question && turns.last?.inputRequest == nil,
+               "one answer without a reminder or needs-you: \(turns.map(\.question))")
+    }
+    send("What is the status?", count: 1)
+    let first = f.chat.conversation(f.room).turns.first
+    expect(first?.final == "Here is the status." && f.store.load()!.decisions.isEmpty, "a direct answer needs no plan_update")
+    expect(first?.routeNote?.hasPrefix("Coordinator") == true, "the coordinator's turn says Coordinator")
+    expect(first?.projectLog?.contains { $0.contains("never asked for") } == true, "the record shows no tools were requested")
+    send("Finish the work", count: 2)
+    let work = f.chat.conversation(f.room).turns.last
+    expect(work?.projectLog?.contains { $0.hasPrefix("coordinator tools listed:") && $0.contains("plan_update") && $0.contains("dispatch") } == true
+           && work?.projectLog?.contains("plan_update → ok") == true, "the work turn lists its tools and call: \(work?.projectLog ?? [])")
+    let plan = f.store.load()!
+    expect(plan.goal == "Finish the work" && CoordinatorDock.showsPlan(plan, saveFailed: false), "a goal alone shows the plan")
+    send("And the docs?", count: 3)
+    expect(f.store.load()!.decisions == plan.decisions, "discussion leaves the current plan alone")
 
-    // The reminder changes nothing either: the user is asked, and no third turn follows.
-    planInReminder = false; questions = []
-    expect(f.chat.startTurn(room: f.room, question: "And the docs?") == nil, "the next message starts it")
-    coordinatorSpin(30) { questions.count >= 2 && f.chat.runningRooms.isEmpty }
-    coordinatorSpin(0.5) { false }
-    turns = f.chat.conversation(f.room).turns
-    expect(questions.count == 2 && turns.last?.inputRequest?.contains(L("계획으로 옮기지", "did not turn your message into a plan")) == true,
-           "a reminder that changes nothing asks the user: \(questions) \(turns.last?.inputRequest ?? "")")
-    expect(f.store.load()!.decisions.allSatisfy { $0.what != "note" }, "nothing was recorded for it")
-
-    // A why alone records a decision (the message needs no work, or why it cannot be done).
-    _ = f.openTurn("What is the status?")
-    let noted = f.call("plan_update", ["why": "a question only; nothing to do"])
-    expect(!coordinatorFailed(noted) && f.store.load()!.decisions.last?.what == "note", "plan_update with a why alone records it: \(coordinatorText(noted))")
+    _ = f.openTurn("Record this")
+    for why in ["waiting", "waiting", "second", "third"] {
+        expect(!coordinatorFailed(f.call("plan_update", ["why": why])), "why alone can still record a note")
+    }
+    let noted = f.store.load()!
+    expect(noted.decisions.filter { $0.what == "note" }.map(\.why) == ["waiting", "second", "third"], "identical consecutive decisions are skipped")
+    expect(CoordinatorDock.recentChanges(noted) == plan.decisions, "notes never displace the last plan changes")
     f.closeTurn()
 }
 

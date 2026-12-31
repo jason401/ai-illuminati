@@ -129,7 +129,7 @@ final class CoordinatorChatsApp: CoordinatorChats {
         guard let project = chat.workspace?.project, chat.coordinatorOf == project.groupKey,
               !host.stoppingRooms.contains(room), !host.store.unsaved.contains(room) else { return nil }
         let open = chat.turns.last.flatMap { $0.answeredAt == nil ? $0 : nil }
-        let userStarted = open.map { !CoordinatorBrief.isWake($0.question) || CoordinatorBrief.isNudge($0.question) } ?? false
+        let userStarted = open.map { !CoordinatorBrief.isWake($0.question) } ?? false
         return CoordinatorRoom(project: project, openTurn: open?.id, userStarted: userStarted,
                                lock: chat.enterpriseLock, fullAuto: chat.workspace?.isFullAuto == true)
     }

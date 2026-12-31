@@ -240,11 +240,79 @@ public final class CoordinatorLink: ToolProvider {
                 let main = step.onMain ? id : other.id
                 return "\(main) works in the main work tree and runs alone (\(other.id) \(other.state.rawValue)). Dispatch \(id) after \(other.id) is merged."
             }
-            let how = mine == theirs ? "is also in" : Scope.matches(mine, [theirs]) ? "is inside" : Scope.matches(theirs, [mine]) ? "contains" : "overlaps"
-            return "\(id)'s \(mine) \(how) \(other.id)'s \(theirs) (\(other.id) \(other.state.rawValue)): steps that may change the same files run one after another. "
+            return "\(id)'s \(mine) \(how(mine, theirs)) \(other.id)'s \(theirs) (\(other.id) \(other.state.rawValue)): steps that may change the same files run one after another. "
                 + "Dispatch \(id) after \(other.id) is merged, or give later steps file-level scopes."
         }
         return nil
+    }
+    static func how(_ mine: String, _ theirs: String) -> String {
+        mine == theirs ? "is also in" : Scope.matches(mine, [theirs]) ? "is inside" : Scope.matches(theirs, [mine]) ? "contains" : "overlaps"
+    }
+
+    // request_scope (docs/COORDINATOR.md "Widening a scope mid-work"): a running step's agent asks for more paths and the app
+    // decides at once, without the coordinator's AI, by the dispatch rule. Refused: a path that is broad or leaves the project
+    // (`root`, the agent's work tree), one that overlaps a running or unmerged step's scope (the shared files exempt, as at
+    // dispatch), or a widening past Ledger.mostScopeRequests. Allowed: the paths join the step's scope, which merge's strict
+    // check reads, with an event the coordinator sees on its next turn and a decision. Returns the paths added and the scope.
+    static func widen(_ l: inout Ledger, step id: String, run: UUID, paths asked: [String], why: String, root: String, shared: Set<String>) throws -> (added: [String], scope: [String]) {
+        guard let i = l.steps.firstIndex(where: { $0.id == id }) else { throw ProjectError.make("No step \(id).") }
+        let step = l.steps[i]
+        guard !step.onMain else { throw ProjectError.make("\(id) works in the main work tree: its scope is already the whole repository.") }
+        guard step.state == .running, step.run == run else { throw ProjectError.make("\(id) is not running in this turn.") }
+        guard !why.isEmpty else { throw ProjectError.make("request_scope needs a why.") }
+        var added: [String] = []
+        for raw in asked {
+            var path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            while path.hasPrefix("./") { path.removeFirst(2) }
+            if let bad = Self.badScopePath(path, root: root) { throw ProjectError.make("\(raw.isEmpty ? "''" : raw) \(bad).") }
+            if !added.contains(path) && !step.scope.contains(path) && !Scope.matches(path, step.scope) { added.append(path) }
+        }
+        guard !added.isEmpty else { return ([], step.scope) }
+        let used = step.scopeRequests ?? 0
+        guard used < Ledger.mostScopeRequests else { throw ProjectError.make("\(id) has widened its scope \(used) times already (at most \(Ledger.mostScopeRequests)).") }
+        for other in l.steps where other.id != id && (other.state == .running || (other.state == .review && other.merged == nil)) {
+            guard let (mine, theirs) = Scope.firstOverlap(added, other.scope, shared: shared) else { continue }
+            throw ProjectError.make("\(mine) \(how(mine, theirs)) \(other.id)'s \(theirs) (\(other.item) \(other.id) \(other.state.rawValue)): two steps may not change the same files at once.")
+        }
+        l.steps[i].scope += added; l.steps[i].scopeRequests = used + 1
+        let text = "\(id) scope widened: \(added.joined(separator: ", ")) — \(why.prefix(300))"
+        l.events.append(LedgerEvent(kind: .dispatch, step: id, run: run, text: text))   // the terms of its handout changed
+        l.record(LedgerDecision(item: step.item, by: "app", what: "widen \(id) scope: " + added.joined(separator: ", "), why: "its agent asked: " + String(why.prefix(300))))
+        return (added, l.steps[i].scope)
+    }
+    // Why a path cannot join a scope (nil: it may): everything or most of the project, Git's own files, or outside the project.
+    static func badScopePath(_ path: String, root: String) -> String? {
+        let parts = path.split(separator: "/")
+        if ["", ".", "/", "*", "**"].contains(path) || path.contains("**") || path.first.map({ "*?[".contains($0) }) == true {
+            return "is too broad: name the files you need"
+        }
+        if path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) { return "has a control character" }
+        // A glob such as ".*" reaches .git too ("*" crosses "/").
+        if path.hasPrefix(".git") || parts.contains(".git") || Scope.overlaps(path, ".git/") { return "is Git's own: never in a scope" }
+        let top = URL(fileURLWithPath: root).resolvingSymlinksInPath().standardizedFileURL.path
+        let resolved = URL(fileURLWithPath: top).appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL.path
+        if path.hasPrefix("/") || path.hasPrefix("~") || parts.contains("..") || !resolved.hasPrefix(top + "/") { return "is outside the project" }
+        return nil
+    }
+    // GitLink's request_scope for the agent of `step` doing `run`: decided and saved now. `tree`: its work tree; `main`: the
+    // main work tree, whose shared list counts (as at dispatch).
+    static func requestScope(_ arguments: [String: Any], step id: String, run: UUID, project: String, tree: String, main: String) throws -> String {
+        let paths = (arguments["paths"] as? [Any])?.compactMap { $0 as? String } ?? []
+        guard !paths.isEmpty, paths.count <= 20 else { throw ProjectError.make("Give paths: 1 to 20 repo-relative files you need, and why.") }
+        let why = text(arguments, "why"), shared = Scope.shared(root: main).files
+        var refused: String?, result: (added: [String], scope: [String]) = ([], [])
+        let store = CoordinatorCenter.shared.store(project: project)
+        guard store.load() != nil else { throw ProjectError.make("This project has no coordinator plan.") }
+        do {
+            try store.update { l in
+                do { result = try widen(&l, step: id, run: run, paths: paths, why: why, root: tree, shared: shared) }
+                catch { refused = error.localizedDescription; throw error }
+            }
+        } catch {
+            throw ProjectError.make("Refused: " + (refused ?? error.localizedDescription) + " Do not change those files; write what must change there under outside: in your report instead.")
+        }
+        if result.added.isEmpty { return "Already in your scope; nothing changed. Scope: " + result.scope.joined(separator: ", ") }
+        return "Allowed: \(result.added.joined(separator: ", ")) joined \(id)'s scope (merge accepts them). Scope now: " + result.scope.joined(separator: ", ")
     }
 
     // The step's own work tree: the one it already has (main merged into it first when its last merge found conflicts, the

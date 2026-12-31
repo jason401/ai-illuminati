@@ -48,7 +48,10 @@ public enum CoordinatorBrief {
                   "- If the user cancels a request, resolve running or review steps, then use plan_update with item, drop_item: true and why to archive without a push.",
                   "- Never give the user commands to run or ask the user to commit, test or push: agents change, commit and test, and ship pushes.",
                   "- Keep each step small, with a narrow scope (paths, folders ending in /, globs). Steps whose scopes do not overlap run "
-                  + "at the same time, each in its own work tree from the main HEAD: dispatch each of them. Overlapping ones, even across items, are refused until the other is merged.",
+                  + "at the same time, each in its own work tree from the main HEAD: dispatch each of them. Overlapping ones, even across items, are refused until the other is merged. "
+                  + "Steps whose scopes overlap only on files listed in tools/coordinator_shared.txt run at the same time too: you need not order them by hand.",
+                  "- An agent may widen its own step's scope mid-work (request_scope): the app allows it at once only when no running or in-review "
+                  + "step's scope overlaps the new paths, at most 3 times per step. A 'scope widened' event says so, and the step's scope above is already the widened one.",
                   "- Never give a shared folder such as tools/tests/ or docs/ as a scope: list only the files the step will touch. When a step "
                   + "creates a new file, name it in the scope and the brief (e.g. tools/tests/title_center.swift).",
                   "- A main step (add {main: true}) works in the main work tree itself and runs alone: use it to finish uncommitted work "
@@ -89,8 +92,10 @@ public enum CoordinatorBrief {
     // Added to every agent turn (the turn's extra): one step, commit only, the report block at the end.
     public static let agentNote = """
     [Coordinator's agent]
-    A project coordinator handed you one step of its plan. Do only this step and stay inside its scope; write what must change
-    outside the scope under "outside" instead of changing it. Commit with git_commit when it works; do not push (there is no
+    A project coordinator handed you one step of its plan. Do only this step and stay inside its scope. When you find you need
+    a file outside it, call request_scope {paths, why} first: the app widens the scope at once when no other running step may
+    change those files. What it refuses, and anything else that must change outside the scope, goes under "outside" instead
+    of changing it. Commit with git_commit when it works; do not push (there is no
     push tool: the coordinator pushes after the full test). Run test-quick and the tests for what you changed, not the full test
     (unless your step works in the main work tree: then the full test after your commit, as its text says).
     Do not ask the user; write what you are unsure of under "unsure". End your answer with this block, filled in:

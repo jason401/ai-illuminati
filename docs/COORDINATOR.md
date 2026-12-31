@@ -166,6 +166,22 @@ no restart and is a normal commit. `merge` is unchanged: still strict about the 
 recorded and the step goes back to planned, its agent resolving it against main on the next dispatch.
 Tests: `testCoordinatorSharedFiles` (run by `testCoordinatorScopeOverlap`).
 
+## Widening a scope mid-work
+An agent that finds it needs one more file calls `request_scope {paths, why}` instead of stopping to write it under
+`outside:`. Only an agent of a step in its own work tree gets the tool (`GitLink`, next to `git_commit`; a main step's scope is
+already the whole repository). The app decides at once, without waking the coordinator's AI (`CoordinatorLink.widen`):
+- refused: a broad path (`''`, `.`, `/`, `*`, `**`, any glob with `**` or starting with a wildcard), Git's own files (`.git…`),
+  a path leaving the project; one that overlaps the scope of another running or unmerged in-review step of any item, by the
+  dispatch rule with the shared files exempt (the list read from the main work tree), the reason naming the step and the path
+  pair; a fourth widening of the same step (`Ledger.mostScopeRequests`, counted in `LedgerStep.scopeRequests`). Paths already
+  in the scope change nothing and do not count. A refusal tells the agent to list the files under `outside:` instead.
+- allowed: the paths join the step's scope in the ledger (one save, so a dispatch at the same time sees it), with a `dispatch`
+  event ("S8 scope widened: X — why": the terms of its handout changed; no kind of its own, so the public API stays) the
+  coordinator reads under "New events" on its next turn, and a decision by `app`.
+`merge` reads the step's scope from the ledger, so its strict check accepts the added files, and the commit warning no longer
+names them (it suggests `request_scope` for the others).
+Tests: `testCoordinatorRequestScope` (run by `testCoordinatorScopeOverlap`).
+
 ## Recovery, cancellation and handoff
 
 The project ledger is local. Sharing a conversation exports text without a coordinator identity, workspace binding

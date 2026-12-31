@@ -6,8 +6,8 @@ import AIProjects
 import AIWorkspace
 
 // The chat window's title bar holds a toolbar (.unifiedCompact): the sidebar button sits right of the traffic lights and
-// stays there pinned, hidden or peeking. The title bar stays opaque and has no drag view of ours (WindowDrag.swift):
-// empty toolbar space moves the window natively.
+// stays there pinned, hidden or peeking; the title centers over the chat in all three. The title bar stays opaque and
+// has no drag view of ours (WindowDrag.swift): empty toolbar space moves the window natively.
 final class ChatToolbar: NSToolbar, NSToolbarDelegate {
     static let sidebar = NSToolbarItem.Identifier("chat.sidebar")
     static let controls = NSToolbarItem.Identifier("chat.controls")
@@ -54,14 +54,15 @@ struct ChatHeaderLayout {
     let title: NSRect
     let marks: NSRect
 
-    // Window coordinates. A floating right panel covers the same width as an inline one.
+    // Window coordinates. A floating right panel covers the same width as an inline one. A hidden or peeking
+    // sidebar leaves the chat from the window's left edge (the peek floats over it, so opening it moves nothing).
     init(width: CGFloat, slot: NSRect, pinned: Bool, panel: Bool, titleWidth: CGFloat, marksWidth: CGFloat) {
         let left = pinned ? ChatViewSize.sidebarWidth + 1 : 0
         let right = width - (panel ? ChatViewSize.panelWidth : 0)
         let end = min(right, slot.maxX)
         // A pinned sidebar can float over a narrow window. Fall back beside the button if
         // the two panels would consume the entire title, keeping the marks inside the chat.
-        let centered = pinned && end - marksWidth - left >= 28 + 8
+        let centered = end - marksWidth - left >= 28 + 8
         let first = centered ? max(slot.minX, left) : slot.minX
         // At minimum width with Notes over the chat, even the jobs count may need to fold.
         let used = min(marksWidth, max(0, end - slot.minX))

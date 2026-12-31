@@ -624,7 +624,7 @@ do {
                      invoke: { text, images, call in
         expect(call == nil && text.contains("private turn") && images == [image], "screen reply starts without a logged session")
         return .success("private reply")
-    }, note: { _ in })
+    }, note: { _ in fatalError("a screen reply must not emit a session note") })
     expect((try? Data(contentsOf: ownership)) == saved, "a screen reply leaves the existing session record untouched")
     request(lastContext + "\nprivate turn\nprivate reply\nnow resume")
     expect(requests.last!.2 && requests.last!.0.contains("private turn") && requests.last!.0.contains("now resume"),

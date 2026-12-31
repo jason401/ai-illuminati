@@ -12,6 +12,7 @@ import AIProjects
 protocol CoordinatorSchedulerHost: AnyObject {
     var conversations: [Conversation] { get }
     var runningRooms: Set<UUID> { get }
+    var stoppingRooms: Set<UUID> { get set }
     var hasWorkSlot: Bool { get }
     var model: any ChatSettings { get }
     func conversation(_ room: UUID) -> Conversation
@@ -52,6 +53,8 @@ final class CoordinatorScheduler {
         guard let host, let key = host.conversation(room).coordinatorOf else { return }
         wanted.remove(room); timers[room] = nil; waitingBusy[room] = nil
         CoordinatorShip.cancel(key)
+        // Like the Stop button: a stopped answer holds the queue, so a waiting message cannot unpause the plan at once.
+        if host.runningRooms.contains(room) { host.stoppingRooms.insert(room) }
         center.chats?.stop(room: room)
         let store = center.store(project: key)
         guard let plan = (try? store.update { $0.paused = "Stopped by user" }) ?? center.ledgers[key] else { return }

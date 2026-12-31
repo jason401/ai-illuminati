@@ -109,6 +109,8 @@ public final class CoordinatorLink: ToolProvider {
         let by = asker.map { $0.name } ?? "coordinator"
         var done: [String] = []
         try store.update { l in
+            // Stop or a ship may have started during the Git checks above.
+            guard l.room == coordinator, l.paused == nil, l.pendingOperation == nil else { throw ProjectError.make("The plan was paused or an operation started. Nothing was changed.") }
             if let goal { l.goal = goal.trimmingCharacters(in: .whitespacesAndNewlines); done.append("goal") }
             if let doneWhen { l.doneWhen = doneWhen; done.append("done when") }
             if goal != nil || doneWhen != nil { l.decisions.append(LedgerDecision(by: "user", what: "goal: " + l.goal + (l.doneWhen.isEmpty ? "" : " | done when: " + l.doneWhen.joined(separator: "; ")), why: why)) }

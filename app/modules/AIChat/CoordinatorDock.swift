@@ -39,6 +39,13 @@ struct CoordinatorDock: View {
                                discussion.current.id == chat.id, chat.turns.isEmpty {
                                 _ = try? store.update(new: Ledger(project: key, room: chat.id)) { _ in }
                             }
+                            if let plan = store.load(), plan.room != chat.id, discussion.current.id == chat.id,
+                               !discussion.conversations.contains(where: { $0.id == plan.room && $0.coordinatorOf == key }) {
+                                _ = try? store.update { p in
+                                    p.room = chat.id
+                                    p.paused = "Plan reattached. Check the retained work before continuing."
+                                }
+                            }
                             if center.retry(project: key) { discussion.coordinators.recover() }
                         }
                     }
@@ -54,6 +61,8 @@ struct CoordinatorDock: View {
                                     l.pendingOperation = nil
                                     l.paused = "Check the result before continuing"
                                 }
+                                // recover skipped this plan's running steps while the operation was open.
+                                discussion.coordinators.recover()
                             }
                         }
                     } else if CoordinatorShip.running(key) || ledger.steps.contains(where: { $0.state == .running }) {

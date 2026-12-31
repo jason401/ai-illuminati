@@ -51,6 +51,12 @@ final class ChatToolbar: NSToolbar, NSToolbarDelegate {
 }
 
 struct ChatHeaderLayout {
+    static let toggleGap: CGFloat = 6
+    static let notesGlyphInset: CGFloat = 5.5   // First visible pixel of note.text in the 24pt button at 2x.
+    static let panelGap = toggleGap + notesGlyphInset
+
+    static func panelMarksEnd(width: CGFloat) -> CGFloat { width - ChatViewSize.panelWidth - panelGap }
+
     let title: NSRect
     let marks: NSRect
 
@@ -59,7 +65,7 @@ struct ChatHeaderLayout {
     init(width: CGFloat, slot: NSRect, pinned: Bool, panel: Bool, titleWidth: CGFloat, marksWidth: CGFloat) {
         let left = pinned ? ChatViewSize.sidebarWidth + 1 : 0
         let right = width - (panel ? ChatViewSize.panelWidth : 0)
-        let end = min(right, slot.maxX)
+        let end = min(panel ? Self.panelMarksEnd(width: width) : right, slot.maxX)
         // A pinned sidebar can float over a narrow window. Fall back beside the button if
         // the two panels would consume the entire title, keeping the marks inside the chat.
         let centered = end - marksWidth - left >= 28 + 8
@@ -77,7 +83,7 @@ struct ChatHeaderLayout {
 // One flexible native toolbar item. Only its three hosts take clicks, leaving gaps to AppKit.
 final class ChatHeader: NSView {
     let path: NSView
-    let controls: NSView
+    let controls: NSHostingView<ChatControls>
     let toggle: NSView
     private let discussion: Discussion
     private var changes: AnyCancellable?
@@ -116,7 +122,7 @@ final class ChatHeader: NSView {
         }
     }
 
-    private static func host<V: View>(_ view: V) -> NSView {
+    private static func host<V: View>(_ view: V) -> NSHostingView<V> {
         let host = StillHostingView(rootView: view)
         host.sizingOptions = [.intrinsicContentSize]
         return host
@@ -138,7 +144,14 @@ final class ChatHeader: NSView {
         var slot = convert(bounds, to: nil)
         toggle.isHidden = !chat
         toggle.frame = NSRect(x: bounds.maxX - 24, y: 0, width: 24, height: bounds.height)
-        if chat { slot.size.width = max(0, slot.width - 30) }
+        if chat { slot.size.width = max(0, slot.width - toggle.frame.width - ChatHeaderLayout.toggleGap) }
+        // Measure the compact row too when a floating panel leaves less than the usual limit.
+        let available = panel ? max(0, ChatHeaderLayout.panelMarksEnd(width: window.frame.width) - slot.minX) : .infinity
+        let limit = min(available, ChatControls.widthLimit)
+        if controls.rootView.limit != limit {
+            controls.rootView.limit = limit
+            controls.layoutSubtreeIfNeeded()   // Use the new row width from the first frame of the panel animation.
+        }
         let placement = ChatHeaderLayout(width: window.frame.width, slot: slot, pinned: chat && SidebarPin.shared.showsPinned,
                                          panel: panel, titleWidth: max(0, path.intrinsicContentSize.width),
                                          marksWidth: max(0, controls.intrinsicContentSize.width))
@@ -281,12 +294,13 @@ private struct MarksLayout: Layout {
 
 struct ChatControls: View {
     @ObservedObject var discussion: Discussion
-    @ObservedObject private var layout = ChatLayout.shared
+    static var widthLimit: CGFloat { ChatLayout.shared.wide ? 580 : 340 }
+    var limit = widthLimit
 
     var body: some View {
         if discussion.showingChat {
             // Reserve the traffic lights, sidebar and a usable path even with jobs and local GPU stats.
-            MarksLayout(limit: layout.wide ? 580 : 340) {
+            MarksLayout(limit: limit) {
                 ViewThatFits(in: .horizontal) {
                     controls(compact: false).labelStyle(.titleAndIcon).fixedSize()
                     controls(compact: true).labelStyle(.iconOnly).fixedSize()

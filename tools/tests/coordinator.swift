@@ -942,7 +942,7 @@ func testCoordinatorStrictMerge() {
     expect(GitLink.outsideScope(committed, step: LedgerStep(id: "S5", title: "t", brief: "b", scope: Ledger.mainScope, main: true)).isEmpty
            && GitLink.outsideScope(committed, step: nil).isEmpty, "a main step or no step: no warning")
     let warning = GitLink.scopeWarning(["tools/tests/mode2.swift", "README.md"]) ?? ""
-    expect(warning.contains("tools/tests/mode2.swift, README.md outside this step's scope: merge will refuse them. Revert them, or list them under outside: in your report.")
+    expect(warning.contains("tools/tests/mode2.swift, README.md outside this step's scope: merge will refuse them. Ask for them with request_scope, or revert them and list them under outside: in your report.")
            && GitLink.scopeWarning([]) == nil, "the commit warning: \(warning)")
 
     let base = coordinatorFolder("strict")
@@ -1101,6 +1101,85 @@ func testCoordinatorScopeOverlap() {
     expect(conflictPrompt.contains("docs/a.md") && f.store.load()?.step("S3")?.base == mainHead, "the agent is told the same conflict again")
     f.closeTurn()
     testCoordinatorSharedFiles()
+    testCoordinatorRequestScope()
+}
+
+// request_scope (docs/COORDINATOR.md "Widening a scope mid-work"): a running step's agent widens its scope at once when no
+// other running step's scope overlaps (a shared file does not count); broad paths and a fourth widening are refused; a main
+// step's agent has no such tool; merge's strict check accepts a file it added.
+func testCoordinatorRequestScope() {
+    let f = CoordinatorFixture("request-scope")
+    defer { f.done() }
+    try! FileManager.default.createDirectory(at: f.root.appendingPathComponent("tools"), withIntermediateDirectories: true)
+    try! "CHANGELOG.md\n".write(to: f.root.appendingPathComponent(Scope.sharedList), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "."]); _ = f.git(["commit", "-q", "-m", "Shared list"])
+    let tree = try! SubWork.create(f.project, split: "co-scope-s1", n: 1)
+    let run = UUID(), mainRun = UUID()
+    var s1 = LedgerStep(id: "S1", title: "A", brief: "b", scope: ["app/A/x.swift"]); s1.tree = tree; s1.base = tree.base; s1.run = run
+    try! f.store.update { l in
+        l.addItem(goal: "A"); l.addItem(goal: "B")
+        l.steps = [s1, LedgerStep(id: "S2", item: "W2", title: "B", brief: "b", scope: ["app/B/y.swift", "CHANGELOG.md"]),
+                   LedgerStep(id: "S3", title: "Main", brief: "b", scope: [], main: true)]
+        try l.move("S1", to: .running); try l.move("S2", to: .running)
+    }
+    let agent = ProjectRun(room: UUID(), binding: try! ProjectProcess.inspect(tree.path), token: DebateCancellation(), fullAuto: true)
+    agent.coordinatorRun = run
+    ProjectWork.register(agent); agent.nextAttempt()
+    CoordinatorCenter.shared.register(run: run, room: agent.room, step: "S1", project: f.project.groupKey)
+    defer { ProjectWork.finish(agent); CoordinatorCenter.shared.cancel(room: agent.room, run: run) }
+    let context = ToolContext(room: agent.room, roots: [WorkspaceRoot(path: tree.path, directory: true, writable: true)], projectRun: agent.id, projectGeneration: agent.generation)
+    func ask(_ paths: [String], _ why: String = "needs it") -> [String: Any] { GitLink.shared.call("request_scope", ["paths": paths, "why": why], context: context) }
+    func step() -> LedgerStep { f.store.load()!.step("S1")! }
+    expect(GitLink.shared.tools(context: context).contains { $0["name"] as? String == "request_scope" }, "a coordinator's agent in its own work tree is offered request_scope")
+
+    let allowed = ask(["app/A/z.swift"], "the parser needs a helper")
+    let ledger = f.store.load()!
+    expect(!coordinatorFailed(allowed) && coordinatorText(allowed).contains("Scope now: app/A/x.swift, app/A/z.swift"), "a file no other step has is allowed: \(coordinatorText(allowed))")
+    expect(step().scope == ["app/A/x.swift", "app/A/z.swift"] && step().scopeRequests == 1, "the scope is widened in the ledger: \(step().scope)")
+    expect(ledger.events.last?.kind == .dispatch && ledger.events.last?.text == "S1 scope widened: app/A/z.swift — the parser needs a helper" && ledger.events.last?.seen == false
+           && ledger.decisions.last?.what == "widen S1 scope: app/A/z.swift", "an event and a decision are recorded: \(String(describing: ledger.events.last))")
+    expect(CoordinatorBrief.prompt(ledger, ledgerFile: "x").contains("- dispatch W1 S1: S1 scope widened: app/A/z.swift"), "the coordinator sees it under New events")
+
+    let overlap = ask(["app/B/y.swift"]), folder = ask(["app/B/"])
+    expect(coordinatorFailed(overlap) && coordinatorText(overlap).contains("app/B/y.swift is also in S2's app/B/y.swift (W2 S2 running)") && coordinatorText(overlap).contains("outside:"),
+           "a path in another running step's scope is refused with the pair: \(coordinatorText(overlap))")
+    expect(coordinatorFailed(folder) && coordinatorText(folder).contains("app/B/ contains S2's app/B/y.swift"), "and a folder around it: \(coordinatorText(folder))")
+    expect(!coordinatorFailed(ask(["CHANGELOG.md"])), "an overlap only on a shared file is allowed")
+    let broad = ["**", ".git/x", "*", "", ".", "/", "./", "app/**/x.swift", "*.md", ".*", ".g*", "\n", "docs/a\tb.md", "../x.md", "/etc/hosts", "app/.git/config"].filter { !coordinatorFailed(ask([$0])) }
+    expect(broad.isEmpty, "broad paths, Git's own and paths leaving the project are refused: \(broad)")
+    expect(coordinatorText(ask(["./app/A/z.swift"])).contains("Already in your scope") && step().scopeRequests == 2, "a path already in the scope changes nothing and does not count")
+    expect(!coordinatorFailed(ask(["docs/a.md"])), "the third widening is allowed")
+    let fourth = ask(["docs/b.md"])
+    expect(coordinatorFailed(fourth) && coordinatorText(fourth).contains("3 times already") && step().scope == ["app/A/x.swift", "app/A/z.swift", "CHANGELOG.md", "docs/a.md"],
+           "the fourth is refused and nothing else joined: \(coordinatorText(fourth)) \(step().scope)")
+
+    // A main step's agent: its scope is already everything, so no tool, and calling it by name is refused.
+    let mainAgent = ProjectRun(room: UUID(), binding: f.project, token: DebateCancellation(), fullAuto: true)
+    mainAgent.coordinatorRun = mainRun
+    ProjectWork.register(mainAgent); mainAgent.nextAttempt()
+    CoordinatorCenter.shared.register(run: mainRun, room: mainAgent.room, step: "S3", project: f.project.groupKey)
+    let mainContext = ToolContext(room: mainAgent.room, roots: [WorkspaceRoot(path: f.root.path, directory: true, writable: true)], projectRun: mainAgent.id, projectGeneration: mainAgent.generation)
+    let mainNames = GitLink.shared.tools(context: mainContext).compactMap { $0["name"] as? String }
+    let mainCall = GitLink.shared.call("request_scope", ["paths": ["docs/c.md"], "why": "x"], context: mainContext)
+    expect(!mainNames.contains("request_scope") && mainNames.contains("git_commit") && coordinatorFailed(mainCall), "a main step's agent has no request_scope: \(mainNames) \(coordinatorText(mainCall))")
+    CoordinatorCenter.shared.cancel(room: mainAgent.room, run: mainRun); ProjectWork.finish(mainAgent)
+
+    // The added files commit without a warning and merge takes them in.
+    let at = URL(fileURLWithPath: tree.path)
+    for dir in ["app/A", "docs"] { try! FileManager.default.createDirectory(at: at.appendingPathComponent(dir), withIntermediateDirectories: true) }
+    for file in ["app/A/x.swift", "app/A/z.swift", "docs/a.md"] { try! "\(file)\n".write(to: at.appendingPathComponent(file), atomically: true, encoding: .utf8) }
+    let commit = GitLink.shared.call("git_commit", ["paths": ["app/A/x.swift", "app/A/z.swift", "docs/a.md"], "message": "S1"], context: context)
+    expect(!coordinatorFailed(commit) && !coordinatorText(commit).contains("WARNING"), "no scope warning for widened files: \(coordinatorText(commit))")
+    let sha = f.git(["rev-parse", "HEAD"], at: at)
+    try! f.store.update { l in
+        if let i = l.steps.firstIndex(where: { $0.id == "S1" }) { l.steps[i].commit = sha }
+        try l.move("S1", to: .review)
+    }
+    _ = f.openTurn(CoordinatorBrief.wakeMark + " report S1")
+    let merged = f.call("merge", ["step": "S1"])
+    expect(!coordinatorFailed(merged) && step().state == .done && FileManager.default.fileExists(atPath: f.root.appendingPathComponent("app/A/z.swift").path),
+           "merge accepts a file added by request_scope: \(coordinatorText(merged))")
+    f.closeTurn()
 }
 
 // Shared files (tools/coordinator_shared.txt in the main work tree): the same listed file on both sides is no overlap; a

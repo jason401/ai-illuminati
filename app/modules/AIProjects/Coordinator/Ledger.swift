@@ -42,6 +42,7 @@ public struct Ledger: Codable, Equatable {
     public static let mostAttempts = 2        // a step that failed this often is not handed out again
     public static let mostRunning = 9         // agents at once (each in its own work tree; the answering places limit it first)
     static let mainScope = ["*"]       // a main step's scope: every path, so it overlaps every other step
+    static let mostScopeRequests = 3   // request_scope widenings a step may get (CoordinatorLink.widen)
 
     public init(project: String, room: UUID, goal: String = "", doneWhen: [String] = []) {
         self.project = project; self.room = room
@@ -228,6 +229,8 @@ public struct LedgerStep: Codable, Equatable, Identifiable {
     // scope is the whole repository (Ledger.mainScope), so it runs alone; done once its commit is on main (merge).
     public var main: Bool?
     var onMain: Bool { main == true }
+    // Paths its agent added with request_scope (each one also in `scope`), counted against Ledger.mostScopeRequests. nil: none.
+    var scopeRequests: Int?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -251,6 +254,7 @@ public struct LedgerStep: Codable, Equatable, Identifiable {
         merged = try c.decodeIfPresent(String.self, forKey: .merged)
         conflicts = try c.decodeIfPresent([String].self, forKey: .conflicts)
         main = try c.decodeIfPresent(Bool.self, forKey: .main)
+        scopeRequests = try c.decodeIfPresent(Int.self, forKey: .scopeRequests)
     }
 
     public init(id: String, item: String = "W1", title: String, brief: String, scope: [String], review: Bool = false, main: Bool = false) {

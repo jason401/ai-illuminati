@@ -879,10 +879,13 @@ public final class GitLink: ToolProvider {
         if run.binding.isFolderless { return [] }
         let run_ = tool("project_run", "Run a named command from .ai-illuminati.json after user approval. Never pass shell commands.", ["name": string], ["name"])
         if run.binding.isDocuments { return [run_] }   // no Git in a documents project
+        // A coordinator's agent in its own work tree may widen its step's scope (a main step's is the whole repository).
+        let widen = run.coordinatorRun != nil && Self.coordinatorStep(run).map { !$0.onMain } == true
         let all = [tool("git_status", "Read linked project status and branch."), tool("git_diff", "Read staged or unstaged diff; never executes external diff tools.", ["staged": ["type": "boolean"]]), tool("git_log", "Recent project commits."),
                 tool("git_pull", "Fast-forward only, clean worktree required. Never stash/reset."),
-                tool("git_commit", "Commit only explicit relative paths; existing user changes require approval.", ["message": string, "paths": ["type": "array", "items": string]], ["message", "paths"]),
-                tool("git_push", "Push current main/feature branch; never stable or force."),
+                tool("git_commit", "Commit only explicit relative paths; existing user changes require approval.", ["message": string, "paths": ["type": "array", "items": string]], ["message", "paths"])]
+            + (widen ? [tool("request_scope", "Widen your step's scope now when you need more files: allowed at once unless a path is broad or another running step's scope overlaps it (then list it under outside: in your report). At most 3 per step.", ["paths": ["type": "array", "items": string], "why": string], ["paths", "why"])] : [])
+            + [tool("git_push", "Push current main/feature branch; never stable or force."),
                 tool("git_publish_stable", "Publish an exact main SHA to stable after the user's approval card."),
                 tool("git_branch", "Create a new branch from a clean tree.", ["name": string], ["name"]), tool("git_switch", "Switch an existing branch with a clean tree.", ["name": string], ["name"]),
                 run_]
@@ -984,7 +987,7 @@ public final class GitLink: ToolProvider {
     static func scopeWarning(_ outside: [String]) -> String? {
         guard !outside.isEmpty else { return nil }
         let names = outside.prefix(10).joined(separator: ", ") + (outside.count > 10 ? " and \(outside.count - 10) more" : "")
-        return "WARNING: \(names) outside this step's scope: merge will refuse them. Revert them, or list them under outside: in your report."
+        return "WARNING: \(names) outside this step's scope: merge will refuse them. Ask for them with request_scope, or revert them and list them under outside: in your report."
     }
     private func execute(_ name: String, _ args: [String: Any], _ run: ProjectRun, _ generation: Int, app: Bool = false) throws -> String {
         func git(_ argv: [String], timeout: TimeInterval = 120) throws -> String { try run.validate(generation); return try ProjectWork.git(argv, root: run.binding.root, token: run.attempt, timeout: min(timeout, run.deadline.timeIntervalSinceNow)) }
@@ -1022,6 +1025,14 @@ public final class GitLink: ToolProvider {
             return "\n" + warning
         }
         switch name {
+        case "request_scope":
+            // Decided by the app now (CoordinatorLink.widen); the shared list is read from the main work tree, as at dispatch.
+            guard let coordinated = run.coordinatorRun, let running = CoordinatorCenter.shared.registered(room: run.room), running.run == coordinated else {
+                throw ProjectError.make("request_scope is only for a coordinator's agent working on its step.")
+            }
+            let common = URL(fileURLWithPath: run.binding.common)
+            let main = common.lastPathComponent == ".git" ? common.deletingLastPathComponent().path : run.binding.root
+            return try CoordinatorLink.requestScope(args, step: running.step, run: coordinated, project: running.project, tree: run.binding.root, main: main)
         case "git_status": return try git(["status", "--short", "--branch"])
         case "git_log": return try git(["log", "-10", "--oneline"])
         case "git_diff": return try git(["diff", "--no-ext-diff", "--no-textconv"] + ((args["staged"] as? Bool == true) ? ["--cached"] : []))

@@ -249,7 +249,9 @@ func testOpenRoomRestart() {
            "off: the coordinator has its old tools and no rooms")
     r.f.closeTurn()
     UserDefaults.app.set(true, forKey: CoordinatorCenter.openRoomsKey)
-    let gone = r.chat.conversations.filter { $0.openRoom != nil || $0.seatOf != nil }.map(\.id)
-    expect(r.chat.removeChats([r.chat.conversation(r.f.room)]) == 0 && !r.chat.conversations.contains { gone.contains($0.id) }, "deleting the coordinator chat deletes its rooms and seats")
+    // Only this coordinator's: other tests in the shard leave their own rooms in the shared home.
+    let gone = r.chat.conversations.filter { $0.meetingOf?.room == r.f.room && ($0.openRoom != nil || $0.seatOf != nil) }.map(\.id)
+    expect(gone.count == 3 && r.chat.removeChats([r.chat.conversation(r.f.room)]) == 0 && !r.chat.conversations.contains { gone.contains($0.id) },
+           "deleting the coordinator chat deletes its room and both seats: \(gone.count)")
     expect(!FileManager.default.fileExists(atPath: OpenRooms.log(room).url.path), "with their records")
 }

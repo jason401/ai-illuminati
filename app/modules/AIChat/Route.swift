@@ -486,6 +486,11 @@ extension Discussion {
         }, label: judgeName)
     }
 
+    // A project coordinator's turn: always one AI reading the project and planning (forced by the app, not the user).
+    static func coordinatorNote(names: [String]) -> String {
+        L("Coordinator · 계획", "Coordinator · plan") + (names.first.map { " · " + $0 } ?? "")
+    }
+
     // `by` nil: no judge, or no clear verdict, and the expressions decided (Route.regexRoute).
     static func routeNote(_ route: RouteChoice, by: String?, names: [String], reviewers: [String] = [], forced: Bool = false) -> String {
         let how = forced ? L("직접 고름", "picked by you") : by.map { L("\($0) 판정", "judged by \($0)") } ?? L("AI 판정 없음 → 규칙", "no AI verdict → rules")

@@ -11,6 +11,8 @@ public protocol CoordinatorChats: AnyObject {
     func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID
     // AIProjects checks the work tree off the main thread. Only that tree is writable.
     func attach(room: UUID, tree: ProjectBinding, project: ProjectBinding) -> Bool
+    // A main step's agent: the main work tree itself is writable (its turn takes the project's lock like any work turn).
+    func attachMain(room: UUID, project: ProjectBinding) -> Bool
     // Picks a lead (and, with `review`, a reviewer of another company) and starts the agent's turn as `run`.
     // nil: started; else why not (nothing is left registered then).
     func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String?
@@ -29,7 +31,7 @@ public protocol CoordinatorChats: AnyObject {
 public struct CoordinatorRoom: Equatable {
     public var project: ProjectBinding
     public var openTurn: UUID?                // the newest message while its answer is open
-    public var userStarted: Bool              // that turn began with the user's message, not a wake (CoordinatorBrief.wakeMark)
+    public var userStarted: Bool              // that turn began with the user's message (or the app's reminder about it), not a wake
     public var lock: EnterpriseLock?
     public var fullAuto: Bool                 // ship runs the full test without a card
     public init(project: ProjectBinding, openTurn: UUID?, userStarted: Bool, lock: EnterpriseLock?, fullAuto: Bool = false) {

@@ -1025,6 +1025,136 @@ func testCoordinatorParallel() {
     expect(f.git(["branch", "--list", "sub/*"]).isEmpty, "and their branches")
 }
 
+// After real use (2026-12-31): someone's work left staged in the main work tree. The coordinator sees it in its brief, hands
+// it to a main step (no work tree of its own; nothing else runs beside it), whose agent finishes and commits it on main and runs
+// the full test; merge marks it done and ship pushes that SHA without running the same test again. A later commit is tested.
+func testCoordinatorMainStep() {
+    let f = CoordinatorFixture("main-step")
+    defer { f.done() }
+    let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
+    defer { CoordinatorScheduler.gatherDelay = savedGather }
+    try! #"{"version":1,"commands":{"test":{"executable":"/usr/bin/true","args":[]}}}"#.write(to: f.root.appendingPathComponent(".ai-illuminati.json"), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "."]); _ = f.git(["commit", "-q", "-m", "Test command"]); _ = f.git(["push", "-q", "origin", "main"])
+    // The unfinished work: one new file staged, one change staged.
+    try! "half done\n".write(to: f.root.appendingPathComponent("codex.txt"), atomically: true, encoding: .utf8)
+    try! "First\nSecond\n".write(to: f.root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "codex.txt", "README.md"])
+    let lock = NSLock()
+    var notes: [String] = [], briefs: [String] = [], agentRoots: [String] = [], tested: [String] = []
+    func note(_ text: String) { lock.lock(); notes.append(text); lock.unlock() }
+    f.chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
+        if prompt.contains("[Coordinator's agent]") {
+            lock.lock(); agentRoots.append(binding.project?.root ?? "none"); lock.unlock()
+            if !prompt.contains("Scope (change only these): the whole repository") || !prompt.contains("main work tree") { note("the main step's brief: \(prompt.prefix(600))") }
+            guard let root = binding.project?.root else { return .failure(.failed("no project")) }
+            if !(try! ProjectProcess.git(["status", "--porcelain"], root: root)).contains("codex.txt") { note("the agent did not see the staged work") }
+            let agent = DispatchQueue.main.sync { f.chat.conversations.first { $0.coordinatorAgent?.step == "S1" }?.id }
+            let context = ToolContext(room: agent ?? UUID(), roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
+            try! "done\n".write(to: URL(fileURLWithPath: root).appendingPathComponent("codex.txt"), atomically: true, encoding: .utf8)
+            let commit = GitLink.shared.call("git_commit", ["paths": ["codex.txt", "README.md"], "message": "Finish the staged work"], context: context)
+            if coordinatorFailed(commit) { note("main step commit: \(coordinatorText(commit))") }
+            let test = GitLink.shared.call("project_run", ["name": "test"], context: context)
+            if !coordinatorText(test).hasPrefix("exit=0") { note("the agent's full test: \(coordinatorText(test))") }
+            lock.lock(); tested.append(try! ProjectProcess.git(["rev-parse", "HEAD"], root: root)); lock.unlock()
+            return .success("Finished.\n[report]\nstatus: done\ncommit: x\nchanged: codex.txt, README.md\ntests: test pass\n[/report]")
+        }
+        guard prompt.contains("[Project coordinator]") else { return .success("ok") }
+        lock.lock(); briefs.append(prompt); lock.unlock()
+        let context = f.context()
+        func call(_ name: String, _ args: [String: Any]) -> [String: Any] { CoordinatorLink.shared.call(name, args, context: context) }
+        let ledger = f.store.load()!
+        if ledger.steps.isEmpty {
+            let planned = call("plan_update", ["goal": "Finish the stopped work", "why": "the user asked",
+                                               "add": [["title": "Finish and commit", "brief": "Finish the staged work and commit it", "main": true],
+                                                       ["title": "Docs", "brief": "Add docs/x.md", "scope": ["docs/"]]]])
+            if coordinatorFailed(planned) { note("plan_update: \(coordinatorText(planned))") }
+            let sent = call("dispatch", ["step": "S1"])
+            if coordinatorFailed(sent) { note("dispatch S1: \(coordinatorText(sent))") }
+            let beside = call("dispatch", ["step": "S2"])
+            if !coordinatorFailed(beside) || !coordinatorText(beside).contains("overlapping") { note("a step ran beside the main step: \(coordinatorText(beside))") }
+            return .success("S1 handed out.")
+        }
+        if ledger.step("S1")?.state == .review {
+            if !coordinatorFailed(call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])) { note("a main step was marked done without merge") }
+            let done = call("merge", ["step": "S1"])
+            if coordinatorFailed(done) { note("merge S1: \(coordinatorText(done))") }
+            _ = call("plan_update", ["drop": ["S2"], "why": "not needed"])
+            let shipped = call("ship", [:])
+            if coordinatorFailed(shipped) { note("ship: \(coordinatorText(shipped))") }
+        }
+        return .success("ok")
+    }
+    expect(f.chat.startTurn(room: f.room, question: "Codex stopped half way: check it and finish it") == nil, "the user's message starts the coordinator")
+    let shipped = coordinatorSpin(180) { f.store.load()!.events.contains { $0.kind == .gate && $0.text.hasPrefix("shipped") } && f.chat.runningRooms.isEmpty }
+    let ledger = f.store.load()!
+    expect(shipped, "the main step ships: \(ledger.steps.map { "\($0.id) \($0.state)" }) events \(ledger.events.suffix(6).map(\.text)) notes \(notes)")
+    expect(notes.isEmpty, "every tool did what was asked: \(notes)")
+    expect(briefs.first?.contains("Main work tree: 2 uncommitted file(s), 2 staged") == true && briefs.first?.contains("main step") == true,
+           "the coordinator saw the staged work in its brief: \(briefs.first?.components(separatedBy: "\n").filter { $0.hasPrefix("Main work tree") } ?? [])")
+    expect(agentRoots == [f.project.root], "the main step's agent worked in the main work tree: \(agentRoots)")
+    let head = f.git(["rev-parse", "HEAD"])
+    expect(ledger.step("S1")?.state == .done && ledger.step("S1")?.tree == nil && ledger.step("S1")?.merged == head && ledger.step("S1")?.scope == ["*"],
+           "the main step is done with its commit on main: \(String(describing: ledger.step("S1")))")
+    expect(f.git(["status", "--porcelain"]).isEmpty && (try? String(contentsOf: f.root.appendingPathComponent("codex.txt"), encoding: .utf8)) == "done\n", "the staged work was finished and committed")
+    expect(f.git(["rev-parse", "refs/heads/main"], at: f.origin) == head && tested == [head], "the SHA the agent tested was pushed")
+    expect(ledger.events.last { $0.kind == .gate && $0.text.hasPrefix("shipped") }?.text.contains("not run again") == true, "ship reused the agent's full test on that SHA")
+
+    // A new commit: the earlier pass does not cover it, so ship runs the test.
+    _ = f.git(["commit", "-q", "--allow-empty", "-m", "Later"])
+    let later = CoordinatorShip.ship(project: f.project, store: f.store, room: f.room, fullAuto: true)
+    expect(later == .pushed(f.git(["rev-parse", "HEAD"])) && f.store.load()!.events.last?.text.contains("not run again") == false,
+           "a SHA the test did not pass on is tested before the push: \(later)")
+}
+
+// The user's message answered with no change to the plan: reminded once (it may still set the goal), then the user is asked.
+// Every coordinator turn's record ends with the tools it was offered and called; its route note says Coordinator.
+func testCoordinatorNudge() {
+    let f = CoordinatorFixture("nudge")
+    defer { f.done() }
+    let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
+    defer { CoordinatorScheduler.gatherDelay = savedGather }
+    var questions: [String] = [], planInReminder = true
+    f.chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in
+        guard prompt.contains("[Project coordinator]") else { return .success("ok") }
+        let question = DispatchQueue.main.sync { f.chat.conversation(f.room).turns.last?.question ?? "" }
+        questions.append(question)
+        guard CoordinatorBrief.isNudge(question) else { return .success("Here is how to commit it: git commit -am x") }
+        let context = f.context()
+        _ = CoordinatorLink.shared.tools(context: context)
+        if planInReminder { _ = CoordinatorLink.shared.call("plan_update", ["goal": "Finish the work", "why": "the user asked"], context: context) }
+        return .success("Planned.")
+    }
+    expect(f.chat.startTurn(room: f.room, question: "Finish what Codex left") == nil, "the user's message starts the coordinator")
+    coordinatorSpin(30) { questions.count >= 2 && f.chat.runningRooms.isEmpty && f.chat.conversation(f.room).turns.count >= 2 }
+    coordinatorSpin(1) { false }
+    var turns = f.chat.conversation(f.room).turns
+    expect(questions.count == 2 && CoordinatorBrief.isNudge(questions[1]) && questions[1].contains("Finish what Codex left"),
+           "a user's message that changed nothing is reminded once, quoting it: \(questions)")
+    let ledger = f.store.load()!
+    expect(ledger.goal == "Finish the work" && ledger.decisions.contains { $0.by == "user" }, "the reminder may set the goal from the user's message: \(ledger.goal)")
+    expect(turns.first?.routeNote?.hasPrefix("Coordinator") == true, "the coordinator's turn says Coordinator, not an opinion picked by the user: \(turns.first?.routeNote ?? "")")
+    expect(turns.first?.projectLog?.contains { $0.contains("never asked for") } == true, "a turn that never asked for its tools says so: \(turns.first?.projectLog ?? [])")
+    expect(turns.last?.projectLog?.contains { $0.hasPrefix("coordinator tools listed:") && $0.contains("plan_update") && $0.contains("dispatch") } == true
+           && turns.last?.projectLog?.contains("plan_update → ok") == true, "the reminder's record lists its tools and its call: \(turns.last?.projectLog ?? [])")
+    expect(turns.last?.inputRequest?.contains(L("기다리고", "waiting for you")) == true, "planned but nothing runs: the user is asked: \(turns.last?.inputRequest ?? "")")
+
+    // The reminder changes nothing either: the user is asked, and no third turn follows.
+    planInReminder = false; questions = []
+    expect(f.chat.startTurn(room: f.room, question: "And the docs?") == nil, "the next message starts it")
+    coordinatorSpin(30) { questions.count >= 2 && f.chat.runningRooms.isEmpty }
+    coordinatorSpin(0.5) { false }
+    turns = f.chat.conversation(f.room).turns
+    expect(questions.count == 2 && turns.last?.inputRequest?.contains(L("계획으로 옮기지", "did not turn your message into a plan")) == true,
+           "a reminder that changes nothing asks the user: \(questions) \(turns.last?.inputRequest ?? "")")
+    expect(f.store.load()!.decisions.allSatisfy { $0.what != "note" }, "nothing was recorded for it")
+
+    // A why alone records a decision (the message needs no work, or why it cannot be done).
+    _ = f.openTurn("What is the status?")
+    let noted = f.call("plan_update", ["why": "a question only; nothing to do"])
+    expect(!coordinatorFailed(noted) && f.store.load()!.decisions.last?.what == "note", "plan_update with a why alone records it: \(coordinatorText(noted))")
+    f.closeTurn()
+}
+
 // No external push. Stop, switch off, and permission changes must leave the fixture remote untouched.
 private func testCoordinatorSafety() {
     let f = CoordinatorFixture("safety")
@@ -1043,6 +1173,8 @@ private func testCoordinatorSafety() {
     _ = f.git(["add", "."]); _ = f.git(["commit", "-qm", "fixture"])
     _ = f.openTurn("ship")
     for action in ["stop", "disable", "revoke"] {
+        // A new SHA each time: a test that passed before the stop took effect would be reused on the same one (ProjectCommands).
+        _ = f.git(["commit", "-q", "--allow-empty", "-m", action])
         try? FileManager.default.removeItem(at: marker)
         try! f.store.update { $0.paused = nil }
         expect(!coordinatorFailed(f.call("ship")), "ship accepted")

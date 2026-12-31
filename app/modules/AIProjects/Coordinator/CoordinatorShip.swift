@@ -63,8 +63,11 @@ public enum CoordinatorShip {
     private static func perform(project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation,
                                 authorized: () -> Bool) -> Result {
         let result: Result
-        do { result = .pushed(try gate(project: project, store: store, room: room, fullAuto: fullAuto, token: token, authorized: authorized)) }
-        catch { result = .refused(error.localizedDescription) }
+        var reused = false
+        do {
+            let pushed = try gate(project: project, store: store, room: room, fullAuto: fullAuto, token: token, authorized: authorized)
+            result = .pushed(pushed.sha); reused = pushed.reused
+        } catch { result = .refused(error.localizedDescription) }
         // Pushed: the merged and the dropped steps' work trees go (SubWork.remove keeps any whose work is not in the pushed
         // main, so a dropped step's unmerged commits stay findable on its branch).
         var removed = 0
@@ -80,7 +83,9 @@ public enum CoordinatorShip {
             } else { l.pendingOperation = nil }
             if token.isCancelled { l.paused = "Ship cancelled" }
             switch result {
-            case .pushed(let sha): l.events.append(LedgerEvent(kind: .gate, text: "shipped: the full test passed and \(sha) was pushed" + (removed > 0 ? "; \(removed) merged work tree(s) removed" : "")))
+            case .pushed(let sha):
+                l.events.append(LedgerEvent(kind: .gate, text: "shipped: the full test passed" + (reused ? " (an earlier run on this same SHA, not run again)" : "")
+                                            + " and \(sha) was pushed" + (removed > 0 ? "; \(removed) merged work tree(s) removed" : "")))
             case .refused(let why): l.events.append(LedgerEvent(kind: .gate, text: "not shipped: " + why))
             }
         }
@@ -97,7 +102,7 @@ public enum CoordinatorShip {
         }
     }
 
-    private static func gate(project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation, authorized: () -> Bool) throws -> String {
+    private static func gate(project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation, authorized: () -> Bool) throws -> (sha: String, reused: Bool) {
         func check() throws {
             guard !token.isCancelled, authorized(), let ledger = store.load(), ledger.room == room, ledger.paused == nil else {
                 throw ProjectError.make("Ship stopped or coordinator permission changed.")
@@ -118,6 +123,9 @@ public enum CoordinatorShip {
         let prepared: ProjectCommands.Prepared
         do { prepared = try ProjectCommands.prepare("test", root: project.root) }
         catch { throw ProjectError.make("No usable test command: register \"test\" in .ai-illuminati.json (absolute executable, args array). " + error.localizedDescription) }
+        // The same test with the same config already passed on exactly this clean SHA (a main step's agent ran it after its
+        // commit): pushed without running it again. Only in full auto, where the test itself would ask nothing either.
+        let reused = fullAuto && ProjectCommands.passed(prepared, sha: sha)
         if !fullAuto {
             var asked = ProjectApproval(room: room, run: UUID(), title: "Coordinator ship: full test / 전체 테스트",
                                         detail: "Runs outside the AI sandbox as your user, then pushes \(sha) if it passes.\n" + project.root + "\n" + prepared.line)
@@ -127,8 +135,10 @@ public enum CoordinatorShip {
             }
         }
         try check()
-        let reply = try ProjectCommands.run(prepared, token: token, deadline: Date().addingTimeInterval(testDeadline), guarded: fullAuto)
-        guard reply.status == 0 else { throw ProjectError.make("The full test failed (exit \(reply.status)): " + String(reply.output.suffix(1500))) }
+        if !reused {
+            let reply = try ProjectCommands.run(prepared, token: token, deadline: Date().addingTimeInterval(testDeadline), guarded: fullAuto)
+            guard reply.status == 0 else { throw ProjectError.make("The full test failed (exit \(reply.status)): " + String(reply.output.suffix(1500))) }
+        }
         guard try git(["rev-parse", "HEAD"]) == sha else { throw ProjectError.make("HEAD moved while the test ran; the tested \(sha.prefix(9)) is no longer HEAD.") }
         guard try git(["status", "--porcelain"]).isEmpty else { throw ProjectError.make("The test left uncommitted changes.") }
         try allDone(store)   // the plan may have changed while the test ran
@@ -145,6 +155,6 @@ public enum CoordinatorShip {
         }
         try check()
         _ = try GitLink.pushVerified(project, sha: sha, branch: branch, token: token)
-        return sha
+        return (sha, reused)
     }
 }

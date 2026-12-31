@@ -40,29 +40,35 @@ func testChatThroughCLI() {
         prompt = ''.join(b.get('text', '') for b in first['message']['content'])
     else: prompt = sys.stdin.read()
     who = 'codex' if 'exec' in args or server else 'claude'
-    reply, ask, commit = 'TL;DR: ok\nok', None, None
+    reply, ask, commit, listing, call = 'TL;DR: ok\nok', None, None, False, None
     for r in json.load(open(D + '/rules.json')):
         if r.get('who', who) == who and r['if'] in prompt:
-            reply, ask, commit = r['then'], r.get('ask'), r.get('commit'); break
-    asked = None
-    if ask:
+            reply, ask, commit, listing, call = r['then'], r.get('ask'), r.get('commit'), r.get('list', False), r.get('call'); break
+    # The app's tool socket, as its MCP bridge (workspace_mcp.py) reaches it from the manifest given with --mcp-config.
+    def tool_op(message):
         config = json.loads(args[args.index('--mcp-config') + 1])
         manifest = json.load(open(config['mcpServers']['illuminati']['args'][1]))
         here = os.getcwd(); os.chdir(os.path.dirname(manifest['tools']))   # a short path: AF_UNIX takes about 100 bytes
         s = socket.socket(socket.AF_UNIX); s.connect(os.path.basename(manifest['tools'])); os.chdir(here)
-        s.sendall((json.dumps({'session': manifest['toolSession'], 'op': 'call', 'name': 'ask_ai', 'arguments': ask}) + '\n').encode())
+        message['session'] = manifest['toolSession']
+        s.sendall((json.dumps(message) + '\n').encode())
         data = b''
         while not data.endswith(b'\n'):
             chunk = s.recv(65536)
             if not chunk: break
             data += chunk
-        asked = json.loads(data)['content'][0]['text']
+        return json.loads(data)
+    asked, listed, called = None, None, None
+    if listing: listed = [t['name'] for t in tool_op({'op': 'tools'}).get('tools', [])]
+    if call: called = tool_op({'op': 'call', 'name': call['name'], 'arguments': call['arguments']})['content'][0]['text']
+    if ask:
+        asked = tool_op({'op': 'call', 'name': 'ask_ai', 'arguments': ask})['content'][0]['text']
         reply += '\n' + asked
     if commit:
         open(commit['file'], 'w').write(commit['text'])
         subprocess.run(['/usr/bin/git', '-C', commit['root'], 'commit', '-qam', commit['message']], check=True)
     sid = args[args.index('--session-id') + 1] if '--session-id' in args else args[args.index('--resume') + 1] if '--resume' in args else ''
-    json.dump({'who': who, 'prompt': prompt, 'args': args, 'asked': asked}, open('%s/calls/%f-%d.json' % (D, time.time(), os.getpid()), 'w'))
+    json.dump({'who': who, 'prompt': prompt, 'args': args, 'asked': asked, 'listed': listed, 'called': called}, open('%s/calls/%f-%d.json' % (D, time.time(), os.getpid()), 'w'))
     if server:
         send({'method': 'turn/completed', 'params': {'turn': {'id': 't1', 'status': 'completed',
               'items': [{'type': 'agentMessage', 'text': reply, 'phase': 'final_answer'}]}}})
@@ -81,7 +87,7 @@ func testChatThroughCLI() {
         Answerer.toolForTests = nil
         if let marker { setenv("AI_ILLUMINATI_PROJECT_PROCESS", marker, 1) }
     }
-    struct Call { var who: String; var prompt: String; var args: [String]; var asked: String? }
+    struct Call { var who: String; var prompt: String; var args: [String]; var asked: String?; var listed: [String]?; var called: String? }
     func rules(_ list: [[String: Any]]) {
         try! JSONSerialization.data(withJSONObject: list).write(to: fake.appendingPathComponent("rules.json"))
         for file in (try? fm.contentsOfDirectory(atPath: fake.appendingPathComponent("calls").path)) ?? [] {
@@ -93,7 +99,8 @@ func testChatThroughCLI() {
         return ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted().compactMap { name in
             guard let data = try? Data(contentsOf: dir.appendingPathComponent(name)),
                   let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
-            return Call(who: o["who"] as? String ?? "", prompt: o["prompt"] as? String ?? "", args: o["args"] as? [String] ?? [], asked: o["asked"] as? String)
+            return Call(who: o["who"] as? String ?? "", prompt: o["prompt"] as? String ?? "", args: o["args"] as? [String] ?? [], asked: o["asked"] as? String,
+                        listed: o["listed"] as? [String], called: o["called"] as? String)
         }
     }
     let claude = Account(id: "cli-claude", provider: .claude, name: "Claude", dir: AccountStore.accountsDir + "/cli-claude")
@@ -177,5 +184,25 @@ func testChatThroughCLI() {
            "review: Codex reads only this answer's change, read only, once")
     expect(fixed?.peerNotes?.first?.headline?.contains(L("지적 1개 → 반영 1개 / 안 반영 0개", "1 point → 1 taken / 0 left")) == true
            && fixed?.plan?.map(\.status) == [.done, .done], "review: the card counts what was taken, the review and fix steps end done")
-    print("PASS: the chat through a fake CLI (ask_ai from the CLI through the tool socket to the other AI, a meeting in its hidden chat, a reviewed work answer fixed once)")
+
+    // The coordinator chat (docs/COORDINATOR.md): its read-only turn's CLI gets the coordinator tools from the app's tool socket
+    // (the real launch, manifest and session) and its plan_update reaches the ledger; the turn's record lists both.
+    UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
+    defer { UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey) }
+    let coordinator = Discussion(model: model)
+    let coordinatorRoom = coordinator.openCoordinator(project: try! ProjectProcess.inspect(root.path))
+    coordinator.configure { $0.soloAccountID = claude.id }
+    rules([["who": "claude", "if": "[Project coordinator]", "then": "Planned.", "list": true,
+            "call": ["name": "plan_update", "arguments": ["goal": "Tidy README", "why": "the user asked", "add": [["title": "Tidy", "brief": "Tidy README.md", "scope": ["README.md"]]]]]]])
+    send(coordinator, "Tidy the README")
+    let planned = coordinator.conversation(coordinatorRoom).turns.last, planCall = calls().first { $0.prompt.contains("[Project coordinator]") }
+    let plan = CoordinatorCenter.shared.store(project: try! ProjectProcess.inspect(root.path).groupKey).load()
+    expect(planCall?.listed.map { Set(["ledger_read", "plan_update", "dispatch", "merge", "ship"]).isSubset(of: $0) } == true,
+           "coordinator: the CLI's tool list from the app's socket has the coordinator tools: \(planCall?.listed ?? []) \(planned?.error ?? "")")
+    expect(planCall?.called?.hasPrefix("Plan changed") == true && plan?.goal == "Tidy README" && plan?.steps.map(\.id) == ["S1"],
+           "coordinator: plan_update from the CLI reaches the ledger: \(planCall?.called ?? "no call") \(plan?.goal ?? "")")
+    expect(planned?.routeNote?.hasPrefix("Coordinator") == true && planned?.projectLog?.contains { $0.hasPrefix("coordinator tools listed:") } == true
+           && planned?.projectLog?.contains("plan_update → ok") == true,
+           "coordinator: the turn says Coordinator and its record lists the tools offered and called: \(planned?.routeNote ?? "") \(planned?.projectLog ?? [])")
+    print("PASS: the chat through a fake CLI (ask_ai from the CLI through the tool socket to the other AI, a meeting in its hidden chat, a reviewed work answer fixed once, the coordinator's tools)")
 }

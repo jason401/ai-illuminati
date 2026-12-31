@@ -191,6 +191,7 @@ struct AnswerRun {
             let note = route == .work
                 ? plan.localNote ?? Discussion.routeNote(.work, by: by, names: options.doers.isEmpty ? team.map(worker.label) : options.doers.map(name),
                                               reviewers: options.autoReview && !options.checkers.isEmpty ? [L("자동으로 고른 AI가", "an AI the app picks")] : options.checkers.map(name), forced: forced != nil)
+                : coordinator ? Discussion.coordinatorNote(names: answering.map(name))
                 : Discussion.routeNote(route, by: by, names: answering.map(name), forced: forced != nil)
             worker.changeTurn(id, index, save: true) { $0.route = route.route; $0.routeOne = route == .one ? true : nil; $0.routeNote = note; $0.routeJudged = judgedBy != nil ? true : nil }
             let binding = context.workspace ?? worker.soloBinding(id)

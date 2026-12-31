@@ -20,6 +20,7 @@ public struct Ledger: Codable, Equatable {
     public static let mostDecisions = 200, mostEvents = 500
     public static let mostAttempts = 2        // a step that failed this often is not handed out again
     public static let mostRunning = 9         // agents at once (each in its own work tree; the answering places limit it first)
+    static let mainScope = ["*"]       // a main step's scope: every path, so it overlaps every other step
 
     public init(project: String, room: UUID, goal: String = "", doneWhen: [String] = []) {
         self.project = project; self.room = room; self.goal = goal; self.doneWhen = doneWhen
@@ -97,9 +98,14 @@ public struct LedgerStep: Codable, Equatable, Identifiable {
     public var tree: SubWork.Tree?            // its own work tree and branch (stage 5); nil: an older step on the main work tree
     public var merged: String?                // the main HEAD after `merge` took it in
     public var conflicts: [String]?           // its last merge found these against main: main goes into its tree before it runs again
+    // Works in the main work tree itself (no work tree of its own): finishing uncommitted work left there, a small fix. Its
+    // scope is the whole repository (Ledger.mainScope), so it runs alone; done once its commit is on main (merge).
+    public var main: Bool?
+    var onMain: Bool { main == true }
 
-    public init(id: String, title: String, brief: String, scope: [String], review: Bool = false) {
-        self.id = id; self.title = title; self.brief = brief; self.scope = scope; self.review = review
+    public init(id: String, title: String, brief: String, scope: [String], review: Bool = false, main: Bool = false) {
+        self.id = id; self.title = title; self.brief = brief; self.scope = main ? Ledger.mainScope : scope; self.review = review
+        self.main = main ? true : nil
     }
 }
 

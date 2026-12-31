@@ -81,8 +81,11 @@ AutoApproval.waits | static let waits: [TimeInterval]
 CoordinatorBrief | enum CoordinatorBrief
 CoordinatorBrief.agent(_:ledger:) | static func agent(_ step: LedgerStep, ledger: Ledger) -> String
 CoordinatorBrief.agentNote | static let agentNote: String
+CoordinatorBrief.isNudge(_:) | static func isNudge(_ question: String) -> Bool
 CoordinatorBrief.isWake(_:) | static func isWake(_ question: String) -> Bool
-CoordinatorBrief.prompt(_:ledgerFile:) | static func prompt(_ ledger: Ledger, ledgerFile: String) -> String
+CoordinatorBrief.nudge(_:) | static func nudge(_ message: String) -> String
+CoordinatorBrief.nudgeMark | static let nudgeMark: String
+CoordinatorBrief.prompt(_:ledgerFile:main:) | static func prompt(_ ledger: Ledger, ledgerFile: String, main: String? = nil) -> String
 CoordinatorBrief.wakeMark | static let wakeMark: String
 CoordinatorCenter | final class CoordinatorCenter
 CoordinatorCenter.Running | struct Running
@@ -118,9 +121,11 @@ CoordinatorCenter.settle(_:ended:end:check:) | static func settle(_ ledger: inou
 CoordinatorCenter.shared | static let shared: CoordinatorCenter
 CoordinatorCenter.store(project:) | func store(project: String) -> LedgerStore
 CoordinatorCenter.takeActed(room:) | func takeActed(room: UUID) -> Bool
+CoordinatorCenter.takeTrace(room:) | func takeTrace(room: UUID) -> [String]
 CoordinatorChats | protocol CoordinatorChats : AnyObject
 CoordinatorChats.agentRoom(project:title:coordinator:step:lock:) | func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID
 CoordinatorChats.attach(room:tree:project:) | func attach(room: UUID, tree: ProjectBinding, project: ProjectBinding) -> Bool
+CoordinatorChats.attachMain(room:project:) | func attachMain(room: UUID, project: ProjectBinding) -> Bool
 CoordinatorChats.coordinator(room:) | func coordinator(room: UUID) -> CoordinatorRoom?
 CoordinatorChats.dispatch(room:run:brief:review:) | func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String?
 CoordinatorChats.ended(room:) | func ended(room: UUID) -> CoordinatorTurnEnd
@@ -236,8 +241,9 @@ LedgerStep.conflicts | var conflicts: [String]?
 LedgerStep.dispatchedAt | var dispatchedAt: Date?
 LedgerStep.id | var id: String
 LedgerStep.init(from:) | init(from decoder: any Decoder) throws
-LedgerStep.init(id:title:brief:scope:review:) | init(id: String, title: String, brief: String, scope: [String], review: Bool = false)
+LedgerStep.init(id:title:brief:scope:review:main:) | init(id: String, title: String, brief: String, scope: [String], review: Bool = false, main: Bool = false)
 LedgerStep.lastFailure | var lastFailure: String?
+LedgerStep.main | var main: Bool?
 LedgerStep.merged | var merged: String?
 LedgerStep.report | var report: AgentReport?
 LedgerStep.review | var review: Bool

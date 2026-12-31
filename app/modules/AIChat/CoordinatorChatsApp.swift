@@ -60,6 +60,20 @@ final class CoordinatorChatsApp: CoordinatorChats {
         return true
     }
 
+    // A main step's agent writes the main work tree itself; its work turn takes the project's lock, so another chat writing
+    // the project makes it wait (busy: planned again, not counted).
+    func attachMain(room: UUID, project: ProjectBinding) -> Bool {
+        guard let host, exists(room: room), !project.isFolderless else { return false }
+        let roots = [WorkspaceRoot(path: project.root, directory: true, writable: true)]
+        let current = host.conversation(room).workspace
+        guard current?.project?.root != project.root || current?.roots != roots else { return true }
+        host.change(room, save: true) { c in
+            if c.workspace == nil { c.workspace = WorkspaceBinding(roots: roots, project: project) }
+            else { c.workspace?.roots = roots; c.workspace?.project = project }
+        }
+        return true
+    }
+
     func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String? {
         guard let host, host.conversations.contains(where: { $0.id == room }) else { return L("에이전트 대화를 찾지 못했어요.", "The agent chat is gone.") }
         let chat = host.conversation(room)
@@ -115,7 +129,8 @@ final class CoordinatorChatsApp: CoordinatorChats {
         guard let project = chat.workspace?.project, chat.coordinatorOf == project.groupKey,
               !host.stoppingRooms.contains(room), !host.store.unsaved.contains(room) else { return nil }
         let open = chat.turns.last.flatMap { $0.answeredAt == nil ? $0 : nil }
-        return CoordinatorRoom(project: project, openTurn: open?.id, userStarted: open.map { !CoordinatorBrief.isWake($0.question) } ?? false,
+        let userStarted = open.map { !CoordinatorBrief.isWake($0.question) || CoordinatorBrief.isNudge($0.question) } ?? false
+        return CoordinatorRoom(project: project, openTurn: open?.id, userStarted: userStarted,
                                lock: chat.enterpriseLock, fullAuto: chat.workspace?.isFullAuto == true)
     }
 }

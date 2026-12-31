@@ -109,6 +109,30 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   work is in the pushed main, so a dropped step's own commits stay on its branch).
 - `step_diff` ranges: a hex sha or `HEAD`, each with `~n` or `^`, alone or `a..b` (models write `HEAD~3..HEAD`).
 
+## After real use (2026-12-31)
+The first real coordinator turn ("Codex stopped half way: finish it", 25 files staged on main) answered like an opinion and
+handed the user commands: no step could see work left uncommitted on main, merge and ship refuse a dirty main, and nothing
+caught an answer that changed nothing.
+- Main steps: `plan_update add {main: true}` makes a step without a work tree (`LedgerStep.main`, scope `*`, so it overlaps every
+  other step and runs alone). `dispatch` points its agent chat at the main work tree (`CoordinatorChats.attachMain`); its work
+  turn takes the project's lock like any work turn (another chat writing the project: busy, planned again). Its base is the main
+  HEAD and what is left uncommitted there is part of its work; its agent finishes and commits it, then runs the full test.
+  `merge` on a main step checks its commit is on the checked-out branch and the work tree is clean, and marks it done.
+- The coordinator's brief names the main work tree's state (`CoordinatorScheduler.mainState`: clean, or the uncommitted and
+  staged files) and the rules: every user message gets a plan_update (a `why` alone records a decision: no work needed, or why
+  it cannot be done), never give the user commands to run, finish uncommitted work with a main step.
+- A user's message whose answer changed nothing (no plan_update, dispatch, agent_stop, merge or ship) is reminded once
+  (`CoordinatorBrief.nudge`, a wake that still speaks for that message, so it may set the goal); still nothing, a needs-you
+  line asks the user.
+- Each coordinator turn's record ends ("작업 기록") with the tools its AI was offered and called, or why they were not listed
+  (`CoordinatorCenter.takeTrace`). `testChatThroughCLI` checks the real launch: the CLI's tool list from the app's socket has
+  the coordinator tools and its plan_update reaches the ledger.
+- `ProjectCommands` remembers a `test` that exited 0 on a clean work tree whose HEAD did not move (per work tree, 6 h, same
+  config bytes); in full auto `ship` pushes exactly that SHA without running the same test again (the gate event says so).
+- The turn's route note is "Coordinator · plan", and its answer has no "ask the others" or "run as work" links.
+Tests: `testCoordinatorMainStep`, `testCoordinatorNudge`, `testChatThroughCLI` (coordinator part). Preview:
+`CHAT_COORDINATOR_EMPTY=1 zsh tools/tests/render_chat.sh <out> --coordinator`.
+
 ## Recovery, cancellation and handoff
 
 The project ledger is local. Sharing a conversation exports text without a coordinator identity, workspace binding
@@ -135,5 +159,5 @@ for the same project adopts the retained plan in a paused state. Check the retai
   to the app if there are unresolved writes or a ship is still running.
 
 Regression entry points are testLedgerStore, testCoordinatorRestart, testCoordinatorShip, testCoordinatorScopeOverlap,
-testCoordinatorParallel and testDeviceSync. Set AI_ILLUMINATI_COORDINATOR_SAMPLES=1 to run six extra fake-model
+testCoordinatorParallel, testCoordinatorMainStep, testCoordinatorNudge and testDeviceSync. Set AI_ILLUMINATI_COORDINATOR_SAMPLES=1 to run six extra fake-model
 comparisons under testCoordinatorParallel. Only temporary local repositories are used.

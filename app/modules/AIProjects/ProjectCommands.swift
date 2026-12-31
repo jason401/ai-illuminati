@@ -29,7 +29,31 @@ public enum ProjectCommands {
                            waiting: () -> Void = {}, onLine: ((String) -> Void)? = nil) throws -> ProjectProcess.Reply {
         guard try Data(contentsOf: prepared.url) == prepared.config, try ProjectWork.runStamps(prepared.root) == prepared.tree else { throw ProjectError.make("Command changed after approval. Request it again.") }
         return try ProjectWork.oneRun(prepared.root, until: deadline, token: token, waiting: waiting) {
-            try ProjectProcess.run(prepared.executable, prepared.args, cwd: prepared.root, token: token, deadline: deadline, guarded: guarded, onLine: onLine)
+            let before = prepared.name == "test" ? cleanHead(prepared.root) : nil
+            // A new run decides again: a failing rerun on the same SHA must not leave the older pass standing.
+            if prepared.name == "test" { passLock.withLock { passes[prepared.root] = nil } }
+            let reply = try ProjectProcess.run(prepared.executable, prepared.args, cwd: prepared.root, token: token, deadline: deadline, guarded: guarded, onLine: onLine)
+            if let before, reply.status == 0, cleanHead(prepared.root) == before {
+                passLock.withLock { passes[prepared.root] = Pass(sha: before, config: prepared.config, at: Date()) }
+            }
+            return reply
         }
     }
+
+    // The full test (`test`) that exited 0 on a clean work tree whose HEAD did not move, by work tree, while the app runs:
+    // the coordinator's push gate pushes that SHA without running the same test again (CoordinatorShip, docs/COORDINATOR.md).
+    struct Pass: Equatable { let sha: String, config: Data, at: Date }
+    static let passAge: TimeInterval = 6 * 3600
+    private static let passLock = NSLock()
+    private static var passes: [String: Pass] = [:]
+    private static func cleanHead(_ root: String) -> String? {
+        guard let status = try? ProjectProcess.git(["status", "--porcelain"], root: root), status.isEmpty else { return nil }
+        return try? ProjectProcess.git(["rev-parse", "HEAD"], root: root)
+    }
+    // Did `test` with exactly this config pass at `sha` in this work tree lately?
+    static func passed(_ prepared: Prepared, sha: String) -> Bool {
+        guard let pass = passLock.withLock({ passes[prepared.root] }) else { return false }
+        return prepared.name == "test" && pass.sha == sha && pass.config == prepared.config && Date().timeIntervalSince(pass.at) < passAge
+    }
+    static func forgetPasses() { passLock.withLock { passes = [:] } }
 }

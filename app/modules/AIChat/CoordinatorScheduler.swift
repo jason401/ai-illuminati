@@ -9,6 +9,8 @@ import AIProjects
 // Discussion (`coordinators`, made on first use; a worker never has one), reaching the chats through its host.
 // Wakes are gathered: while the coordinator answers, or several agents end at once, one turn follows. A woken turn that
 // changes nothing three times in a row pauses the coordinator until the user writes (the goal's "nothing moved", not a limit).
+// The user's message answered without any change to the plan is reminded once (CoordinatorBrief.nudge); still nothing, the
+// user is asked. Each coordinator turn's record ends with the tools its AI was offered and called (CoordinatorCenter.takeTrace).
 protocol CoordinatorSchedulerHost: AnyObject {
     var conversations: [Conversation] { get }
     var runningRooms: Set<UUID> { get }
@@ -39,6 +41,8 @@ final class CoordinatorScheduler {
     private var waitingBusy: [UUID: UUID] = [:]  // coordinator chat → its agent chat that found the project busy (another chat's end frees it)
     private var requests: [UUID: String] = [:]   // a needs-you line for the coordinator chat, put on its last turn when it is idle
     private var timers: [UUID: UUID] = [:]
+    private var nudges: [UUID: String] = [:]     // the user's message to remind the coordinator of, at its next wake
+    private var nudged: Set<UUID> = []           // the coordinator chat's open turn is that reminder
 
     private func coordinatorRoom(project: String) -> UUID? {
         host?.conversations.first { $0.coordinatorOf == project }?.id
@@ -51,7 +55,7 @@ final class CoordinatorScheduler {
 
     func stop(_ room: UUID) {
         guard let host, let key = host.conversation(room).coordinatorOf else { return }
-        wanted.remove(room); timers[room] = nil; waitingBusy[room] = nil
+        wanted.remove(room); timers[room] = nil; waitingBusy[room] = nil; nudges[room] = nil
         CoordinatorShip.cancel(key)
         // Like the Stop button: a stopped answer holds the queue, so a waiting message cannot unpause the plan at once.
         if host.runningRooms.contains(room) { host.stoppingRooms.insert(room) }
@@ -80,7 +84,20 @@ final class CoordinatorScheduler {
             shown = l
             for i in l.events.indices { l.events[i].seen = true }
         }
-        return CoordinatorBrief.prompt(shown ?? store.load() ?? Ledger(project: "", room: room), ledgerFile: store.markdownURL.path)
+        let root = host?.conversation(room).workspace?.project?.root
+        return CoordinatorBrief.prompt(shown ?? store.load() ?? Ledger(project: "", room: room), ledgerFile: store.markdownURL.path,
+                                       main: root.flatMap(Self.mainState))
+    }
+
+    // The main work tree as the coordinator must know it: clean, or what is left uncommitted there (someone's unfinished work
+    // that a work tree from HEAD cannot see, and that makes merge and ship refuse).
+    static func mainState(_ root: String) -> String? {
+        guard let status = try? ProjectProcess.git(["status", "--porcelain", "--untracked-files=normal"], root: root) else { return nil }
+        let lines = status.split(whereSeparator: \.isNewline).map(String.init)
+        if lines.isEmpty { return "clean" }
+        let staged = lines.filter { $0.first.map { $0 != " " && $0 != "?" } ?? false }.count
+        let paths = lines.prefix(8).map { String($0.dropFirst(3)) }.joined(separator: ", ") + (lines.count > 8 ? ", …" : "")
+        return "\(lines.count) uncommitted file(s), \(staged) staged: \(paths). Finish and commit them with a main step before merging or shipping."
     }
 
     // An agent's turn ended (CoordinatorCenter.onFinished, main thread, after its place is free).
@@ -129,12 +146,21 @@ final class CoordinatorScheduler {
     // the chat to be idle, and the gathered wakes (a place may be free now; a busy project may be free).
     func afterRun(_ room: UUID) {
         guard let host else { return }
+        let coordinatorChat = host.conversations.first(where: { $0.id == room })?.coordinatorOf != nil
+        if coordinatorChat { recordTools(room) }
+        let reminder = nudged.remove(room) != nil
         if woken.remove(room) != nil, let (store, ledger) = ledger(room) {
             let acted = center.takeActed(room: room)
             let running = ledger.steps.contains { $0.state == .running }
             let last = host.conversation(room).turns.last
             if let error = last?.error, ModelFailures.isOutOfUsage(.failed(error)) {
                 wakeAtReset(room)   // the coordinator itself was out of usage: not a turn that moved nothing
+            } else if reminder && !acted {
+                // Agents may still run, but the user's message got no answer in the plan: the user must know.
+                quiet[room] = 0
+                let said = String((last?.final ?? "").replacingOccurrences(of: "\n", with: " ").prefix(200))
+                ask(room, L("Coordinator가 메시지를 계획으로 옮기지 않았어요: ", "The coordinator did not turn your message into a plan: ")
+                    + (said.isEmpty ? L("다시 보내 주세요.", "send it again.") : said))
             } else if acted || running {
                 quiet[room] = 0
                 if !running { askIfWaiting(room, ledger, said: last?.final) }
@@ -149,8 +175,14 @@ final class CoordinatorScheduler {
                                 "The coordinator woke \(Self.stallTurns) times and changed nothing. Send a message to let it go on."))
                 }
             }
-        } else if host.conversations.first(where: { $0.id == room })?.coordinatorOf != nil {
-            _ = center.takeActed(room: room)   // the user's turn: its changes do not count for a later wake
+        } else if coordinatorChat {
+            // The user's turn: its changes do not count for a later wake. One that changed nothing is reminded once.
+            let acted = center.takeActed(room: room)
+            if !acted, CoordinatorCenter.enabled, let last = host.conversation(room).turns.last, !CoordinatorBrief.isWake(last.question),
+               last.final?.isEmpty == false, last.error == nil, last.stoppedBy == nil {
+                nudges[room] = last.question
+                wanted.insert(room)
+            }
         }
         if let text = requests[room], !host.runningRooms.contains(room), !wanted.contains(room) { putRequest(room, text) }
         // Another chat ended (not the agent that found the project busy, nor its coordinator): the writer may be done.
@@ -170,6 +202,15 @@ final class CoordinatorScheduler {
         guard !finished else { return }
         let said = String((final ?? "").replacingOccurrences(of: "\n", with: " ").prefix(200))
         ask(room, L("Coordinator가 기다리고 있어요: ", "The coordinator is waiting for you: ") + (said.isEmpty ? L("메시지를 보내면 이어서 해요.", "send a message to let it go on.") : said))
+    }
+
+    // The tools the turn's AI was offered and called, at the end of its record ("작업 기록"): a turn that did not plan shows
+    // whether its tools were there.
+    private func recordTools(_ room: UUID) {
+        guard let host, CoordinatorCenter.enabled, let last = host.conversation(room).turns.indices.last else { return }
+        let lines = center.takeTrace(room: room)
+        let trace = lines.isEmpty ? [L("coordinator 도구: 이 답에서 한 번도 요청되지 않음", "coordinator tools: never asked for in this answer")] : lines
+        host.changeTurn(room, last, save: true) { $0.projectLog = ($0.projectLog ?? []) + trace }
     }
 
     // A needs-you line on the coordinator chat's last turn, once no turn of it runs or is about to start.
@@ -204,11 +245,14 @@ final class CoordinatorScheduler {
         guard host.hasWorkSlot else { schedule(room, after: Self.retryDelay); return }
         wanted.remove(room); timers[room] = nil; waitingBusy[room] = nil
         let news = ledger.events.filter { !$0.seen }.suffix(8).map { "\($0.kind.rawValue)\($0.step.map { " " + $0 } ?? ""): \($0.text.prefix(160))" }
-        let question = CoordinatorBrief.wakeMark + " " + (news.isEmpty ? "Check the plan and go on." : news.joined(separator: " · "))
+        let reminder = nudges[room].map(CoordinatorBrief.nudge)
+        let question = reminder.map { $0 + (news.isEmpty ? "" : "\nAlso: " + news.joined(separator: " · ")) }
+            ?? CoordinatorBrief.wakeMark + " " + (news.isEmpty ? "Check the plan and go on." : news.joined(separator: " · "))
         if host.startTurn(room: room, question: question, mentioned: [], images: [], forced: .one, extra: "") != nil {
             schedule(room, after: Self.retryDelay)
             return
         }
+        if reminder != nil { nudges[room] = nil; nudged.insert(room) }
         woken.insert(room)
         _ = center.takeActed(room: room)
     }

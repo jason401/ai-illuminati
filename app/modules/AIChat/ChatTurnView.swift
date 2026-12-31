@@ -265,7 +265,8 @@ struct TurnView: View, Equatable {
                         } else {
                             Text(L("회의 기록은 다른 Mac에 있어요", "The meeting record is on another Mac")).font(.system(size: 11)).foregroundColor(.secondary)
                         }
-                    } else if last && !busy && (turn.final != nil || turn.error != nil) {
+                    } else if last && !busy && (turn.final != nil || turn.error != nil) && !CoordinatorDock.shown(discussion.current) {
+                        // A coordinator's turn is always one AI planning: asking the others or running it as work does not apply.
                         if route == .one {
                             Button(L("다른 AI 의견도 듣기", "Ask the others too")) { discussion.rerun(turn, as: .all) }
                                 .buttonStyle(.link).font(.system(size: 11))

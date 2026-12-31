@@ -735,7 +735,8 @@ import AIWorkspace
 }
 
 // --coordinator: a project's coordinator chat with its plan panel above the message box, one step in each state, its agent
-// chats folded under it (CHAT_SIDEBAR=1 shows them); CHAT_COORDINATOR_OPEN=1 unfolds the plan, CHAT_COORDINATOR_PAUSED=1 pauses it.
+// chats folded under it (CHAT_SIDEBAR=1 shows them); CHAT_COORDINATOR_OPEN=1 unfolds the plan, CHAT_COORDINATOR_PAUSED=1 pauses it,
+// CHAT_COORDINATOR_EMPTY=1: no plan yet, one answer whose record lists the tools it was offered (the app's reminder follows).
 private func coordinatorScene(chat: Discussion) throws {
     UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
     let env = ProcessInfo.processInfo.environment
@@ -747,7 +748,20 @@ private func coordinatorScene(chat: Discussion) throws {
     asked.final = "계획을 S1~S6으로 나눴어. S1부터 에이전트에게 맡길게."; asked.finalBy = "Claude (School)"; asked.answeredAt = Date()
     var woken = ChatTurn(question: CoordinatorBrief.wakeMark + " report S3: done, waits for your review.")
     woken.final = "S3 커밋이 범위 안에 있어. 검토하고 S4를 보낼게."; woken.finalBy = "Claude (School)"; woken.answeredAt = Date()
+    asked.route = RouteChoice.one.route; asked.routeOne = true; asked.routeNote = Discussion.coordinatorNote(names: ["Claude (School)"])
+    woken.route = asked.route; woken.routeOne = true; woken.routeNote = asked.routeNote
     coordinator.turns = [asked, woken]
+    if env["CHAT_COORDINATOR_EMPTY"] == "1" {
+        var first = ChatTurn(question: "코덱스가 멈춘 데 확인하고 마무리 짓자")
+        first.final = "main에 staged 변경 25개가 있어. 확인해 볼게."; first.finalBy = "Claude (School)"; first.answeredAt = Date()
+        first.route = asked.route; first.routeOne = true; first.routeNote = asked.routeNote; first.mode = 0
+        first.projectLog = ["coordinator tools listed: agent_status, agent_stop, dispatch, ledger_read, merge, plan_update, read_report, ship, step_diff"]
+        coordinator.turns = [first]
+        try CoordinatorCenter.shared.store(project: repo.groupKey).update(new: Ledger(project: repo.groupKey, room: coordinator.id)) { _ in }
+        var other = Conversation(title: "사이드바 정렬 고치기"); other.workspace = WorkspaceBinding(roots: [], project: repo)
+        chat.conversations = [other, coordinator]; chat.currentID = coordinator.id
+        return
+    }
     var ledger = Ledger(project: repo.groupKey, room: coordinator.id, goal: "Mendeley 논문 폴더 동기화 (refs.bib · pdfs · notes)",
                         doneWhen: ["refs.bib가 Mendeley 폴더와 같음", "PDF 이름 규칙대로 저장", "full test 통과"])
     let titles = ["refs.bib 읽기", "PDF 이름 규칙", "refs.bib 쓰기", "notes 동기화", "폴더 감시", "오래된 PDF 정리"]

@@ -67,6 +67,17 @@ public final class CoordinatorCenter: ObservableObject {
     public func noteActed(room: UUID) { lock.lock(); acted.insert(room); lock.unlock() }
     public func takeActed(room: UUID) -> Bool { lock.lock(); defer { lock.unlock() }; return acted.remove(room) != nil }
 
+    // What a coordinator turn's AI was offered and what it called (CoordinatorLink), put on the turn's record when it ends
+    // (CoordinatorScheduler.afterRun), so a turn that never planned shows whether its tools were there.
+    private var traces: [UUID: [String]] = [:]
+    func trace(room: UUID, _ line: String) {
+        lock.lock(); defer { lock.unlock() }
+        var lines = traces[room] ?? []
+        guard lines.last != line, lines.count < 60 else { return }
+        lines.append(line); traces[room] = lines
+    }
+    public func takeTrace(room: UUID) -> [String] { lock.lock(); defer { lock.unlock() }; return traces.removeValue(forKey: room) ?? [] }
+
     public enum Settled: Equatable { case ignored, review, failed(gaveUp: Bool), waitUsage, waitBusy, stopped }
 
     // An agent's turn ended: its step moves by how it ended and by what Git shows, never by the agent's word alone. Out of

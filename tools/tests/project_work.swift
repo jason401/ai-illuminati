@@ -861,6 +861,13 @@ func testPeerReview() {
 func testRequestReview() {
     // request_review: the lead asks for the review during its answer (before its one full test). It waits at most
     // Peer.reviewWait; a reviewer that fails at once gives way to the next member; the review never stops the work.
+    let inline = ReviewRequest(), automatic = ReviewRequest()
+    expect(inline.begin(.inline) && !inline.begin(.afterAnswer) && inline.waiting,
+           "a requested review owns the turn even before it returns")
+    expect(inline.finish(.skipped("late")) && !inline.finish(.clean(by: "late")) && !inline.begin(.afterAnswer),
+           "a timeout is terminal and never starts another review")
+    expect(automatic.begin(.afterAnswer) && !automatic.begin(.inline) && !automatic.waiting,
+           "a late tool cannot start a second review during the automatic review")
     let claude = Account(id: "rr-claude", provider: .claude, name: "C"), codex = Account(id: "rr-codex", provider: .codex, name: "G")
     let gemini = Account(id: "rr-gemini", provider: .gemini, name: "Gem")
     let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("request-review-" + UUID().uuidString)
@@ -987,7 +994,65 @@ func testRequestReview() {
     expect(replies.last?.hasPrefix("No review: \(Peer.noReviewer)") == true, "no member can review: \(replies.last ?? "-")")
     expect(reviewCount() == prior && alone?.peerNotes == nil && alone?.unreviewed == nil && alone?.final == "Done \(step).",
            "no reviewer: the lead finishes without a card or a failed review note")
+    if ProcessInfo.processInfo.environment["AI_ILLUMINATI_WORK_SAMPLES"] == "1" {
+        measureWorkTurns()
+    }
     print("PASS: request_review (findings in the same answer, next member after a failure, late or failed reviews never stop the work)")
+}
+
+// Optional timing fixture. Real routing, Git writes and review handoff with fake model replies.
+// Compile/test commands are measured separately to avoid recursively starting the suite.
+private func measureWorkTurns() {
+    let lead = Account(id: "bench-lead", provider: .claude, name: "Writer")
+    let peer = Account(id: "bench-peer", provider: .codex, name: "Reader")
+    let cases = [("docs", "README.md", "New wording"),
+                 ("ui", "app/modules/AIChat/ChatWindow.swift", "let label = \"Send\""),
+                 ("store", "app/modules/AIChat/ChatRecords.swift", "try data.write(to: url, options: .atomic)")]
+    for n in 1...3 {
+        for (name, path, value) in cases {
+            let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent(UUID().uuidString)
+            let file = root.appendingPathComponent(path)
+            try! FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            func git(_ args: [String]) { _ = try! ProjectProcess.git(args, root: root.path) }
+            git(["init", "-b", "main"])
+            git(["config", "user.name", "Fixture"])
+            git(["config", "user.email", "fixture@example.invalid"])
+            try! "Original\n".write(to: file, atomically: true, encoding: .utf8)
+            git(["remote", "add", "origin", root.path + "/unused-origin"])
+            git(["add", path]); git(["commit", "-m", "Fixture"])
+            let model = AppModel(persist: false)
+            model.accounts = [lead, peer]
+            let chat = Discussion(model: model)
+            chat.configure { $0.mode = 0; $0.leadID = lead.id }
+            chat.toggleMember(lead.id); chat.toggleMember(peer.id)
+            let id = chat.currentID
+            chat.change(id) { $0.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)], project: try! ProjectProcess.inspect(root.path)) }
+            var judged = 0, wrote = 0, reviewed = 0
+            let clock = { ProcessInfo.processInfo.systemUptime }
+            var start = 0.0, first = 0.0, wait = 0.0
+            chat.routeJudge = { _ in judged += 1; return (.work, "Judge") }
+            chat.fakeModels.onWorkspace = { account, _, binding, _, _ in
+                if account.id == peer.id { reviewed += 1; return .success("No issues") }
+                first = clock(); wrote += 1
+                try! (value + "\n").write(to: file, atomically: true, encoding: .utf8)
+                let context = ToolContext(room: id, roots: binding.roots, asker: lead)
+                let asked = clock()
+                _ = PeerLink.shared.call("request_review", ["summary": "Edited " + path], context: context)
+                wait = clock() - asked
+                return .success("Done.")
+            }
+            chat.draft = "Change " + path
+            start = clock()
+            chat.send()
+            while clock() - start < 30 && (chat.anyRunning || chat.current.turns.last?.final == nil) {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            let elapsed = clock() - start
+            expect(chat.current.turns.last?.final == "Done." && !chat.anyRunning && judged == 1 && wrote == 1 && reviewed == 1,
+                   "one sorted project turn and one review for " + name)
+            print("WORK_TIMING case=\(name) run=\(n) judge=\(judged) lead=\(wrote) peer=\(reviewed) toLeadMS=\(Int((first-start)*1000)) reviewMS=\(Int(wait*1000)) totalMS=\(Int(elapsed*1000))")
+        }
+    }
 }
 
 // A project chat with one member is judged too (Route.swift): a question is answered read only, without the project's
@@ -1688,6 +1753,14 @@ func testStartTurn() {
     expect(turn?.question == "hold on" && turn?.final == "Background done." && answered == ["start-codex"],
            "the background chat answers with its own account: \(answered)")
     expect(chat.conversation(open).turns.count == 1 && chat.draft == "half-written message", "the open chat got no turn")
+    // The snapshot is not an authorization source once its host no longer has the room.
+    let disposable = Conversation(title: "temporary", turns: [ChatTurn(question: "test")])
+    chat.store.add(disposable, save: false)
+    let reader = chat.scheduler.makeWorker(room: disposable.id)
+    expect(reader.permits(model.accounts[0], room: disposable.id), "a live unlocked room permits the account")
+    chat.conversations.removeAll { $0.id == disposable.id }
+    expect(!reader.permits(model.accounts[0], room: disposable.id) && reader.savedConversation(disposable.id) == nil,
+           "a deleted room never grants cloud access through a stale worker snapshot")
     // Ask again: sent even with a draft in the box, which stays; the request card goes away.
     let request = ProjectApproval(room: background, run: UUID(), title: "git_push", detail: "")
     ProjectCenter.shared.expired.append(request)
@@ -1716,18 +1789,19 @@ func testStartTurn() {
     expect(chat.startTurn(room: chat.currentID, question: "both", mentioned: [gemma.id, qwen.id]) != nil && chat.current.turns.count == asked
            && !chat.runningRooms.contains(chat.currentID) && chat.runToken(chat.currentID) == nil,
            "@ two local models in one message is refused")
-    // A run that returns without finish still frees its chat (startTurn's runAnswer(on:) after the run), and a second
+    // A run that returns without finish still frees its chat (RunScheduler.launch after the run), and a second
     // finish of that answer leaves the chat's next answer running.
     struct Unfinished: ChatRun { func run(_ turn: TurnContext, question: String, history: [ChatTurn], rules: String, host: RunHost) {} }
     let quiet = chat.currentID
     var asking = ChatTurn(question: "no end"); asking.askedAt = Date()
     chat.change(quiet, save: true) { $0.turns.append(asking) }
-    let unfinished = chat.scheduler.makeWorker(room: quiet), last = chat.conversation(quiet).turns.count - 1
-    unfinished.turn = TurnContext(room: quiet, models: unfinished.models)
+    let last = chat.conversation(quiet).turns.count - 1
+    let context = TurnContext(room: quiet, models: chat.models)
     var endSteps = 0
-    unfinished.turn.shared.setBeforeEnd { _, _ in DispatchQueue.main.async { endSteps += 1 } }
-    chat.scheduler.register(unfinished, room: quiet)
-    chat.runAnswer(on: unfinished, quiet, last) { Unfinished().run(unfinished.turn, question: "no end", history: [], rules: "", host: unfinished) }
+    context.shared.setBeforeEnd { _, _ in DispatchQueue.main.async { endSteps += 1 } }
+    let unfinished = chat.scheduler.launch(context, room: quiet, index: last) { worker in
+        Unfinished().run(context, question: "no end", history: [], rules: "", host: worker)
+    }
     let freed = Date().addingTimeInterval(5)
     while Date() < freed && chat.runningRooms.contains(quiet) { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     expect(!chat.runningRooms.contains(quiet) && chat.conversation(quiet).turns[last].answeredAt != nil, "a run that never calls finish still leaves runningRooms")
@@ -1750,7 +1824,7 @@ func testStartTurn() {
     // Hold the worker after finish, as a run releasing its project lock does.
     let cleanup = DispatchSemaphore(value: 0)
     var reachedCleanup = false
-    chat.runAnswer(on: next, quiet, last) {
+    next.runAnswer(next.turn, quiet, last) { _ in
         next.finish(next.turn, quiet, last, error: "fixture error")
         DispatchQueue.main.async { reachedCleanup = true }
         _ = cleanup.wait(timeout: .now() + 5)
@@ -1790,6 +1864,16 @@ func testQueuedMessages() {
         let until = Date().addingTimeInterval(15)
         while Date() < until && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
     }
+    // A final reply is visible before the worker returns its slot. Wait for both before the next send.
+    func completed(_ count: Int) {
+        settle { !chat.runningRooms.contains(room) && turns().count == count && turns().last?.final != nil }
+        expect(!chat.runningRooms.contains(room) && turns().count == count && turns().last?.final != nil,
+               "turn \(count) finished and handed back its slot")
+    }
+    func waitForHeldAnswer(_ count: Int) {
+        settle { lock.withLock { prompts.count >= count } }
+        expect(lock.withLock { prompts.count == count }, "held answer \(count) started before signalling its gate")
+    }
     chat.draft = "first"; chat.send()
     expect(chat.running && chat.canSend == false, "answering; an empty box sends nothing")
     chat.draft = "second"; expect(chat.canSend, "a message can be sent while the chat answers")
@@ -1798,10 +1882,11 @@ func testQueuedMessages() {
     expect(chat.current.queued?.map(\.text) == ["second", "third"] && chat.draft.isEmpty && turns().count == 1, "both wait, the box is cleared, no turn yet")
     expect(ChatStore.loadAll().first { $0.id == room }?.queued?.count == 2, "the queue is saved with the chat")
     let others = Set((1..<Discussion.maxRunning).map { _ in UUID() })
+    waitForHeldAnswer(1)
     chat.runningRooms.formUnion(others)   // every other place taken: the ending answer hands its own place to the queue
     lock.lock(); hold = false; lock.unlock()
     gate.signal()
-    settle { turns().count == 2 && turns()[1].final != nil }
+    completed(2)
     chat.runningRooms.subtract(others)
     expect(turns().count == 2 && turns()[1].question.contains("1. second") && turns()[1].question.contains("2. third") && chat.current.queued == nil,
            "the queue went as one message when the answer ended: \(turns().map(\.question))")
@@ -1811,18 +1896,20 @@ func testQueuedMessages() {
     lock.lock(); hold = true; lock.unlock()
     chat.draft = "fourth"; chat.send()
     chat.draft = "fifth"; chat.send()
+    waitForHeldAnswer(3)
     chat.stopDebate()
     gate.signal()
     settle { !chat.runningRooms.contains(room) }
     expect(chat.current.queued?.map(\.text) == ["fifth"] && turns().count == 3, "after Stop the queue waits")
     lock.lock(); hold = false; lock.unlock()
     chat.sendQueueNow()
-    settle { turns().count == 4 && turns()[3].final != nil }
+    completed(4)
     expect(turns().count == 4 && turns()[3].question == "fifth" && chat.current.queued == nil, "Send now sends the waiting message")
 
     // Steering: with a channel that can take it, the message goes into the answer; read, it is that turn's; not read, it comes back.
     lock.lock(); hold = true; lock.unlock()
     chat.draft = "sixth"; chat.send()
+    waitForHeldAnswer(5)
     // The answer starts on its worker: wait for its channel instead of reading it at once (a crash under load).
     settle { chat.scheduler.steeringChannel(for: room) != nil }
     guard let channel = chat.scheduler.steeringChannel(for: room) else { expect(false, "the turn has a steering channel"); return }
@@ -1839,7 +1926,7 @@ func testQueuedMessages() {
     channel.detach()
     lock.lock(); hold = false; lock.unlock()
     gate.signal()
-    settle { turns().count == 6 && turns()[5].final != nil }
+    completed(6)
     expect(turns().count == 6 && turns().last?.question == "not read" && chat.steering[room] == nil, "an unread one is sent as the next message")
     print("PASS: queued messages (sent together, keeps its place, saved, Stop keeps them, Send now, batches by way, steering read and unread)")
 }
@@ -1854,12 +1941,32 @@ func testPartialSaves() {
     func chat(_ title: String) -> Conversation { var c = Conversation(); c.title = title; c.turns = [ChatTurn(question: title)]; return c }
     let a = chat("A"), b = chat("B"), c = chat("C"), d = chat("D")
     host.conversations = [b, a]
-    let worker = ConversationStore(); worker.forward = host   // as an answer's worker (Discussion), so its saves go to the host
+    let worker = ConversationStore(forwardingTo: host)   // as an answer's worker (Discussion), so its saves go to the host
     func ids() -> [UUID] { host.conversations.map(\.id) }
     func updated(_ id: UUID) -> Date? { host.conversations.first { $0.id == id }?.updatedAt }
     func saved(_ id: UUID) -> String? { ChatStore.loadAll().first { $0.id == id }?.turns.first?.partial }
     func settle(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
     let file = URL(fileURLWithPath: ChatStore.dir).appendingPathComponent(a.id.uuidString + ".json")
+
+    // A live turn can get a late review card even when a newer answer exists.
+    // Replacing that turn at the same index must instead discard the old callbacks.
+    do {
+        var owner: ConversationStore? = ConversationStore()
+        let original = chat("original")
+        owner!.conversations = [original]
+        let writer = ConversationStore(forwardingTo: owner!, room: original.id)
+        owner!.change(original.id) { $0.turns.append(ChatTurn(question: "later")) }
+        writer.changeTurn(original.id, 0) { $0.status = "review" }
+        expect(owner!.conversations[0].turns[0].status == "review", "late card reaches only the original turn")
+        owner!.change(original.id) { $0.turns[0] = ChatTurn(question: "replacement") }
+        writer.changeWriting(original.id, 0) { $0.partial = "stale" }
+        writer.changeTurn(original.id, 0, save: true) { $0.final = "stale" }
+        let replacement = owner!.conversations[0].turns[0]
+        expect(replacement.partial == nil && replacement.final == nil, "a replaced turn cannot receive stale output")
+        owner = nil
+        writer.changeTurn(original.id, 0, save: true) { $0.final = "orphan" }
+        expect(!ChatStore.loadAll().contains { $0.id == original.id }, "an orphaned worker never saves its snapshot")
+    }
 
     // A writes; the user sends in B, which goes up; A's waiting save writes its text and leaves B on top.
     worker.changeWriting(a.id, 0) { $0.partial = "x" }   // the first piece is due: saved and moved up
@@ -3783,6 +3890,15 @@ func testChatGoal() {
         while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
     }
     func idle() -> Bool { !chat.anyRunning && (chat.current.turns.last.map { $0.final != nil || $0.error != nil } ?? false) }
+
+    // A delayed restart and a completion both refer to the old goal. Neither may wake its replacement.
+    chat.change(room) { $0.goal = ChatGoal(title: "previous", items: [.init(id: 1, text: "old")]) }
+    chat.goals.resumeAtLaunch()
+    chat.goals.afterRun(room, stopped: false)
+    chat.change(room) { $0.goal = ChatGoal(title: "replacement", items: [.init(id: 1, text: "new")]) }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+    expect(!chat.anyRunning && chat.current.turns.isEmpty && calls.isEmpty, "old timers cannot resume the replacement goal")
+    chat.change(room) { $0.goal = nil }
 
     // An answer that says "all done" with items open is sent back; the review and the end come once the checklist is through.
     handler = { _, prompt, context, _ in

@@ -170,8 +170,8 @@ extension Discussion {
         linkProjectMaker()
     }
 
-    func drainJobWakes() {
-        if isHost { jobWakes.drain(self) }
+    func drainJobWakes(after room: UUID, paused: Bool) {
+        if isHost { jobWakes.drain(self, after: room, paused: paused) }
     }
 
     // A failed job taken out of the inbox (the answer's job notes stay).
@@ -257,9 +257,12 @@ final class JobWakes {
         }
     }
 
-    func drain(_ host: Discussion) {
+    func drain(_ host: Discussion, after finished: UUID, paused: Bool) {
+        // The finished room already had its queue handled. Stop leaves it for the user,
+        // even if an earlier job was waiting for a free slot before this answer started.
         guard !jobWakeWaiting.isEmpty else { return }
-        for room in Array(jobWakeWaiting) {
+        if paused || host.conversation(finished).queued?.isEmpty != false { jobWakeWaiting.remove(finished) }
+        for room in Array(jobWakeWaiting) where room != finished {
             guard host.conversations.contains(where: { $0.id == room }) else { jobWakeWaiting.remove(room); continue }
             guard !host.runningRooms.contains(room) else { continue }
             if (host.conversation(room).queued ?? []).isEmpty { jobWakeWaiting.remove(room); continue }

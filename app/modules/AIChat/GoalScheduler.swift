@@ -34,8 +34,22 @@ final class GoalScheduler {
 
     init(host: any GoalSchedulerHost) { self.host = host }
 
+    // One live wake per room. A startup, usage or slot timer must not resume a replacement goal.
+    private var pending: [UUID: UUID] = [:]
+    private func schedule(_ room: UUID, goal: UUID, after delay: TimeInterval, fresh: Bool = false) {
+        let ticket = UUID()
+        pending[room] = ticket
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.pending[room] == ticket else { return }
+            self.pending[room] = nil
+            guard self.host?.conversation(room).goal?.id == goal else { return }
+            self.resume(room, fresh: fresh)
+        }
+    }
+
     // A turn ended (main thread, runFinished): the user's Stop pauses the goal, otherwise its next turn may start.
     func afterRun(_ room: UUID, stopped: Bool) {
+        pending[room] = nil
         guard let host, var goal = host.conversation(room).goal, goal.finishedAt == nil else { return }
         if stopped {
             guard goal.pausedBy == nil || goal.pausedBy == "blocked" else { return }
@@ -44,7 +58,7 @@ final class GoalScheduler {
             return
         }
         guard goal.active, !todoHolds(room) else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.resumeDelay) { [weak self] in self?.resume(room) }
+        schedule(room, goal: goal.id, after: Self.resumeDelay)
     }
     // A TODO's chat while its TODO is not done or cancelled: its next attempt is the scheduler's to start, never the goal's, so the
     // two never open turns in the same chat.
@@ -58,6 +72,7 @@ final class GoalScheduler {
     // The goal's next turn, when nothing else runs or waits in this chat: a message the user sent meanwhile goes first, and
     // the goal goes on after it. `fresh` (Go on, app start): no look back at the last turn.
     func resume(_ room: UUID, fresh: Bool = false) {
+        pending[room] = nil
         guard let host, host.conversations.contains(where: { $0.id == room }), !host.runningRooms.contains(room),
               host.conversation(room).queued?.isEmpty != false, !todoHolds(room) else { return }
         let chat = host.conversation(room)
@@ -66,7 +81,7 @@ final class GoalScheduler {
         func pause(_ why: String) { goal.pausedBy = "error"; goal.pauseReason = String(why.prefix(300)); host.change(room, save: true) { $0.goal = goal } }
         if let at = goal.resumeAt {
             if at > Date() {
-                DispatchQueue.main.asyncAfter(deadline: .now() + at.timeIntervalSinceNow + Self.resetMargin) { [weak self] in self?.resume(room) }
+                schedule(room, goal: goal.id, after: at.timeIntervalSinceNow + Self.resetMargin)
                 return
             }
         } else if !fresh, let last = chat.turns.last, goal.turnMoved != true, last.error != nil || ChatGoal.isResume(last.question) {
@@ -81,7 +96,7 @@ final class GoalScheduler {
         }
         // No free place now (other chats answering): later, nothing counted.
         guard host.hasWorkSlot else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in self?.resume(room) }
+            schedule(room, goal: goal.id, after: 60)
             return
         }
         goal.resumeAt = nil; goal.turnMoved = false
@@ -92,15 +107,16 @@ final class GoalScheduler {
     }
 
     func resumeAtLaunch() {
-        guard let host, host.conversations.contains(where: { $0.goal?.active == true }) else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.launchDelay) { [weak self] in
-            guard let self, let host = self.host else { return }
-            for chat in host.conversations where chat.goal?.active == true && !self.todoHolds(chat.id) { self.resume(chat.id, fresh: true) }
+        guard let host else { return }
+        for chat in host.conversations {
+            guard let goal = chat.goal, goal.active, pending[chat.id] == nil else { continue }
+            schedule(chat.id, goal: goal.id, after: Self.launchDelay, fresh: true)
         }
     }
 
     // The goal card's buttons: pause (no turn starts by itself) or go on again.
     func pause(_ room: UUID) {
+        pending[room] = nil
         guard let host, var goal = host.conversation(room).goal, goal.finishedAt == nil else { return }
         let why = L("네가 멈췄어요", "You paused it")
         goal.pausedBy = "user"; goal.pauseReason = why
@@ -126,6 +142,7 @@ final class GoalScheduler {
     }
     // Ends the goal for good (the goal card's … menu): kept in the chat file as finished, nothing starts again.
     func drop(_ room: UUID) {
+        pending[room] = nil
         guard let host, var goal = host.conversation(room).goal, goal.finishedAt == nil else { return }
         let now = Date(), why = L("네가 끝냈어요", "You ended it")
         goal.finishedAt = now; goal.pausedBy = "user"; goal.pauseReason = why

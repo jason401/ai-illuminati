@@ -78,7 +78,8 @@ final class SplitScheduler {
     // stopped stops its sub-rooms, and a main room whose sub-rooms all ended gets its join turn.
     func splitTurnEnded(_ room: UUID, stopped: Bool) {
         guard let host else { return }
-        if let link = host.conversation(room).subOf {
+        let parent = host.conversation(room).subOf
+        if let link = parent {
             if !host.runningRooms.contains(room) {
                 let error = host.conversation(room).turns.last?.error
                 SplitStore.shared.changePart(link) { part in
@@ -97,7 +98,8 @@ final class SplitScheduler {
             checkJoin(room)
         }
         drainSubs()
-        for waiting in joinWaiting where waiting != room { checkJoin(waiting) }
+        // The parent just tried to join. If the slot was taken, retry on the next release.
+        for waiting in joinWaiting where waiting != room && waiting != parent?.room { checkJoin(waiting) }
     }
 
     // Stop goes down to the sub-rooms: each running or waiting one stops, its work tree stays, and the split waits for the

@@ -1005,8 +1005,11 @@ class ClusterTests(unittest.TestCase):
         self.listeners = {side: self.listen(side) for side in ("here", "peer")}
         both = lambda: self.side_file("here", "pair.json").exists() and self.side_file("peer", "pair.json").exists()
         self.assertTrue(self.wait_for(both, 20), "the two Macs did not pair")
-        # Both listens know the other's address once a signed hello came in.
-        self.assertTrue(self.wait_for(lambda: self.on("here", "status")[1][-1]["link"]["stage"] >= 2, 15))
+        # Discovery alone can reach stage 2 before a signed hello publishes the command endpoint.
+        def ready():
+            link = self.on("here", "status")[1][-1]["link"]
+            return link["stage"] >= 2 and link.get("seen_s") is not None
+        self.assertTrue(self.wait_for(ready, 15), "waiting for the paired listener's signed hello")
         return [json.loads(self.side_file(side, "pair.json").read_text()) for side in ("here", "peer")]
 
     def test_pair_and_run_two_macs_over_the_cable(self):

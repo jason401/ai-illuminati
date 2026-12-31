@@ -12,6 +12,7 @@ import AIWorkspace
 // the main room merges and pushes and the app cleans up; approval by card or by full auto; refusals; the join turn once;
 // Stop going down to the sub-rooms; what a restart finds; project_run one at a time per repository.
 func testDelegate() {
+    testJoinRetry()
     // Sub-rooms are an experimental switch, off unless the user turns it on (Settings ▸ Chat).
     expect(!DelegateLink.enabled, "sub-rooms are off by default")
     UserDefaults.app.set(true, forKey: DelegateLink.enabledKey)
@@ -515,4 +516,39 @@ func testSubRoomScreens() {
     try? fm.removeItem(at: SplitStore.folder.appendingPathComponent(main.id.uuidString + ".json"))
     try? fm.removeItem(at: base)
     print("PASS: sub-room screens (same command key, gathered approvals allowed for the split, badge, fold, messages)")
+}
+
+// The first join finds no slot. One completion must not try the parent again in its waiting-list pass.
+private func testJoinRetry() {
+    final class Host: SplitSchedulerHost {
+        var conversations: [Conversation] = []
+        let navigation = ChatNavigation()
+        let runningRooms: Set<UUID> = []
+        let hasSubRoomSlot = false
+        var attempts: [UUID] = []
+        func conversation(_ room: UUID) -> Conversation { conversations.first { $0.id == room } ?? Conversation() }
+        func startTurn(room: UUID, question: String, mentioned: [String], images: [ChatImage], forced: RouteChoice?, extra: String) -> String? {
+            attempts.append(room)
+            return attempts.count == 1 ? "busy" : nil
+        }
+        func addChat(_ chat: Conversation) { fatalError() }
+        func change(_ id: UUID, save: Bool, _ edit: @escaping (inout Conversation) -> Void) { fatalError() }
+        func stop(room: UUID) -> String? { fatalError() }
+        func changeTurn(_ id: UUID, _ index: Int, save: Bool, _ edit: @escaping (inout ChatTurn) -> Void) { fatalError() }
+        func enqueue(_ message: QueuedMessage, room: UUID) { fatalError() }
+    }
+    let host = Host(), main = Conversation(), other = Conversation()
+    var sub = Conversation()
+    sub.subOf = SubRoomLink(room: main.id, split: "retry", n: 1)
+    host.conversations = [main, sub, other]
+    var part = Split.Part(n: 1, room: sub.id, goal: "fixture", owned: [], forbidden: [], interfaces: "", done: "done")
+    part.state = .reported
+    SplitStore.shared.update(main.id) { $0 = [Split(id: "retry", room: main.id, repo: "", common: "", auto: false, parts: [part])] }
+    defer { SplitStore.shared.update(main.id) { $0 = [] } }
+    let scheduler = SplitScheduler(host: host)
+    scheduler.splitTurnEnded(sub.id, stopped: false)
+    expect(host.attempts == [main.id] && scheduler.joinWaiting.contains(main.id), "one failed join per slot release")
+    scheduler.splitTurnEnded(other.id, stopped: false)
+    scheduler.splitTurnEnded(other.id, stopped: false)
+    expect(host.attempts == [main.id, main.id] && scheduler.joinWaiting.isEmpty, "retry once on a later release, then done")
 }

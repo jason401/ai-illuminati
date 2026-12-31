@@ -493,9 +493,11 @@ struct ReviewFindings { var note: String; var entry: UUID; var points: Int; var 
 final class ReviewRequest {
     enum Result { case findings(ReviewFindings, by: String), clean(by: String), skipped(String) }
     private let lock = NSLock()
-    private var asked = false, answered: Result?
-    var requested: Bool { lock.lock(); defer { lock.unlock() }; return asked }
-    var waiting: Bool { lock.lock(); defer { lock.unlock() }; return asked && answered == nil }
+    enum Timing { case inline, afterAnswer }
+    private var timing: Timing?
+    private var answered: Result?
+    var requested: Bool { lock.lock(); defer { lock.unlock() }; return timing != nil }
+    var waiting: Bool { lock.lock(); defer { lock.unlock() }; return timing == .inline && answered == nil }
     var result: Result? { lock.lock(); defer { lock.unlock() }; return answered }
     var findings: ReviewFindings? { if case .findings(let found, _)? = result { return found }; return nil }
     var outcome: String? {
@@ -506,11 +508,17 @@ final class ReviewRequest {
         case nil: return nil
         }
     }
-    func begin() -> Bool { lock.lock(); defer { lock.unlock() }; if asked { return false }; asked = true; return true }
+    // Claim once under the same lock, including when the tool call races the end of the answer.
+    func begin(_ when: Timing) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard timing == nil else { return false }
+        timing = when
+        return true
+    }
     // True only for the first result: only that one may set the step (a late review and the time limit can race).
     @discardableResult func finish(_ value: Result) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard answered == nil else { return false }
+        guard timing == .inline, answered == nil else { return false }
         answered = value; return true
     }
 }
@@ -692,13 +700,32 @@ final class PeerReview {
         return Peer.rule(peers: peers.map(host.label), reviewer: reviewer, meeting: meeting)
     }
 
-    // After the lead's answer in a project chat with reviewers: when it changed the project, a reviewer (another
-    // member, not the AI that did the work) reads the changes. Returns the card shown under the answer and the
-    // findings for the lead (nil when there is nothing to fix, no reviewer or the review failed).
-    func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
-                       start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool,
+    // A failed post-answer review is missed advice, not a failed project operation.
+    func reviewAfterAnswer(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String],
+                           binding: WorkspaceBinding, root: String, start: ProjectSnapshot, question: String,
+                           reply: String, token: DebateCancellation, step: (String, WorkStep.Status) -> Void) -> ReviewFindings? {
+        guard let host, !token.isCancelled, let work = start.changes(root: root) else { return nil }
+        var reviewer: String?, succeeded = false
+        let findings = reviewChanges(turn, id: id, index: index, worker: worker, reviewers: reviewers, binding: binding,
+                                     root: root, start: start, work: work, question: question, reply: reply,
+                                     token: token, requested: false, session: nil) { peer in
+            let name = host.label(peer)
+            reviewer = name
+            step(L("검토: \(name)", "Review: \(name)"), .doing)
+        } reviewed: { succeeded = $0 }
+        guard let reviewer else { return nil }
+        let failed = !succeeded && !token.isCancelled
+        if failed { host.changeTurn(id, index, save: true) { $0.unreviewed = true } }
+        step(failed ? L("검토 없이 진행: \(reviewer) 실패", "Went on without a review: \(reviewer) failed")
+                    : L("검토: \(reviewer)", "Review: \(reviewer)"), .done)
+        return findings
+    }
+
+    // All candidates for the same request see one diff, even if the first reviewer fails.
+    private func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
+                       start: ProjectSnapshot, work: String, question: String, reply: String, token: DebateCancellation, requested: Bool,
                        session: PeerLink.Session?, started: (Account) -> Void, reviewed: (Bool) -> Void) -> ReviewFindings? {
-        guard let host, let work = start.changes(root: root), let peer = peerAccount(for: worker, reviewers: reviewers.filter { $0 != worker.id }, room: id) else { return nil }
+        guard let host, !token.isCancelled, let peer = peerAccount(for: worker, reviewers: reviewers.filter { $0 != worker.id }, room: id) else { return nil }
         let name = host.label(peer), begun = Date(), session = session ?? turn.shared.peerSession
         started(peer)
         var entry = ChatTurn.Entry(round: 1, speaker: name, text: L("검수 중…", "Reviewing…"), failed: false)
@@ -754,8 +781,8 @@ final class PeerReview {
                          step: @escaping (String, WorkStep.Status) -> Void) -> String {
         guard let host else { return "No review. Go on: run the full test once and finish." }
         if let earlier = state.outcome { return "The review was already requested in this answer (\(earlier)). Do not request it again; go on." }
-        guard start.changes(root: root) != nil else { return "Nothing changed in the project yet, so there is nothing to review. Make the changes first." }
-        guard state.begin() else { return "The review was already requested in this answer. Do not request it again; go on." }
+        guard let changes = start.changes(root: root) else { return "Nothing changed in the project yet, so there is nothing to review. Make the changes first." }
+        guard state.begin(.inline) else { return "The review was already requested in this answer. Do not request it again; go on." }
         // The answer's session, taken now: a late review ends after it closed.
         let begun = Date(), done = DispatchSemaphore(value: 0), session = turn.shared.peerSession
         let others = reviewers.filter { $0 != worker.id }
@@ -765,7 +792,7 @@ final class PeerReview {
             while true {
                 var peer: Account?, ok = false
                 let findings = self.reviewChanges(turn, id: id, index: index, worker: worker, reviewers: others.filter { !tried.contains($0) }, binding: binding,
-                                                  root: root, start: start, question: question, reply: summary, token: token, requested: true, session: session,
+                                                  root: root, start: start, work: changes, question: question, reply: summary, token: token, requested: true, session: session,
                                                   started: { peer = $0; tried.append($0.id); if state.waiting { step(L("검토: \(host.label($0))", "Review: \(host.label($0))"), .doing) } },
                                                   reviewed: { ok = $0 })
                 let name = peer.map(host.label)
@@ -821,7 +848,7 @@ final class PeerReview {
 extension Discussion: PeerHost {
     // The chat as saved now (a worker's own copy is from when the message was sent).
     func savedConversation(_ id: UUID) -> Conversation? {
-        let read = { (self.host ?? self).conversations.first { $0.id == id } }
+        let read = { (self.isWorker ? self.host : self)?.conversations.first { $0.id == id } }
         return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
     }
 
@@ -861,10 +888,11 @@ extension Discussion: PeerHost {
         peers.peerInstruction(turn, account, room: room, brief: brief)
     }
 
-    func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
-                       start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool = false,
-                       session: PeerLink.Session? = nil, started: (Account) -> Void = { _ in }, reviewed: (Bool) -> Void = { _ in }) -> ReviewFindings? {
-        peers.reviewChanges(turn, id: id, index: index, worker: worker, reviewers: reviewers, binding: binding, root: root, start: start, question: question, reply: reply, token: token, requested: requested, session: session, started: started, reviewed: reviewed)
+    func reviewAfterAnswer(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String],
+                           binding: WorkspaceBinding, root: String, start: ProjectSnapshot, question: String,
+                           reply: String, token: DebateCancellation, step: (String, WorkStep.Status) -> Void) -> ReviewFindings? {
+        peers.reviewAfterAnswer(turn, id: id, index: index, worker: worker, reviewers: reviewers, binding: binding,
+                                root: root, start: start, question: question, reply: reply, token: token, step: step)
     }
 
     func requestedReview(_ turn: TurnContext, _ state: ReviewRequest, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding,

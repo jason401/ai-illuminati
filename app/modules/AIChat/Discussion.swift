@@ -14,7 +14,7 @@ import AIProjects
 // The chat rules from Settings go at the top of every message.
 public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, SplitSchedulerHost, GoalSchedulerHost {
     // Every chat (ConversationStore.swift).
-    let store = ConversationStore()
+    let store: ConversationStore
     private var storeChange: AnyCancellable?
     public var conversations: [Conversation] {
         get { store.conversations }
@@ -304,12 +304,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let index = conversation(id).turns.count - 1
         let number = Pictures.nextNumber(conversation(id).turns)
         let cancellation = DebateCancellation()
-        let worker = scheduler.makeWorker(room: id)
-        let context = TurnContext(room: id, cancellation: cancellation, models: worker.models)
-        worker.turn = context
-        scheduler.register(worker, room: id)
+        let context = TurnContext(room: id, cancellation: cancellation, models: models)
         let speaker = L("이 Mac", "This Mac") + (drawer.map { " · " + $0.title } ?? "")
-        runAnswer(on: worker, id, index) {
+        scheduler.launch(context, room: id, index: index) { worker in
             let steps: (Int, Int) -> Void = { step, of in
                 worker.changeTurn(id, index) { $0.status = L("이 Mac이 그림 그리는 중 \(step)/\(of)", "This Mac is drawing \(step)/\(of)") }
             }
@@ -317,7 +314,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
             let progress: (AnswerProgress) -> Void = { update in
                 if case .activity(let what) = update { worker.changeTurn(id, index) { $0.status = what } }
             }
-            let result = worker.models.draw(request, source: source?.url, cancel: cancellation, progress: progress, steps: steps)
+            let result = context.models.draw(request, source: source?.url, cancel: cancellation, progress: progress, steps: steps)
             if cancellation.isCancelled { return worker.finish(context, id, index, error: L("그림을 멈췄어요.", "Drawing stopped.")) }
             var picture: ModelPicture
             switch result {
@@ -546,6 +543,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     private let work = DispatchQueue(label: "discussion")
 
     public init(model: any ChatSettings) {
+        store = ConversationStore()
         self.model = model
         // The newest blank chat (settings only) becomes the new chat, so its settings are kept;
         // older blank ones hold nothing and are removed.
@@ -595,16 +593,13 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // A worker for one message in one chat: same accounts, sessions and test hooks, only that chat.
     init(workerFor host: Discussion, room: UUID) {
         model = host.model
-        store.conversations = host.conversations.filter { $0.id == room }
+        store = ConversationStore(forwardingTo: host.store, room: room)
         currentID = room
         self.host = host; isWorker = true
-        store.forward = host.store
-        _ = parts   // Bind after setting isWorker so drafts and unread state stay with the host.
         _ = peers
         // Only the host observes UI changes. This store forwards edits to that host.
         models = host.models; turn = TurnContext(models: host.models)   // startTurn replaces it; hidden meetings keep it
         routeJudge = host.routeJudge
-        useClaude = host.useClaude; useCodex = host.useCodex; useGemini = host.useGemini
     }
 
     // A new worker for `room`: same accounts, sessions and test hooks, only that chat (RunScheduler.makeWorker).
@@ -1312,12 +1307,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let index = conversation(id).turns.count - 1
         let meetingID = meeting ? openMeeting(for: id, turn: turn, history: history) : UUID()
         let cancellation = DebateCancellation()
-        let worker = scheduler.makeWorker(room: id)
         // Steering for a plain chat's answer (not a meeting or a TODO's run); only one AI answering alone uses it (Solo).
         let steer = plain && !meeting && !todoRun ? scheduler.steerChannel(room: id, index: index) : nil
         // The values prepared above, its pictures in a new box (TurnPictures.copy).
-        worker.turn = self.turn.forWorker(room: id, cancellation: cancellation, steer: steer, models: worker.models)
-        scheduler.register(worker, room: id)
+        let context = self.turn.forWorker(room: id, cancellation: cancellation, steer: steer, models: models)
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         // Work in a project chat while another chat or TODO is changing the project does not wait: the plan is answered read
         // only and a card asks the user (BusyPlanRun). Only the chat's goal, a loop the user set going, waits for its turn
@@ -1325,9 +1318,15 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let waitBusy = project && !todoRun && chat.goal?.live == true
         let answer = AnswerRun(plan: plan, id: id, index: index, config: config, forced: forced, todoRun: todoRun,
                                waitBusy: waitBusy, holder: holder, meetingID: meetingID, perAI: perAI, extra: extra)
-        runAnswer(on: worker, id, index) {
-            answer.run(worker.turn, question: question, history: history, rules: rules, cancellation: cancellation, worker: worker) {
-                DispatchQueue.main.sync { self.openMeeting(for: id, turn: self.conversation(id).turns[index], history: history) }
+        let turnID = turn.id
+        scheduler.launch(context, room: id, index: index) { worker in
+            answer.run(context, question: question, history: history, rules: rules, cancellation: cancellation, worker: worker) {
+                DispatchQueue.main.sync {
+                    guard !cancellation.isCancelled, self.scheduler.runToken(id) === cancellation,
+                          let chat = self.savedConversation(id), chat.turns.indices.contains(index),
+                          chat.turns[index].id == turnID else { return nil }
+                    return self.openMeeting(for: id, turn: chat.turns[index], history: history)
+                }
             }
         }
         return nil
@@ -1490,10 +1489,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // startTurn's answer on its worker's queue. A run that returned without finish (none known now) is ended here, after
     // the run's own cleanup (the project lock), so its chat does not keep a work slot in runningRooms. Every run returns
     // only after its end (they wait for their own threads), so this never ends one too early.
-    func runAnswer(on worker: Discussion, _ id: UUID, _ index: Int, _ run: @escaping () -> Void) {
-        worker.work.async {
-            run()
-            if !worker.turn.shared.hasEnded { worker.finish(worker.turn, id, index) }
+    func runAnswer(_ context: TurnContext, _ id: UUID, _ index: Int, _ run: @escaping (any AnswerHost) -> Void) {
+        work.async {
+            run(self)
+            if !context.shared.hasEnded { self.finish(context, id, index) }
         }
     }
 
@@ -1812,6 +1811,13 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     func canRequestInput(_ room: UUID) -> Bool { Self.canRequestInput(conversation(room), room: room) }
     static func canRequestInput(_ chat: Conversation, room: UUID) -> Bool {
         chat.meetingOf == nil && chat.subOf == nil && !TodoStore.shared.current.items.contains { $0.room == room }
+    }
+
+    // App meetings point to themselves and are temporary. Only publish saved chats.
+    func publishFinishedRoom(_ room: UUID) {
+        let chat = conversations.first { $0.id == room }
+        if chat?.meetingOf?.room == room { _ = removeMeetings(of: room) }
+        else if !store.unsaved.contains(room) { ChatStore.links.finished(chat) }
     }
 
     func noteFinished(_ room: UUID, stopped: Bool) { parts.unread.noteFinished(room, stopped: stopped) }

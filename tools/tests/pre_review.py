@@ -30,7 +30,8 @@ def screens(work):
     # Same offscreen checks as run_mode2 stage 11. Build fresh from this tree.
     modules, home = work / "modules", work / "home"
     home.mkdir()
-    opts = ["-j4", "-module-cache-path", work / "cache"]
+    # Allow Swift to reuse its SDK cache. Project modules and the test home stay private to this run.
+    opts = ["-j4"]
     subprocess.run(["zsh", "tools/build_modules.sh", modules, "-enable-testing", *opts], check=True)
     sources = sorted(p for p in Path("app/macos").glob("*.swift") if p.name != "main.swift")
     subprocess.run(["xcrun", "swiftc", "-swift-version", "5", *opts, "-I", modules,

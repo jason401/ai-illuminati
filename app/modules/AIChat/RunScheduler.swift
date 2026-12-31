@@ -10,7 +10,6 @@ import AIRuntime
 // the window and the app observe them); the scheduler reaches them and the rest of the chat through `RunSchedulerHost`.
 protocol RunSchedulerHost: RunHost {
     var conversations: [Conversation] { get }
-    var store: ConversationStore { get }
     var currentID: UUID { get }
     var runningRooms: Set<UUID> { get set }
     var stoppingRooms: Set<UUID> { get set }
@@ -25,10 +24,10 @@ protocol RunSchedulerHost: RunHost {
     func selectImageLeader(room: UUID)
     // A run ended: the goal, hidden meetings, unread mark, splits and job wakes (each where it lives now).
     var goals: GoalScheduler { get }   // the chats' goals (GoalScheduler.swift)
-    func removeMeetings(of id: UUID) -> Int
+    func publishFinishedRoom(_ room: UUID)
     func noteFinished(_ room: UUID, stopped: Bool)
     var splits: SplitScheduler { get }   // sub-rooms (SplitScheduler.swift)
-    func drainJobWakes()
+    func drainJobWakes(after room: UUID, paused: Bool)
 }
 
 final class RunScheduler {
@@ -47,6 +46,18 @@ final class RunScheduler {
     func makeWorker(room: UUID) -> Discussion {
         guard let host else { preconditionFailure("RunScheduler.makeWorker without its host") }
         return host.workerCopy(room: room)
+    }
+
+    // Both text and image runs use the same registration and fallback completion.
+    // Only this scheduler needs the concrete worker. A run gets the operations of AnswerHost.
+    @discardableResult
+    func launch(_ context: TurnContext, room: UUID, index: Int, run: @escaping (any AnswerHost) -> Void) -> Discussion {
+        precondition(Thread.isMainThread && context.room == room)
+        let worker = makeWorker(room: room)
+        worker.turn = context
+        register(worker, room: room)
+        worker.runAnswer(context, room, index, run)
+        return worker
     }
 
     // `room` answers on `worker` now (startTurn and the direct picture, which checked the free place themselves).
@@ -100,26 +111,24 @@ final class RunScheduler {
                 if let i = c.turns.indices.last, c.turns[i].stoppedBy == nil { c.turns[i].stoppedBy = stopped ? "user" : "app" }
             }
         }
-        host.goals.afterRun(room, stopped: stopped && !run.sendNext)
+        // Send now interrupts the answer but keeps the queue and the goal moving.
+        let pause = stopped && !run.sendNext
+        host.goals.afterRun(room, stopped: pause)
         host.runningRooms.remove(room)
         host.stoppingRooms.remove(room)
         active[room] = nil
         host.model.onAccountsChange?()   // refresh the usage numbers after the answer
-        if host.conversations.first(where: { $0.id == room })?.meetingOf?.room == room {
-            _ = host.removeMeetings(of: room)
-        } else if !host.store.unsaved.contains(room) {
-            ChatStore.links.finished(host.conversations.first { $0.id == room })
-        }
+        host.publishFinishedRoom(room)
         host.noteFinished(room, stopped: stopped)
-        afterRun(room, run: run, stopped: stopped)
+        restoreQueue(room, run: run, paused: pause)
         host.splits.splitTurnEnded(room, stopped: stopped || cancelled)
-        host.drainJobWakes()
+        host.drainJobWakes(after: room, paused: pause)
     }
 
     // An answer ended (main thread, right after its chat left runningRooms): what it did not read goes back to the front
     // of the queue, and the queue starts the next turn here, in the same main-thread block, so no other chat takes the free
     // place in between. After Stop the queue waits (shown in the message box) unless "Send now" stopped it.
-    private func afterRun(_ room: UUID, run: ActiveRun, stopped: Bool) {
+    private func restoreQueue(_ room: UUID, run: ActiveRun, paused: Bool) {
         guard let host else { return }
         if let channel = run.worker.turn.steer {
             var left = channel.close()
@@ -130,7 +139,7 @@ final class RunScheduler {
             if !back.isEmpty { host.change(room, save: true) { $0.queued = back + ($0.queued ?? []) } }
         }
         host.steering[room] = nil
-        if stopped && !run.sendNext { return }
+        if paused { return }
         if let reason = flushQueue(room), room == host.currentID { host.attachmentError = reason }
     }
 

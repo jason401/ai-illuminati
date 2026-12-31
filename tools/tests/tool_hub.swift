@@ -874,6 +874,31 @@ func testJobs() {
     JobLink(file: restartFile).resume()
     RunLoop.main.run(until: Date().addingTimeInterval(0.15))
     expect(wakeChat.conversation(wakeConv.id).turns.count == turnsBeforeRestart + 1, "restarted ended job never wakes twice")
+    // Two job notifications waited for a slot. A manual run took one room first, then the user stopped it.
+    var held = Conversation(), waiting = Conversation()
+    // A job always belongs to an existing turn. A blank fixture would become the next test's new chat.
+    held.turns = [ChatTurn(question: "Start held job")]
+    waiting.turns = [ChatTurn(question: "Start waiting job")]
+    held.configuration = wakeConv.configuration
+    waiting.configuration = wakeConv.configuration
+    wakeChat.conversations += [held, waiting]
+    wakeChat.runningRooms = Set((0..<Discussion.maxRunning).map { _ in UUID() })
+    for room in [held.id, waiting.id] {
+        NotificationCenter.default.post(name: .projectJobEnded, object: nil,
+                                        userInfo: ["id": room.uuidString, "room": room, "line": "done", "wake": true, "asker": wakeStarter.id])
+        expect(wakeChat.conversation(room).queued?.count == 1, "no slot yet for the job follow-up")
+    }
+    wakeChat.runningRooms = []
+    let stopWorker = wakeChat.scheduler.makeWorker(room: held.id)
+    stopWorker.turn = TurnContext(room: held.id, cancellation: DebateCancellation(), models: stopWorker.models)
+    wakeChat.scheduler.register(stopWorker, room: held.id)
+    _ = wakeChat.stop(room: held.id)
+    wakeChat.scheduler.runFinished(held.id, worker: stopWorker)
+    expect(until { wakeChat.conversation(waiting.id).turns.count == 2 && !wakeChat.anyRunning }, "the other waiting room gets the slot")
+    expect(wakeChat.conversation(held.id).queued?.count == 1 && wakeChat.conversation(held.id).turns.count == 1,
+           "neither release sends the stopped room's queued job")
+    try! ChatStore.delete(held)
+    try! ChatStore.delete(waiting)
     wakeChat.jobWakes.stopWatching()
     ProjectCenter.shared.cancel(room: wakeConv.id)
     print("PASS: job_start / job_status / job_stop (outlives the call, log, stop, end line, switch, restart, wake)")

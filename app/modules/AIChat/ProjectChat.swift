@@ -1001,20 +1001,13 @@ struct ProjectSoloRun {
                 // Members who review: when this answer changed the project, one of them reads the changes and the
                 // lead fixes what is right, once, in the same turn (with the same backup and project lock).
                 // Not when the lead already asked with request_review (its fixes came in the same answer).
-                if let start, account.isCloud, !requested.requested, !cancellation.isCancelled {
+                if let start, account.isCloud, !cancellation.isCancelled, requested.begin(.afterAnswer) {
                     run.endAttempt()
                     run.nextAttempt()
-                    var reviewer: String?, reviewOK = false
-                    let findings = host.reviewChanges(turn, id: id, index: index, worker: account, reviewers: reviewers, binding: workspace,
-                                                 root: reviewRoot, start: start, question: question + goalChecklist(), reply: text, token: run.attempt,
-                                                      requested: false, session: nil) { peer in
-                        reviewer = host.label(peer); run.setAppStep(0, L("검토: \(host.label(peer))", "Review: \(host.label(peer))"), .doing)
-                    } reviewed: { reviewOK = $0 }
-                    // A review that could not be done is advice missed, not a failure: the work still pushes (the card says why).
-                    if let reviewer, !reviewOK, !cancellation.isCancelled { host.changeTurn(id, index, save: true) { $0.unreviewed = true } }
-                    if let reviewer {
-                        run.setAppStep(0, reviewOK || cancellation.isCancelled ? L("검토: \(reviewer)", "Review: \(reviewer)")
-                                       : L("검토 없이 진행: \(reviewer) 실패", "Went on without a review: \(reviewer) failed"), .done)
+                    let findings = host.reviewAfterAnswer(turn, id: id, index: index, worker: account, reviewers: reviewers,
+                                                          binding: workspace, root: reviewRoot, start: start,
+                                                          question: question + goalChecklist(), reply: text, token: run.attempt) {
+                        run.setAppStep(0, $0, $1)
                     }
                     if let findings, !cancellation.isCancelled {
                         run.setAppStep(1, L("검토 반영", "Apply the review"), .doing)

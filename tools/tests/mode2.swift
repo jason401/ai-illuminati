@@ -263,6 +263,18 @@ decoder.dateDecodingStrategy = .iso8601
 let legacy = Data(#"{"id":"00000000-0000-0000-0000-000000000001","title":"old","createdAt":"2026-10-14T00:00:00Z","updatedAt":"2026-10-14T00:00:00Z","turns":[{"id":"00000000-0000-0000-0000-000000000002","question":"old question","status":"","entries":[]}],"summary":"old summary"}"#.utf8)
 let old = try decoder.decode(Conversation.self, from: legacy)
 expect(old.configuration == nil && old.turns[0].mode == nil, "old chats must remain readable as mode1")
+do {
+    var edited = old
+    edited.configuration = ChatConfiguration(mode: 0, memberIDs: ["one", "two"], leadID: "two")
+    edited.configuration?.effort = "high"
+    ChatStore.save(edited)
+    let reopened = ChatStore.loadAll().first { $0.id == edited.id }
+    expect(reopened?.configuration?.memberIDs == ["one", "two"] && reopened?.configuration?.leadID == "two"
+           && reopened?.configuration?.effort == "high" && reopened?.configuration?.mode == 0
+           && reopened?.goal == nil && reopened?.meetingOf == nil && reopened?.subOf == nil
+           && reopened?.queued == nil && reopened?.turns.count == 1, "saving an older chat keeps picks and adds no automation")
+    try ChatStore.delete(edited)
+}
 print("PASS: legacy decoding")
 
 let originalLanguage = AppLanguage.current
@@ -4124,8 +4136,7 @@ func testBlankNewChatsNotSaved() {
 
     // ChatStore.save skips a chat with nothing in it anyway; `save: false` keeps even a configured one off the disk,
     // also through a worker's store, which hands the add to the host's.
-    let host = ConversationStore(), worker = ConversationStore()
-    worker.forward = host
+    let host = ConversationStore(), worker = ConversationStore(forwardingTo: host)
     let kept = Conversation(configuration: ChatConfiguration()), unsaved = Conversation(configuration: ChatConfiguration())
     host.add(kept)
     worker.add(unsaved, atTop: true, save: false)

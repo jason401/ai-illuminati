@@ -93,9 +93,7 @@ extension Discussion {
     // The lock of a chat as saved now (a worker's own copy may be older). A chat that cannot be found is
     // treated as locked to nobody, so its content goes only to models on this Mac.
     func lock(of room: UUID) -> EnterpriseLock? {
-        let read = { (self.host ?? self).conversations.first { $0.id == room } ?? self.conversations.first { $0.id == room } }
-        let found = Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
-        guard let found else { return EnterpriseLock(organization: "", name: "", lockedAt: .distantPast) }
+        guard let found = savedConversation(room) else { return EnterpriseLock(organization: "", name: "", lockedAt: .distantPast) }
         return found.enterpriseLock
     }
 

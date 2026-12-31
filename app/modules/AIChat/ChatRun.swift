@@ -58,9 +58,9 @@ protocol SoloHost: RunHost {
     func savedConversation(_ id: UUID) -> Conversation?
     func chatPicks(_ account: Account, room: UUID) -> (model: String?, effort: String?)
     func projectWorkMemoryScope(room: UUID, project: String, _ allowed: (EnterpriseLock?) -> Bool) -> Bool
-    func reviewChanges(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding, root: String,
-                       start: ProjectSnapshot, question: String, reply: String, token: DebateCancellation, requested: Bool,
-                       session: PeerLink.Session?, started: (Account) -> Void, reviewed: (Bool) -> Void) -> ReviewFindings?
+    func reviewAfterAnswer(_ turn: TurnContext, id: UUID, index: Int, worker: Account, reviewers: [String],
+                           binding: WorkspaceBinding, root: String, start: ProjectSnapshot, question: String,
+                           reply: String, token: DebateCancellation, step: (String, WorkStep.Status) -> Void) -> ReviewFindings?
     func requestedReview(_ turn: TurnContext, _ state: ReviewRequest, id: UUID, index: Int, worker: Account, reviewers: [String], binding: WorkspaceBinding,
                          root: String, start: ProjectSnapshot, question: String, summary: String, token: DebateCancellation,
                          step: @escaping (String, WorkStep.Status) -> Void) -> String
@@ -109,7 +109,7 @@ struct AnswerRun {
     let extra: String
 
     func run(_ context: TurnContext, question: String, history: [ChatTurn], rules: String,
-             cancellation: DebateCancellation, worker: any AnswerHost, openMeeting: () -> UUID) {
+             cancellation: DebateCancellation, worker: any AnswerHost, openMeeting: () -> UUID?) {
         let team = plan.team, project = plan.project
         let debateLeader = !team.isEmpty && !team.contains(where: { $0.provider == config.leader }) ? team[0].provider : config.leader
         // Only work that may write takes the repository lock, once its route is known: meetings, opinions and
@@ -156,7 +156,7 @@ struct AnswerRun {
             let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
             // Judged a meeting: the AIs found for it meet in a hidden chat of its own, as when asked for one.
             guard case .route(let sorted) = Discussion.meetingOrRoute(judged, forced: forced, canMeet: !plan.meetingTeam.isEmpty) else {
-                let room = openMeeting()
+                guard let room = openMeeting() else { return worker.finish(context, id, index) }
                 return MeetingRun(team: plan.meetingTeam, room: room, id: id, index: index, by: by)
                     .run(context, question: question, history: history, rules: rules, host: worker)
             }

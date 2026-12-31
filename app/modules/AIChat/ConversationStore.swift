@@ -20,7 +20,7 @@ final class ConversationStore: ObservableObject {
     @Published private(set) var unsaved: Set<UUID> = []
 
     func persist(_ chat: Conversation) {
-        guard let saved = ChatStore.persist(chat) else { return }
+        guard !forwardsEdits, let saved = ChatStore.persist(chat) else { return }
         if saved {
             if unsaved.contains(chat.id) { unsaved.remove(chat.id) }
         } else if !unsaved.contains(chat.id) { unsaved.insert(chat.id) }
@@ -35,7 +35,40 @@ final class ConversationStore: ObservableObject {
     // The host's: told, with the list before, when chats went (their notes panels close). Nil on a worker.
     var removed: ((_ before: [Conversation]) -> Void)?
     // A worker's: the host's store, which every change goes to.
-    weak var forward: ConversationStore?
+    private weak var forward: ConversationStore?
+    // Losing the host must never turn a snapshot into an independent writer.
+    private let forwardsEdits: Bool
+    private let target: (room: UUID, index: Int, turn: UUID)?
+
+    init() {
+        forwardsEdits = false
+        target = nil
+    }
+
+    init(forwardingTo owner: ConversationStore, room: UUID? = nil) {
+        forwardsEdits = true
+        forward = owner
+        let snapshot = room.flatMap { id in owner.conversations.first { $0.id == id } }
+        if let chat = snapshot, let last = chat.turns.last {
+            target = (chat.id, chat.turns.count - 1, last.id)
+        } else { target = nil }
+        conversations = snapshot.map { [$0] } ?? []
+    }
+
+    // Check on main at delivery time. A late review can update its original turn,
+    // but a replacement at the same index must not receive any text or save ticket.
+    private func deliver(_ action: @escaping (ConversationStore) -> Void) {
+        let apply = { [weak owner = forward, target] in
+            guard let owner else { return }
+            if let target {
+                guard let chat = owner.conversations.first(where: { $0.id == target.room }),
+                      chat.turns.indices.contains(target.index), chat.turns[target.index].id == target.turn else { return }
+            }
+            action(owner)
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+    }
+
     // The host's, per chat: when the reply so far was last saved while it was written (changeWriting) and the ticket of
     // the save waiting for its time, so two chats answering at once never hold back each other's saves. A worker hands
     // changeWriting on, so this lives where every save of the chat happens.
@@ -45,14 +78,14 @@ final class ConversationStore: ObservableObject {
 
     // `save: false` for an empty new chat: it is saved with its first message, and dropped unsent (Discussion.dropBlanks).
     func add(_ chat: Conversation, atTop: Bool = false, save: Bool = true) {
-        if let forward { return forward.add(chat, atTop: atTop, save: save) }
+        if forwardsEdits { return deliver { $0.add(chat, atTop: atTop, save: save) } }
         if atTop { conversations.insert(chat, at: 0) } else { conversations.append(chat) }
         if save { persist(chat) }
     }
 
     // Changes chat `id` on the main thread (now when on it); `save` writes it and moves it to the top of the list.
     func change(_ id: UUID, save: Bool = false, _ edit: @escaping (inout Conversation) -> Void) {
-        if let forward { return forward.change(id, save: save, edit) }
+        if forwardsEdits { return deliver { $0.change(id, save: save, edit) } }
         let apply = {
             guard let i = self.conversations.firstIndex(where: { $0.id == id }) else { return }
             edit(&self.conversations[i])
@@ -74,7 +107,7 @@ final class ConversationStore: ObservableObject {
     // A new name (80 characters at most): false for an empty name or a chat that is gone. The chat keeps its time and
     // place, renaming is not new activity.
     func rename(_ id: UUID, to text: String) -> Bool {
-        if let forward { return forward.rename(id, to: text) }
+        if forwardsEdits { return forward?.rename(id, to: text) ?? false }
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, let i = conversations.firstIndex(where: { $0.id == id }) else { return false }
         conversations[i].title = String(name.prefix(80))
@@ -84,7 +117,7 @@ final class ConversationStore: ObservableObject {
 
     // Pinned or not as asked, keeping time and place: false for a chat that is gone, empty or a meeting's.
     func setPinned(_ id: UUID, _ on: Bool) -> Bool {
-        if let forward { return forward.setPinned(id, on) }
+        if forwardsEdits { return forward?.setPinned(id, on) ?? false }
         guard let i = conversations.firstIndex(where: { $0.id == id }), conversations[i].hasContent, conversations[i].meetingOf == nil else { return false }
         conversations[i].pinned = on ? true : nil
         persist(conversations[i])
@@ -99,7 +132,7 @@ final class ConversationStore: ObservableObject {
     static var partialSaveEvery: TimeInterval = 2
     // Text that comes sooner is saved when the time is up, also when nothing more comes (a tool running, the network waiting).
     func changeWriting(_ id: UUID, _ index: Int, _ edit: @escaping (inout ChatTurn) -> Void) {
-        if let forward { return forward.changeWriting(id, index, edit) }
+        if forwardsEdits { return deliver { $0.changeWriting(id, index, edit) } }
         // On main with the edit, like every full save (change): a save never drops a ticket whose text is still on its way.
         guard Thread.isMainThread else { return DispatchQueue.main.async { self.changeWriting(id, index, edit) } }
         partialSaveLock.lock()

@@ -128,8 +128,8 @@ final class CoordinatorScheduler {
         case .failed(let gaveUp):
             wake(room)   // first, so the needs-you line goes on the woken turn (the Inbox reads the chat's last turn)
             if gaveUp, let s = store.load()?.step(ended.step) {
-                ask(room, L("\(s.id) '\(s.title)' \(Ledger.mostAttempts)번 실패: \(String((s.lastFailure ?? "").prefix(200))). 계획을 바꾸거나 직접 봐 주세요.",
-                            "\(s.id) '\(s.title)' failed \(Ledger.mostAttempts) times: \(String((s.lastFailure ?? "").prefix(200))). Change the plan or look at it yourself."))
+                ask(room, L("\(s.item) \(s.id) '\(s.title)' \(Ledger.mostAttempts)번 실패: \(String((s.lastFailure ?? "").prefix(200))). 계획을 바꾸거나 직접 봐 주세요.",
+                            "\(s.item) \(s.id) '\(s.title)' failed \(Ledger.mostAttempts) times: \(String((s.lastFailure ?? "").prefix(200))). Change the plan or look at it yourself."))
             }
         case .review, .stopped: wake(room)
         }
@@ -188,7 +188,7 @@ final class CoordinatorScheduler {
     // A needs-you line already waiting (a second failure) is not replaced.
     private func askIfWaiting(_ room: UUID, _ ledger: Ledger, said final: String?) {
         guard requests[room] == nil, timers[room] == nil, waitingBusy[room] == nil, !wanted.contains(room), !CoordinatorShip.running(ledger.project) else { return }
-        let finished = ledger.goal.isEmpty && ledger.steps.isEmpty && ledger.doneWhen.isEmpty
+        let finished = ledger.items.isEmpty
             && ledger.events.last(where: { $0.kind == .gate })?.text.hasPrefix("shipped") == true
         guard !finished else { return }
         let said = String((final ?? "").replacingOccurrences(of: "\n", with: " ").prefix(200))
@@ -235,7 +235,7 @@ final class CoordinatorScheduler {
         if host.runningRooms.contains(room) || checking.contains(where: { run in ledger.steps.contains { $0.run == run } }) { return }
         guard host.hasWorkSlot else { schedule(room, after: Self.retryDelay); return }
         wanted.remove(room); timers[room] = nil; waitingBusy[room] = nil
-        let news = ledger.events.filter { !$0.seen }.suffix(8).map { "\($0.kind.rawValue)\($0.step.map { " " + $0 } ?? ""): \($0.text.prefix(160))" }
+        let news = ledger.events.filter { !$0.seen }.suffix(8).map { "\(CoordinatorBrief.eventLabel($0, ledger: ledger)): \($0.text.prefix(160))" }
         let question = CoordinatorBrief.wakeMark + " " + (news.isEmpty ? "Check the plan and go on." : news.joined(separator: " · "))
         if host.startTurn(room: room, question: question, mentioned: [], images: [], forced: .one, extra: "") != nil {
             schedule(room, after: Self.retryDelay)

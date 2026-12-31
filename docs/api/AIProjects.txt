@@ -81,10 +81,8 @@ AutoApproval.waits | static let waits: [TimeInterval]
 CoordinatorBrief | enum CoordinatorBrief
 CoordinatorBrief.agent(_:ledger:) | static func agent(_ step: LedgerStep, ledger: Ledger) -> String
 CoordinatorBrief.agentNote | static let agentNote: String
-CoordinatorBrief.isNudge(_:) | static func isNudge(_ question: String) -> Bool
+CoordinatorBrief.eventLabel(_:ledger:) | static func eventLabel(_ event: LedgerEvent, ledger: Ledger) -> String
 CoordinatorBrief.isWake(_:) | static func isWake(_ question: String) -> Bool
-CoordinatorBrief.nudge(_:) | static func nudge(_ message: String) -> String
-CoordinatorBrief.nudgeMark | static let nudgeMark: String
 CoordinatorBrief.prompt(_:ledgerFile:main:) | static func prompt(_ ledger: Ledger, ledgerFile: String, main: String? = nil) -> String
 CoordinatorBrief.wakeMark | static let wakeMark: String
 CoordinatorCenter | final class CoordinatorCenter
@@ -189,12 +187,13 @@ JobLink.tools() | func tools() -> [[String : Any]]
 JobLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 Ledger | struct Ledger
 Ledger.allowed(_:_:) | static func allowed(_ from: StepState, _ to: StepState) -> Bool
+Ledger.anyStep(_:) | func anyStep(_ id: String) -> StepState?
 Ledger.decisions | var decisions: [LedgerDecision]
-Ledger.doneWhen | var doneWhen: [String]
 Ledger.events | var events: [LedgerEvent]
-Ledger.goal | var goal: String
+Ledger.goal | var goal: String { get }
 Ledger.init(from:) | init(from decoder: any Decoder) throws
 Ledger.init(project:room:goal:doneWhen:) | init(project: String, room: UUID, goal: String = "", doneWhen: [String] = [])
+Ledger.items | var items: [WorkItem]
 Ledger.markdown | var markdown: String { get }
 Ledger.mostAttempts | static let mostAttempts: Int
 Ledger.mostDecisions | static let mostDecisions: Int
@@ -203,7 +202,7 @@ Ledger.mostRunning | static let mostRunning: Int
 Ledger.move(_:to:) | mutating func move(_ id: String, to state: StepState) throws
 Ledger.nextStepID | var nextStepID: String { get }
 Ledger.paused | var paused: String?
-Ledger.pendingOperation | var pendingOperation: String?
+Ledger.pendingOperation | var pendingOperation: String? { get set }
 Ledger.project | var project: String
 Ledger.room | var room: UUID
 Ledger.step(_:) | func step(_ id: String) -> LedgerStep?
@@ -213,8 +212,9 @@ Ledger.version | var version: Int
 LedgerDecision | struct LedgerDecision
 LedgerDecision.at | var at: Date
 LedgerDecision.by | var by: String
-LedgerDecision.init(at:by:what:why:) | init(at: Date = Date(), by: String, what: String, why: String)
+LedgerDecision.init(at:item:by:what:why:) | init(at: Date = Date(), item: String? = nil, by: String, what: String, why: String)
 LedgerDecision.init(from:) | init(from decoder: any Decoder) throws
+LedgerDecision.item | var item: String? { get }
 LedgerDecision.what | var what: String
 LedgerDecision.why | var why: String
 LedgerEvent | struct LedgerEvent
@@ -244,7 +244,8 @@ LedgerStep.conflicts | var conflicts: [String]?
 LedgerStep.dispatchedAt | var dispatchedAt: Date?
 LedgerStep.id | var id: String
 LedgerStep.init(from:) | init(from decoder: any Decoder) throws
-LedgerStep.init(id:title:brief:scope:review:main:) | init(id: String, title: String, brief: String, scope: [String], review: Bool = false, main: Bool = false)
+LedgerStep.init(id:item:title:brief:scope:review:main:) | init(id: String, item: String = "W1", title: String, brief: String, scope: [String], review: Bool = false, main: Bool = false)
+LedgerStep.item | var item: String
 LedgerStep.lastFailure | var lastFailure: String?
 LedgerStep.main | var main: Bool?
 LedgerStep.merged | var merged: String?
@@ -1144,6 +1145,19 @@ UsageLog.flush() | func flush()
 UsageLog.init() | init()
 UsageLog.record(_:chat:in:now:) | func record(_ ids: [UUID], chat: UUID?, in file: URL, now: Date = Date())
 UsageLog.shared | static let shared: UsageLog
+WorkItem | struct WorkItem
+WorkItem.State | enum State
+WorkItem.State.active | case active
+WorkItem.State.dropped | case dropped
+WorkItem.State.init(rawValue:) | init?(rawValue: String)
+WorkItem.State.shipped | case shipped
+WorkItem.State.shipping | case shipping
+WorkItem.created | let created: Date
+WorkItem.doneWhen | var doneWhen: [String] { get }
+WorkItem.goal | var goal: String { get }
+WorkItem.id | let id: String
+WorkItem.init(from:) | init(from decoder: any Decoder) throws
+WorkItem.state | var state: WorkItem.State { get }
 WorkStep | struct WorkStep
 WorkStep.Status | enum Status
 WorkStep.Status.blocked | case blocked

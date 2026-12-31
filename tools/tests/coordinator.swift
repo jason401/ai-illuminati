@@ -119,9 +119,33 @@ func testLedgerStore() {
     expect(read.goal == "Sync the papers" && read.steps.map(\.id) == ["S1"] && read.room == room, "the ledger reads back")
     expect(read.nextStepID == "S2", "the app numbers the next step")
     var legacy = try! JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as! [String: Any]
+    legacy["version"] = 1
+    legacy["goal"] = "Sync the papers"
+    legacy["doneWhen"] = ["refs.bib written"]
+    legacy.removeValue(forKey: "items")
     legacy.removeValue(forKey: "history")
+    var oldSteps = legacy["steps"] as! [[String: Any]]
+    oldSteps[0].removeValue(forKey: "item")
+    legacy["steps"] = oldSteps
     try! JSONSerialization.data(withJSONObject: legacy).write(to: store.url)
-    expect(store.load() == read && read.version == 1 && read.history.isEmpty, "version 1 without history still reads")
+    let migrated = store.load()!
+    expect(migrated.version == 2 && migrated.items.map(\.id) == ["W1"] && migrated.items.first?.goal == "Sync the papers"
+           && migrated.items.first?.doneWhen == ["refs.bib written"] && migrated.steps == read.steps && migrated.history.isEmpty,
+           "version 1 without history becomes one item, preserving its steps")
+    var past = legacy
+    past["history"] = [["goal": "Older", "doneWhen": [], "steps": [["id": "S9", "title": "Past", "state": "done"]],
+                        "shipped": "abc", "date": legacy["updated"]!, "decisions": []]] as [[String: Any]]
+    past["decisions"] = [["at": legacy["updated"]!, "by": "user", "what": "goal", "why": "asked"]]
+    let withHistory = try! LedgerStore.decoder.decode(Ledger.self, from: JSONSerialization.data(withJSONObject: past))
+    expect(withHistory.anyStep("S9") == .done && withHistory.nextStepID == "S10" && withHistory.decisions.first?.item == "W1",
+           "old history stays searchable and active decisions belong to W1")
+    past["goal"] = ""; past["doneWhen"] = []; past["steps"] = []; past["decisions"] = []
+    let idle = try! LedgerStore.decoder.decode(Ledger.self, from: JSONSerialization.data(withJSONObject: past))
+    expect(idle.items.isEmpty && idle.history == withHistory.history, "an idle v1 ledger gains no empty work")
+    try! store.update { _ in }
+    let saved = try! JSONSerialization.jsonObject(with: Data(contentsOf: store.url)) as! [String: Any]
+    expect(saved["version"] as? Int == 2 && saved["goal"] == nil && saved["doneWhen"] == nil && saved["items"] != nil,
+           "the first save persists only the v2 item layout")
     let md = (try? String(contentsOf: store.markdownURL, encoding: .utf8)) ?? ""
     expect(md.contains("Sync the papers") && md.contains("| S1 | planned | Read the bib | app/Bib/ |"), "ledger.md is written beside it: \(md)")
 
@@ -170,8 +194,8 @@ func testLedgerStore() {
     // A run of goals without steps can evict the last numbered step.
     try! store.update { l in
         try l.move("S1", to: .dropped)
-        l.archiveShipped("first")
-        for n in 1...Ledger.mostHistory { l.goal = "goal \(n)"; l.archiveShipped("sha\(n)") }
+        l.archive(item: "W1", sha: "first")
+        for n in 1...Ledger.mostHistory { let id = l.addItem(goal: "goal \(n)"); l.archive(item: id, sha: "sha\(n)") }
     }
     let capped = store.load()!
     expect(capped.history.count == Ledger.mostHistory && capped.history.first?.goal == "goal 1" && capped.nextStepID == "S2",
@@ -227,8 +251,8 @@ func testLedgerStore() {
     while Date() < deadline && center.ledgers["other-key"] == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     expect(center.ledgers["other-key"]?.goal == "Published", "a save from another thread reaches the published ledgers")
     // A late notice of an older save never replaces a newer one.
-    var newer = center.ledgers["other-key"]!; newer.goal = "Newer"
-    var older = newer; older.goal = "Older"
+    var newer = center.ledgers["other-key"]!; newer.items[0].goal = "Newer"
+    var older = newer; older.items[0].goal = "Older"
     shared.onChange?(newer, 50); shared.onChange?(older, 49)
     expect(center.ledgers["other-key"]?.goal == "Newer", "an older revision arriving late is ignored")
 }
@@ -487,7 +511,7 @@ func testCoordinatorGuards() {
     expect(CoordinatorLink.shared.tools(context: side).isEmpty, "a side answer gets nothing")
 
     expect(coordinatorFailed(f.call("plan_update", ["add": [["title": "A", "brief": "B", "scope": ["a/"]]]])), "plan_update without a why is refused")
-    let set = f.call("plan_update", ["goal": "Sync the papers", "done_when": ["refs.bib written"], "why": "the user asked",
+    let set = f.call("plan_update", ["new_item": ["goal": "Sync the papers", "done_when": ["refs.bib written"]], "why": "the user asked",
                                      "add": [["title": "Parse", "brief": "Parse refs.bib", "scope": ["app/Bib/"]], ["title": "Write", "brief": "Write refs.bib", "scope": ["refs.bib"]]]])
     expect(!coordinatorFailed(set), "the user's turn sets the goal and adds steps: \(coordinatorText(set))")
     var ledger = f.store.load()!
@@ -499,19 +523,22 @@ func testCoordinatorGuards() {
     _ = userTurn
 
     _ = f.openTurn(CoordinatorBrief.wakeMark + " report S1")
-    let wakeGoal = f.call("plan_update", ["goal": "Something else", "why": "I think so"])
+    expect(coordinatorFailed(f.call("plan_update", ["new_item": ["goal": "Other", "done_when": ["ok"]], "why": "wake"])),
+           "a wake cannot create a new work item")
+    expect(coordinatorFailed(f.call("plan_update", ["item": "W1", "drop_item": true, "why": "wake"])), "a wake cannot cancel an item")
+    let wakeGoal = f.call("plan_update", ["item": "W1", "goal": "Something else", "why": "I think so"])
     expect(coordinatorFailed(wakeGoal) && f.store.load()!.goal == "Sync the papers", "a woken turn cannot change the goal: \(coordinatorText(wakeGoal))")
-    expect(coordinatorFailed(f.call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])), "a planned step cannot be marked done")
+    expect(coordinatorFailed(f.call("plan_update", ["item": "W1", "edit": [["id": "S1", "state": "done"]], "why": "x"])), "a planned step cannot be marked done")
     try! f.store.update { try $0.move("S1", to: .running) }
-    expect(!coordinatorFailed(f.call("plan_update", ["edit": [["id": "S2", "scope": ["app/Bib/refs.bib"]]], "why": "inside S1's folder"])), "a planned step's scope changes")
+    expect(!coordinatorFailed(f.call("plan_update", ["item": "W1", "edit": [["id": "S2", "scope": ["app/Bib/refs.bib"]]], "why": "inside S1's folder"])), "a planned step's scope changes")
     let second = f.call("dispatch", ["step": "S2"])
     expect(coordinatorFailed(second) && coordinatorText(second).contains("S1") && coordinatorText(second).contains("overlapping"),
            "a step whose scope overlaps a running one waits: \(coordinatorText(second))")
-    expect(coordinatorFailed(f.call("plan_update", ["edit": [["id": "S1", "title": "New"]], "why": "x"])), "a running step's text does not change")
+    expect(coordinatorFailed(f.call("plan_update", ["item": "W1", "edit": [["id": "S1", "title": "New"]], "why": "x"])), "a running step's text does not change")
     try! f.store.update { l in try l.move("S1", to: .failed); l.steps[0].attempts = Ledger.mostAttempts }
     let third = f.call("dispatch", ["step": "S1"])
     expect(coordinatorFailed(third) && coordinatorText(third).contains("not handed out again"), "a step failed twice is refused: \(coordinatorText(third))")
-    expect(!coordinatorFailed(f.call("plan_update", ["drop": ["S1"], "why": "replaced"])), "a failed step can be dropped")
+    expect(!coordinatorFailed(f.call("plan_update", ["item": "W1", "drop": ["S1"], "why": "replaced"])), "a failed step can be dropped")
     expect(coordinatorFailed(f.call("step_diff", ["range": "HEAD; rm -rf /"])) && CoordinatorLink.validRange("abcd1234..HEAD") && CoordinatorLink.validRange("HEAD~5..HEAD") && CoordinatorLink.validRange("abcd1234^")
            && !CoordinatorLink.validRange("--output=x") && !CoordinatorLink.validRange("HEAD~5;x") && !CoordinatorLink.validRange("HEAD@{1}"),
            "step_diff takes only a sha range")
@@ -590,7 +617,7 @@ func testCoordinatorRound() {
         let ledger = f.store.load()!
         func call(_ name: String, _ args: [String: Any]) -> [String: Any] { CoordinatorLink.shared.call(name, args, context: context) }
         if !CoordinatorBrief.isWake(question) {
-            _ = call("plan_update", ["goal": "Sync the papers", "why": "the user asked",
+            _ = call("plan_update", ["new_item": ["goal": "Sync the papers", "done_when": ["verified"]], "why": "the user asked",
                                      "add": [["title": "Parse", "brief": "Parse refs.bib", "scope": ["app/Bib/"]], ["title": "Write", "brief": "Write refs.bib", "scope": ["refs.bib"]]]])
             let sent = call("dispatch", ["step": "S1"])
             if coordinatorFailed(sent) { note("dispatch S1: \(coordinatorText(sent))") }
@@ -599,7 +626,7 @@ func testCoordinatorRound() {
         if ledger.step("S1")?.state == .review {
             let report = call("read_report", ["step": "S1"])
             if !coordinatorText(report).contains("1 commit") { note("read_report: \(coordinatorText(report))") }
-            if !coordinatorFailed(call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])) { note("a work tree step was marked done without merge") }
+            if !coordinatorFailed(call("plan_update", ["item": "W1", "edit": [["id": "S1", "state": "done"]], "why": "x"])) { note("a work tree step was marked done without merge") }
             let done = call("merge", ["step": "S1"])
             if coordinatorFailed(done) { note("merge S1: \(coordinatorText(done))") }
             _ = call("dispatch", ["step": "S2"])
@@ -609,8 +636,8 @@ func testCoordinatorRound() {
             let again = call("dispatch", ["step": "S2"])
             if ledger.step("S2")!.attempts >= Ledger.mostAttempts {
                 if !coordinatorFailed(again) { note("a third dispatch passed") }
-                if !coordinatorFailed(call("plan_update", ["goal": "Other", "why": "x"])) { note("a woken turn changed the goal") }
-                _ = call("plan_update", ["drop": ["S2"], "why": "failed twice; the user looks at it"])
+                if !coordinatorFailed(call("plan_update", ["item": "W1", "goal": "Other", "why": "x"])) { note("a woken turn changed the goal") }
+                _ = call("plan_update", ["item": "W1", "drop": ["S2"], "why": "failed twice; the user looks at it"])
             }
             return .success("Handled S2.")
         }
@@ -653,7 +680,13 @@ func testCoordinatorWakeMerge() {
         if prompt.contains("[Project coordinator]") && prompt.contains(CoordinatorBrief.wakeMark) { woken += 1 }
         return .success("ok")
     }
-    try! f.store.update { l in l.events.append(LedgerEvent(kind: .report, step: "S1", text: "one")) }
+    try! f.store.update { l in
+        for n in 1...2 {
+            let id = l.addItem(goal: "Work \(n)")
+            l.steps.append(LedgerStep(id: l.nextStepID, item: id, title: "Step", brief: "b", scope: []))
+        }
+        l.events.append(LedgerEvent(kind: .report, step: "S1", text: "one"))
+    }
     f.chat.runningRooms.insert(f.room)   // the coordinator answers
     f.chat.coordinators.wake(f.room)
     try! f.store.update { l in l.events.append(LedgerEvent(kind: .report, step: "S2", text: "two")) }
@@ -666,7 +699,7 @@ func testCoordinatorWakeMerge() {
     coordinatorSpin(0.5) { false }
     let turns = f.chat.conversation(f.room).turns
     expect(woken == 1 && turns.count == 1, "one woken turn for both ends: \(woken), \(turns.count)")
-    expect(turns.first.map { $0.question.contains("one") && $0.question.contains("two") } == true, "it names both events: \(turns.first?.question ?? "")")
+    expect(turns.first.map { $0.question.contains("W1 S1: one") && $0.question.contains("W2 S2: two") } == true, "it names both events: \(turns.first?.question ?? "")")
 }
 
 // After a restart: a step still answering is registered again, one that ended meanwhile is read from its answer, one with
@@ -683,6 +716,7 @@ func testCoordinatorRestart() {
     let runs = (0..<3).map { _ in UUID() }
     let handed = Date().addingTimeInterval(-60)
     try! f.store.update { l in
+        l.addItem(goal: "Recover")
         for n in 0..<3 {
             var step = LedgerStep(id: "S\(n + 1)", title: "Step \(n + 1)", brief: "b", scope: ["s\(n + 1).txt"])
             step.run = runs[n]; step.room = rooms[n]; step.base = base; step.dispatchedAt = handed
@@ -751,7 +785,7 @@ func testCoordinatorShip() {
     let project = try! ProjectProcess.inspect(root.path)
     let store = LedgerStore(project: project.groupKey, base: coordinatorFolder("ship-ledger"))
     var ledger = Ledger(project: project.groupKey, room: UUID(), goal: "Ship it", doneWhen: ["tests pass"])
-    ledger.decisions = [LedgerDecision(by: "user", what: "goal: Ship it", why: "ready")]
+    ledger.decisions = [LedgerDecision(item: "W1", by: "user", what: "goal: Ship it", why: "ready")]
     ledger.steps = [LedgerStep(id: "S1", title: "Done", brief: "b", scope: ["a"]), LedgerStep(id: "S2", title: "Dropped", brief: "b", scope: ["b"])]
     let retained = try! SubWork.create(project, split: "co-dropped-s2", n: 1)
     _ = git(["commit", "-q", "--allow-empty", "-m", "Unmerged work"], at: URL(fileURLWithPath: retained.path))
@@ -763,7 +797,7 @@ func testCoordinatorShip() {
     CoordinatorCenter.shared.onGate = { if $0 == project.groupKey { gates += 1 } }
     defer { CoordinatorCenter.shared.onGate = savedGate }
     func remote() -> String { git(["rev-parse", "refs/heads/main"], at: origin) }
-    func ship(fullAuto: Bool = true) -> CoordinatorShip.Result { CoordinatorShip.ship(project: project, store: store, room: ledger.room, fullAuto: fullAuto) }
+    func ship(fullAuto: Bool = true) -> CoordinatorShip.Result { CoordinatorShip.ship(item: "W1", project: project, store: store, room: ledger.room, fullAuto: fullAuto) }
     func refused(_ result: CoordinatorShip.Result, _ words: String) -> Bool { if case .refused(let why) = result { return why.contains(words) }; return false }
     func setMode(_ script: String) { try! script.write(to: mode, atomically: true, encoding: .utf8) }
     let pushedBefore = remote()
@@ -815,9 +849,9 @@ func testCoordinatorShip() {
     let ok = ship()
     expect(ok == .pushed(head) && remote() == head, "a passing test pushes the tested SHA: \(ok)")
     let after = store.load()!, item = after.history.first
-    expect(after.goal.isEmpty && after.doneWhen.isEmpty && after.steps.isEmpty && after.decisions.isEmpty && after.nextStepID == "S4",
+    expect(after.items.isEmpty && after.steps.isEmpty && after.decisions.isEmpty && after.nextStepID == "S4",
            "ship clears just this plan and keeps numbering")
-    expect(after.history.count == 1 && item?.goal == before.goal && item?.doneWhen == before.doneWhen
+    expect(after.history.count == 1 && item?.goal == before.goal && item?.doneWhen == before.items[0].doneWhen
            && item?.decisions == before.decisions && item?.shipped == head && item.map { (before.updated...after.updated).contains($0.date) } == true,
            "ship archives the goal, criteria, decisions, date and tested SHA")
     expect(item?.steps.map(\.id) == ["S1", "S2", "S3"] && item?.steps.map(\.title) == ["Done", "Dropped", "Review"]
@@ -833,15 +867,50 @@ func testCoordinatorShip() {
     expect(gates == 8, "the coordinator is woken after every gate: \(gates)")
     try! store.update { $0.record(LedgerDecision(by: "coordinator", what: "note", why: "between goals")) }
     let next = try! store.update { l in
-        l.goal = "Next"
-        let step = LedgerStep(id: l.nextStepID, title: "Next task", brief: "b", scope: ["d"])
+        let id = l.addItem(goal: "Next")
+        let step = LedgerStep(id: l.nextStepID, item: id, title: "Next task", brief: "b", scope: ["d"])
         l.steps.append(step)
-        l.record(LedgerDecision(by: "user", what: "goal: Next, add S4", why: "new work"))
+        l.record(LedgerDecision(item: id, by: "user", what: "goal: Next, add S4", why: "new work"))
     }
     let records = try! String(contentsOf: store.archiveURL, encoding: .utf8)
     expect(next.steps.map(\.id) == ["S4"] && next.decisions.map(\.why) == ["new work"] && records.contains("between goals"),
            "a fresh plan continues the numbers and leaves earlier notes in JSONL")
+    do {
+        try store.update { $0.steps.append(LedgerStep(id: "S5", title: "Orphan", brief: "b", scope: [])) }
+        expect(false, "a step with a stale owner must be rejected before writing")
+    } catch {}
+    expect(store.load()?.steps == next.steps, "an invalid edit never corrupts the saved ledger")
+    expect(after.anyStep("S1") == .done && after.anyStep("S2") == .dropped && after.anyStep("unknown") == nil,
+           "archived agents keep their final state")
+    try! store.update { l in
+        try l.move("S4", to: .running)
+        let other = l.addItem(goal: "Independent")
+        l.steps.append(LedgerStep(id: l.nextStepID, item: other, title: "Other", brief: "b", scope: ["e"]))
+        try l.move("S5", to: .dropped)
+        l.record(LedgerDecision(item: other, by: "user", what: "drop S5", why: "not needed"))
+    }
+    let pair = store.load()!   // compare persisted dates on both sides (ISO 8601 drops fractional seconds)
+    func shipItem(_ id: String) -> CoordinatorShip.Result {
+        CoordinatorShip.ship(item: id, project: project, store: store, room: ledger.room, fullAuto: true)
+    }
+    expect(refused(shipItem("W2"), "S4 is running"), "the item's own running step blocks ship")
+    expect(shipItem("W3") == .pushed(head), "another item can ship while W2 runs")
+    let remaining = store.load()!
+    expect(remaining.items == [pair.items[0]] && remaining.steps == [pair.steps[0]] && remaining.decisions == [pair.decisions[0]]
+           && remaining.history.last?.id == "W3" && remaining.history.last?.state == .shipped
+           && remaining.history.last?.decisions == [pair.decisions[1]] && remaining.anyStep("S4") == .running
+           && remaining.anyStep("S5") == .dropped && remaining.nextStepID == "S6", "only W3 and its decisions moved to history")
+    try! store.update { l in
+        try l.move("S4", to: .review); try l.move("S4", to: .done)
+        let id = l.addItem(goal: "Ready too")
+        l.steps.append(LedgerStep(id: l.nextStepID, item: id, title: "Ready", brief: "b", scope: ["f"]))
+        try l.move("S6", to: .dropped)
+    }
+    expect(shipItem("W2") == .pushed(head) && shipItem("W4") == .pushed(head)
+           && store.load()?.history.compactMap(\.id) == ["W1", "W3", "W2", "W4"] && store.load()?.items.isEmpty == true,
+           "two ready items ship in sequence at the same HEAD without reusing an id")
     testCoordinatorSafety()
+    testCoordinatorDuringShip()
 
 }
 
@@ -906,11 +975,11 @@ func testCoordinatorStrictMerge() {
     try! "outside\n".write(to: st.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
     _ = f.git(["add", "."], at: st); _ = f.git(["commit", "-q", "-m", "outside"], at: st)
     step.tree = stepTree; step.base = stepTree.base; step.commit = f.git(["rev-parse", "HEAD"], at: st)
-    try! f.store.update { l in l.steps = [step]; try l.move("S1", to: .running); try l.move("S1", to: .review) }
+    try! f.store.update { l in l.addItem(goal: "Strict"); l.steps = [step]; try l.move("S1", to: .running); try l.move("S1", to: .review) }
     _ = f.openTurn(CoordinatorBrief.wakeMark + " report S1")
     let refused = f.call("merge", ["step": "S1"])
     expect(coordinatorFailed(refused) && coordinatorText(refused).contains("outside"), "merge refuses a step outside its scope: \(coordinatorText(refused))")
-    expect(coordinatorFailed(f.call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])), "nor can it be marked done another way")
+    expect(coordinatorFailed(f.call("plan_update", ["item": "W1", "edit": [["id": "S1", "state": "done"]], "why": "x"])), "nor can it be marked done another way")
     let report = coordinatorText(f.call("read_report", ["step": "S1"]))
     expect(report.contains("WARNING: files changed outside the scope: README.md") && report.contains(stepTree.branch), "read_report warns and names its work tree: \(report)")
     expect(f.store.load()?.step("S1")?.state == .review && f.git(["rev-parse", "HEAD"]) == f.git(["rev-parse", "refs/remotes/origin/main"]), "S1 stays in review, main unchanged")
@@ -941,10 +1010,23 @@ func testCoordinatorScopeOverlap() {
         return .success("[report]\nstatus: blocked\n[/report]")
     }
     _ = f.openTurn("Three steps")
-    _ = f.call("plan_update", ["goal": "g", "why": "user", "add": [["title": "A", "brief": "b", "scope": ["app/A/"]],
-                                                                    ["title": "A file", "brief": "b", "scope": ["app/A/x.swift"]],
-                                                                    ["title": "Docs", "brief": "b", "scope": ["docs/"]]]])
+    _ = f.call("plan_update", ["new_item": ["goal": "Code", "done_when": ["works"]], "why": "user",
+                               "add": [["title": "A", "brief": "b", "scope": ["app/A/"]]]])
+    _ = f.call("plan_update", ["new_item": ["goal": "Docs", "done_when": ["published"]], "why": "user",
+                               "add": [["title": "A file", "brief": "b", "scope": ["app/A/x.swift"]]]])
+    _ = f.call("plan_update", ["item": "W2", "why": "more docs", "add": [["title": "Docs", "brief": "b", "scope": ["docs/"]]]])
+    let both = f.store.load()!
+    let brief = CoordinatorBrief.prompt(both, ledgerFile: "ledger")
+    expect(both.steps.map(\.item) == ["W1", "W2", "W2"] && both.items.map(\.goal) == ["Code", "Docs"]
+           && brief.contains("W1 (active) Goal: Code") && brief.contains("W2 (active) Goal: Docs")
+           && brief.contains("Done when 1: published") && CoordinatorBrief.agent(both.steps[2], ledger: both).contains("Goal of W2: Docs"),
+           "the coordinator sees both goals and the agent gets its own")
+    expect(coordinatorFailed(f.call("plan_update", ["item": "W2", "edit": [["id": "S1", "title": "wrong"]], "why": "bad"]))
+           && coordinatorFailed(f.call("plan_update", ["item": "W1", "drop": ["S1", "S3"], "why": "bad"]))
+           && coordinatorFailed(f.call("plan_update", ["goal": "wrong", "why": "missing id"]))
+           && f.store.load() == both, "cross-item edits and drops fail atomically")
     expect(!coordinatorFailed(f.call("dispatch", ["step": "S1"])), "S1 is handed out")
+    expect(coordinatorFailed(f.call("ship", ["item": "W1"])) && !CoordinatorShip.running(f.project.groupKey), "running item cannot ship")
     let s2 = f.call("dispatch", ["step": "S2"])
     expect(coordinatorFailed(s2) && coordinatorText(s2).contains("S1"), "S2 overlaps the running S1: \(coordinatorText(s2))")
     let s3 = f.call("dispatch", ["step": "S3"])
@@ -985,7 +1067,7 @@ func testCoordinatorScopeOverlap() {
     ledger = f.store.load()!
     expect(coordinatorText(conflicted).contains("conflicts") && ledger.step("S3")?.conflicts == ["docs/a.md"] && f.git(["rev-parse", "HEAD"]) == mainHead,
            "a conflicting merge records the files and merges nothing: \(coordinatorText(conflicted))")
-    expect(!coordinatorFailed(f.call("plan_update", ["edit": [["id": "S3", "state": "planned"]], "why": "resolve the conflict"])), "S3 is planned again")
+    expect(!coordinatorFailed(f.call("plan_update", ["item": "W2", "edit": [["id": "S3", "state": "planned"]], "why": "resolve the conflict"])), "S3 is planned again")
     expect(!coordinatorFailed(f.call("dispatch", ["step": "S3"])), "S3 is handed out again")
     expect(coordinatorSpin(60) { !conflictPrompt.isEmpty && f.chat.runningRooms.isEmpty }, "conflict agent finished")
     expect(conflictPrompt.contains("docs/a.md") && SubWork.halfMerged(try! ProjectProcess.inspect(tree.path)),
@@ -1039,11 +1121,11 @@ func testCoordinatorParallel() {
         var ledger = f.store.load()!
         if !ledger.history.isEmpty { return .success("Shipped.") }
         if ledger.steps.isEmpty {
-            _ = call("plan_update", ["goal": "Three modules", "why": "the user asked",
+            _ = call("plan_update", ["new_item": ["goal": "Three modules", "done_when": ["verified"]], "why": "the user asked",
                                      "add": ["S1", "S2", "S3", "S4"].map { ["title": $0, "brief": "Add \($0).txt", "scope": [modules[$0]! + "/"]] }])
             ledger = f.store.load()!
         }
-        for step in ledger.steps where step.state == .failed { _ = call("plan_update", ["drop": [step.id], "why": "blocked"]) }
+        for step in ledger.steps where step.state == .failed { _ = call("plan_update", ["item": "W1", "drop": [step.id], "why": "blocked"]) }
         for step in ledger.steps where step.state == .review {
             let merged = call("merge", ["step": step.id])
             if coordinatorFailed(merged) { note("merge \(step.id): \(coordinatorText(merged))") } else { lock.lock(); merges.append(step.id); lock.unlock() }
@@ -1051,7 +1133,7 @@ func testCoordinatorParallel() {
         for step in f.store.load()!.steps where step.state == .planned { _ = call("dispatch", ["step": step.id]) }   // as many as places allow
         ledger = f.store.load()!
         if ledger.steps.allSatisfy({ $0.state == .done || $0.state == .dropped }) && !ledger.events.contains(where: { $0.kind == .gate && $0.text.hasPrefix("ship") }) {
-            let shipped = call("ship", [:])
+            let shipped = call("ship", ["item": "W1"])
             if coordinatorFailed(shipped) { note("ship: \(coordinatorText(shipped))") }
         }
         return .success("ok")
@@ -1119,7 +1201,7 @@ func testCoordinatorMainStep() {
         let ledger = f.store.load()!
         if !ledger.history.isEmpty { return .success("Shipped.") }
         if ledger.steps.isEmpty {
-            let planned = call("plan_update", ["goal": "Finish the stopped work", "why": "the user asked",
+            let planned = call("plan_update", ["new_item": ["goal": "Finish the stopped work", "done_when": ["verified"]], "why": "the user asked",
                                                "add": [["title": "Finish and commit", "brief": "Finish the staged work and commit it", "main": true],
                                                        ["title": "Docs", "brief": "Add docs/x.md", "scope": ["docs/"]]]])
             if coordinatorFailed(planned) { note("plan_update: \(coordinatorText(planned))") }
@@ -1131,11 +1213,11 @@ func testCoordinatorMainStep() {
         }
         if ledger.step("S1")?.state == .review {
             if ledger.step("S1")?.tree != nil || ledger.step("S1")?.scope != ["*"] { note("wrong main step tree or scope") }
-            if !coordinatorFailed(call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])) { note("a main step was marked done without merge") }
+            if !coordinatorFailed(call("plan_update", ["item": "W1", "edit": [["id": "S1", "state": "done"]], "why": "x"])) { note("a main step was marked done without merge") }
             let done = call("merge", ["step": "S1"])
             if coordinatorFailed(done) { note("merge S1: \(coordinatorText(done))") }
-            _ = call("plan_update", ["drop": ["S2"], "why": "not needed"])
-            let shipped = call("ship", [:])
+            _ = call("plan_update", ["item": "W1", "drop": ["S2"], "why": "not needed"])
+            let shipped = call("ship", ["item": "W1"])
             if coordinatorFailed(shipped) { note("ship: \(coordinatorText(shipped))") }
         }
         return .success("ok")
@@ -1158,10 +1240,11 @@ func testCoordinatorMainStep() {
 
     // A new commit: the earlier pass does not cover it, so ship runs the test.
     _ = f.git(["commit", "-q", "--allow-empty", "-m", "Later"])
-    let later = CoordinatorShip.ship(project: f.project, store: f.store, room: f.room, fullAuto: true)
+    try! f.store.update { _ = $0.addItem(goal: "Later") }
+    let later = CoordinatorShip.ship(item: "W2", project: f.project, store: f.store, room: f.room, fullAuto: true)
     expect(later == .pushed(f.git(["rev-parse", "HEAD"])) && f.store.load()!.events.last?.text.contains("not run again") == false,
            "a SHA the test did not pass on is tested before the push: \(later)")
-    expect(f.store.load()?.history == ledger.history, "shipping again without a plan creates no empty history entry")
+    expect(f.store.load()?.history.map(\.id) == ["W1", "W2"], "the later work ships separately")
 }
 
 // Keep the registered test name. Questions used to trigger a reminder, then a needs-you line.
@@ -1177,7 +1260,7 @@ func testCoordinatorNudge() {
     expect(CoordinatorDock.showsPlan(empty, saveFailed: false), "an interrupted operation stays visible")
     empty.pendingOperation = nil; empty.paused = "Stopped"
     expect(CoordinatorDock.showsPlan(empty, saveFailed: false), "a pause stays visible")
-    empty.paused = nil; empty.steps = [LedgerStep(id: "S1", title: "A", brief: "B", scope: ["a"])]
+    empty.paused = nil; empty.addItem(goal: ""); empty.steps = [LedgerStep(id: "S1", title: "A", brief: "B", scope: ["a"])]
     expect(CoordinatorDock.showsPlan(empty, saveFailed: false), "steps alone show the plan")
 
     f.chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in
@@ -1186,7 +1269,7 @@ func testCoordinatorNudge() {
         if question == "Finish the work" {
             let context = f.context()
             _ = CoordinatorLink.shared.tools(context: context)
-            _ = CoordinatorLink.shared.call("plan_update", ["goal": "Finish the work", "why": "the user asked"], context: context)
+            _ = CoordinatorLink.shared.call("plan_update", ["new_item": ["goal": "Finish the work", "done_when": ["verified"]], "why": "the user asked"], context: context)
             return .success("Planned.")
         }
         return .success("Here is the status.")
@@ -1219,7 +1302,47 @@ func testCoordinatorNudge() {
     }
     let noted = f.store.load()!
     expect(noted.decisions.filter { $0.what == "note" }.map(\.why) == ["waiting", "second", "third"], "identical consecutive decisions are skipped")
-    expect(CoordinatorDock.recentChanges(noted) == plan.decisions, "notes never displace the last plan changes")
+    expect(CoordinatorDock.recentChanges(noted, item: "W1") == plan.decisions, "notes never displace the last plan changes")
+    let cancel = f.call("plan_update", ["item": "W1", "drop_item": true, "why": "cancelled"])
+    let cancelled = f.store.load()!
+    expect(!coordinatorFailed(cancel) && cancelled.items.isEmpty && cancelled.history.last?.state == .dropped
+           && cancelled.history.last?.shipped == nil && !CoordinatorShip.running(f.project.groupKey), "cancel archives without a gate")
+    f.closeTurn()
+}
+
+// Keep the gate open until another item has created its own branch from the locked main tree.
+private func testCoordinatorDuringShip() {
+    let f = CoordinatorFixture("during-ship")
+    let priorGate = CoordinatorCenter.shared.onGate
+    CoordinatorCenter.shared.onGate = nil
+    let priorFinished = CoordinatorCenter.shared.onFinished
+    CoordinatorCenter.shared.onFinished = nil
+    defer { CoordinatorCenter.shared.onGate = priorGate; CoordinatorCenter.shared.onFinished = priorFinished; f.done() }
+    let marker = f.root.deletingLastPathComponent().appendingPathComponent("testing")
+    let script = marker.appendingPathExtension("sh")
+    try! "touch '\(marker.path)'\nn=0; while [ $n -lt 400 ]; do n=$((n+1)); test -e '\(marker.path)' || break; sleep 0.1; done\n".write(to: script, atomically: true, encoding: .utf8)
+    let cmd = #"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["\#(script.path)"]}}}"#
+    try! cmd.write(to: f.root.appendingPathComponent(".ai-illuminati.json"), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "."]); _ = f.git(["commit", "-qm", "fixture"])
+    f.chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("[report]\nstatus: blocked\n[/report]") }
+    _ = f.openTurn("Ship, then handle new work")
+    try! f.store.update { _ = $0.addItem(goal: "Ready") }
+    expect(!coordinatorFailed(f.call("ship", ["item": "W1"])), "start W1 ship")
+    expect(coordinatorSpin(20) { FileManager.default.fileExists(atPath: marker.path) }, "gate holds the main tree")
+    let plan = f.call("plan_update", ["new_item": ["goal": "Concurrent", "done_when": ["checked"]], "why": "next",
+                                      "add": [["title": "Files", "brief": "b", "scope": ["docs/"]],
+                                              ["title": "Main", "brief": "b", "main": true]]])
+    expect(!coordinatorFailed(plan), "W2 can be planned during W1 ship: \(coordinatorText(plan))")
+    expect(coordinatorFailed(f.call("plan_update", ["item": "W1", "goal": "Changed", "why": "x"]))
+           && coordinatorFailed(f.call("dispatch", ["step": "S2"]))
+           && coordinatorFailed(f.call("ship", ["item": "W2"])), "the shipping item, main and other ships stay locked")
+    let sent = f.call("dispatch", ["step": "S1"])
+    expect(!coordinatorFailed(sent), "the independent agent can start while the gate holds main: \(coordinatorText(sent))")
+    try? FileManager.default.removeItem(at: marker)
+    expect(coordinatorSpin(30) { !CoordinatorShip.running(f.project.groupKey) && f.chat.runningRooms.isEmpty }, "both operations finish")
+    let result = f.store.load()!
+    expect(result.items.map(\.id) == ["W2"] && result.history.last?.id == "W1" && result.step("S1")?.tree != nil,
+           "the result save keeps the concurrent item and tree")
     f.closeTurn()
 }
 
@@ -1240,13 +1363,15 @@ private func testCoordinatorSafety() {
     try! cmd.write(to: f.root.appendingPathComponent(".ai-illuminati.json"), atomically: true, encoding: .utf8)
     _ = f.git(["add", "."]); _ = f.git(["commit", "-qm", "fixture"])
     _ = f.openTurn("ship")
+    try! f.store.update { _ = $0.addItem(goal: "Test gate") }
     for action in ["stop", "disable", "revoke"] {
         // A new SHA each time: a test that passed before the stop took effect would be reused on the same one (ProjectCommands).
         _ = f.git(["commit", "-q", "--allow-empty", "-m", action])
         try? FileManager.default.removeItem(at: marker)
         try! f.store.update { $0.paused = nil }
-        expect(!coordinatorFailed(f.call("ship")), "ship accepted")
-        expect(coordinatorFailed(f.call("ship")), "duplicate ship rejected before testing")
+        expect(!coordinatorFailed(f.call("ship", ["item": "W1"])), "ship accepted")
+        expect(f.store.load()?.items.first?.state == .shipping && coordinatorFailed(f.call("ship", ["item": "W1"])),
+               "duplicate ship rejected before testing")
         expect(coordinatorSpin(20) { FileManager.default.fileExists(atPath: marker.path) }, "test reached")
         expect(f.chat.deleteAsked(f.room) != nil && f.chat.conversations.contains { $0.id == f.room }, "cannot delete during ship")
         switch action {
@@ -1255,19 +1380,20 @@ private func testCoordinatorSafety() {
         default: f.chat.change(f.room) { $0.workspace?.fullAuto = false }
         }
         expect(coordinatorSpin(20) { !CoordinatorShip.running(key) }, "ship ends after \(action)")
+        expect(f.store.load()?.items.first?.state == .active, "the item is active after a stopped gate")
         expect(f.git(["rev-parse", "refs/heads/main"], at: f.origin) == before, "\(action) prevents push")
         UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
     }
     try! f.store.update { $0.pendingOperation = "ship" }
     f.chat.coordinators.recover()
-    expect(coordinatorFailed(f.call("ship")) && !CoordinatorShip.running(key), "interrupted ship is never replayed")
+    expect(coordinatorFailed(f.call("ship", ["item": "W1"])) && !CoordinatorShip.running(key), "interrupted ship is never replayed")
     try! f.store.update { $0.pendingOperation = nil }
     let saved = try! Data(contentsOf: f.store.url)
     chmod(f.store.folder.path, 0o555)
-    do { try f.store.update { $0.goal = "lost" }; expect(false, "read-only plan rejected") } catch {}
+    do { try f.store.update { $0.items[0].goal = "lost" }; expect(false, "read-only plan rejected") } catch {}
     chmod(f.store.folder.path, 0o755)
     expect(coordinatorSpin(3) { center.saveFailures.contains(key) }, "plan failure reaches the UI")
-    expect((try? Data(contentsOf: f.store.url)) == saved && coordinatorFailed(f.call("ship")), "original preserved and push blocked")
+    expect((try? Data(contentsOf: f.store.url)) == saved && coordinatorFailed(f.call("ship", ["item": "W1"])), "original preserved and push blocked")
     expect(center.retry(project: key) && !center.saveFailures.contains(key), "explicit plan recovery")
     f.closeTurn()
     let agent = center.chats!.agentRoom(project: f.project, title: "Stale", coordinator: f.room, step: "S1", lock: nil)

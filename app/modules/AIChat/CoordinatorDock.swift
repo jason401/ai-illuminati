@@ -3,18 +3,18 @@ import AIAccounts
 import AILocalization
 import AIProjects
 
-// Which coordinator chats show their plan unfolded (an ObservableObject: this Mac's Command Line Tools cannot build
-// SwiftUI's @State macro). Folded at first, kept per chat while the app runs.
+// Independent disclosure per chat and work item. The command line tools cannot build SwiftUI's @State macro.
 final class CoordinatorFold: ObservableObject {
     static let shared = CoordinatorFold()
-    @Published private var open: [UUID: Bool] = [:]
-    func unfolded(_ room: UUID) -> Bool { open[room] ?? CoordinatorDock.startsUnfolded }
-    func toggle(_ room: UUID) { open[room] = !unfolded(room) }
+    @Published private var open: [UUID: [String: Bool]] = [:]
+    func unfolded(_ room: UUID, _ item: String) -> Bool { open[room]?[item] ?? CoordinatorDock.startsUnfolded }
+    func toggle(_ room: UUID, _ item: String) {
+        let next = !unfolded(room, item)
+        open[room, default: [:]][item] = next
+    }
 }
 
-// A project coordinator's plan (docs/COORDINATOR.md), in the goal card's place right above the message box: the goal, each
-// step's state with its agent chat and commit, the latest reasons the plan changed, and why it is paused. Read only: the
-// plan changes through the coordinator's tools. Folded, one line: how many steps are done and the one running.
+// Project controls stay visible above the scrollable list of active work items.
 struct CoordinatorDock: View {
     @ObservedObject var discussion: Discussion
     @ObservedObject private var center = CoordinatorCenter.shared
@@ -26,11 +26,11 @@ struct CoordinatorDock: View {
     static func shown(_ chat: Conversation) -> Bool { chat.coordinatorOf != nil && CoordinatorCenter.enabled }
 
     static func showsPlan(_ ledger: Ledger, saveFailed: Bool) -> Bool {
-        saveFailed || ledger.paused != nil || ledger.pendingOperation != nil || !ledger.goal.isEmpty || !ledger.steps.isEmpty
+        saveFailed || ledger.paused != nil || ledger.pendingOperation != nil || !ledger.items.isEmpty
     }
 
-    static func recentChanges(_ ledger: Ledger) -> [LedgerDecision] {
-        ledger.decisions.filter { $0.what != "note" }.suffix(3).reversed()
+    static func recentChanges(_ ledger: Ledger, item: String) -> [LedgerDecision] {
+        ledger.decisions.filter { $0.item == item && $0.what != "note" }.suffix(3).reversed()
     }
 
     var body: some View {
@@ -58,7 +58,7 @@ struct CoordinatorDock: View {
                         }
                     }
                 }
-                if let ledger = center.ledgers[key] {
+                if let ledger = center.ledgers[key], Self.showsPlan(ledger, saveFailed: center.saveFailures.contains(key)) {
                     if let operation = ledger.pendingOperation, !CoordinatorShip.running(key), !discussion.runningRooms.contains(chat.id) {
                         HStack {
                             Text(L("Git 상태 확인 필요", "Check Git before continuing") + " · " + operation).lineLimit(2)
@@ -76,7 +76,7 @@ struct CoordinatorDock: View {
                     } else if CoordinatorShip.running(key) || ledger.steps.contains(where: { $0.state == .running }) {
                         Button(L("프로젝트 작업 중지", "Stop project work")) { discussion.coordinators.stop(chat.id) }
                     }
-                    if Self.showsPlan(ledger, saveFailed: center.saveFailures.contains(key)) { card(ledger) }
+                    if !ledger.items.isEmpty || ledger.paused != nil { card(ledger) }
                 }
             }
             .onAppear { center.refresh(project: key) }
@@ -106,42 +106,60 @@ struct CoordinatorDock: View {
     }
 
     private func card(_ ledger: Ledger) -> some View {
-        let live = ledger.steps.filter { $0.state != .dropped }
-        let done = live.filter { $0.state == .done }.count
-        let running = ledger.steps.first { $0.state == .running }
-        let shownRows = layout.short ? 3 : 6, room = discussion.currentID, unfolded = fold.unfolded(room)
+        let room = discussion.currentID
+        let limit = layout.short ? 5 : 10
+        let count = ledger.items.reduce(0) { total, item in
+            guard fold.unfolded(room, item.id) else { return total + 1 }
+            return total + 1 + ledger.steps.filter { $0.item == item.id }.count
+                + Self.recentChanges(ledger, item: item.id).count + (item.doneWhen.isEmpty ? 0 : 1)
+        }
+        let rows = VStack(alignment: .leading, spacing: 5) {
+            ForEach(ledger.items) { item in
+                itemRow(item, ledger: ledger, room: room)
+            }
+        }
         return VStack(alignment: .leading, spacing: 4) {
-            Button { withAnimation(.easeInOut(duration: 0.15)) { fold.toggle(room) } } label: { HStack(spacing: 8) {
-                Image(systemName: "list.bullet.rectangle").foregroundStyle(ledger.paused != nil ? Color.yellow : Color.accentColor).frame(width: 14)
-                Text(L("계획", "Plan") + " \(done)/\(live.count)").font(.system(size: 12, weight: .semibold)).fixedSize()
-                if unfolded || running == nil {
-                    Text(ledger.goal.isEmpty ? L("목표 없음: 목표와 완료 조건을 적어 주세요", "No goal yet: write the goal and when it is done") : ledger.goal)
-                        .foregroundStyle(ledger.goal.isEmpty ? .secondary : .primary).lineLimit(1)
-                } else if let running {
-                    Circle().fill(Self.color(.running)).frame(width: 7, height: 7)
-                    Text(running.id + " " + running.title).lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: unfolded ? "chevron.down" : "chevron.up").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-            }.contentShape(Rectangle()) }
-            .buttonStyle(.plain)
-            .help(unfolded ? L("접기", "Fold") : L("계획 보기", "Show the plan"))
-            .font(.system(size: 12))
             if let paused = ledger.paused {
                 Text(L("멈춤: ", "Paused: ") + paused + L(" · 메시지를 보내면 이어서 해요", " · send a message to go on"))
-                    .font(.system(size: 11)).foregroundStyle(Color.orange).lineLimit(2).padding(.leading, 22)
+                    .font(.system(size: 11)).foregroundStyle(Color.orange).lineLimit(2)
             }
-            if unfolded {
-                if !ledger.doneWhen.isEmpty {
-                    Text(L("완료 조건 ", "Done when ") + "\(ledger.doneWhen.count): " + ledger.doneWhen.joined(separator: " · "))
-                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 22)
-                        .help(ledger.doneWhen.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n"))
+            if count > limit {
+                ScrollView { rows.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: CGFloat(limit) * 19)
+            } else { rows }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background((ledger.paused != nil ? Color.yellow : Color.accentColor).opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+        .padding(.bottom, 2)
+    }
+
+    private func itemRow(_ item: WorkItem, ledger: Ledger, room: UUID) -> some View {
+        let steps = ledger.steps.filter { $0.item == item.id }
+        let live = steps.filter { $0.state != .dropped }
+        let done = live.filter { $0.state == .done }.count
+        let unfolded = fold.unfolded(room, item.id)
+        return VStack(alignment: .leading, spacing: 3) {
+            Button { withAnimation(.easeInOut(duration: 0.15)) { fold.toggle(room, item.id) } } label: { HStack(spacing: 8) {
+                Image(systemName: unfolded ? "chevron.down" : "chevron.right").frame(width: 14).foregroundStyle(.secondary)
+                Text("\(item.id) \(done)/\(live.count) ·").fontWeight(.semibold).fixedSize()
+                Text(item.goal.isEmpty ? L("목표 없음", "No goal yet") : item.goal).lineLimit(1)
+                Spacer(minLength: 4)
+                if item.state == .shipping {
+                    Text(L("검사·푸시 중", "Shipping")).foregroundStyle(.secondary)
+                } else if live.contains(where: { $0.state == .running }) {
+                    Circle().fill(Self.color(.running)).frame(width: 7, height: 7).help(Self.label(.running))
                 }
-                let rows = VStack(alignment: .leading, spacing: 3) { ForEach(ledger.steps) { row($0) } }
-                if ledger.steps.count > shownRows {
-                    ScrollView { rows.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: CGFloat(shownRows) * 19)
-                } else { rows }
-                let decisions = Self.recentChanges(ledger)
+            }.contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .help(unfolded ? L("접기", "Fold") : L("단계 보기", "Show steps"))
+            .font(.system(size: 12))
+            if unfolded {
+                if !item.doneWhen.isEmpty {
+                    Text(L("완료 조건 ", "Done when ") + "\(item.doneWhen.count): " + item.doneWhen.joined(separator: " · "))
+                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).padding(.leading, 22)
+                        .help(item.doneWhen.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n"))
+                }
+                ForEach(steps) { row($0) }
+                let decisions = Self.recentChanges(ledger, item: item.id)
                 if !decisions.isEmpty {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(decisions.enumerated()), id: \.offset) { _, d in
@@ -152,9 +170,6 @@ struct CoordinatorDock: View {
                 }
             }
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background((ledger.paused != nil ? Color.yellow : Color.accentColor).opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
-        .padding(.bottom, 2)
     }
 
     private func row(_ step: LedgerStep) -> some View {

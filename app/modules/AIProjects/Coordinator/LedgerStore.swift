@@ -40,8 +40,13 @@ public final class LedgerStore {
     private func read() throws -> Ledger? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let data = try Data(contentsOf: url)
+        // Leave a newer app's file in place. Only malformed data goes to quarantine.
+        struct Header: Decodable { let version: Int }
+        if let header = try? Self.decoder.decode(Header.self, from: data), ![1, 2].contains(header.version) {
+            throw ProjectError.make("Unexpected plan version.")
+        }
         if let ledger = try? Self.decoder.decode(Ledger.self, from: data) {
-            guard ledger.project == project, ledger.version == 1 else { throw ProjectError.make("Unexpected plan identity or version.") }
+            guard ledger.project == project, ledger.version == 2 else { throw ProjectError.make("Unexpected plan identity or version.") }
             return ledger
         }
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
@@ -66,6 +71,7 @@ public final class LedgerStore {
             let priorNotes = ledger.hasPlan ? 0 : ledger.decisions.prefix { $0.what == "note" }.count
             recording = false
             try edit(&ledger)
+            try ledger.validate()
             recording = true
             guard ledger.project == project else { throw ProjectError.make("Wrong project for this plan.") }
             ledger.updated = Date()

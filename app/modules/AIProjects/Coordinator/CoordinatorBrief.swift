@@ -6,11 +6,11 @@ public enum CoordinatorBrief {
     // A turn the app started (an agent ended, a gate result, a retry): not the user's message, so it may not change the goal.
     public static let wakeMark = "[Coordinator woken by the app]"
     public static func isWake(_ question: String) -> Bool { question.hasPrefix(wakeMark) }
-    // Legacy reminder format for old transcripts. The scheduler no longer generates these wakes.
-    public static let nudgeMark = wakeMark + " Reminder"
-    public static func isNudge(_ question: String) -> Bool { question.hasPrefix(nudgeMark) }
-    public static func nudge(_ message: String) -> String {
-        nudgeMark + ": " + String(message.prefix(600))
+
+    public static func eventLabel(_ event: LedgerEvent, ledger: Ledger) -> String {
+        guard let id = event.step else { return event.kind.rawValue }
+        let item = ledger.step(id)?.item ?? ledger.history.last { $0.steps.contains { $0.id == id } }?.id
+        return event.kind.rawValue + " " + (item.map { $0 + " " } ?? "") + id
     }
 
     // The coordinator turn's extra: its role, the goal, the steps, recent decisions, the events it has not seen and the rules.
@@ -22,28 +22,33 @@ public enum CoordinatorBrief {
                      + "from it. You never change the project yourself: this turn reads the project only, and agents do every change. Your tools "
                      + "(the app's, named mcp__illuminati__<name> in some CLIs): ledger_read, plan_update, dispatch, agent_status, agent_stop, "
                      + "read_report, step_diff, merge, ship.",
-                     "", "Goal: " + (ledger.goal.isEmpty ? "(none)" : line(ledger.goal, 600))]
-        for (n, done) in ledger.doneWhen.enumerated() { lines.append("Done when \(n + 1): " + line(done, 300)) }
+                     "", "Active work items:"]
+        if ledger.items.isEmpty { lines.append("(none)") }
         if let paused = ledger.paused { lines.append("Paused: " + paused) }
         if let main { lines.append("Main work tree: " + main) }
-        lines += ["", "Steps (id | state | title | scope | attempts | commit | last failure):"]
-        if ledger.steps.isEmpty { lines.append("(none)") }
-        for s in ledger.steps {
-            lines.append("\(s.id) | \(s.state.rawValue)\(s.stopping ? " (stopping)" : "") | \(line(s.title, 120)) | \(s.scope.joined(separator: ", ")) | \(s.attempts) | \(s.commit.map { String($0.prefix(9)) } ?? "-") | \(line(s.lastFailure ?? "-", 300))")
+        for item in ledger.items {
+            lines += ["", "\(item.id) (\(item.state.rawValue)) Goal: " + line(item.goal, 600)]
+            for (n, done) in item.doneWhen.enumerated() { lines.append("Done when \(n + 1): " + line(done, 300)) }
+            lines.append("Steps (id | state | title | scope | attempts | commit | last failure):")
+            for s in ledger.steps where s.item == item.id {
+                lines.append("\(s.id) | \(s.state.rawValue)\(s.stopping ? " (stopping)" : "") | \(line(s.title, 120)) | \(s.scope.joined(separator: ", ")) | \(s.attempts) | \(s.commit.map { String($0.prefix(9)) } ?? "-") | \(line(s.lastFailure ?? "-", 300))")
+            }
         }
         let decisions = ledger.decisions.suffix(10)
         if !decisions.isEmpty {
             lines += ["", "Recent decisions (oldest first):"]
-            for d in decisions { lines.append("- (\(d.by)) \(line(d.what, 200)) — \(line(d.why, 200))") }
+            for d in decisions { lines.append("- [\(d.item ?? "-")] (\(d.by)) \(line(d.what, 200)) — \(line(d.why, 200))") }
         }
         let unseen = ledger.events.filter { !$0.seen }
-        lines += ["", "New events since your last turn:"] + (unseen.isEmpty ? ["(none)"] : unseen.map { "- \($0.kind.rawValue)\($0.step.map { " " + $0 } ?? ""): \(line($0.text, 600))" })
+        lines += ["", "New events since your last turn:"] + (unseen.isEmpty ? ["(none)"] : unseen.map { "- \(eventLabel($0, ledger: ledger)): \(line($0.text, 600))" })
         lines += ["", "Rules:",
                   "- Answer questions and discussion directly. No plan_update is needed for conversation. When the user asks for work, "
-                  + "use plan_update to set or adjust the goal, done-when and steps, then dispatch.",
+                  + "use plan_update with new_item {goal, done_when} and add for each independent request. For follow-up work on an existing item, "
+                  + "give item (e.g. W2) with add, edit or drop. Never replace another request. Dispatch by globally unique step id.",
+                  "- If the user cancels a request, resolve running or review steps, then use plan_update with item, drop_item: true and why to archive without a push.",
                   "- Never give the user commands to run or ask the user to commit, test or push: agents change, commit and test, and ship pushes.",
                   "- Keep each step small, with a narrow scope (paths, folders ending in /, globs). Steps whose scopes do not overlap run "
-                  + "at the same time, each in its own work tree from the main HEAD: dispatch each of them. Overlapping ones are refused until the other is merged.",
+                  + "at the same time, each in its own work tree from the main HEAD: dispatch each of them. Overlapping ones, even across items, are refused until the other is merged.",
                   "- A main step (add {main: true}) works in the main work tree itself and runs alone: use it to finish uncommitted work "
                   + "left there (a work tree from HEAD cannot see it, and merge and ship refuse a main work tree with uncommitted changes) "
                   + "and for a small change that needs one step. Its agent commits on main and runs the full test; merge then marks it done.",
@@ -51,16 +56,18 @@ public enum CoordinatorBrief {
                   "- A step that failed twice cannot be handed out again: change the plan (a new, different step) instead.",
                   "- A step in review: read_report (and step_diff), then merge it (that makes it done), or plan_update edit {id, state: planned} "
                   + "with what to fix. Merge refuses files outside the scope; with conflicts, mark it planned and dispatch it again.",
-                  "- plan_update needs a why. The goal and done-when change only in a turn the user's message began.",
-                  "- Do not ask the user what you can decide. For an active plan, when every done-when is met and every step is done or dropped, "
-                  + "ship (it runs the full test and pushes only the SHA that passed). On success the plan moves to history. Report the result and stop.",
+                  "- plan_update needs a why. Create items or change their goal and done-when only in a turn the user's message began.",
+                  "- Do not ask the user what you can decide. When an item's done-when is met and all its steps are done or dropped, "
+                  + "call ship with its item id. This tests and pushes shared HEAD, including other merged work. Only that item moves to history. "
+                  + "Ship one at a time. On the result wake, report it and continue other work, including the next ready ship.",
                   "The whole plan: " + ledgerFile]
         return lines.joined(separator: "\n")
     }
 
     // The agent's message: one step, its scope and the goal it serves (the rules come with agentNote).
     public static func agent(_ step: LedgerStep, ledger: Ledger) -> String {
-        var text = "Goal of the plan: \(ledger.goal)\nStep \(step.id): \(step.title)\n\(step.brief)\n\nScope (change only these): "
+        let goal = ledger.items.first { $0.id == step.item }?.goal ?? ""
+        var text = "Goal of \(step.item): \(goal)\nStep \(step.id): \(step.title)\n\(step.brief)\n\nScope (change only these): "
             + (step.onMain ? "the whole repository" : step.scope.isEmpty ? "(none given: change nothing, report what you would change under outside)" : step.scope.joined(separator: ", "))
         if let failure = step.lastFailure, step.attempts > 0 { text += "\nThe last try failed: \(failure.prefix(600))" }
         if let tree = step.tree { text += "\nYou work in this step's own work tree (\(tree.path), branch \(tree.branch)); commit there. The main work tree is read only." }

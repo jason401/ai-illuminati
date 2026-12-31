@@ -1271,9 +1271,15 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   chat at its step's work tree).
   After real use (2026-12-31): `LedgerStep.main` and `init(…main:)` (a main step works in the main work tree; saved in the
   ledger), `CoordinatorChats.attachMain` (the chat side points its agent chat at the main work tree), `CoordinatorBrief.prompt(…main:)`
-  (the scheduler passes the main work tree's state), `nudgeMark`/`nudge`/`isNudge` (the scheduler's one reminder after a user's
-  message that changed nothing; the chat side lets it set the goal), `CoordinatorCenter.takeTrace` (the scheduler puts the tools a
-  coordinator turn was offered and called on its record).
+  (the scheduler passes the main work tree's state), `CoordinatorCenter.takeTrace` (the scheduler puts the tools a
+  coordinator turn was offered and called on its record). (`nudgeMark`/`nudge`/`isNudge` were removed with work items below.)
+  Work items (2026-12-31, one ongoing coordinator conversation): `WorkItem` (`id`, `goal`, `doneWhen`, `state`
+  active/shipping/shipped/dropped, `created`; written only inside the module) and `Ledger.items`, `LedgerStep.item` and
+  `init(…item:)`, `LedgerDecision.item` and `init(…item:)`: AIChat's CoordinatorDock shows each open item with its own goal,
+  progress and last decisions, and the scheduler names a step's item; `Ledger.anyStep(_:)`: a step's state also after its item
+  was shipped or dropped into the history, so ChatSidebar keeps showing an agent chat's finished step; `Ledger.goal` is now
+  read only (the goal of the only item, for single-goal callers); `CoordinatorBrief.eventLabel` (the scheduler's wake lists
+  events with the same label as the panel). `Ledger.doneWhen` was removed (each item has its own).
 - `ProjectRun` (the turn's capability: `init`, `nextAttempt`, `endAttempt`, `validate`, `checkpoint`, `setPlan`, `setAppStep`,
   `note`, `log`, the `on…` callbacks, `generation`, `attempt`, `deadline`, `committed`/`pushed`; `bigWork`: a retried, helped or hour-long split TODO, which the chat runs at a higher thinking level; `deferPush`/`pushWanted`: a project chat (plain or TODO) sets `deferPush`, git_push only asks, and the chat reads `pushWanted` at the turn's end; `reviewPending`: the chat says whether this turn's review was not requested yet, so git_push reminds the AI to call request_review first), `ProjectProcess` (`run`,
   `git`, `inspect`, `documents`, `Reply`), `ProjectCenter`, `ProjectApproval`, `ProjectRules` (`read`, `Part`),

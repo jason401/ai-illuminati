@@ -234,8 +234,15 @@ public final class CoordinatorLink: ToolProvider {
         guard let step = ledger.step(id) else { return "No step \(id)." }
         let running = ledger.steps.filter { $0.state == .running }
         if running.count >= Ledger.mostRunning { return "\(running.count) steps run already (at most \(Ledger.mostRunning)): hand this out after one ends." }
-        if let other = ledger.steps.first(where: { $0.id != id && ($0.state == .running || ($0.state == .review && $0.merged == nil)) && Scope.overlaps($0.scope, step.scope) }) {
-            return "\(other.id) (\(other.state.rawValue)) has an overlapping scope (\(other.scope.joined(separator: ", "))): steps that may change the same files run one after another. Hand \(id) out once \(other.id) is merged, or narrow the scopes."
+        for other in ledger.steps where other.id != id && (other.state == .running || (other.state == .review && other.merged == nil)) {
+            guard let (mine, theirs) = Scope.firstOverlap(step.scope, other.scope) else { continue }
+            if step.onMain || other.onMain {
+                let main = step.onMain ? id : other.id
+                return "\(main) works in the main work tree and runs alone (\(other.id) \(other.state.rawValue)). Dispatch \(id) after \(other.id) is merged."
+            }
+            let how = mine == theirs ? "is also in" : Scope.matches(mine, [theirs]) ? "is inside" : Scope.matches(theirs, [mine]) ? "contains" : "overlaps"
+            return "\(id)'s \(mine) \(how) \(other.id)'s \(theirs) (\(other.id) \(other.state.rawValue)): steps that may change the same files run one after another. "
+                + "Dispatch \(id) after \(other.id) is merged, or give later steps file-level scopes."
         }
         return nil
     }

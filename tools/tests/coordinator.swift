@@ -532,7 +532,7 @@ func testCoordinatorGuards() {
     try! f.store.update { try $0.move("S1", to: .running) }
     expect(!coordinatorFailed(f.call("plan_update", ["item": "W1", "edit": [["id": "S2", "scope": ["app/Bib/refs.bib"]]], "why": "inside S1's folder"])), "a planned step's scope changes")
     let second = f.call("dispatch", ["step": "S2"])
-    expect(coordinatorFailed(second) && coordinatorText(second).contains("S1") && coordinatorText(second).contains("overlapping"),
+    expect(coordinatorFailed(second) && coordinatorText(second).contains("S2's app/Bib/refs.bib is inside S1's app/Bib/ (S1 running)"),
            "a step whose scope overlaps a running one waits: \(coordinatorText(second))")
     expect(coordinatorFailed(f.call("plan_update", ["item": "W1", "edit": [["id": "S1", "title": "New"]], "why": "x"])), "a running step's text does not change")
     try! f.store.update { l in try l.move("S1", to: .failed); l.steps[0].attempts = Ledger.mostAttempts }
@@ -928,6 +928,22 @@ func testCoordinatorStrictMerge() {
     for (a, b, want) in overlaps where Scope.overlaps([a], [b]) != want || Scope.overlaps([b], [a]) != want { differ.append("\(a) ~ \(b)") }
     expect(differ.isEmpty, "the scope overlap table: \(differ)")
     expect(!Scope.overlaps([], ["app/"]), "an empty scope overlaps nothing")
+    let pair = Scope.firstOverlap(["tools/tests/"], ["docs/a.md", "tools/tests/coordinator.swift"])
+    expect(pair?.0 == "tools/tests/" && pair?.1 == "tools/tests/coordinator.swift", "firstOverlap names the pair: \(String(describing: pair))")
+    expect(Scope.firstOverlap(["tools/tests/a.swift", "docs/"], ["tools/tests/b.swift", "app/"]) == nil, "disjoint scopes have no pair")
+
+    // A coordinator agent's commit: files outside a running step's scope are named (merge will refuse them); a main step's never.
+    var steps = Ledger(project: "p", room: UUID())
+    steps.steps = [LedgerStep(id: "S4", title: "t", brief: "b", scope: ["tools/tests/coordinator.swift", "app/A/"])]
+    try! steps.move("S4", to: .running)
+    let running = steps.steps[0]
+    let committed = ["tools/tests/coordinator.swift", "app/A/x.swift", "tools/tests/mode2.swift", "README.md"]
+    expect(GitLink.outsideScope(committed, step: running) == ["tools/tests/mode2.swift", "README.md"], "outside files of a running step")
+    expect(GitLink.outsideScope(committed, step: LedgerStep(id: "S5", title: "t", brief: "b", scope: Ledger.mainScope, main: true)).isEmpty
+           && GitLink.outsideScope(committed, step: nil).isEmpty, "a main step or no step: no warning")
+    let warning = GitLink.scopeWarning(["tools/tests/mode2.swift", "README.md"]) ?? ""
+    expect(warning.contains("tools/tests/mode2.swift, README.md outside this step's scope: merge will refuse them. Revert them, or list them under outside: in your report.")
+           && GitLink.scopeWarning([]) == nil, "the commit warning: \(warning)")
 
     let base = coordinatorFolder("strict")
     let root = base.appendingPathComponent("repo"), origin = base.appendingPathComponent("origin.git")
@@ -1028,7 +1044,10 @@ func testCoordinatorScopeOverlap() {
     expect(!coordinatorFailed(f.call("dispatch", ["step": "S1"])), "S1 is handed out")
     expect(coordinatorFailed(f.call("ship", ["item": "W1"])) && !CoordinatorShip.running(f.project.groupKey), "running item cannot ship")
     let s2 = f.call("dispatch", ["step": "S2"])
-    expect(coordinatorFailed(s2) && coordinatorText(s2).contains("S1"), "S2 overlaps the running S1: \(coordinatorText(s2))")
+    expect(coordinatorFailed(s2) && coordinatorText(s2).contains("S2's app/A/x.swift is inside S1's app/A/ (S1 running)")
+           && coordinatorText(s2).contains("file-level scopes"), "S2 overlaps the running S1, and the refusal names both paths: \(coordinatorText(s2))")
+    expect(brief.contains("Never give a shared folder such as tools/tests/ or docs/ as a scope: list only the files the step will touch")
+           && brief.contains("tools/tests/title_center.swift"), "the rules ask for file-level scopes in shared folders")
     let s3 = f.call("dispatch", ["step": "S3"])
     expect(!coordinatorFailed(s3), "S3's scope is apart: it runs beside S1: \(coordinatorText(s3))")
     var ledger = f.store.load()!
@@ -1208,7 +1227,7 @@ func testCoordinatorMainStep() {
             let sent = call("dispatch", ["step": "S1"])
             if coordinatorFailed(sent) { note("dispatch S1: \(coordinatorText(sent))") }
             let beside = call("dispatch", ["step": "S2"])
-            if !coordinatorFailed(beside) || !coordinatorText(beside).contains("overlapping") { note("a step ran beside the main step: \(coordinatorText(beside))") }
+            if !coordinatorFailed(beside) || !coordinatorText(beside).contains("S1 works in the main work tree and runs alone") { note("a step ran beside the main step: \(coordinatorText(beside))") }
             return .success("S1 handed out.")
         }
         if ledger.step("S1")?.state == .review {

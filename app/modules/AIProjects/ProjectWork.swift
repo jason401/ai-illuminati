@@ -971,6 +971,21 @@ public final class GitLink: ToolProvider {
         _ = try pushVerified(binding, sha: sha, branch: branch, token: token)
         return (sha, branch)
     }
+    // The step a coordinator's agent turn works on (CoordinatorCenter's registration for its chat, then the ledger). nil: none.
+    static func coordinatorStep(_ run: ProjectRun) -> LedgerStep? {
+        guard let coordinated = run.coordinatorRun, let running = CoordinatorCenter.shared.registered(room: run.room), running.run == coordinated else { return nil }
+        return CoordinatorCenter.shared.store(project: running.project).load()?.step(running.step)
+    }
+    // Committed files the step's merge would refuse. A main step (its scope is everything) or no step: none.
+    static func outsideScope(_ files: [String], step: LedgerStep?) -> [String] {
+        guard let step, !step.onMain else { return [] }
+        return files.filter { !$0.isEmpty && !Scope.matches($0, step.scope) }
+    }
+    static func scopeWarning(_ outside: [String]) -> String? {
+        guard !outside.isEmpty else { return nil }
+        let names = outside.prefix(10).joined(separator: ", ") + (outside.count > 10 ? " and \(outside.count - 10) more" : "")
+        return "WARNING: \(names) outside this step's scope: merge will refuse them. Revert them, or list them under outside: in your report."
+    }
     private func execute(_ name: String, _ args: [String: Any], _ run: ProjectRun, _ generation: Int, app: Bool = false) throws -> String {
         func git(_ argv: [String], timeout: TimeInterval = 120) throws -> String { try run.validate(generation); return try ProjectWork.git(argv, root: run.binding.root, token: run.attempt, timeout: min(timeout, run.deadline.timeIntervalSinceNow)) }
         func clean() throws { guard try git(["status", "--porcelain"]).isEmpty else { throw ProjectError.make("Working tree is not clean; preserve edits and do not pull/switch/stash.") } }
@@ -998,6 +1013,13 @@ public final class GitLink: ToolProvider {
         }
         if run.coordinatorRun != nil && Self.notInSubRooms.contains(name) {
             throw ProjectError.make("A coordinator's agent has no \(name): commit only, then report; the coordinator ships after the full test.")
+        }
+        // A coordinator's agent hears now, not at the merge, that a file it committed is outside its step's scope. `list`: the Git
+        // command naming the commit's files (a merge of main: against main, what the step's merge would bring).
+        func outsideNote(_ list: [String]) -> String {
+            guard run.coordinatorRun != nil, let step = Self.coordinatorStep(run), let out = try? git(list),
+                  let warning = Self.scopeWarning(Self.outsideScope(out.split(separator: "\0").map(String.init), step: step)) else { return "" }
+            return "\n" + warning
         }
         switch name {
         case "git_status": return try git(["status", "--short", "--branch"])
@@ -1027,10 +1049,10 @@ public final class GitLink: ToolProvider {
                 let unmerged = try git(["diff", "--name-only", "--diff-filter=U"])
                 guard unmerged.isEmpty else { throw ProjectError.make("These files still have conflicts; resolve and include them: " + unmerged.replacingOccurrences(of: "\n", with: ", ")) }
                 let result = try git(["commit", "--no-edit", "-m", message])
-                run.committed = true; return result
+                run.committed = true; return result + outsideNote(["diff", "-z", "--name-only", "--no-renames", "HEAD^2", "HEAD"])
             }
             let result = try git(["add", "--"] + paths) + "\n" + git(["commit", "--only", "-m", message, "--"] + paths)
-            run.committed = true; return result
+            run.committed = true; return result + outsideNote(["diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", "--no-renames", "HEAD"])
         case "git_push":
             let branch = try git(["branch", "--show-current"])
             guard Self.pushable(branch) else { throw ProjectError.make("Push supports main or a feature/fix/codex branch. Use the publish tool for stable.") }

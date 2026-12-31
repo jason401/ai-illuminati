@@ -49,6 +49,8 @@ public enum CoordinatorBrief {
                   "- Never give the user commands to run or ask the user to commit, test or push: agents change, commit and test, and ship pushes.",
                   "- Keep each step small, with a narrow scope (paths, folders ending in /, globs). Steps whose scopes do not overlap run "
                   + "at the same time, each in its own work tree from the main HEAD: dispatch each of them. Overlapping ones, even across items, are refused until the other is merged.",
+                  "- Never give a shared folder such as tools/tests/ or docs/ as a scope: list only the files the step will touch. When a step "
+                  + "creates a new file, name it in the scope and the brief (e.g. tools/tests/title_center.swift).",
                   "- A main step (add {main: true}) works in the main work tree itself and runs alone: use it to finish uncommitted work "
                   + "left there (a work tree from HEAD cannot see it, and merge and ship refuse a main work tree with uncommitted changes) "
                   + "and for a small change that needs one step. Its agent commits on main and runs the full test; merge then marks it done.",

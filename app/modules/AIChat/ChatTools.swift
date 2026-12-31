@@ -163,6 +163,7 @@ extension Discussion {
         ProjectChats.list = { ChatLink.shared.conversations().map(\.projectSummary) }
         DelegateLink.shared.host = self
         CoordinatorChatsApp.link(self)
+        OpenRoomTools.shared.host = self
         CoordinatorCenter.shared.onFinished = { [weak self] in self?.coordinators.agentFinished($0) }
         CoordinatorCenter.shared.onGate = { [weak self] project in DispatchQueue.main.async { self?.coordinators.gateEnded(project: project) } }
         ProjectCenter.shared.preapproved = { DelegateLink.shared.preapproved($0) }

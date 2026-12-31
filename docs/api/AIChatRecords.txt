@@ -122,6 +122,31 @@ RoomDocuments | enum RoomDocuments
 RoomDocuments.directory(_:) | static func directory(_ id: UUID) -> URL
 RoomDocuments.extensions | static let extensions: Set<String>
 RoomDocuments.keepDropped(_:room:) | static func keepDropped(_ urls: [URL], room: UUID) throws -> [URL]
+RoomLog | final class RoomLog
+RoomLog.add(_:) | @discardableResult func add(_ post: RoomPost) throws -> RoomPost
+RoomLog.at(_:) | static func at(_ folder: URL) -> RoomLog
+RoomLog.posts | var posts: [RoomPost] { get }
+RoomLog.url | let url: URL
+RoomPost | struct RoomPost
+RoomPost.Kind | enum Kind
+RoomPost.Kind.answer | case answer
+RoomPost.Kind.init(rawValue:) | init?(rawValue: String)
+RoomPost.Kind.note | case note
+RoomPost.Kind.order | case order
+RoomPost.Kind.tell | case tell
+RoomPost.Kind.user | case user
+RoomPost.account | var account: String?
+RoomPost.at | var at: Date
+RoomPost.by | var by: String
+RoomPost.failed | var failed: Bool?
+RoomPost.id | var id: Int
+RoomPost.init(from:) | init(from decoder: any Decoder) throws
+RoomPost.init(id:at:kind:by:account:text:order:to:seat:failed:) | init(id: Int = 0, at: Date = Date(), kind: RoomPost.Kind, by: String, account: String? = nil, text: String, order: Int? = nil, to: String? = nil, seat: UUID? = nil, failed: Bool? = nil)
+RoomPost.kind | var kind: RoomPost.Kind
+RoomPost.order | var order: Int?
+RoomPost.seat | var seat: UUID?
+RoomPost.text | var text: String
+RoomPost.to | var to: String?
 SyncOrigin | struct SyncOrigin
 SyncOrigin.chat | var chat: UUID
 SyncOrigin.contentAt | var contentAt: Date

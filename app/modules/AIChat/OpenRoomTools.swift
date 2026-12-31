@@ -1,0 +1,254 @@
+import Foundation
+import AIAccounts
+import AIChatRecords
+import AIRuntime
+import AIWorkspace
+import AIProjects
+
+// The tools of blank rooms (docs/OPEN_ROOM_PLAN.md). The coordinator chat, while it answers: who can work, the rooms, orders
+// and reading what came of them; none of them changes the project. An agent, while it works on an order: read and post in its
+// room, take a copy's branch into the main folder, push. The switch off, or any other chat: none.
+public final class OpenRoomTools: ToolProvider {
+    public static let shared = OpenRoomTools()
+    weak var host: Discussion?
+    public var active: Bool { CoordinatorCenter.openRooms || !SeatRuns.shared.isEmpty }
+    public func tools() -> [[String: Any]] { [] }
+    static let lead: Set<String> = ["agents", "rooms", "room_open", "order", "order_tell", "order_stop", "room_read", "room_diff", "plan_write", "mistake_note"]
+    static let agent: Set<String> = ["room_read", "room_post", "merge", "push"]
+    static let limit = 20_000
+
+    private func main<T>(_ work: () throws -> T) rethrows -> T { Thread.isMainThread ? try work() : try DispatchQueue.main.sync(execute: work) }
+
+    // The coordinator chat answering this very message.
+    private func leads(_ context: ToolContext) -> Bool {
+        guard CoordinatorCenter.openRooms, context.origin == .member, let turn = context.turn else { return false }
+        return main {
+            guard let host, let chat = host.conversations.first(where: { $0.id == context.room }), chat.coordinatorOf != nil,
+                  !host.stoppingRooms.contains(chat.id), let last = chat.turns.last else { return false }
+            return last.id == turn && last.answeredAt == nil
+        }
+    }
+    // The agent working on its order now.
+    private func seat(_ context: ToolContext) -> SeatRuns.Run? {
+        guard context.origin == .member, let run = SeatRuns.shared.run(seat: context.room), ProjectWork.run(for: context) != nil else { return nil }
+        return run
+    }
+
+    public func tools(context: ToolContext) -> [[String: Any]] {
+        let string: [String: Any] = ["type": "string"], strings: [String: Any] = ["type": "array", "items": string]
+        let number: [String: Any] = ["type": "integer"], numbers: [String: Any] = ["type": "array", "items": number]
+        func tool(_ name: String, _ description: String, _ props: [String: Any] = [:], _ required: [String] = []) -> [String: Any] {
+            ["name": name, "description": description, "inputSchema": ["type": "object", "properties": props, "required": required, "additionalProperties": false]]
+        }
+        if leads(context) {
+            main { host?.openRooms.trace(context.room, "blank room tools listed") }
+            return [
+                tool("agents", "The AIs you can order: usage left, their models, what they work on now, and which ones the automatic pick may take."),
+                tool("rooms", "Your blank rooms: subject, who worked there, the last answer, whether someone works now."),
+                tool("room_open", "Open a new blank room.", ["title": string], ["title"]),
+                tool("order", "Give an order in a room. Only text is needed (and a room, or new_room with a title). The agents answer in the room; you are woken once when all orders of this answer have ended.",
+                     ["room": ["type": "string", "description": "R1, R2, …"], "new_room": ["type": "string", "description": "A title: opens this room and gives the order there"],
+                      "text": ["type": "string", "description": "What to do, how far to go and what to answer. The agent never saw this chat."],
+                      "to": ["type": "array", "items": string, "description": "Who, by name (an AI, its kind or a model) or \"auto\"; one entry per agent. Left out: one, picked by usage"],
+                      "except": ["type": "array", "items": string, "description": "AIs an automatic pick leaves out"],
+                      "model": ["type": "string", "description": "A model id from agents, for the AIs named in to"], "effort": string,
+                      "where": ["type": "string", "description": "main (default): the project's main folder. copy: a new copy (work tree) for each agent. own: the copy that agent already has in this room. #N: the folder order N's agent worked in"],
+                      "see": ["type": "string", "description": "all (default): the room's posts. order: only this order, not the room. Or post numbers, e.g. \"3,7\""],
+                      "rounds": ["type": "integer", "description": "How many times they answer each other (default 1). It ends early when nobody has more to add"],
+                      "after": ["type": "array", "items": number, "description": "Orders that must end first. If one failed, this does not start"]], ["text"]),
+                tool("order_tell", "Say something to the agents of a running order without stopping them.", ["order": number, "text": string], ["order", "text"]),
+                tool("order_stop", "Stop an order. What its agents changed so far stays in the folder; say in the next order (after: [this one]) whether to keep or undo it.", ["order": number], ["order"]),
+                tool("room_read", "Read posts of a room: the newest, by number, or those containing a text.", ["room": string, "posts": numbers, "query": string, "last": number], ["room"]),
+                tool("room_diff", "What an order changed, from Git: its folder's HEAD when it started against the folder now, uncommitted changes too. Others who worked in the same folder are in it as well. mode: diff (default), stat, log. Cut at \(Self.limit) characters.",
+                     ["order": number, "mode": ["type": "string", "enum": ["diff", "stat", "log"]], "paths": strings], ["order"]),
+                tool("plan_write", "Your notes for large work (goal, parts, what is done). Replaces the last ones; you get them in every turn.", ["text": string], ["text"]),
+                tool("mistake_note", "One line about something that went wrong because of an order, so it is not repeated.", ["text": string], ["text"]),
+            ]
+        }
+        if let run = seat(context) {
+            let read = run.see == .order ? [] : [tool("room_read", "Read posts of this room: the newest, by number, or those containing a text.", ["posts": numbers, "query": string, "last": number])]
+            return read + [
+                tool("room_post", "Post something in the room while you still work, only when others need it now. Your answer is posted by itself.", ["text": string], ["text"]),
+                tool("merge", "Only when your order says to merge: take the commits of a copy's branch into the branch checked out in the project's main folder. With conflicts nothing is merged and the files are named.",
+                     ["order": ["type": "integer", "description": "The order whose copy to merge"], "branch": ["type": "string", "description": "Or the copy's branch"]]),
+                tool("push", "Only when your order says to push: push the branch checked out in the project's main folder as it is. Never stable, never force."),
+            ]
+        }
+        return []
+    }
+
+    static func reply(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": false] }
+    static func failure(_ text: String) -> [String: Any] { ["content": [["type": "text", "text": text]], "isError": true] }
+    private static func text(_ arguments: [String: Any], _ key: String) -> String { (arguments[key] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    private static func int(_ value: Any?) -> Int? { value as? Int ?? (value as? Double).map(Int.init) ?? (value as? String).flatMap { Int($0.trimmingCharacters(in: CharacterSet(charactersIn: "# "))) } }
+    private static func ints(_ value: Any?) -> [Int] { (value as? [Any])?.compactMap(int) ?? int(value).map { [$0] } ?? [] }
+    private static func list(_ value: Any?) -> [String] { ((value as? [Any])?.compactMap { $0 as? String } ?? (value as? String).map { [$0] } ?? []).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
+
+    public func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
+        do {
+            if Self.lead.contains(name), leads(context) {
+                do {
+                    let text = try coordinate(name, arguments, context)
+                    main { host?.openRooms.trace(context.room, name + " → ok") }
+                    return Self.reply(text)
+                } catch {
+                    main { host?.openRooms.trace(context.room, name + " → " + OpenRoomBrief.line(error.localizedDescription, 160)) }
+                    throw error
+                }
+            }
+            if Self.agent.contains(name), let run = seat(context) { return Self.reply(try work(name, arguments, context, run)) }
+            return Self.failure("\(name) works only in a coordinator chat or a blank room's agent while it answers.")
+        } catch { return Self.failure(error.localizedDescription) }
+    }
+
+    private func coordinate(_ name: String, _ arguments: [String: Any], _ context: ToolContext) throws -> String {
+        let chat = context.room
+        if name == "room_diff" { return try diff(arguments, chat) }   // Git, off the main thread
+        return try main {
+            guard let host, let store = host.openRooms.store(coordinator: chat) else { throw MaterialReader.error("The chats are not ready.") }
+            let rooms = host.openRooms
+            func room(_ key: String) throws -> Conversation {
+                guard let found = rooms.room(key, coordinator: chat) else {
+                    throw MaterialReader.error("No room \"\(key)\". Rooms: " + (rooms.rooms(chat).map(OpenRooms.name).joined(separator: ", ")) + ".")
+                }
+                return found
+            }
+            switch name {
+            case "agents": return agents(host, chat, store.book)
+            case "rooms":
+                let list = rooms.rooms(chat).map(rooms.roomLine)
+                return list.isEmpty ? "No rooms yet." : list.joined(separator: "\n")
+            case "room_open": return "Opened " + OpenRooms.name(host.conversation(try rooms.openRoom(coordinator: chat, title: Self.text(arguments, "title")))) + "."
+            case "order":
+                var ask = OpenRooms.Ask()
+                ask.text = Self.text(arguments, "text"); ask.to = Self.list(arguments["to"]); ask.except = Self.list(arguments["except"])
+                ask.model = Self.text(arguments, "model").isEmpty ? nil : Self.text(arguments, "model")
+                ask.effort = Self.text(arguments, "effort").isEmpty ? nil : Self.text(arguments, "effort")
+                ask.rounds = Self.int(arguments["rounds"]) ?? 1; ask.after = Self.ints(arguments["after"])
+                switch Self.text(arguments, "where").lowercased() {
+                case "", "main": ask.place = .main
+                case "copy": ask.place = .copy
+                case "own": ask.place = .own
+                case let other:
+                    guard let n = Self.int(other) else { throw MaterialReader.error("where is main, copy, own or #N.") }
+                    ask.place = .of(n)
+                }
+                switch Self.text(arguments, "see").lowercased() {
+                case "", "all": ask.see = arguments["see"] is [Any] ? .posts(Self.ints(arguments["see"])) : .all
+                case "order": ask.see = .order
+                case let other:
+                    let ids = other.split(whereSeparator: { ", ".contains($0) }).compactMap { Self.int(String($0)) }
+                    guard !ids.isEmpty else { throw MaterialReader.error("see is all, order or post numbers.") }
+                    ask.see = .posts(ids)
+                }
+                // Everything about the order is understood before a new room is opened for it.
+                guard !ask.text.isEmpty else { throw MaterialReader.error("An order needs a text.") }
+                for who in ask.to + ask.except { _ = try rooms.slot(who, coordinator: chat) }
+                let new = Self.text(arguments, "new_room"), key = Self.text(arguments, "room")
+                guard !new.isEmpty || !key.isEmpty else { throw MaterialReader.error("Give a room (R1, …) or new_room with a title.") }
+                let id = new.isEmpty ? try room(key).id : try rooms.openRoom(coordinator: chat, title: new)
+                let order = try rooms.order(ask, room: id, coordinator: chat, batch: context.turn)
+                let who = order.runs.map { $0.name + ($0.error.map { ": " + $0 } ?? "") }.joined(separator: ", ")
+                return "Order #\(order.id) in \(OpenRooms.name(host.conversation(id))): \(order.state.rawValue)\(who.isEmpty ? "" : " (" + who + ")"). Send other orders now, or end this answer; you are woken when they have ended."
+            case "order_tell":
+                guard let id = Self.int(arguments["order"]), !Self.text(arguments, "text").isEmpty else { throw MaterialReader.error("Give the order's number and a text.") }
+                return try rooms.tell(id, Self.text(arguments, "text"), coordinator: chat)
+            case "order_stop":
+                guard let id = Self.int(arguments["order"]) else { throw MaterialReader.error("Give the order's number.") }
+                try rooms.stop(id, coordinator: chat)
+                return "Order #\(id) is stopping. Its edits so far stay in the folder. An order with after: [\(id)] starts once it has stopped."
+            case "room_read": return Self.read(OpenRooms.log(try room(Self.text(arguments, "room")).id).posts, arguments)
+            case "plan_write":
+                try store.update { $0.plan = Self.text(arguments, "text") }
+                return "Saved."
+            default:
+                guard !Self.text(arguments, "text").isEmpty else { throw MaterialReader.error("Give one line.") }
+                try store.noteMistake(Self.text(arguments, "text"))
+                return "Noted."
+            }
+        }
+    }
+
+    private func agents(_ host: Discussion, _ chat: UUID, _ book: OrderBook) -> String {
+        let off = ChatPicks.autoOff(host.model)
+        let lines = host.openRooms.agents(chat).map { account -> String in
+            let busy = book.orders.filter { $0.runs.contains { $0.account == account.id && $0.state == .running } }.map { "#\($0.id)" }
+            let models = ChatModelChoices.listed(account).map(\.id)
+            let usage = host.model.latestUsage[account.id].map { "\(Int(min($0.leftNow ?? 100, 100)))% left (\(AutoPick.usageLine($0)))" } ?? "usage not read"
+            return "- \(host.label(account)) (\(account.provider.title)): \(usage)"
+                + (off.contains(account.id) ? "; only when named" : "") + (busy.isEmpty ? "" : "; working on " + busy.joined(separator: ", "))
+                + (models.isEmpty ? "" : "; models: " + models.joined(separator: ", "))
+        }
+        return lines.isEmpty ? "No AI is signed in for this chat." : lines.joined(separator: "\n")
+    }
+
+    static func read(_ all: [RoomPost], _ arguments: [String: Any]) -> String {
+        let ids = ints(arguments["posts"]), query = text(arguments, "query"), last = max(1, int(arguments["last"]) ?? 10)
+        let found = !ids.isEmpty ? all.filter { ids.contains($0.id) }
+            : Array((query.isEmpty ? all : all.filter { $0.text.localizedCaseInsensitiveContains(query) || $0.by.localizedCaseInsensitiveContains(query) }).suffix(last))
+        guard !found.isEmpty else { return "No such posts (\(all.count) in the room)." }
+        let whole = found.map { OpenRoomBrief.post($0, limit) }.joined(separator: "\n\n")
+        return whole.count > limit * 2 ? String(whole.prefix(limit * 2)) + "\n… (cut; ask for fewer posts)" : whole
+    }
+
+    private func diff(_ arguments: [String: Any], _ chat: UUID) throws -> String {
+        guard let id = Self.int(arguments["order"]), let order = main({ host?.openRooms.store(coordinator: chat)?.book.order(id) }) else { throw MaterialReader.error("No such order.") }
+        let paths = Self.list(arguments["paths"]), mode = Self.text(arguments, "mode")
+        guard paths.allSatisfy({ !$0.hasPrefix("-") && !$0.hasPrefix("/") && !$0.split(separator: "/").contains("..") }) else { throw MaterialReader.error("Paths are relative to the project, inside it.") }
+        var parts: [String] = []
+        for run in order.runs {
+            guard let base = run.base, let root = run.root else { parts.append("\(run.name): never started."); continue }
+            let args = mode == "log" ? ["log", "--oneline", "--no-color", base + "..HEAD"] : ["diff", "--no-color", "--no-ext-diff", "--no-textconv"] + (mode == "stat" ? ["--stat"] : []) + [base]
+            let out = try ProjectProcess.git(args + (paths.isEmpty ? [] : ["--"] + paths), root: root)
+            let new = mode == "log" ? "" : try ProjectProcess.git(["ls-files", "--others", "--exclude-standard"], root: root)
+            parts.append("\(run.name) in \(run.branch.map { "copy \($0)" } ?? "the main folder") since \(base.prefix(9)):\n" + (out.isEmpty ? "(no changes in tracked files)" : out)
+                         + (new.isEmpty ? "" : "\nNew files not in Git: " + new.split(separator: "\n").prefix(50).joined(separator: ", ")))
+        }
+        let text = parts.joined(separator: "\n\n")
+        return text.count > Self.limit ? String(text.prefix(Self.limit)) + "\n… (cut; give paths to see the rest)" : text
+    }
+
+    private func work(_ name: String, _ arguments: [String: Any], _ context: ToolContext, _ run: SeatRuns.Run) throws -> String {
+        guard let live = ProjectWork.run(for: context) else { throw MaterialReader.error("This answer has ended.") }
+        switch name {
+        case "room_read":
+            let posts = OpenRooms.log(run.room).posts
+            switch run.see {
+            case .order: throw MaterialReader.error("This order is answered without reading the room.")
+            case .posts(let ids): return Self.read(posts.filter { ids.contains($0.id) }, arguments)
+            case .all: return Self.read(posts, arguments)
+            }
+        case "room_post":
+            let text = Self.text(arguments, "text")
+            guard !text.isEmpty else { throw MaterialReader.error("Give a text.") }
+            let by = main { context.asker.flatMap { host?.label($0) } } ?? "AI"
+            let post = try OpenRooms.log(run.room).add(RoomPost(kind: .note, by: by, account: context.asker?.id, text: text, order: run.order, seat: context.room))
+            main { host?.openRooms.noted(run.room) }
+            return "Posted as #\(post.id)."
+        case "merge":
+            let (project, tree) = try main { () -> (ProjectBinding, SubWork.Tree) in
+                guard let host, let room = host.conversations.first(where: { $0.id == run.room })?.openRoom,
+                      let project = host.openRooms.project(coordinator: room.coordinator) else { throw MaterialReader.error("The room is gone.") }
+                let branch = Self.text(arguments, "branch")
+                let named = Self.int(arguments["order"]).flatMap { host.openRooms.store(project.groupKey).book.order($0) }?.runs.compactMap(\.branch) ?? []
+                let trees = host.conversations.compactMap { $0.seatOf?.tree }
+                guard let tree = trees.first(where: { !branch.isEmpty ? $0.branch == branch : named.contains($0.branch) }) else { throw MaterialReader.error("No copy of that order or branch. Give order or branch.") }
+                if branch.isEmpty && Set(named).count > 1 { throw MaterialReader.error("That order made several copies; give the branch: \(named.joined(separator: ", ")).") }
+                return (project, tree)
+            }
+            let sha = try ProjectProcess.git(["rev-parse", "refs/heads/" + tree.branch], root: project.root)
+            let left = (try? ProjectProcess.git(["status", "--porcelain"], root: tree.path)) ?? ""
+            let result = try SubWork.merge(project, tree, sha: sha, owned: [], reported: true, allowDirty: true, token: live.attempt)
+            let note = left.isEmpty ? "" : " The copy still has uncommitted changes, which are not part of it."
+            guard let merged = result.merged else { return "Nothing was merged: \(tree.branch) conflicts with the main folder's branch in \(result.conflicts.joined(separator: ", "))." + note }
+            return "Merged \(tree.branch) (\(sha.prefix(9))); the main folder is now at \(merged.prefix(9))." + note
+        default:
+            guard let project = main({ () -> ProjectBinding? in
+                guard let host, let room = host.conversations.first(where: { $0.id == run.room })?.openRoom else { return nil }
+                return host.openRooms.project(coordinator: room.coordinator)
+            }) else { throw MaterialReader.error("The room is gone.") }
+            let pushed = try GitLink.pushCurrent(project, token: live.attempt)
+            return "Pushed \(pushed.branch) at \(pushed.sha)."
+        }
+    }
+}

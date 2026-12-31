@@ -12,6 +12,11 @@ public final class CoordinatorCenter: ObservableObject {
     public static let enabledKey = "coordinatorEnabled"
     public static var enabled: Bool { UserDefaults.app.bool(forKey: enabledKey) }
 
+    // Settings ▸ Collaboration ▸ "Blank rooms (experimental)" (docs/OPEN_ROOM_PLAN.md): the coordinator gives orders in blank
+    // rooms (AIChat OpenRooms) instead of handing out the ledger's steps. Off by default; needs the coordinator on.
+    public static let openRoomsKey = "openRoomsEnabled"
+    public static var openRooms: Bool { enabled && UserDefaults.app.bool(forKey: openRoomsKey) }
+
     public struct Running: Equatable {
         public var run: UUID
         public var room: UUID

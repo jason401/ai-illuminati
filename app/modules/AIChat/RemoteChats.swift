@@ -756,7 +756,7 @@ public enum RemoteChats {
                               config: [String: String] = [:]) -> (id: UUID?, reason: String?) {
         guard d.isHost else { return (nil, L("이 Mac에서는 새 대화를 만들 수 없어요.", "Cannot start a chat on this Mac.")) }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty else { return (nil, L("보낼 내용이 없어요.", "Nothing to send.")) }
-        guard d.runningRooms.count < Discussion.maxRunning else {
+        guard d.answeringCount < Discussion.maxRunning else {
             return (nil, L("동시에 \(Discussion.maxRunning)개 대화까지 답할 수 있어요. 하나가 끝나면 보낼 수 있어요.",
                            "Up to \(Discussion.maxRunning) chats can answer at once. Send when one finishes."))
         }
@@ -823,7 +823,7 @@ public enum RemoteChats {
             return L("한 메시지에 4장, 한 대화에 200장까지 첨부할 수 있습니다.", "Attach up to 4 images per message and 200 per chat.")
         }
         let running = d.runningRooms.contains(room)
-        if !running, d.runningRooms.count >= Discussion.maxRunning {
+        if !running, d.answeringCount >= Discussion.maxRunning {
             return L("동시에 \(Discussion.maxRunning)개 대화까지 답할 수 있어요. 하나가 끝나면 보낼 수 있어요.",
                      "Up to \(Discussion.maxRunning) chats can answer at once. Send when one finishes.")
         }

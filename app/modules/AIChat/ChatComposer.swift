@@ -31,11 +31,14 @@ struct ChatComposer<Model: ChatSettings>: View {
     private func meetingBar(_ link: MeetingLink) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "person.3").foregroundColor(.secondary)
-            Text(discussion.current.coordinatorAgent != nil ? L("Coordinator의 에이전트 대화 · 읽기 전용", "Coordinator's agent chat · read only")
+            Text(discussion.current.seatOf != nil ? L("백지 방 에이전트의 작업 기록 · 읽기 전용", "A blank room agent's work · read only")
+                 : discussion.current.coordinatorAgent != nil ? L("Coordinator의 에이전트 대화 · 읽기 전용", "Coordinator's agent chat · read only")
                  : discussion.current.agentOf != nil ? L("에이전트 기록 · 읽기 전용", "Agent record · read only")
                  : L("회의 기록 · 읽기 전용", "Meeting record · read only")).font(.system(size: 13)).foregroundColor(.secondary)
             Spacer()
-            if discussion.conversations.contains(where: { $0.id == link.room }) {
+            if let seat = discussion.current.seatOf, discussion.conversations.contains(where: { $0.id == seat.room }) {
+                Button(L("← 백지 방으로", "← Back to the room")) { discussion.open(seat.room) }.buttonStyle(.link).font(.system(size: 13))
+            } else if discussion.conversations.contains(where: { $0.id == link.room }) {
                 Button(L("← 원래 채팅으로", "← Back to the chat")) {
                     discussion.open(link.room); discussion.navigation.jumpTurn = link.turn; discussion.navigation.jumpCount += 1
                 }
@@ -468,7 +471,7 @@ struct ChatComposer<Model: ChatSettings>: View {
                 if !queued.isEmpty {
                     Button(discussion.running ? L("멈추고 지금 보내기", "Stop and send now") : L("지금 보내기", "Send now")) { discussion.sendQueueNow() }
                         .buttonStyle(.link).font(.system(size: 12))
-                        .disabled(discussion.stopping || (!discussion.running && discussion.runningRooms.count >= Discussion.maxRunning))
+                        .disabled(discussion.stopping || (!discussion.running && discussion.answeringCount >= Discussion.maxRunning))
                 }
             }
             ForEach(steering, id: \.message.id) { pair in
@@ -533,7 +536,7 @@ struct ChatComposer<Model: ChatSettings>: View {
             .background(!discussion.canSend
                         ? Color.secondary.opacity(0.3) : Color.accentColor, in: Circle())
             .accessibilityLabel(L("보내기", "Send"))
-            .help(discussion.runningRooms.count >= Discussion.maxRunning
+            .help(discussion.answeringCount >= Discussion.maxRunning
                   ? L("동시에 \(Discussion.maxRunning)개 대화까지 답할 수 있어요. 하나가 끝나면 보낼 수 있어요.",
                       "Up to \(Discussion.maxRunning) chats can answer at once. Send when one finishes.")
                   : L("전송 (Enter)", "Send (Enter)"))

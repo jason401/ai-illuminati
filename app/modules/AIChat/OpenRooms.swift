@@ -1,0 +1,586 @@
+import Foundation
+import AIAccounts
+import AIChatRecords
+import AILocalization
+import AIRuntime
+import AIWorkspace
+import AIProjects
+
+// Blank rooms (docs/OPEN_ROOM_PLAN.md): the coordinator gives orders, agents do them and answer in a room they share.
+// One chat still answers once at a time: each agent works in a hidden chat of its own (a seat), so its session, usage and
+// account rules are the app's usual ones, and its answer is posted in the room's record (RoomLog).
+// The app only runs, records and tells facts. It does not sort messages, limit how many work, lock the project, test,
+// review, push or ask for approval by itself: the coordinator orders what is to be done. Main thread, on the host Discussion.
+final class OpenRooms: ObservableObject {
+    private weak var host: Discussion?
+    static var gatherDelay: TimeInterval = 1
+    static var retryDelay: TimeInterval = 60
+    static var launchDelay: TimeInterval = 30
+    @Published private(set) var books: [String: OrderBook] = [:]   // by project, for the screens
+    @Published private(set) var posted = 0                         // posts so far: an open room redraws
+    private var stores: [String: OrderStore] = [:]
+    private var wanted: Set<UUID> = []            // coordinator chats to wake once they are free
+    private var gathering = false
+    private var shown: [UUID: [Int]] = [:]        // results in the coordinator's open turn
+    private var failures: [UUID: Int] = [:]       // its woken turns that failed in a row
+    private var timers: [UUID: UUID] = [:]
+    private var preparing: Set<UUID> = []         // runs whose folder is being made
+    private var traces: [UUID: [String]] = [:]
+
+    init(host: Discussion) { self.host = host }
+
+    // MARK: Rooms
+
+    func project(coordinator: UUID) -> ProjectBinding? {
+        guard let chat = host?.conversations.first(where: { $0.id == coordinator }), chat.coordinatorOf != nil else { return nil }
+        return chat.workspace?.project
+    }
+    func store(_ project: String) -> OrderStore {
+        if let store = stores[project] { return store }
+        let store = OrderStore(project: project, folder: CoordinatorCenter.shared.store(project: project).folder)
+        store.onChange = { [weak self] in self?.books[project] = $0 }
+        stores[project] = store
+        return store
+    }
+    func store(coordinator: UUID) -> OrderStore? { project(coordinator: coordinator).map { store($0.groupKey) } }
+    // The screens read a project's orders before anything changed them.
+    func load(coordinator: UUID) {
+        guard let store = store(coordinator: coordinator), books[store.project] == nil else { return }
+        books[store.project] = store.book
+    }
+    static func log(_ room: UUID) -> RoomLog { RoomLog.at(ChatFolders.folder(room).deletingLastPathComponent()) }
+
+    func rooms(_ coordinator: UUID) -> [Conversation] {
+        (host?.conversations ?? []).filter { $0.openRoom?.coordinator == coordinator }.sorted { ($0.openRoom?.number ?? 0) < ($1.openRoom?.number ?? 0) }
+    }
+    func room(_ name: String, coordinator: UUID) -> Conversation? {
+        let key = name.trimmingCharacters(in: .whitespaces).uppercased()
+        return rooms(coordinator).first { "R\($0.openRoom!.number)" == key || "\($0.openRoom!.number)" == key }
+    }
+    static func name(_ room: Conversation) -> String { "R\(room.openRoom?.number ?? 0) \(room.title)" }
+
+    func openRoom(coordinator: UUID, title: String) throws -> UUID {
+        guard let host, let project = project(coordinator: coordinator), let store = store(coordinator: coordinator) else { throw MaterialReader.error("No coordinator chat.") }
+        let parent = host.conversation(coordinator)
+        let number = max(store.book.nextRoom, (rooms(coordinator).compactMap(\.openRoom?.number).max() ?? 0) + 1)
+        try store.update { $0.nextRoom = number + 1 }
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let room = host.addProjectChat(project, title: title.isEmpty ? L("백지 방", "Blank room") : title, open: false, lock: parent.enterpriseLock)
+        host.change(room, save: true) { c in
+            c.openRoom = OpenRoomLink(coordinator: coordinator, number: number)
+            c.meetingOf = MeetingLink(room: coordinator, turn: parent.turns.last?.id ?? UUID())   // folded under it, deleted with it
+        }
+        return room
+    }
+    // A post an agent wrote with its tool, from any thread.
+    func noted(_ room: UUID) { posted += 1; host?.change(room, save: true) { $0.updatedAt = Date() } }
+
+    func working(_ room: UUID) -> Bool { books.values.contains { $0.orders.contains { $0.room == room && $0.state == .running } } }
+    func busy(coordinator: UUID) -> Bool { store(coordinator: coordinator)?.book.orders.contains { $0.coordinator == coordinator && !$0.state.ended } == true }
+
+    @discardableResult
+    private func post(_ room: UUID, _ post: RoomPost) -> RoomPost? {
+        let saved = try? Self.log(room).add(post)
+        if saved != nil { noted(room) }
+        return saved
+    }
+
+    // MARK: Who
+
+    private func accounts(_ coordinator: UUID) -> [Account] {
+        guard let host else { return [] }
+        let lock = host.lock(of: coordinator)
+        return host.model.accounts.filter { $0.isCloud && Enterprise.permits($0, lock: lock) && host.model.latestUsage[$0.id]?.needsLogin != true }
+    }
+    func agents(_ coordinator: UUID) -> [Account] { accounts(coordinator) }
+
+    // A name as the coordinator or the user wrote it: an account, its kind ("Claude") or a model ("Opus"). Several fit: by usage.
+    func slot(_ name: String, coordinator: UUID) throws -> RoomOrder.Slot {
+        guard let host else { throw MaterialReader.error("The chats are not ready.") }
+        let key = name.trimmingCharacters(in: CharacterSet(charactersIn: "@ \n")).lowercased(), able = accounts(coordinator)
+        if key.isEmpty || key == "auto" || key == "자동" { return .init(account: nil) }
+        func best(_ list: [Account]) -> Account? { list.count < 2 ? list.first : AutoPick.choose(list, usage: host.model.latestUsage, lock: nil, current: nil, rank: .resetPace) ?? list.first }
+        if let exact = able.first(where: { $0.id.lowercased() == key || host.label($0).lowercased() == key || $0.name.lowercased() == key }) { return .init(account: exact.id) }
+        if let kind = best(able.filter { host.label($0).lowercased().contains(key) || $0.provider.title.lowercased() == key }) { return .init(account: kind.id) }
+        func model(_ account: Account) -> String? { ChatModelChoices.listed(account).first { $0.id.lowercased() == key || $0.title.lowercased().contains(key) }?.id }
+        if let account = best(able.filter { model($0) != nil }) { return .init(account: account.id, model: model(account)) }
+        throw MaterialReader.error("No AI called \"\(name)\" can work here. Available: \(able.map(host.label).joined(separator: ", ")).")
+    }
+
+    // Who an automatic pick may take: AIs turned off for automatic picks stay out, as everywhere in the app.
+    private func automatic(_ order: RoomOrder) -> Set<String> {
+        guard let host else { return [] }
+        let off = ChatPicks.autoOff(host.model)
+        return Set(accounts(order.coordinator).map(\.id)).subtracting(off).subtracting(order.except)
+    }
+
+    private func seats(_ room: UUID) -> [Conversation] { (host?.conversations ?? []).filter { $0.seatOf?.room == room } }
+    private func account(of seat: Conversation) -> String? { seat.configuration?.lastSoloAccountID ?? seat.configuration?.soloAccountID }
+    private func idle(_ seat: Conversation) -> Bool { host?.runningRooms.contains(seat.id) == false && SeatRuns.shared.run(seat: seat.id) == nil }
+
+    // MARK: Orders
+
+    struct Ask {
+        var to: [String] = [], except: [String] = [], model: String?, effort: String?
+        var text = "", place = RoomOrder.Place.main, see = RoomOrder.See.all, rounds = 1, after: [Int] = []
+    }
+
+    // Posts an order and starts it once what it waits for has ended. Throws only when it cannot be understood or saved.
+    @discardableResult
+    func order(_ ask: Ask, room: UUID, coordinator: UUID, batch: UUID? = nil, byUser: Bool = false) throws -> RoomOrder {
+        guard let host, let store = store(coordinator: coordinator), host.conversations.contains(where: { $0.id == room }) else { throw MaterialReader.error("No such room.") }
+        let text = ask.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw MaterialReader.error("An order needs a text.") }
+        var slots = try (ask.to.isEmpty ? ["auto"] : ask.to).map { try slot($0, coordinator: coordinator) }
+        if let model = ask.model { for i in slots.indices where slots[i].model == nil { slots[i].model = model } }
+        if ask.model != nil, slots.contains(where: { $0.account == nil }) { throw MaterialReader.error("A model needs the AI it belongs to: name it in to.") }
+        let except = try ask.except.flatMap { name -> [String] in
+            let key = name.lowercased(), kind = accounts(coordinator).filter { $0.provider.title.lowercased() == key }
+            return try kind.isEmpty ? [slot(name, coordinator: coordinator).account].compactMap { $0 } : kind.map(\.id)
+        }
+        let book = store.book, id = book.nextOrder
+        for n in ask.after where book.order(n) == nil { throw MaterialReader.error("No order #\(n) to wait for.") }
+        if case .of(let n) = ask.place, book.order(n) == nil { throw MaterialReader.error("No order #\(n) whose folder to use.") }
+        var order = RoomOrder(id: id, room: room, coordinator: coordinator, text: text, slots: slots)
+        order.byUser = byUser; order.told = byUser; order.except = except; order.effort = ask.effort
+        order.place = ask.place; order.see = ask.see; order.rounds = max(1, ask.rounds); order.after = ask.after; order.batch = batch
+        try store.update { $0.nextOrder = id + 1; $0.orders.append(order) }
+        let to = slots.map { s in s.account.flatMap { id in host.model.accounts.first { $0.id == id } }.map(host.label) ?? L("자동", "auto") }.joined(separator: ", ")
+        post(room, RoomPost(kind: .order, by: byUser ? L("나", "You") : "Coordinator", text: text, order: id, to: to))
+        startReady(store)
+        return store.book.order(id) ?? order
+    }
+
+    private func change(_ store: OrderStore, _ id: Int, _ edit: (inout RoomOrder) -> Void) {
+        try? store.update { b in if let i = b.orders.firstIndex(where: { $0.id == id }) { edit(&b.orders[i]) } }
+    }
+
+    // Starts every order whose earlier ones have ended. One that failed leaves nothing to go on from: the later order fails
+    // too and the coordinator is told. A stopped one was stopped on purpose: the order after it is the new one.
+    private func startReady(_ store: OrderStore) {
+        for order in store.book.orders where order.state == .waiting {
+            guard store.book.order(order.id)?.state == .waiting else { continue }
+            let before = order.after.compactMap { store.book.order($0) }
+            if before.contains(where: { !$0.state.ended }) { continue }
+            if let failed = before.first(where: { $0.state == .failed }) {
+                post(order.room, RoomPost(kind: .note, by: "AI Illuminati", text: L("#\(failed.id) 지시가 실패해서 #\(order.id)는 시작하지 않았어요.", "Order #\(order.id) did not start: #\(failed.id) failed."), order: order.id))
+                finish(store, order.id, .failed)
+                continue
+            }
+            launch(store, order)
+        }
+    }
+
+    // Picks who works and in which seat, saves that, makes the copies off the main thread and starts the turns.
+    private func launch(_ store: OrderStore, _ order: RoomOrder) {
+        guard let host, let project = project(coordinator: order.coordinator) else { return finish(store, order.id, .failed) }
+        var runs: [RoomOrder.Run] = [], taken = Set<UUID>(), used = Set<String>(), copies: [(run: UUID, seat: UUID)] = []
+        let all = seats(order.room)
+        // Before the automatic picks, so those take someone else.
+        for slot in order.slots { if let account = slot.account { used.insert(account) } }
+        for (n, slot) in order.slots.enumerated() {
+            var run = RoomOrder.Run(account: slot.account, model: slot.model)
+            var wantedTree: SubWork.Tree?, inMain = order.place == .main, lost = false
+            if case .of(let other) = order.place {
+                let work = store.book.order(other)?.runs.first
+                wantedTree = work?.seat.flatMap { id in host.conversations.first { $0.id == id } }?.seatOf?.tree
+                inMain = wantedTree == nil; lost = inMain && work?.branch != nil
+            }
+            func fits(_ seat: Conversation) -> Bool {
+                guard idle(seat), !taken.contains(seat.id) else { return false }
+                if let wantedTree { return seat.seatOf?.tree == wantedTree }
+                return order.place == .copy ? false : inMain ? seat.seatOf?.tree == nil : seat.seatOf?.tree != nil
+            }
+            if order.round > 1, order.runs.indices.contains(n), let seat = order.runs[n].seat {
+                // The next round of a discussion: the same AI in the same seat.
+                run.account = order.runs[n].account; run.model = order.runs[n].model; run.seat = seat
+                run.branch = order.runs[n].branch; run.root = order.runs[n].root
+            } else if run.account == nil {
+                // Work that goes on in a room stays with its last AI while that has usage left; else by usage (AccountRule).
+                // More agents than AIs: one AI may do several, each in its own seat.
+                let everyone = automatic(order), may = everyone.subtracting(used).isEmpty ? everyone : everyone.subtracting(used)
+                let last = all.filter { fits($0) && account(of: $0).map(may.contains) == true }.max { $0.updatedAt < $1.updatedAt }.flatMap(account)
+                run.account = AutoPick.choose(host.model.accounts.filter { may.contains($0.id) }, usage: host.model.latestUsage, lock: nil, current: last, rank: .resetPace)?.id
+                if let picked = run.account { used.insert(picked) }
+            }
+            guard let account = run.account.flatMap({ id in host.model.accounts.first { $0.id == id } }) else {
+                run.state = .failed; run.name = L("자동", "auto")
+                run.error = L("지금 일할 수 있는 AI가 없어요 (사용량 또는 로그인).", "No AI can work now (usage or sign-in).")
+                runs.append(run); continue
+            }
+            run.name = host.label(account)
+            if let spent = ChosenSpent.check(account.id, accounts: host.model.accounts, usage: host.model.latestUsage, lock: nil) {
+                run.state = .failed
+                run.error = L("사용량이 없어요. \(ChatTime.stamp(spent.resets))에 풀려요.", "Out of usage until \(ChatTime.stamp(spent.resets)).")
+                runs.append(run); continue
+            }
+            if lost {
+                run.state = .failed; run.error = L("그 지시가 일한 복사본이 없어요.", "The copy that order worked in is gone.")
+                runs.append(run); continue
+            }
+            if run.seat == nil {
+                let known = all.filter { fits($0) && self.account(of: $0) == account.id }.max { $0.updatedAt < $1.updatedAt }
+                // An AI's earlier seat remembers the room, so an answer without the room (`see`) gets a new one, in the same folder.
+                let seat = (order.see == .all ? known?.id : nil)
+                    ?? newSeat(order, project: project, name: run.name, tree: wantedTree ?? known?.seatOf?.tree)
+                run.seat = seat
+                if !inMain && host.conversation(seat).seatOf?.tree == nil { copies.append((run.id, seat)) }
+            }
+            taken.insert(run.seat!)
+            runs.append(run)
+        }
+        change(store, order.id) { $0.state = .running; $0.runs = runs }
+        guard store.book.order(order.id)?.runs == runs else { return }   // not saved: nothing starts
+        for run in runs where run.state == .failed { fail(store, order, run) }
+        let live = runs.filter { $0.state == .running }, trees = live.map { run in run.seat.flatMap { host.conversation($0).seatOf?.tree } }
+        guard !live.isEmpty else { return settle(store, order.id) }
+        preparing.formUnion(live.map(\.id))
+        // Git may take a while for a new copy; the main folder's uncommitted changes stay out of it (the agent is told).
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            for (run, known) in zip(live, trees) {
+                var tree = known, problem: String?, binding: ProjectBinding?, base: String?
+                do {
+                    if tree == nil, copies.contains(where: { $0.run == run.id }) {
+                        tree = try SubWork.create(project, split: "room-\(order.room.uuidString.prefix(8).lowercased())-\(run.id.uuidString.prefix(8).lowercased())", n: 1, allowDirty: true)
+                    }
+                    if let tree { binding = try ProjectProcess.inspect(tree.path) }
+                    base = try ProjectProcess.git(["rev-parse", "HEAD"], root: tree?.path ?? project.root)
+                } catch { problem = error.localizedDescription }
+                DispatchQueue.main.async { self?.begin(store, order.id, run.id, project: project, tree: tree, binding: binding, base: base, problem: problem) }
+            }
+        }
+    }
+
+    private func newSeat(_ order: RoomOrder, project: ProjectBinding, name: String, tree: SubWork.Tree?) -> UUID {
+        guard let host else { return UUID() }
+        let parent = host.conversation(order.coordinator)
+        let seat = host.addProjectChat(project, title: "R\(host.conversation(order.room).openRoom?.number ?? 0) · \(name)", open: false, lock: parent.enterpriseLock)
+        host.change(seat, save: true) { c in
+            c.seatOf = SeatLink(room: order.room, tree: tree)
+            c.meetingOf = MeetingLink(room: order.coordinator, turn: parent.turns.last?.id ?? UUID())
+        }
+        return seat
+    }
+
+    // One agent's turn: its folder, who answers, the message, then a plain work turn marked as a seat's (RunPolicy .seat).
+    private func begin(_ store: OrderStore, _ id: Int, _ runID: UUID, project: ProjectBinding, tree: SubWork.Tree?, binding: ProjectBinding?, base: String?, problem: String?) {
+        preparing.remove(runID)
+        guard let host, let order = store.book.order(id), var run = order.runs.first(where: { $0.id == runID }), let seat = run.seat else { return }
+        // Kept also when it was stopped meanwhile, so a copy just made is never lost.
+        if let tree { host.change(seat, save: true) { $0.seatOf?.tree = tree } }
+        guard run.state == .running else { return }
+        let chats = CoordinatorChatsApp(host: host)
+        var why = problem
+        if why == nil, !(binding.map { chats.attach(room: seat, tree: $0, project: project) } ?? chats.attachMain(room: seat, project: project)) {
+            why = L("작업 폴더를 연결하지 못했어요.", "Could not use the work folder.")
+        }
+        run.base = base; run.root = tree?.path ?? project.root; run.branch = tree?.branch
+        change(store, id) { o in if let i = o.runs.firstIndex(where: { $0.id == runID }) { o.runs[i].base = run.base; o.runs[i].root = run.root; o.runs[i].branch = run.branch; o.runs[i].begun = true } }
+        if let why { return runEnded(store, id, runID, .failed, error: why) }
+        let posts = Self.log(order.room).posts, link = host.conversation(seat).seatOf
+        let allowed: Set<String> = order.slots.first(where: { $0.account == run.account }) != nil ? [run.account!] : automatic(order).union([run.account!])
+        let fullAuto = host.conversation(order.coordinator).workspace?.fullAuto
+        var config = host.configuration(of: seat)
+        config.mode = 0; config.memberIDs = [run.account!]; config.leadID = run.account; config.soloAccountID = run.account
+        config.lastSoloAccountID = run.account; config.model = run.model; config.effort = order.effort
+        host.change(seat, save: true) { c in c.configuration = config; c.workspace?.fullAuto = fullAuto; c.seatOf?.seen = posts.last?.id ?? 0 }
+        let brief = OpenRoomBrief.agent(order, room: Self.name(host.conversation(order.room)), posts: posts, seen: link?.seen ?? 0, seat: seat, run: run)
+        SeatRuns.shared.begin(.init(id: runID, order: id, room: order.room, allowed: allowed, copy: tree != nil, see: order.see, upTo: posts.last?.id ?? 0), seat: seat)
+        if let why = host.startTurn(room: seat, question: brief, forced: .work, extra: OpenRoomBrief.agentNote) {
+            SeatRuns.shared.end(seat: seat, run: runID)
+            runEnded(store, id, runID, .failed, error: why)
+        }
+    }
+
+    // An agent's turn ended (RunScheduler.runFinished, after its place is free): its answer goes to the room.
+    func seatEnded(_ seat: UUID, run runID: UUID) {
+        guard let host, let live = SeatRuns.shared.run(seat: seat), live.id == runID else { return }
+        // The room or its chat was deleted meanwhile.
+        guard let chat = host.conversations.first(where: { $0.id == seat }), let coordinator = host.conversations.first(where: { $0.id == live.room })?.openRoom?.coordinator,
+              let store = store(coordinator: coordinator), let turn = chat.turns.last else { return SeatRuns.shared.end(seat: seat, run: runID) }
+        let more = (chat.queued ?? []).map(\.text)
+        if !more.isEmpty { host.change(seat, save: true) { $0.queued = nil } }
+        let end = CoordinatorChatsApp(host: host).ended(room: seat)
+        // Said while it worked but not read by then (order_tell): the same order goes on with it.
+        if case .text(let text) = end, !more.isEmpty, store.book.order(live.order)?.state == .running {
+            answer(live, seat: seat, turn: turn, text: text)
+            if host.startTurn(room: seat, question: more.joined(separator: "\n\n"), forced: .work, extra: OpenRoomBrief.agentNote) == nil { return }
+        }
+        SeatRuns.shared.end(seat: seat, run: runID)
+        settleSeat(store, live.order, runID, live, seat: seat, turn: turn, end: end)
+    }
+
+    private func settleSeat(_ store: OrderStore, _ id: Int, _ runID: UUID, _ live: SeatRuns.Run, seat: UUID, turn: ChatTurn, end: CoordinatorTurnEnd) {
+        switch end {
+        case .text(let text):
+            let saved = answer(live, seat: seat, turn: turn, text: text)
+            // Another AI took over when the first ran out of usage: the order says who did it.
+            if let account = saved?.account, let by = saved?.by {
+                change(store, id) { o in if let i = o.runs.firstIndex(where: { $0.id == runID }) { o.runs[i].account = account; o.runs[i].name = by } }
+            }
+            runEnded(store, id, runID, .done, post: saved?.id, error: saved == nil ? "The answer could not be saved in the room; open the agent's work to read it." : nil)
+        case .stopped:
+            let partial = turn.final ?? turn.partial ?? ""
+            let saved = post(live.room, RoomPost(kind: .answer, by: turn.finalBy ?? host?.conversation(seat).title ?? "", text: L("(멈춤) ", "(stopped) ") + partial, order: id, seat: seat, failed: true))
+            runEnded(store, id, runID, .stopped, post: saved?.id)
+        case .usageLimit: runEnded(store, id, runID, .failed, error: turn.error ?? L("사용량이 떨어졌어요.", "Out of usage."))
+        case .error(let why): runEnded(store, id, runID, .failed, error: turn.orderNote ?? why)
+        case .busy, .none: runEnded(store, id, runID, .failed, error: turn.error ?? L("답이 없어요.", "No answer."))
+        }
+    }
+
+    @discardableResult
+    private func answer(_ live: SeatRuns.Run, seat: UUID, turn: ChatTurn, text: String) -> RoomPost? {
+        let by = turn.finalBy ?? host?.conversation(seat).title ?? ""
+        let account = host?.model.accounts.first { host?.label($0) == by }?.id
+        return post(live.room, RoomPost(kind: .answer, by: by, account: account, text: text, order: live.order, seat: seat))
+    }
+
+    private func fail(_ store: OrderStore, _ order: RoomOrder, _ run: RoomOrder.Run) {
+        post(order.room, RoomPost(kind: .answer, by: run.name, account: run.account, text: run.error ?? "", order: order.id, seat: run.seat, failed: true))
+    }
+
+    private func runEnded(_ store: OrderStore, _ id: Int, _ runID: UUID, _ state: RoomOrder.State, post: Int? = nil, error: String? = nil) {
+        guard let order = store.book.order(id), let old = order.runs.first(where: { $0.id == runID }), old.state == .running else { return }
+        change(store, id) { o in
+            guard let i = o.runs.firstIndex(where: { $0.id == runID }) else { return }
+            o.runs[i].state = state; o.runs[i].post = post; o.runs[i].error = error
+        }
+        if state == .failed, let run = store.book.order(id)?.runs.first(where: { $0.id == runID }) { fail(store, order, run) }
+        settle(store, id)
+    }
+
+    // Every agent of the round ended: the next round, or the order is over.
+    private func settle(_ store: OrderStore, _ id: Int) {
+        guard let order = store.book.order(id), order.state == .running, order.runs.allSatisfy({ $0.state.ended }) else { return }
+        let done = order.runs.filter { $0.state == .done }
+        if order.round < order.rounds, done.count > 1, !order.runs.contains(where: { $0.state == .stopped }) {
+            let posts = Self.log(order.room).posts
+            let quiet = done.allSatisfy { run in posts.first { $0.id == run.post }?.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix(OpenRoomBrief.nothing) == true }
+            if !quiet {
+                // Who dropped out stays out: the slots and runs of those who answered.
+                change(store, id) { o in
+                    let keep = o.runs.indices.filter { o.runs[$0].state == .done }
+                    o.slots = keep.compactMap { o.slots.indices.contains($0) ? o.slots[$0] : nil }; o.runs = keep.map { o.runs[$0] }
+                    o.round += 1
+                }
+                if let next = store.book.order(id), next.round > order.round { return launch(store, next) }
+            }
+        }
+        finish(store, id, order.runs.contains { $0.state == .stopped } ? .stopped : done.isEmpty ? .failed : .done)
+    }
+
+    private func finish(_ store: OrderStore, _ id: Int, _ state: RoomOrder.State) {
+        change(store, id) { $0.state = state; $0.ended = Date() }
+        startReady(store)
+        if let coordinator = store.book.order(id)?.coordinator, !news(store, coordinator).isEmpty { wake(coordinator) }
+    }
+
+    // MARK: Telling and stopping
+
+    // Said to the agents working on an order without stopping them: read during the answer where the AI can (Claude), else
+    // right after it, as the same order's next turn. Returns who reads it when.
+    func tell(_ id: Int, _ text: String, coordinator: UUID, byUser: Bool = false) throws -> String {
+        guard let host, let store = store(coordinator: coordinator), let order = store.book.order(id) else { throw MaterialReader.error("No order #\(id).") }
+        guard !order.state.ended else { throw MaterialReader.error("Order #\(id) has ended (\(order.state.rawValue)); give a new order.") }
+        if order.state == .waiting {
+            change(store, id) { $0.text += "\n\n" + text }
+            post(order.room, RoomPost(kind: .tell, by: byUser ? L("나", "You") : "Coordinator", text: text, order: id))
+            return "Order #\(id) has not started; this was added to it."
+        }
+        let live = order.runs.filter { $0.state == .running }
+        post(order.room, RoomPost(kind: .tell, by: byUser ? L("나", "You") : "Coordinator", text: text, order: id, to: live.map(\.name).joined(separator: ", ")))
+        let said = "[From the \(byUser ? "user" : "coordinator") while you work on order #\(id). Take it into account from here on; it changes the order where they differ.]\n" + text
+        return live.compactMap { run in run.seat.map { run.name + (host.scheduler.tell(said, room: $0) ? ": reads it during its work" : ": reads it when its current answer ends, then goes on") } }.joined(separator: "; ")
+    }
+
+    // The coordinator stops an order: its half-done edits stay in the folder. It knows, so this does not wake it.
+    func stop(_ id: Int, coordinator: UUID, byUser: Bool = false) throws {
+        guard let host, let store = store(coordinator: coordinator), let order = store.book.order(id) else { throw MaterialReader.error("No order #\(id).") }
+        guard !order.state.ended else { return }
+        change(store, id) { $0.told = true }
+        if order.state == .waiting { return finish(store, id, .stopped) }
+        for run in order.runs where run.state == .running {
+            if let seat = run.seat, SeatRuns.shared.run(seat: seat)?.id == run.id {
+                if byUser { host.stoppingRooms.insert(seat) }
+                host.runToken(seat)?.cancel()
+            } else { runEnded(store, id, run.id, .stopped) }   // its folder is still being made
+        }
+    }
+
+    // The Stop button of a coordinator chat (RunScheduler.stop, the panel): everything it ordered.
+    func stopAll(coordinator: UUID) {
+        guard let store = store(coordinator: coordinator) else { return }
+        wanted.remove(coordinator); timers[coordinator] = nil
+        // The waiting ones first, so none starts when the one before it stops.
+        let open = store.book.orders.filter { $0.coordinator == coordinator && !$0.state.ended }
+        for order in open.filter({ $0.state == .waiting }) + open.filter({ $0.state == .running }) { try? stop(order.id, coordinator: coordinator, byUser: true) }
+        try? store.update { b in for i in b.orders.indices where b.orders[i].coordinator == coordinator { b.orders[i].told = true } }
+    }
+
+    // MARK: The user in a room
+
+    // Written straight in a blank room: to a named AI it is an order without the coordinator; else the coordinator gets it.
+    func userSays(_ text: String, to: String?, room: UUID) -> String? {
+        guard let host, let coordinator = host.conversation(room).openRoom?.coordinator else { return L("방을 찾지 못했어요.", "Room not found.") }
+        if let to {
+            do { try order(Ask(to: [to], text: text), room: room, coordinator: coordinator, byUser: true); return nil }
+            catch { return error.localizedDescription }
+        }
+        guard (try? Self.log(room).add(RoomPost(kind: .user, by: L("나", "You"), text: text))) != nil else { return L("저장하지 못했어요.", "Could not save it.") }
+        noted(room)
+        let said = L("[\(Self.name(host.conversation(room))) 방에서] ", "[In room \(Self.name(host.conversation(room)))] ") + text
+        if host.runningRooms.contains(coordinator) { host.enqueue(QueuedMessage(text: said), room: coordinator); return nil }
+        return host.startTurn(room: coordinator, question: said)
+    }
+
+    // MARK: The coordinator's turns
+
+    // Ended orders it has not read, once every order sent with them has ended too.
+    private func news(_ store: OrderStore, _ coordinator: UUID) -> [RoomOrder] {
+        let mine = store.book.orders.filter { $0.coordinator == coordinator }
+        return mine.filter { order in
+            order.state.ended && !order.told && !mine.contains { !$0.state.ended && $0.batch == order.batch && order.batch != nil }
+        }
+    }
+
+    func wake(_ coordinator: UUID) { wanted.insert(coordinator); gather() }
+    private func gather() {
+        guard !gathering else { return }
+        gathering = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.gatherDelay) { [weak self] in
+            guard let self else { return }
+            self.gathering = false
+            for room in self.wanted { self.startWake(room) }
+        }
+    }
+    private func startWake(_ coordinator: UUID) {
+        guard let host, CoordinatorCenter.openRooms, let store = store(coordinator: coordinator) else { wanted.remove(coordinator); return }
+        let ended = news(store, coordinator)
+        guard !ended.isEmpty else { wanted.remove(coordinator); return }
+        if host.runningRooms.contains(coordinator) { return }   // chatEnded wakes it
+        guard host.hasWorkSlot else { return later(coordinator, Self.retryDelay) }
+        wanted.remove(coordinator); timers[coordinator] = nil
+        let lines = ended.map { "#\($0.id) \($0.state.rawValue) (\($0.runs.map(\.name).joined(separator: ", ")))" }
+        if host.startTurn(room: coordinator, question: CoordinatorBrief.wakeMark + " " + lines.joined(separator: " · "), forced: .one) != nil { later(coordinator, Self.retryDelay) }
+    }
+    private func later(_ coordinator: UUID, _ delay: TimeInterval) {
+        let ticket = UUID()
+        timers[coordinator] = ticket
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.timers[coordinator] == ticket else { return }
+            self.timers[coordinator] = nil
+            self.wake(coordinator)
+        }
+    }
+
+    // startTurn of a coordinator chat: everything it must know, made again for each turn.
+    func brief(coordinator: UUID, question: String) -> String {
+        guard let store = store(coordinator: coordinator), let project = project(coordinator: coordinator) else { return "" }
+        if !CoordinatorBrief.isWake(question) { failures[coordinator] = 0 }
+        let orders = store.book.orders.filter { $0.coordinator == coordinator }, ended = news(store, coordinator)
+        shown[coordinator] = ended.map(\.id)
+        var facts = OpenRoomBrief.Facts()
+        facts.results = ended.map { result($0) }
+        facts.working = orders.filter { !$0.state.ended }.map(status)
+        facts.rooms = rooms(coordinator).suffix(30).map(roomLine)
+        facts.recent = orders.filter { $0.state.ended && !ended.contains($0) }.suffix(8).map { "#\($0.id) \($0.state.rawValue)\($0.byUser ? " (given by the user)" : ""), \(roomTag($0.room)): \(OpenRoomBrief.line($0.text, 160))" }
+        facts.plan = store.book.plan
+        facts.main = Self.mainState(project.root)
+        facts.mistakes = Array(store.mistakes.suffix(20))
+        facts.folder = store.folder.path
+        return OpenRoomBrief.coordinator(facts)
+    }
+
+    private func roomTag(_ room: UUID) -> String { host?.conversations.first { $0.id == room }.map { "R\($0.openRoom?.number ?? 0)" } ?? "(deleted room)" }
+    func roomLine(_ room: Conversation) -> String {
+        let posts = Self.log(room.id).posts, who = NSOrderedSet(array: posts.filter { $0.kind == .answer }.map(\.by)).array as? [String] ?? []
+        return "\(Self.name(room)) — \(posts.count) posts\(who.isEmpty ? "" : ", with " + who.joined(separator: ", "))\(working(room.id) ? ", working now" : "")"
+            + (posts.last { $0.kind == .answer }.map { "; last answer #\($0.id): " + OpenRoomBrief.line($0.text, 160) } ?? "")
+    }
+    func status(_ order: RoomOrder) -> String {
+        let minutes = Int(Date().timeIntervalSince(order.at) / 60)
+        let who = order.runs.filter { $0.state == .running }.map { run -> String in
+            let turn = run.seat.flatMap { host?.conversation($0).turns.last }
+            return run.name + (run.branch.map { " in copy \($0)" } ?? " in the main folder") + (turn?.activity.map { ", now: " + OpenRoomBrief.line($0, 100) } ?? "")
+        }
+        return "#\(order.id) \(roomTag(order.room)) \(order.state == .waiting ? "waits for " + order.after.map { "#\($0)" }.joined(separator: ", ") : "\(who.joined(separator: "; ")), \(minutes) min")"
+            + ": " + OpenRoomBrief.line(order.text, 200)
+    }
+    private func result(_ order: RoomOrder) -> String {
+        let posts = Self.log(order.room).posts, each = max(2000, 16_000 / max(1, order.runs.count))
+        var text = "Order #\(order.id) \(order.state.rawValue) in \(roomTag(order.room)): \(OpenRoomBrief.line(order.text, 300))"
+        for run in order.runs {
+            text += "\n- \(run.name)\(run.branch.map { " (copy: branch \($0))" } ?? "") \(run.state.rawValue)"
+            if let error = run.error { text += ": " + OpenRoomBrief.line(error, 600) }
+            if let post = posts.first(where: { $0.id == run.post }) { text += ", post #\(post.id):\n" + OpenRoomBrief.cut(post.text, each) }
+        }
+        return text
+    }
+    static func mainState(_ root: String) -> String? {
+        guard let status = try? ProjectProcess.git(["status", "--porcelain", "--untracked-files=normal"], root: root),
+              let head = try? ProjectProcess.git(["log", "-1", "--format=%h %s"], root: root) else { return nil }
+        let branch = (try? ProjectProcess.git(["branch", "--show-current"], root: root)) ?? ""
+        let lines = status.split(whereSeparator: \.isNewline).map(String.init)
+        return "\(branch) at \(OpenRoomBrief.line(head, 100)); " + (lines.isEmpty ? "nothing uncommitted"
+            : "\(lines.count) uncommitted file(s): " + lines.prefix(8).map { String($0.dropFirst(3)) }.joined(separator: ", ") + (lines.count > 8 ? ", …" : "") + " (not in new copies)")
+    }
+
+    func trace(_ coordinator: UUID, _ line: String) { traces[coordinator, default: []].append(line) }
+
+    // A run ended in a chat that is no seat (RunScheduler.runFinished): the coordinator read its results, or a wake may start now.
+    func chatEnded(_ room: UUID) {
+        guard let host else { return }
+        if CoordinatorCenter.openRooms, let store = store(coordinator: room), let index = host.conversation(room).turns.indices.last {
+            let turn = host.conversation(room).turns[index], read = shown.removeValue(forKey: room) ?? []
+            if let lines = traces.removeValue(forKey: room) { host.changeTurn(room, index, save: true) { $0.projectLog = ($0.projectLog ?? []) + lines } }
+            if turn.error == nil && turn.final != nil {
+                failures[room] = 0
+                if !read.isEmpty { try? store.update { b in for i in b.orders.indices where read.contains(b.orders[i].id) { b.orders[i].told = true } } }
+                if !news(store, room).isEmpty { wanted.insert(room) }
+            } else if turn.stoppedBy == nil, !news(store, room).isEmpty {
+                // Its own usage ran out: at the reset. Another failure: once more, then it waits for the user.
+                let count = (failures[room] ?? 0) + 1
+                failures[room] = count
+                if let error = turn.error, ModelFailures.isOutOfUsage(.failed(error)) {
+                    let soon = Discussion.usableAgain(host.model.accounts.filter(\.isCloud), usage: host.model.latestUsage) ?? Date().addingTimeInterval(900)
+                    later(room, max(Self.retryDelay, soon.timeIntervalSinceNow + 5))
+                } else if count < 2 { later(room, Self.retryDelay) }
+            }
+        }
+        if !wanted.isEmpty { gather() }
+    }
+
+    // MARK: Restart
+
+    func recoverAtLaunch(after delay: TimeInterval = launchDelay) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.recover() }
+    }
+    // Orders left running when the app quit: an answer that was finished is posted, anything else failed with the app. No
+    // order is started again by itself; the coordinator reads what happened and decides.
+    func recover() {
+        guard let host, CoordinatorCenter.openRooms else { return }
+        for chat in host.conversations where chat.coordinatorOf != nil {
+            guard let store = store(coordinator: chat.id) else { continue }
+            for order in store.book.orders where order.coordinator == chat.id && order.state == .running {
+                for run in order.runs where run.state == .running {
+                    if preparing.contains(run.id) { continue }
+                    if let seat = run.seat, SeatRuns.shared.run(seat: seat)?.id == run.id { continue }
+                    if let seat = run.seat, let saved = host.conversations.first(where: { $0.id == seat }), let turn = saved.turns.last, turn.coordinatorRunID == run.id,
+                       turn.answeredAt != nil, case .text(let text) = CoordinatorChatsApp(host: host).ended(room: seat) {
+                        if saved.queued != nil { host.change(seat, save: true) { $0.queued = nil } }
+                        let live = SeatRuns.Run(id: run.id, order: order.id, room: order.room, allowed: [], copy: run.branch != nil, see: order.see, upTo: 0)
+                        // Posted already when the app quit between the post and the save.
+                        let had = Self.log(order.room).posts.last { $0.seat == seat && $0.order == order.id && $0.text == text }
+                        runEnded(store, order.id, run.id, .done, post: (had ?? answer(live, seat: seat, turn: turn, text: text))?.id)
+                    } else {
+                        runEnded(store, order.id, run.id, .failed, error: L("일하는 중에 앱이 꺼졌어요. 고치던 파일은 폴더에 그대로 있어요.", "The app quit while it worked. Its edits so far are still in the folder."))
+                    }
+                }
+                settle(store, order.id)
+            }
+            startReady(store)
+            if !news(store, chat.id).isEmpty { wake(chat.id) }
+        }
+    }
+}

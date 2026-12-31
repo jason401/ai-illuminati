@@ -68,7 +68,7 @@ assert s.find('ToolHub.shared.start()') < s.find('ExternalMCP.shared.start()') a
 hub = Path('app/macos/ToolHub.swift').read_text()
 order = re.search(r'static var appProviders: \[ToolProvider\] \{ \[(.*?)\] \}', hub).group(1).replace(' ', '').split(',')
 assert order == ['GitLink.shared', 'PlanLink.shared', 'GoalLink.shared', 'PeerLink.shared', 'ConveneLink.shared', 'DelegateLink.shared', 'ChatLink.shared',
-                 'MemoryLink.shared', 'ProjectMakerLink.shared', 'TaskLink.shared', 'TodoAddLink.shared', 'CoordinatorLink.shared', 'StorageLink.shared', 'PictureLink.shared', 'ExternalMCP.shared', 'MendeleyTools.shared', 'SkillLink.shared', 'AskLink.shared', 'JobLink.shared', 'AssistantTools.shared', 'AssistantFiles.shared'], order
+                 'MemoryLink.shared', 'ProjectMakerLink.shared', 'TaskLink.shared', 'TodoAddLink.shared', 'CoordinatorLink.shared', 'OpenRoomTools.shared', 'StorageLink.shared', 'PictureLink.shared', 'ExternalMCP.shared', 'MendeleyTools.shared', 'SkillLink.shared', 'AskLink.shared', 'JobLink.shared', 'AssistantTools.shared', 'AssistantFiles.shared'], order
 # Settings stay in UserDefaults.app (the throwaway home's suite outside the app): no .standard writes in tools, no @AppStorage
 # without store:, and a test suite is a path in a temp folder, since a plain name leaves a plist in ~/Library/Preferences.
 grep = lambda pattern, *where: subprocess.run(['grep', '-rnE', '--include=*.swift', pattern, *where], capture_output=True, text=True).stdout.splitlines()

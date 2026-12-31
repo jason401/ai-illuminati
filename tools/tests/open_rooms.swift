@@ -1,0 +1,255 @@
+import Foundation
+import AIAccounts
+@testable import AIChat
+import AIChatRecords
+@testable import AIProjects
+@testable import AIRuntime
+import AIWorkspace
+
+// Blank rooms (docs/OPEN_ROOM_PLAN.md): the coordinator only orders, agents do exactly their order in rooms they share.
+
+func testRoomLog() {
+    let folder = coordinatorFolder("room-log")
+    let log = RoomLog.at(folder)
+    expect(RoomLog.at(folder) === log, "one record object per room")
+    DispatchQueue.concurrentPerform(iterations: 100) { n in _ = try? log.add(RoomPost(kind: .answer, by: "AI \(n)", text: "line \(n)\nsecond")) }
+    expect(log.posts.count == 100 && log.posts.map(\.id) == Array(1...100), "100 posts at the same time are all kept, numbered in order")
+    let lines = (try! String(contentsOf: log.url, encoding: .utf8)).split(separator: "\n")
+    expect(lines.count == 100, "one line each: \(lines.count)")
+    // A crash in the middle of a line, then a restart (another folder path: a new object).
+    let after = coordinatorFolder("room-log-cut")
+    try! ((try! String(contentsOf: log.url, encoding: .utf8)) + "{\"id\":101,\"te").write(to: after.appendingPathComponent("room.jsonl"), atomically: true, encoding: .utf8)
+    let cut = RoomLog.at(after)
+    expect(cut.posts.count == 100, "the cut line is skipped")
+    let next = try! cut.add(RoomPost(kind: .user, by: "You", text: "go on"))
+    expect(next.id == 102 && cut.posts.last?.text == "go on", "the next post has its own line and number: \(next.id)")
+}
+
+// The switch on, short waits, and the fake AIs: what each agent does by its order's number, what the coordinator does by its turn.
+private final class RoomsFixture {
+    let f: CoordinatorFixture
+    private let lock = NSLock()
+    private var agentPrompts: [(order: Int, account: String, prompt: String)] = []
+    var orders: [Int: (Account, String, ToolContext, URL) -> String] = [:]
+    var lead: ((String) -> String)?
+    var leadPrompts: [String] = [], tools: [String: Set<String>] = [:], reviews = 0, leadReadOnly = true
+    private let saved = (OpenRooms.gatherDelay, OpenRooms.retryDelay)
+    var chat: Discussion { f.chat }
+    var rooms: OpenRooms { f.chat.openRooms }
+    var book: OrderBook { rooms.store(f.project.groupKey).book }
+
+    init(_ name: String) {
+        f = CoordinatorFixture(name)
+        UserDefaults.app.set(true, forKey: CoordinatorCenter.openRoomsKey)
+        OpenRooms.gatherDelay = 0.05; OpenRooms.retryDelay = 0.2
+        f.chat.fakeModels.onWorkspace = { [unowned self] account, prompt, binding, _, _ in
+            if prompt.hasPrefix("[REVIEW]") { self.lock.lock(); self.reviews += 1; self.lock.unlock(); return .success("No issues") }
+            if prompt.contains("[Blank room]") {
+                let found = DispatchQueue.main.sync { self.chat.conversations.filter { $0.seatOf != nil }.compactMap { c in SeatRuns.shared.run(seat: c.id).map { (c.id, $0) } } }
+                guard let (seat, run) = found.first(where: { $0.1.allowed.contains(account.id) && ProjectWork.run(for: ToolContext(room: $0.0, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)) != nil }) else { return .failure(.failed("no seat")) }
+                let context = ToolContext(room: seat, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
+                self.lock.lock(); self.agentPrompts.append((run.order, account.id, prompt)); let act = self.orders[run.order]; self.lock.unlock()
+                return .success(act?(account, prompt, context, URL(fileURLWithPath: binding.project?.root ?? "/")) ?? "done \(run.order) by \(account.name)")
+            }
+            guard prompt.contains("[Project coordinator]") else { return .success("ok") }
+            if binding.project != nil || binding.projectRunID != nil || binding.level != .view { self.leadReadOnly = false }
+            self.lock.lock(); self.leadPrompts.append(prompt); self.lock.unlock()
+            return .success(self.lead?(prompt) ?? "ok")
+        }
+    }
+    func call(_ name: String, _ arguments: [String: Any] = [:]) -> [String: Any] { OpenRoomTools.shared.call(name, arguments, context: f.context()) }
+    func prompts(_ order: Int) -> [(order: Int, account: String, prompt: String)] { lock.lock(); defer { lock.unlock() }; return agentPrompts.filter { $0.order == order } }
+    func posts(_ room: UUID) -> [RoomPost] { OpenRooms.log(room).posts }
+    func ended(_ ids: Int...) -> Bool { ids.allSatisfy { book.order($0)?.state.ended == true } }
+    @discardableResult func wait(_ seconds: TimeInterval = 30, _ done: () -> Bool) -> Bool { coordinatorSpin(seconds, until: done) }
+    func quiet() { wait { chat.runningRooms.isEmpty && !book.orders.contains { !$0.state.ended } }; coordinatorSpin(0.4) { false }; wait { chat.runningRooms.isEmpty } }
+    func done() {
+        chat.fakeModels.onWorkspace = nil
+        (OpenRooms.gatherDelay, OpenRooms.retryDelay) = saved
+        UserDefaults.app.removeObject(forKey: CoordinatorCenter.openRoomsKey); f.done()
+    }
+}
+
+// A whole round from the user's message: the coordinator orders an edit only, reads it, has another AI check, and answers once.
+func testOpenRoomRound() {
+    let r = RoomsFixture("rooms-round")
+    defer { r.done() }
+    let head = r.f.git(["rev-parse", "HEAD"])
+    var seen = Set<String>(), seatTools = Set<String>(), gitTools = Set<String>(), replies: [String] = [], turn = 0
+    r.orders[1] = { _, _, context, root in
+        seatTools = Set(OpenRoomTools.shared.tools(context: context).compactMap { $0["name"] as? String })
+        gitTools = Set(GitLink.shared.tools(context: context).compactMap { $0["name"] as? String })
+        try! "edited\n".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        return "Edited a.txt."
+    }
+    r.orders[2] = { _, _, _, _ in "Looks right." }
+    r.lead = { prompt in
+        turn += 1
+        seen.formUnion(OpenRoomTools.shared.tools(context: r.f.context()).compactMap { $0["name"] as? String })
+        if turn == 1 { replies.append(coordinatorText(r.call("order", ["new_room": "Edit", "text": "Edit a.txt only.", "to": ["Lead"]]))); return "Ordered." }
+        if turn == 2 { replies.append(coordinatorText(r.call("order", ["room": "R1", "text": "Check order 1.", "except": ["Lead"]]))); return "Checking." }
+        return "a.txt is edited and checked."
+    }
+    expect(r.chat.startTurn(room: r.f.room, question: "Please edit a.txt") == nil, "the user's message starts the coordinator")
+    r.wait { turn == 3 }; r.quiet()
+    expect(seen == OpenRoomTools.lead, "the coordinator's tools: \(seen)")
+    expect(CoordinatorLink.shared.tools(context: r.f.context()).isEmpty, "the old ledger's tools are off")
+    expect(r.leadReadOnly, "the coordinator only reads")
+    expect(turn == 3 && r.ended(1, 2), "one wake for each batch, none more: \(turn) turns, \(replies)")
+    expect(r.leadPrompts.count == 3 && r.leadPrompts[1].contains("Edited a.txt.") && r.leadPrompts[2].contains("Looks right."), "it reads the answers in its next turn")
+    expect(r.prompts(1).count == 1 && r.prompts(2).count == 1 && r.reviews == 0, "each agent ran once and the app added no review")
+    expect(r.prompts(1).first?.account == "co-lead" && r.prompts(2).first?.account == "co-reviewer", "named, then anyone but Lead")
+    expect(r.prompts(1).first?.prompt.contains("Edit a.txt only.") == true && r.prompts(1).first?.prompt.contains("Run relevant tests") == false, "only the order, not the app's work rules")
+    expect(r.prompts(2).first?.prompt.contains("Edited a.txt.") == true, "a later agent gets the room's record")
+    expect(seatTools == OpenRoomTools.agent && !gitTools.contains("git_push"), "the agent's tools: \(seatTools), \(gitTools)")
+    expect(r.f.git(["rev-parse", "HEAD"]) == head && r.f.git(["status", "--porcelain"]).contains("a.txt"), "edit only: nothing was committed")
+    expect(r.f.git(["rev-parse", "refs/heads/main"], at: r.f.origin) == head, "nothing was pushed")
+    let room = r.rooms.rooms(r.f.room)[0]
+    expect(r.posts(room.id).map(\.kind) == [.order, .answer, .order, .answer], "the room keeps orders and answers: \(r.posts(room.id).map(\.kind))")
+    expect(r.chat.conversation(r.f.room).turns.count == 3, "no other turn in the coordinator chat")
+    let diff = r.f.openTurn("look"); _ = diff
+    expect(coordinatorText(r.call("room_diff", ["order": 1])).contains("a.txt"), "room_diff shows the new file")
+    r.f.closeTurn()
+}
+
+// Two agents at the same time, each in its own copy with the main folder dirty; own answers only (see order); then merge and push by order.
+func testOpenRoomParallelAndMerge() {
+    let r = RoomsFixture("rooms-merge")
+    defer { r.done() }
+    try! "mine\n".write(to: r.f.root.appendingPathComponent("user.txt"), atomically: true, encoding: .utf8)
+    let gate = DispatchSemaphore(value: 0), lock = NSLock()
+    var together = 0, most = 0
+    r.orders[1] = { account, _, context, root in
+        lock.lock(); together += 1; most = max(most, together); if together == 2 { gate.signal(); gate.signal() }; lock.unlock()
+        _ = gate.wait(timeout: .now() + 20)
+        let file = account.id + ".txt"
+        try! "x\n".write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        let commit = GitLink.shared.call("git_commit", ["paths": [file], "message": file], context: context)
+        lock.lock(); together -= 1; lock.unlock()
+        return coordinatorFailed(commit) ? coordinatorText(commit) : "committed in \(root.path == r.f.root.path ? "main" : "a copy")"
+    }
+    var merged = "", pushed = "", read = ""
+    r.orders[2] = { _, _, context, _ in
+        for branch in r.book.order(1)!.runs.compactMap(\.branch) { merged += coordinatorText(OpenRoomTools.shared.call("merge", ["branch": branch], context: context)) + "\n" }
+        pushed = coordinatorText(OpenRoomTools.shared.call("push", [:], context: context))
+        return "merged and pushed"
+    }
+    var commit = "", ran = ""
+    r.orders[3] = { _, _, context, root in
+        read = coordinatorText(OpenRoomTools.shared.call("room_read", [:], context: context))
+        try! "own\n".write(to: root.appendingPathComponent("own.txt"), atomically: true, encoding: .utf8)
+        commit = coordinatorText(GitLink.shared.call("git_commit", ["paths": ["own.txt"], "message": "own"], context: context))
+        ran = coordinatorText(GitLink.shared.call("git_status", [:], context: context))
+        return "own"
+    }
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Both")
+    var ask = OpenRooms.Ask(); ask.to = ["auto", "auto"]; ask.text = "Add your file and commit."; ask.place = .copy
+    try! r.rooms.order(ask, room: room, coordinator: r.f.room)
+    var second = OpenRooms.Ask(); second.text = "Merge both and push."; second.after = [1]
+    try! r.rooms.order(second, room: room, coordinator: r.f.room)
+    expect(r.book.order(2)?.state == .waiting, "it waits for order 1")
+    r.quiet()
+    expect(most == 2 && Set(r.book.order(1)!.runs.compactMap(\.account)).count == 2, "both worked at the same time, two different AIs: \(most)")
+    expect(r.posts(room).filter { $0.order == 1 && $0.kind == .answer }.allSatisfy { $0.text == "committed in a copy" }, "each in its own copy: \(r.posts(room).map(\.text))")
+    expect(FileManager.default.fileExists(atPath: r.f.root.appendingPathComponent("co-lead.txt").path) && FileManager.default.fileExists(atPath: r.f.root.appendingPathComponent("co-reviewer.txt").path), "merged into the main folder: \(merged)")
+    expect(r.f.git(["rev-parse", "refs/heads/main"], at: r.f.origin) == r.f.git(["rev-parse", "HEAD"]), "pushed by order, with no card: \(pushed)")
+    expect(r.f.git(["status", "--porcelain"]).contains("user.txt"), "the user's uncommitted file is untouched")
+    var own = OpenRooms.Ask(); own.text = "Your own opinion."; own.see = .order
+    try! r.rooms.order(own, room: room, coordinator: r.f.room)
+    r.quiet()
+    expect(r.f.git(["log", "-1", "--format=%s"]) == "own" && ran.contains("user.txt"), "an agent commits in the main folder when told: \(commit)")
+    expect(r.prompts(3).first?.prompt.contains("committed in a copy") == false && read.contains("without reading the room"), "see order: neither given nor readable: \(read)")
+}
+
+// Rounds, a word during work, stopping, a failed one before, and a named AI without usage.
+func testOpenRoomSteering() {
+    let r = RoomsFixture("rooms-steer")
+    defer { r.done() }
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Talk")
+    r.orders[1] = { _, prompt, _, _ in prompt.contains("[Round 2") ? OpenRoomBrief.nothing : "first view" }
+    var talk = OpenRooms.Ask(); talk.to = ["Lead", "Reviewer"]; talk.text = "Discuss."; talk.rounds = 5
+    try! r.rooms.order(talk, room: room, coordinator: r.f.room)
+    r.quiet()
+    expect(r.prompts(1).count == 4 && r.book.order(1)?.round == 2, "two rounds of two, ended early: \(r.prompts(1).count)")
+    expect(r.prompts(1).last?.prompt.contains("first view") == true, "the second round has the other's answer")
+
+    var hold = true
+    r.orders[2] = { _, prompt, _, _ in
+        if prompt.contains("Use blue") { return "blue then" }
+        while hold { Thread.sleep(forTimeInterval: 0.02) }
+        return "red"
+    }
+    var long = OpenRooms.Ask(); long.to = ["Reviewer"]; long.text = "Paint it."
+    try! r.rooms.order(long, room: room, coordinator: r.f.room)
+    r.wait { r.prompts(2).count == 1 }
+    _ = try! r.rooms.tell(2, "Use blue", coordinator: r.f.room)
+    expect(r.book.order(2)?.state == .running, "told without stopping")
+    hold = false
+    r.quiet()
+    expect(r.prompts(2).count == 2 && r.posts(room).last?.text == "blue then" && r.book.order(2)?.state == .done, "what was said is taken up by the same order: \(r.posts(room).suffix(3).map(\.text))")
+
+    hold = true
+    r.orders[3] = { _, _, _, _ in while hold { Thread.sleep(forTimeInterval: 0.02) }; return "late" }
+    try! r.rooms.order(long, room: room, coordinator: r.f.room)
+    r.wait { r.prompts(3).count == 1 }
+    var next = OpenRooms.Ask(); next.to = ["Reviewer"]; next.text = "Instead."; next.after = [3]
+    try! r.rooms.order(next, room: room, coordinator: r.f.room)
+    try! r.rooms.stop(3, coordinator: r.f.room)
+    hold = false
+    r.quiet()
+    expect(r.book.order(3)?.state == .stopped && r.book.order(4)?.state == .done, "stopped, then the new order: \(r.book.orders.map(\.state))")
+
+    var usage = AIUsage(name: "Reviewer"); usage.fiveHour = UsageWindow(usedPercent: 100, resetsAt: Date().addingTimeInterval(3600)); usage.weekly = UsageWindow(usedPercent: 10, resetsAt: nil)
+    r.f.model.latestUsage["co-reviewer"] = usage
+    try! r.rooms.order(long, room: room, coordinator: r.f.room)
+    next.after = [5]
+    try! r.rooms.order(next, room: room, coordinator: r.f.room)
+    r.quiet()
+    expect(r.book.order(5)?.state == .failed && r.prompts(5).isEmpty, "a named AI without usage is not replaced")
+    expect(r.book.order(6)?.state == .failed && r.prompts(6).isEmpty, "what waited for it does not start")
+
+    hold = true
+    r.orders[7] = { _, _, _, _ in while hold { Thread.sleep(forTimeInterval: 0.02) }; return "late" }
+    let turns = r.chat.conversation(r.f.room).turns.count
+    var last = OpenRooms.Ask(); last.to = ["Lead"]; last.text = "Work."
+    try! r.rooms.order(last, room: room, coordinator: r.f.room)
+    r.wait { r.prompts(7).count == 1 }
+    r.rooms.stopAll(coordinator: r.f.room)
+    hold = false
+    r.quiet()
+    expect(r.book.order(7)?.state == .stopped && r.chat.conversation(r.f.room).turns.count == turns, "Stop ends the work and wakes nobody")
+}
+
+// After a restart: a finished answer is posted once, a cut one fails, and no order goes out again. Off: as before.
+func testOpenRoomRestart() {
+    let r = RoomsFixture("rooms-restart")
+    defer { r.done() }
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Restart")
+    var ask = OpenRooms.Ask(); ask.to = ["Lead"]; ask.text = "One."
+    try! r.rooms.order(ask, room: room, coordinator: r.f.room)
+    r.quiet()
+    ask.to = ["Reviewer"]
+    try! r.rooms.order(ask, room: room, coordinator: r.f.room)
+    r.quiet()
+    // As if the app had quit before the first end and in the middle of the second.
+    let store = r.rooms.store(r.f.project.groupKey), answers = r.posts(room).count
+    try! store.update { b in for i in b.orders.indices { b.orders[i].state = .running; b.orders[i].told = false; b.orders[i].runs[0].state = .running; b.orders[i].runs[0].post = nil } }
+    let cut = store.book.order(2)!.runs[0].seat!
+    r.chat.changeTurn(cut, r.chat.conversation(cut).turns.count - 1, save: true) { $0.answeredAt = nil; $0.final = nil }
+    r.rooms.recover(); r.quiet()
+    expect(r.book.order(1)?.state == .done && r.book.order(1)?.runs[0].post == 2, "the finished one is done, with its post: \(r.book.orders.map(\.state))")
+    expect(r.book.order(2)?.state == .failed && r.posts(room).count == answers + 1, "the cut one failed; nothing was posted twice")
+    expect(r.prompts(1).count == 1 && r.prompts(2).count == 1, "no order went out again")
+    let read = OrderStore(project: store.project, folder: store.folder).book
+    expect(read == store.book, "the orders read back from disk")
+
+    UserDefaults.app.set(false, forKey: CoordinatorCenter.openRoomsKey)
+    _ = r.f.openTurn("old way")
+    expect(OpenRoomTools.shared.tools(context: r.f.context()).isEmpty && Set(CoordinatorLink.shared.tools(context: r.f.context()).compactMap { $0["name"] as? String }) == CoordinatorLink.names,
+           "off: the coordinator has its old tools and no rooms")
+    r.f.closeTurn()
+    UserDefaults.app.set(true, forKey: CoordinatorCenter.openRoomsKey)
+    let gone = r.chat.conversations.filter { $0.openRoom != nil || $0.seatOf != nil }.map(\.id)
+    expect(r.chat.removeChats([r.chat.conversation(r.f.room)]) == 0 && !r.chat.conversations.contains { gone.contains($0.id) }, "deleting the coordinator chat deletes its rooms and seats")
+    expect(!FileManager.default.fileExists(atPath: OpenRooms.log(room).url.path), "with their records")
+}

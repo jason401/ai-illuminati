@@ -72,7 +72,7 @@ struct ChatPath: View {
     var body: some View {
         if discussion.showingChat {
             let project = WorkingChats.titleProject(discussion.current, in: discussion.conversations, todo: todos.snapshot, names: projectInfo.names)
-            let titled = !discussion.current.turns.isEmpty
+            let titled = !discussion.current.turns.isEmpty || discussion.current.openRoom != nil   // a blank room has posts, no turns
             HStack(spacing: 6) {
                 // A project's chat: "📁 Project › Title", the project dimmed and opening its Project info. The title
                 // shortens first; a new chat shows the project alone.

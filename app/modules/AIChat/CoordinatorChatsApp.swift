@@ -27,7 +27,7 @@ final class CoordinatorChatsApp: CoordinatorChats {
     static let keptForChats = 2
     var freeAgentSlots: Int {
         guard let host else { return 0 }
-        return max(0, host.maxAnswering - host.runningRooms.count - Self.keptForChats)
+        return max(0, host.maxAnswering - host.answeringCount - Self.keptForChats)
     }
 
     func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID {

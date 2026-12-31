@@ -1502,6 +1502,7 @@ private struct CollabSettingsCard: View {
     @AppStorage(DelegateLink.enabledKey, store: .app) private var subRooms = false
     @AppStorage(TaskLink.splitEnabledKey, store: .app) private var todoSplit = false   // off by default (docs/TODO_SPLIT_PLAN.md 9)
     @AppStorage(CoordinatorCenter.enabledKey, store: .app) private var coordinator = false   // off by default (docs/COORDINATOR.md)
+    @AppStorage(CoordinatorCenter.openRoomsKey, store: .app) private var openRooms = false   // off by default (docs/OPEN_ROOM_PLAN.md)
 
     var body: some View {
         SettingsCard(title: L("AI끼리 협업", "AIs working together"),
@@ -1532,6 +1533,12 @@ private struct CollabSettingsCard: View {
             }
             .help(L("프로젝트마다 계획을 세우고 작업 대화에 독립 작업을 나눠 주는 채팅이에요. 결과를 Git으로 확인해 계획을 고치고, 전체 테스트를 통과한 커밋만 push해요. 프로젝트 폴더 메뉴의 \"Coordinator 열기\"로 시작해요. 끄면 에이전트는 마무리하고 대기 중인 Push는 중지해요. 계획은 남아요.",
                     "A chat per project that plans and assigns independent steps to agent chats. It checks the results with Git, changes the plan, and pushes only a commit that passed the full test. Start it from the project folder's menu, \"Open Coordinator\". Turning it off lets agents finish, cancels pending pushes and keeps the plan."))
+            Divider()
+            SettingsRow(title: L("백지 방 (실험)", "Blank rooms (experimental)")) {
+                Toggle(L("백지 방", "Blank rooms"), isOn: $openRooms).labelsHidden().toggleStyle(.switch).disabled(!coordinator)
+            }
+            .help(L("Coordinator는 읽고 지시만 해요. 여러 AI가 백지 방에서 지시받은 일만, 지시받은 순서대로 해요. 테스트·합치기·push도 Coordinator가 시킬 때만 하고, 앱은 따로 확인을 묻지 않아요. 원격 저장소에 바로 올라갈 수 있어요. Coordinator를 켜야 쓸 수 있어요.",
+                    "The coordinator only reads and gives orders. Other AIs do just what they are told, in that order, in blank rooms. They test, merge and push only when the coordinator says so, and the app asks for no confirmation, so work can reach the remote directly. Needs the coordinator."))
             Divider()
             Text(model.collaboration.summary)
                 .font(.system(size: 11)).foregroundStyle(.secondary)

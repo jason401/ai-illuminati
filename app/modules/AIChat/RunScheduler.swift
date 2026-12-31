@@ -28,6 +28,7 @@ protocol RunSchedulerHost: RunHost {
     func noteFinished(_ room: UUID, stopped: Bool)
     var splits: SplitScheduler { get }   // sub-rooms (SplitScheduler.swift)
     var coordinators: CoordinatorScheduler { get }   // project coordinators' wakes (CoordinatorScheduler.swift)
+    var openRooms: OpenRooms { get }   // blank rooms (OpenRooms.swift)
     func drainJobWakes(after room: UUID, paused: Bool)
 }
 
@@ -37,6 +38,7 @@ final class RunScheduler {
     private struct ActiveRun {
         let worker: Discussion
         var sendNext = false
+        var seatRun: UUID?          // a blank room's agent turn: told to OpenRooms when it ends
         var coordinatorRun: UUID?   // a coordinator's agent turn (RunPolicy): told to CoordinatorCenter when it ends
     }
     private var active: [UUID: ActiveRun] = [:]
@@ -81,6 +83,8 @@ final class RunScheduler {
     // startTurn, right after launch on the main thread: this room's answer is the coordinator's run `run`.
     func noteCoordinatorRun(_ run: UUID, room: UUID) { active[room]?.coordinatorRun = run }
 
+    func noteSeatRun(_ run: UUID, room: UUID) { active[room]?.seatRun = run }
+
     // The channel a plain chat's answer reads messages from while it runs (enqueue offers them).
     func steerChannel(room id: UUID, index: Int) -> SteerChannel {
         let channel = SteerChannel()
@@ -99,7 +103,7 @@ final class RunScheduler {
         guard let host, host.runningRooms.contains(room) else { return nil }
         if let expected, active[room]?.worker !== expected { return nil }
         guard let token = runToken(room) else { return L("이 답은 멈출 수 없어요.", "This answer cannot be stopped.") }
-        if !sendNext, CoordinatorCenter.enabled { host.coordinators.stop(room) }
+        if !sendNext, CoordinatorCenter.enabled { host.coordinators.stop(room); host.openRooms.stopAll(coordinator: room) }
         if sendNext { active[room]?.sendNext = true }
         host.stoppingRooms.insert(room)
         token.cancel()
@@ -130,7 +134,9 @@ final class RunScheduler {
         // a coordinator's agent turn ended. CoordinatorCenter passes it on only for the run it registered, once.
         if let coordinated = run.coordinatorRun { CoordinatorCenter.shared.finished(room: room, run: coordinated) }
         host.coordinators.afterRun(room)
-        restoreQueue(room, run: run, paused: pause)
+        // A blank room's agent: what it did not read goes back to its queue, and OpenRooms gives it that as the same order's next turn.
+        restoreQueue(room, run: run, paused: pause || run.seatRun != nil)
+        if let seat = run.seatRun { host.openRooms.seatEnded(room, run: seat) } else { host.openRooms.chatEnded(room) }
         host.splits.splitTurnEnded(room, stopped: stopped || cancelled)
         host.drainJobWakes(after: room, paused: pause)
     }
@@ -163,6 +169,18 @@ final class RunScheduler {
             if channel.offer(text) { host.steering[room, default: []].append((message, text)); return }
         }
         host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [message] }
+    }
+
+    // Said to a blank room's agent while it works (OpenRooms.tell): into the running answer when it can read it (true), else
+    // kept in its queue, which OpenRooms gives it when the answer ends.
+    func tell(_ text: String, room: UUID) -> Bool {
+        guard let host else { return false }
+        let message = QueuedMessage(text: text)
+        if (host.conversation(room).queued ?? []).isEmpty, let channel = steeringChannel(for: room), channel.offer(text) {
+            host.steering[room, default: []].append((message, text)); return true
+        }
+        host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [message] }
+        return false
     }
 
     // The running answer read a message (background thread): it belongs to that turn now.

@@ -213,7 +213,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         if !working.isEmpty {
             VStack(alignment: .leading, spacing: 1) {
                 SidebarHeader(title: L("작업 중", "Working"), fold: "working") {
-                    Text("\(state.runningRooms.count)/\(Discussion.maxRunning)").font(.system(size: 10).monospacedDigit())
+                    Text("\(state.runningRooms.filter { SeatRuns.shared.run(seat: $0) == nil }.count)/\(Discussion.maxRunning)").font(.system(size: 10).monospacedDigit())
                         .foregroundColor(.secondary)
                         .help(L("동시에 \(Discussion.maxRunning)개 대화까지 답할 수 있어요", "Up to \(Discussion.maxRunning) chats can answer at once"))
                 }
@@ -613,19 +613,22 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     @ViewBuilder private func chatGroup<Below: View>(_ conversation: Conversation, depth: Int, todo: TodoItem.State?, pieceNumber: Int?,
                                                      projects: [ProjectGroup], @ViewBuilder below: () -> Below) -> some View {
         let state = feed.state
-        let attached = discussion.meetings(of: conversation.id)
+        // Blank rooms are listed; their agents' own chats open from the room.
+        let attached = discussion.meetings(of: conversation.id).filter { $0.seatOf == nil }
+        let rooms = attached.filter { $0.openRoom != nil }
         let subs = discussion.subRooms(of: conversation.id)
         let steps = attached.filter { $0.coordinatorAgent != nil }.sorted { $0.createdAt < $1.createdAt }
-        let meetings = attached.filter { $0.subOf == nil && $0.agentOf == nil && $0.coordinatorAgent == nil }
+        let meetings = attached.filter { $0.subOf == nil && $0.agentOf == nil && $0.coordinatorAgent == nil && $0.openRoom == nil }
         let agents = attached.filter { $0.agentOf != nil }.map { ($0, discussion.agentRunning($0)) }
             .sorted { $0.1 != $1.1 ? $0.1 : $0.0.createdAt > $1.0.createdAt }.map(\.0)
         let children = ChatChildren(subs: subs.count, meetings: meetings.count, agents: agents.count,
-                                    working: attached.filter { discussion.childWorking($0) }.count, steps: steps.count)
+                                    working: attached.filter { discussion.childWorking($0) }.count, steps: steps.count, rooms: rooms.count)
         let shown = children.total > 0 && discussion.childrenShown(conversation.id)
         let selectedChild = todo != nil && state.openTodoChat == conversation.id && state.currentID != conversation.id ? state.currentID : nil
         chatRow(conversation, children: children, shown: shown, depth: depth, todo: todo, pieceNumber: pieceNumber, projects: projects)
         below()
         if shown || selectedChild != nil || steps.contains(where: { $0.id == state.currentID }) {
+            ForEach(shown ? rooms : rooms.filter { $0.id == selectedChild }) { openRoomRow($0, depth: depth) }
             ForEach(shown ? steps : steps.filter { $0.id == state.currentID }) { stepRow($0, coordinator: conversation, depth: depth) }
             ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) }
             let all = state.meetingsAll.contains(conversation.id)
@@ -640,6 +643,15 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 || $0.element.id == selectedChild }.map(\.element)) {
                 AgentRoomRow(room: $0, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth)
             }
+        }
+    }
+
+    private func openRoomRow(_ room: Conversation, depth: Int) -> some View {
+        ChildRoomRow(room: room, title: OpenRooms.name(room), help: room.title, key: "room." + room.id.uuidString,
+                     discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) {
+            Image(systemName: "rectangle.and.pencil.and.ellipsis").font(.system(size: 9)).foregroundColor(.secondary)
+        } trailing: {
+            if discussion.childWorking(room) { ProgressView().controlSize(.mini).help(L("작업 중", "Working")) } else { Text(dateText(room.updatedAt)) }
         }
     }
 

@@ -10,7 +10,7 @@ import AIWorkspace
 extension Discussion {
     var hasImages: Bool { !pendingImages.isEmpty || current.turns.contains { !($0.images ?? []).isEmpty } || (current.documents ?? []).contains { ($0.units ?? []).contains { !$0.images.isEmpty } } }
     // While the chat answers a message can still be sent: it waits (Discussion.enqueue).
-    var canSend: Bool { (running || runningRooms.count < Self.maxRunning) && !importingMaterials && current.meetingOf == nil && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty) }
+    var canSend: Bool { (running || answeringCount < Self.maxRunning) && !importingMaterials && current.meetingOf == nil && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty) }
 
     // Pictures may be added while the chat answers: the message waits in the queue (send) with them.
     func importImageFile(_ url: URL) {

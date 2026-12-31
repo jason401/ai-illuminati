@@ -99,7 +99,7 @@ func testCoordinatorAgentGitTools() {
 
 // Stage 2: the ledger, the agent's report, the Git check and the chat connection (not used by any screen yet).
 
-private func coordinatorFolder(_ name: String) -> URL {
+func coordinatorFolder(_ name: String) -> URL {
     let url = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("coordinator-tests/\(name)-" + UUID().uuidString.prefix(8)).resolvingSymlinksInPath()
     try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     return url
@@ -395,17 +395,17 @@ func testCoordinatorChatsApp() {
 
 // Stage 3: the coordinator chat (read-only turns, its tools, its scheduler) with fake AIs.
 
-private func coordinatorText(_ reply: [String: Any]) -> String { ((reply["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
-private func coordinatorFailed(_ reply: [String: Any]) -> Bool { reply["isError"] as? Bool == true }
-@discardableResult private func coordinatorSpin(_ seconds: TimeInterval, until done: () -> Bool) -> Bool {
+func coordinatorText(_ reply: [String: Any]) -> String { ((reply["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
+func coordinatorFailed(_ reply: [String: Any]) -> Bool { reply["isError"] as? Bool == true }
+@discardableResult func coordinatorSpin(_ seconds: TimeInterval, until done: () -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while Date() < deadline && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     return done()
 }
 
 // A repository with a remote, two signed-in accounts, the chats, the switch on and a coordinator chat with an empty plan.
-private struct CoordinatorFixture {
-    let root: URL, origin: URL, project: ProjectBinding, chat: Discussion, room: UUID
+struct CoordinatorFixture {
+    let root: URL, origin: URL, project: ProjectBinding, model: AppModel, chat: Discussion, room: UUID
     var store: LedgerStore { CoordinatorCenter.shared.store(project: project.groupKey) }
     func git(_ args: [String], at folder: URL? = nil) -> String { try! ProjectProcess.git(args, root: (folder ?? root).path) }
     // The coordinator chat's tools as its open turn sees them.
@@ -436,7 +436,7 @@ private struct CoordinatorFixture {
         try! "First\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
         for args in [["add", "."], ["commit", "-q", "-m", "Initial"], ["push", "-q", "-u", "origin", "main"]] { _ = try! ProjectProcess.git(args, root: root.path) }
         project = try! ProjectProcess.inspect(root.path)
-        let model = AppModel()
+        model = AppModel()
         model.accounts = [Account(id: "co-lead", provider: .claude, name: "Lead"), Account(id: "co-reviewer", provider: .codex, name: "Reviewer")]
         for account in model.accounts {
             var usage = AIUsage(name: account.name)

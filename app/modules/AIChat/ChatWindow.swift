@@ -304,6 +304,8 @@ struct ChatView<Model: ChatSettings>: View {
                 SpaceMainView(discussion: discussion, id: space)
             } else if let remote = discussion.viewingRemote {
                 RemoteChatView(viewing: remote, discussion: discussion, sync: sync)
+            } else if discussion.current.openRoom != nil {
+                OpenRoomView(discussion: discussion, rooms: discussion.openRooms, room: discussion.current)
             } else if discussion.current.turns.isEmpty {
                 // A new chat: the greeting and the message box in the middle, like the desktop apps.
                 VStack(spacing: 28) {
@@ -362,7 +364,8 @@ struct ChatView<Model: ChatSettings>: View {
 
     // A coordinator chat shows its plan where a chat's goal card goes (CoordinatorDock).
     @ViewBuilder private var dock: some View {
-        if CoordinatorDock.shown(discussion.current) { CoordinatorDock(discussion: discussion) } else { GoalDock(discussion: discussion) }
+        if discussion.current.coordinatorOf != nil && CoordinatorCenter.openRooms { OpenRoomDock(discussion: discussion, rooms: discussion.openRooms) }
+        else if CoordinatorDock.shown(discussion.current) { CoordinatorDock(discussion: discussion) } else { GoalDock(discussion: discussion) }
     }
 
     private var goalDockShown: Bool {

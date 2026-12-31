@@ -73,14 +73,17 @@ public enum SubWork {
 
     // A new work tree for sub-room n of a split, on branch sub/<split>/<n> from the main HEAD. Only from a clean main work
     // tree (the start must be exactly what is committed). The caller holds the main work tree (its turn).
-    public static func create(_ binding: ProjectBinding, split: String, n: Int, token: DebateCancellation? = nil) throws -> Tree {
+    // `allowDirty` (a blank room's agent): also while main has uncommitted changes; the coordinator is told they are not in the copy.
+    public static func create(_ binding: ProjectBinding, split: String, n: Int, allowDirty: Bool = false, token: DebateCancellation? = nil) throws -> Tree {
         guard split.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", options: .regularExpression) != nil, (1...9).contains(n) else {
             throw ProjectError.make("Invalid split id or sub-room number.")
         }
         let common = try project(binding), path = folder(common: common, split: split, n: n), name = branch(split: split, n: n)
         return try ProjectWork.withRefs(binding.root, token: token) {
-            try clean(binding.root, token, "메인 작업 폴더에 커밋하지 않은 변경이 있어 나누지 않았어요. 먼저 커밋해 주세요.",
-                      "The main work tree has uncommitted changes; commit them before splitting.")
+            if !allowDirty {
+                try clean(binding.root, token, "메인 작업 폴더에 커밋하지 않은 변경이 있어 나누지 않았어요. 먼저 커밋해 주세요.",
+                          "The main work tree has uncommitted changes; commit them before splitting.")
+            }
             guard !FileManager.default.fileExists(atPath: path) else { throw ProjectError.make("The sub-room's work tree folder already exists: " + path) }
             guard try reply(["rev-parse", "-q", "--verify", "refs/heads/" + name], binding.root, token).status != 0 else { throw ProjectError.make("The branch already exists: " + name) }
             let base = try git(["rev-parse", "--verify", "HEAD^{commit}"], binding.root, token)
@@ -121,9 +124,10 @@ public enum SubWork {
     // is now (`merge-tree --write-tree`, nothing touched), so a second sub-room is checked after the first was merged; with
     // conflicts nothing is merged and the files are returned. Files changed outside `owned` (paths, folders or globs) are
     // only reported; `strict` (a coordinator's step) refuses them instead, before anything is merged. The caller holds the
-    // main work tree (its turn).
+    // main work tree (its turn). `allowDirty` (a blank room): main may have uncommitted changes; Git itself still refuses to
+    // overwrite one of them.
     public static func merge(_ binding: ProjectBinding, _ tree: Tree, sha asked: String, owned: [String], reported: Bool,
-                             strict: Bool = false, token: DebateCancellation? = nil) throws -> Merge {
+                             strict: Bool = false, allowDirty: Bool = false, token: DebateCancellation? = nil) throws -> Merge {
         _ = try project(binding)
         guard reported else { throw fail("하위방이 아직 보고하지 않았어요.", "The sub-room has not reported yet.") }
         guard asked.range(of: "^[0-9a-f]{7,64}$", options: .regularExpression) != nil else { throw ProjectError.make("Give the reported commit SHA.") }
@@ -136,8 +140,10 @@ public enum SubWork {
                 guard try isAncestor(sha, "refs/heads/" + tree.branch, binding.root, token) else {
                     throw fail("보고한 커밋이 하위방 브랜치에 없어 합치지 않았어요.", "The reported commit is not on the sub-room's branch; not merged.")
                 }
-                try clean(binding.root, token, "메인 작업 폴더에 커밋하지 않은 변경이 있어 합치지 않았어요. 먼저 커밋해 주세요.",
-                          "The main work tree has uncommitted changes; commit them before merging.")
+                if !allowDirty {
+                    try clean(binding.root, token, "메인 작업 폴더에 커밋하지 않은 변경이 있어 합치지 않았어요. 먼저 커밋해 주세요.",
+                              "The main work tree has uncommitted changes; commit them before merging.")
+                }
                 let head = try git(["rev-parse", "HEAD"], binding.root, token)
                 // Only the sub-room's own changes: from where it meets the main HEAD (after a resync, the main it took in).
                 let changed = paths(try git(["diff", "-z", "--name-only", "--no-renames", head + "..." + sha], binding.root, token))

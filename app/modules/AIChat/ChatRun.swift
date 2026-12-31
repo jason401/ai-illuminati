@@ -107,6 +107,7 @@ struct AnswerRun {
     let meetingID: UUID
     let perAI: Int
     let extra: String
+    var seat = false          // a blank room's agent: it takes no project lock (the coordinator decides who works where)
     var coordinator = false   // the project's coordinator chat: its read-only turn gets its brief (extra) instead of the opinion note
 
     func run(_ context: TurnContext, question: String, history: [ChatTurn], rules: String,
@@ -162,7 +163,7 @@ struct AnswerRun {
                     .run(context, question: question, history: history, rules: rules, host: worker)
             }
             // Work while another writer holds the project: no waiting (only a goal waits), the plan and the card instead.
-            if sorted == .work {
+            if sorted == .work && !seat {
                 do {
                     guard let got = try RunScheduler.acquireWaiting(context, id, index, wait: waitBusy, holder: holder, cancellation: cancellation, host: worker) else { return SoloRun.end(context, id, index, stopped: true, host: worker) }
                     projectLocks = got.locks; waited = got.waited

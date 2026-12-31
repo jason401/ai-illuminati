@@ -562,6 +562,9 @@ struct ProjectSoloRun {
         let policy = RunPolicy.make(RunFacts.collect(chat: chat, room: id, question: question, project: selected, run: run,
                                                      pickedLocal: pickedLocal != nil, reviewersEmpty: reviewers.isEmpty))
         if case .coordinatorAgent(let coordinated) = policy.origin { run.coordinatorRun = coordinated }
+        // A blank room's agent (OpenRooms): its order says what to do, so nothing below adds work by itself.
+        let seat: SeatRuns.Run? = if case .seat = policy.origin { SeatRuns.shared.run(seat: id) } else { nil }
+        run.openSeat = seat.map { $0.copy ? .copy : .main }
         // Only the turn's final result goes to the remote, once, after the review and its fixes (TODOs and plain chats).
         run.deferPush = policy.deferPush
         // A sub-room's turn (Delegate.swift) gets its part and the Git tools of a sub-room; a main room's, when to split.
@@ -589,7 +592,7 @@ struct ProjectSoloRun {
         defer {
             let stopped = cancellation.isCancelled, why = problem
             DispatchQueue.main.async {
-                if !stopped { NotificationCenter.default.post(name: .projectWorkEnded, object: nil, userInfo: ["room": id, "index": index, "problem": why as Any]) }
+                if !stopped && seat == nil { NotificationCenter.default.post(name: .projectWorkEnded, object: nil, userInfo: ["room": id, "index": index, "problem": why as Any]) }
             }
         }
         // The turn ends (Stop goes away, the next question or TODO may start) only after the cleanup deferred below has
@@ -722,7 +725,7 @@ struct ProjectSoloRun {
         if let todoReviewBase { start?.head = todoReviewBase }
         // A paper project (PaperProject): where it stood, so the check after the answer runs only when the answer changed it.
         // Taken for every Git project: an answer may turn a linked folder into a paper (PAPER.md + manuscript/).
-        let paperHead: String?? = !selected.isDocuments && !selected.isFolderless ? .some(PaperProject.head(selected.root)) : nil
+        let paperHead: String?? = seat == nil && !selected.isDocuments && !selected.isFolderless ? .some(PaperProject.head(selected.root)) : nil
         // Errors the last checked answer left (answers in between that did not touch the paper keep no paperCheck) are
         // this answer's to fix first; checked again now, since the author may have fixed them by hand meanwhile.
         // Kept in paperLeft too: a hand-over after a usage limit replaces the checkpoint.
@@ -778,7 +781,7 @@ struct ProjectSoloRun {
         var previous = config.lastSoloAccountID
         while !cancellation.isCancelled && Date() < run.deadline && !run.activeExpired {
             let eligible = host.model.accounts.filter { $0.isCloud && !excluded.contains($0.id) && Enterprise.permits($0, lock: chatLock) && (workers?.contains($0.id) ?? true)
-                && (crew?.contains($0.id) ?? true) }
+                && (crew?.contains($0.id) ?? true) && (seat?.allowed.contains($0.id) ?? true) }
             let picked = pickedLocal ?? (preferredByUser ? preferred : nil).flatMap { wanted in eligible.first { $0.id == wanted } }
             // Named by the user and out (a limit at 0%): it does not run and nobody stands in; the turn says when it resets, as a
             // note, and a goal's next turn starts by itself then (resumeAt, GoalRun). A TODO's attempt or a sub-room's part fails as before,
@@ -844,7 +847,7 @@ struct ProjectSoloRun {
                 let speaker = host.label(account)
                 let input = host.promptInput(account, chat: id, spaceRule: true)
                 var solo = SoloPrompt(turn, account, binding: workspace, helper: "",
-                                      project: SoloRun.ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments),
+                                      project: SoloRun.ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments, ordered: seat != nil),
                                       chat: id, input: input, request: offersRequest, note: extraNote, rules: rules)
                 if account.isLocal { solo.instruction += "\n" + SoloRun.localWorkNote }
                 if keepState { solo.keepState(id) }

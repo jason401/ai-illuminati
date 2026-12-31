@@ -110,10 +110,10 @@ final class SidebarMenuAction: NSObject {
 
 // What hangs under a chat in the sidebar, for its fold chip: "하위방 2 · 회의 1 · 에이전트 14 (1개 작업 중)".
 struct ChatChildren {
-    var subs = 0, meetings = 0, agents = 0, working = 0, steps = 0   // steps: a coordinator's agent chats
-    var total: Int { subs + meetings + agents + steps }
+    var subs = 0, meetings = 0, agents = 0, working = 0, steps = 0, rooms = 0   // rooms: its blank rooms; steps: a coordinator's agent chats
+    var total: Int { subs + meetings + agents + steps + rooms }
     var summary: String {
-        let kinds = [(steps, L("작업 대화", "Agent chats")), (subs, L("하위방", "Sub-rooms")), (meetings, L("회의", "Meetings")), (agents, L("에이전트", "Agents"))]
+        let kinds = [(rooms, L("백지 방", "Rooms")), (steps, L("작업 대화", "Agent chats")), (subs, L("하위방", "Sub-rooms")), (meetings, L("회의", "Meetings")), (agents, L("에이전트", "Agents"))]
             .filter { $0.0 > 0 }.map { "\($0.1) \($0.0)" }.joined(separator: " · ")
         return kinds + (working > 0 ? L(" (\(working)개 작업 중)", " (\(working) working)") : "")
     }

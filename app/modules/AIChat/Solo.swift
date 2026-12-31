@@ -706,6 +706,7 @@ struct SoloRun {
         var rules: String   // the project's AGENTS.md / CLAUDE.md
         var folderless = false
         var documents = false   // a documents project: no Git, papers/slides/figures (documentsNote)
+        var ordered = false     // a blank room's agent: only what its order says (OpenRoomBrief.project)
     }
 
     static func composeInstruction(name: String, provider: Account.Provider, folders: String, fullAccess: Bool,
@@ -765,6 +766,9 @@ struct SoloRun {
         } else if let project, project.documents {
             parts.append("[Documents project] Folder: \(project.root).\n" + Discussion.documentsNote)
             if project.fullAuto { turn.append(documentsAutoNote) }
+        } else if let project, project.ordered {
+            parts.append(OpenRoomBrief.project(root: project.root))
+            turn.append(OpenRoomBrief.shell(fullAuto: project.fullAuto && terminalAllowed))
         } else if let project {
             parts.append("""
                 [Project work] Project: \(project.root).

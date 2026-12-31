@@ -115,10 +115,12 @@
 | `room_read` | 방 기록 읽기, 검색 |
 | `room_open` | 새 방 열기 |
 | `order_stop` | 멈추기 |
-| `plan_update`, `ledger_read` | 큰 일의 계획 기록 (작은 일에는 안 써도 됨) |
+| `room_diff` | 지시 하나가 바꾼 내용 보기 |
+| `plan_write` | 큰 일의 계획 메모 (작은 일에는 안 써도 됨) |
+| `mistake_note` | 실수 한 줄 기록 |
 | `rooms` | 방 목록: 주제, 마지막 결과, 함께한 agent, 지금 하는 일 |
 | `order_tell` | 일하는 agent에게 멈추지 않고 말 전하기 |
-| 파일, `diff`, Git 기록 읽기 | 결과 확인. 바꾸는 도구는 없다 |
+| 파일 읽기 | 결과 확인. 바꾸는 도구는 없다 |
 
 agent의 도구: 고치기, 실행, 테스트, commit, `merge`, `push`, `room_read`, `room_post`(중간 보고, 질문). agent의 질문은 coordinator에게 간다. agent가 다른 agent를 직접 부르게 할지도 coordinator가 지시로 정한다.
 
@@ -178,11 +180,11 @@ agent의 도구: 고치기, 실행, 테스트, commit, `merge`, `push`, `room_re
 | 내용 | 모듈 |
 |---|---|
 | `RoomPost`, `RoomLog` | AIChatRecords |
-| 지시, 지시 장부, coordinator와 agent의 도구 | AIProjects/Coordinator |
-| 자리, 실행 연결, 방 화면 | AIChat |
+| 지시와 지시 장부 (`OpenRoomOrders`), 실행 (`OpenRooms`), 도구 (`OpenRoomTools`), 안내문 (`OpenRoomBrief`), 화면 (`OpenRoomView`) | AIChat |
+| 스위치 값, 복사본·합치기·push의 바탕 | AIProjects |
 | 스위치 | App (Settings) |
 
-새 모듈도, 모듈 의존 관계 변경도 필요 없을 것으로 본다. 방 기록은 iPhone 화면, 기기 동기화, 검색에도 연결해야 한다. 1단계에서는 "지원 안 함"으로 표시하고 6단계 전에 붙인다.
+AIProjects는 방 기록(AIChatRecords)을 볼 수 없어서 지시와 도구는 AIChat에 둔다. 새 모듈도, 모듈 의존 관계 변경도 없다. 방 기록은 iPhone 화면, 기기 동기화, 검색에도 연결해야 한다. 1단계에서는 "지원 안 함"으로 표시하고 6단계 전에 붙인다.
 
 ## 7. coordinator가 일하는 순서
 
@@ -246,3 +248,11 @@ coordinator가 변경 내용을 보고 받아들이거나, 빼라고 다시 지�
 - 작은 일에 여럿을 부르거나 오래 돌아서 토큰을 많이 쓸 수 있다.
 
 방이 길어져 비싸지는 것(최근 글만 주고 나머지는 찾아 읽기)과 화면이 느려지는 것(1단계에서 측정)은 제한이 아니라 만드는 방법으로 해결한다.
+
+## 11. 진행 상황 (2026-12-31)
+
+- 1~5단계의 코드와 자동 테스트(`tools/tests/open_rooms.swift`, 가짜 AI)를 만들었다. 스위치는 기본 꺼짐.
+- 아직 안 한 것: 실제 AI로 써 보기, 0단계와 6단계 비교, 7단계 정리, iPhone 화면·기기 동기화·검색 연결, coordinator 없는 백지 방, 방에서 `@`로 부르기(지금은 받는 AI를 메뉴로 고른다).
+- agent가 일하는 중에 전한 말은 Claude만 바로 읽는다. 다른 AI는 하던 답이 끝난 뒤 같은 지시를 이어서 하며 읽는다.
+- stable 배포는 앱 전체에 원래 있던 승인 카드를 그대로 쓴다.
+- 클라우드 AI(Claude, ChatGPT, Gemini)만 부를 수 있다. 로컬 모델은 아직이다.

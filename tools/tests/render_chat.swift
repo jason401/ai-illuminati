@@ -374,6 +374,7 @@ import AIWorkspace
             }
         }
         if CommandLine.arguments.contains("--coordinator") { try coordinatorScene(chat: chat) }
+        if CommandLine.arguments.contains("--rooms") { try roomsScene(chat: chat) }
         if let scene = ProcessInfo.processInfo.environment["CHAT_TODO_GOAL"] {
             try todoGoal(scene, chat: chat)
         }
@@ -732,6 +733,35 @@ import AIWorkspace
         view.cacheDisplay(in: view.bounds, to: bitmap)
         try bitmap.representation(using: .png, properties: [:])!.write(to: url)
     }
+}
+
+// --rooms: a blank room with an order, an answer, a failed one and an agent at work; CHAT_ROOMS=lead: the coordinator chat
+// with its orders at work and (CHAT_SIDEBAR=1) the room under it.
+private func roomsScene(chat: Discussion) throws {
+    UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey); UserDefaults.app.set(true, forKey: CoordinatorCenter.openRoomsKey)
+    let env = ProcessInfo.processInfo.environment
+    let repo = ProjectBinding(root: "/tmp/preview/AI Illuminati", common: "/tmp/preview/AI Illuminati/.git", remote: "origin", remoteURL: "")
+    var lead = Conversation(title: "Coordinator")
+    lead.workspace = WorkspaceBinding(roots: [], project: repo, fullAuto: true); lead.coordinatorOf = repo.groupKey
+    lead.turns = [ChatTurn(question: "표 3의 숫자가 이상해. 고쳐줘.", final: "R1에 고치기를 지시했고, 다른 AI가 확인해요.", finalBy: "Claude (School)", mode: 0)]
+    var room = Conversation(title: "표 3 고치기"), seat = Conversation(title: "R1 · Claude (School)")
+    for i in [0, 1] {
+        var c = i == 0 ? room : seat
+        c.workspace = WorkspaceBinding(roots: [], project: repo); c.meetingOf = MeetingLink(room: lead.id, turn: lead.turns[0].id)
+        if i == 0 { c.openRoom = OpenRoomLink(coordinator: lead.id, number: 1); room = c } else { c.seatOf = SeatLink(room: room.id); seat = c }
+    }
+    let log = OpenRooms.log(room.id)
+    for post in [RoomPost(kind: .order, by: "Coordinator", text: "표 3의 숫자를 results.csv와 맞추세요. 수정까지만 하고 테스트와 commit은 하지 마세요.", order: 1, to: "Claude (School)"),
+                 RoomPost(kind: .answer, by: "Claude (School)", text: "두 칸이 틀렸어요.\n\n| 칸 | 전 | 후 |\n|---|---|---|\n| 2행 | 0.41 | 0.14 |\n| 5행 | 1.2 | 1.02 |\n\n`tables/table3.tex`만 고쳤어요.", order: 1, seat: seat.id),
+                 RoomPost(kind: .order, by: "Coordinator", text: "방금 수정이 맞는지 보기만 하세요.", order: 2, to: "ChatGPT"),
+                 RoomPost(kind: .answer, by: "ChatGPT", text: "사용량이 없어요. 오후 3:00에 풀려요.", order: 2, failed: true),
+                 RoomPost(kind: .user, by: "나", text: "캡션도 같이 봐줘.")] { try log.add(post) }
+    chat.conversations = [lead, room, seat]; chat.currentID = env["CHAT_ROOMS"] == "lead" ? lead.id : room.id
+    var order = RoomOrder(id: 3, room: room.id, coordinator: lead.id, text: "표 3과 캡션이 results.csv와 맞는지 확인하세요.", slots: [.init(account: nil)])
+    order.state = .running; order.runs = [.init(seat: seat.id, name: "Gemini")]
+    var next = RoomOrder(id: 4, room: room.id, coordinator: lead.id, text: "확인이 끝나면 commit하세요.", slots: [.init(account: nil)]); next.after = [3]
+    try chat.openRooms.store(repo.groupKey).update { $0.nextOrder = 5; $0.orders = [order, next] }
+    if env["CHAT_ROOMS"] == "lead" { chat.toggleChildren(lead.id) }
 }
 
 // --coordinator: a project's coordinator chat with its plan panel above the message box, one step in each state, its agent

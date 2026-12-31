@@ -594,6 +594,12 @@ MemoryStore.setScope(_:_:) | func setScope(_ id: UUID, _ scope: MemoryScope?)
 MemoryStore.shared | static let shared: MemoryStore
 MemoryStore.update(_:) | @discardableResult func update(_ edit: (inout MemoryData) -> Void) -> Bool
 MemoryStore.usage() | func usage() -> [String : UsageEntry]
+OpenRoomTools | final class OpenRoomTools
+OpenRoomTools.active | var active: Bool { get }
+OpenRoomTools.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
+OpenRoomTools.shared | static let shared: OpenRoomTools
+OpenRoomTools.tools() | func tools() -> [[String : Any]]
+OpenRoomTools.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 PeerLink | final class PeerLink
 PeerLink.active | var active: Bool { get }
 PeerLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]

@@ -39,10 +39,12 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // set and only that chat), so the run state below (active…, pictures, cancellation) is per chat; the
     // worker hands every change back to the host, which the window shows.
     static let maxRunning = 5
-    public var hasWorkSlot: Bool { !isWorker && !importingMaterials && runningRooms.count < maxAnswering }
+    public var hasWorkSlot: Bool { !isWorker && !importingMaterials && answeringCount < maxAnswering }
+    // Agents of blank rooms take no answering place: the coordinator decides how many work at once (OpenRooms).
+    var answeringCount: Int { SeatRuns.shared.isEmpty ? runningRooms.count : runningRooms.filter { SeatRuns.shared.run(seat: $0) == nil }.count }
     // Approved sub-rooms use their reserved places. Other callers, including TODOs, leave those places free.
-    var hasSubRoomSlot: Bool { !isWorker && !importingMaterials && runningRooms.count < Self.maxRunning }
-    func hasWorkSlot(for chat: Conversation) -> Bool { chat.subOf == nil ? hasWorkSlot : hasSubRoomSlot }
+    var hasSubRoomSlot: Bool { !isWorker && !importingMaterials && answeringCount < Self.maxRunning }
+    func hasWorkSlot(for chat: Conversation) -> Bool { chat.seatOf != nil ? !isWorker : chat.subOf == nil ? hasWorkSlot : hasSubRoomSlot }
     @Published public var runningRooms: Set<UUID> = []
     @Published public var stoppingRooms: Set<UUID> = []
     // Chats whose answer ended unseen: room → end time. State in Parts/UnreadRooms.swift, list built by UnreadChats.swift.
@@ -88,6 +90,11 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     lazy var coordinators: CoordinatorScheduler = {
         precondition(!isWorker, "a worker's coordinator calls go to its host")
         return CoordinatorScheduler(host: self)
+    }()
+    // Blank rooms: the orders, the agents' seats and the coordinator's wakes (OpenRooms.swift); only the host has one.
+    lazy var openRooms: OpenRooms = {
+        precondition(!isWorker, "a worker's room calls go to its host")
+        return OpenRooms(host: self)
     }()
     // Both initializers bind peers before concurrent replies or stand-in calls can race on first access.
     private(set) lazy var peers = PeerReview(host: self)
@@ -583,6 +590,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         goals.resumeAtLaunch()
         // Coordinators' steps left running when the app quit: still answering, ended meanwhile or lost (CoordinatorScheduler).
         coordinators.recoverAtLaunch()
+        openRooms.recoverAtLaunch()
         // Splits left from before (SplitScheduler.swift): checked against Git and shown as cards, never continued by themselves.
         splitChange = splitBoard.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         splitBoard.watch()
@@ -973,6 +981,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         var failed = 0
         for conversation in chats {
             if conversation.coordinatorOf.map(CoordinatorShip.running) == true { failed += 1; continue }
+            // Agents still at work in its blank rooms: stopped now, deleted on the next try once they have ended.
+            if conversation.coordinatorOf != nil, openRooms.busy(coordinator: conversation.id) { openRooms.stopAll(coordinator: conversation.id); failed += 1; continue }
             // Its meetings first: a chat whose meeting could not be deleted is kept, so no meeting is left without its chat.
             guard removeMeetings(of: conversation.id) == 0 else { failed += 1; continue }
             do {
@@ -1277,7 +1287,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // A project's coordinator chat: every turn reads only (one AI's view, so no lock, backup or Git writes) with its plan
         // made again from the ledger (CoordinatorScheduler.brief).
         let coordinator = policy.origin == .coordinator
-        if coordinator, let key = conversation(id).coordinatorOf,
+        let seat: UUID? = if case .seat(let run) = policy.origin { run } else { nil }
+        if coordinator, !CoordinatorCenter.openRooms, let key = conversation(id).coordinatorOf,
            CoordinatorCenter.shared.saveFailures.contains(key) || CoordinatorShip.running(key) ||
            CoordinatorCenter.shared.store(project: key).load()?.pendingOperation != nil {
             return L("먼저 계획 저장 상태와 진행 중인 작업을 확인하세요.", "Check the saved plan or pending operation first.")
@@ -1295,6 +1306,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let holder = project && !appWork ? busyHolder(room: id) : ""
         var turn = ChatTurn(question: question)
         if case .coordinatorAgent(let run) = policy.origin { turn.coordinatorRunID = run }
+        if let seat { turn.coordinatorRunID = seat }
         turn.askedAt = Date()
         turn.mentions = mentioned.isEmpty ? nil : mentioned
         let config = configuration(of: id)
@@ -1350,7 +1362,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let meetingID = meeting ? openMeeting(for: id, turn: turn, history: history) : UUID()
         let cancellation = DebateCancellation()
         // Steering for a plain chat's answer (not a meeting or a TODO's run); only one AI answering alone uses it (Solo).
-        let steer = plain && !meeting && !appWork ? scheduler.steerChannel(room: id, index: index) : nil
+        // A blank room's agent too: the coordinator may say something to it while it works (order_tell).
+        let steer = plain && !meeting && (!appWork || seat != nil) ? scheduler.steerChannel(room: id, index: index) : nil
         // The values prepared above, its pictures in a new box (TurnPictures.copy).
         let context = self.turn.forWorker(room: id, cancellation: cancellation, steer: steer, models: models)
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1358,9 +1371,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // only and a card asks the user (BusyPlanRun). Only the chat's goal, a loop the user set going, waits for its turn
         // (RunScheduler.acquireWaiting, naming who it waits for). A TODO's own run still fails as busy: its scheduler tries again without counting.
         let waitBusy = project && !appWork && chat.goal?.live == true
-        let extra = coordinator ? coordinators.brief(room: id, question: question) + (extra.isEmpty ? "" : "\n" + extra) : extra
+        let extra = coordinator ? (CoordinatorCenter.openRooms ? openRooms.brief(coordinator: id, question: question) : coordinators.brief(room: id, question: question)) + (extra.isEmpty ? "" : "\n" + extra) : extra
         let answer = AnswerRun(plan: plan, id: id, index: index, config: config, forced: forced, appWork: appWork,
-                               waitBusy: waitBusy, holder: holder, meetingID: meetingID, perAI: perAI, extra: extra, coordinator: coordinator)
+                               waitBusy: waitBusy, holder: holder, meetingID: meetingID, perAI: perAI, extra: extra, seat: seat != nil, coordinator: coordinator)
         let turnID = turn.id
         scheduler.launch(context, room: id, index: index) { worker in
             answer.run(context, question: question, history: history, rules: rules, cancellation: cancellation, worker: worker) {
@@ -1374,6 +1387,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         }
         // A coordinator's agent turn: its end (RunScheduler.runFinished) tells the coordinator once, for this run only.
         if case .coordinatorAgent(let run) = policy.origin { scheduler.noteCoordinatorRun(run, room: id) }
+        if let seat { scheduler.noteSeatRun(seat, room: id) }
         return nil
     }
     func noteCoordinatorRun(_ run: UUID, room: UUID) { scheduler.noteCoordinatorRun(run, room: room) }
@@ -1567,11 +1581,13 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // A sub-room (Delegate.swift) or a coordinator's agent writes only its own work tree: shared folders and the main
         // repository stay read only (writable, they would also be locked, so agents of one project could not run at once).
         let sub = conversations.first(where: { $0.id == room }).map { $0.subOf != nil || $0.coordinatorAgent != nil } ?? false
+        // An agent of a blank room keeps what its order gave it: the main folder or its copy (then main is only read).
+        let seat = conversations.first(where: { $0.id == room })?.seatOf != nil
         for path in model.activeSharedFolders where FileManager.default.fileExists(atPath: path) {
             roots.append(WorkspaceRoot(path: path, directory: true, writable: !sub && model.writableSharedFolders.contains(path) ? true : nil))
         }
         for root in conversations.first(where: { $0.id == room })?.workspace?.roots ?? [] where !roots.contains(where: { $0.path == root.path }) {
-            roots.append(WorkspaceRoot(path: root.path, directory: root.directory, writable: root.directory && (!sub || root.writable == true) ? true : nil))
+            roots.append(WorkspaceRoot(path: root.path, directory: root.directory, writable: root.directory && (!sub && !seat || root.writable == true) ? true : nil))
         }
         // The project's own folders and files (Project info tab), read at every answer; the plain folders turned to
         // editing may change (backed up), never in a sub-room. A path the chat already has keeps the chat's access.
@@ -1699,6 +1715,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     func childWorking(_ room: Conversation) -> Bool {
         if room.agentOf != nil { return agentRunning(room) }
         if room.coordinatorAgent != nil { return runningRooms.contains(room.id) }
+        if room.seatOf != nil { return false }   // its blank room shows it
+        if room.openRoom != nil { return openRooms.working(room.id) }
         if let link = room.subOf { return runningRooms.contains(room.id) || part(link)?.live == true }
         return meetingRunning(room)
     }
@@ -1858,7 +1876,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
 
     func canRequestInput(_ room: UUID) -> Bool { Self.canRequestInput(conversation(room), room: room) }
     static func canRequestInput(_ chat: Conversation, room: UUID) -> Bool {
-        chat.meetingOf == nil && chat.subOf == nil && chat.coordinatorAgent == nil && !TodoStore.shared.current.items.contains { $0.room == room }
+        chat.meetingOf == nil && chat.subOf == nil && chat.coordinatorAgent == nil && chat.seatOf == nil && chat.openRoom == nil && !TodoStore.shared.current.items.contains { $0.room == room }
     }
 
     // App meetings point to themselves and are temporary. Only publish saved chats.

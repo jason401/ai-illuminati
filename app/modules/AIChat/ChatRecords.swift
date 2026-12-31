@@ -347,6 +347,10 @@ public struct Conversation: Identifiable, Codable {
     var coordinatorAgent: CoordinatorAgentLink?
     // A project's coordinator chat (CoordinatorChats): the project's groupKey. One per project; its plan is the ledger.
     var coordinatorOf: String?
+    // A blank room (OpenRooms): the coordinator chat it belongs to. Its posts are in its RoomLog; it has no turns.
+    var openRoom: OpenRoomLink?
+    // An agent's hidden chat in a blank room (OpenRooms): it runs there and its answers are posted in the room.
+    var seatOf: SeatLink?
     // Messages sent while it answered, waiting for the answer to end (Discussion.flushQueue sends them together).
     public var queued: [QueuedMessage]?
     // What the user asked this project chat to finish (ChatGoal.swift): the work goes on until every item is done or blocked.
@@ -386,6 +390,16 @@ public struct SubRoomLink: Codable, Equatable {
 struct CoordinatorAgentLink: Codable, Equatable {
     var room: UUID
     var step: String
+}
+
+struct OpenRoomLink: Codable, Equatable {
+    var coordinator: UUID
+    var number: Int         // "R1" for the coordinator and the user
+}
+struct SeatLink: Codable, Equatable {
+    var room: UUID
+    var tree: SubWork.Tree? // its own copy (work tree); nil: the project's main folder
+    var seen = 0            // the newest post it was given
 }
 
 // A subagent's record (AgentRooms.swift): the Agent call `toolUseID` made in the answer to turn `turn` of chat `room`.

@@ -4,7 +4,7 @@ import AIProjects
 
 // What kind of turn this is and the run rules that follow from it, decided in one place (docs/COORDINATOR.md, stage 1).
 // The turn's kind is still read from the chat's state, once per turn (RunFacts.collect); nothing passes it along.
-enum TurnOrigin: Equatable { case user, goalResume, todo, sub, coordinatorAgent(run: UUID), coordinator }
+enum TurnOrigin: Equatable { case user, goalResume, todo, sub, coordinatorAgent(run: UUID), coordinator, seat(run: UUID) }
 
 // The raw facts the rules read: plain values, so every combination can be compared with the old rules (testRunPolicyMatchesLegacy).
 struct RunFacts: Equatable {
@@ -17,6 +17,7 @@ struct RunFacts: Equatable {
     var meeting = false, todoAny = false     // a meeting's chat; any TODO (any state) has this chat as its room
     var coordinatorRun: UUID?                // the coordinator's run this chat's turn does (CoordinatorCenter)
     var coordinatorChat = false              // the project's coordinator chat itself
+    var seatRun: UUID?                       // a blank room's agent works on its order (SeatRuns)
     var agentRoom = false                    // a coordinator's agent chat (it never asks the user itself)
 
     static func runningTodo(_ room: UUID) -> TodoItem? {
@@ -42,7 +43,8 @@ struct RunFacts: Equatable {
         f.goalResume = ChatGoal.isResume(question)
         f.meeting = chat.meetingOf != nil
         f.coordinatorRun = CoordinatorCenter.shared.run(room: room)
-        f.agentRoom = chat.coordinatorAgent != nil
+        f.seatRun = chat.seatOf == nil ? nil : SeatRuns.shared.run(seat: room)?.id
+        f.agentRoom = chat.coordinatorAgent != nil || chat.seatOf != nil
         // Off, a coordinator chat answers like any project chat (the switch off is the app as before).
         f.coordinatorChat = chat.coordinatorOf != nil && chat.workspace?.project != nil && CoordinatorCenter.enabled
         return f
@@ -64,6 +66,11 @@ struct RunPolicy: Equatable {
     var note: Note
 
     static func make(_ f: RunFacts) -> RunPolicy {
+        // A blank room's agent does what its order says and nothing by itself: no push at the end, goal, split, review or question.
+        if let seat = f.seatRun {
+            return RunPolicy(origin: .seat(run: seat), appWork: true, deferPush: false, registerSub: false, goalOn: false, todoLookup: false,
+                             reviewBase: false, offersRequest: false, note: .none)
+        }
         let origin: TurnOrigin = f.coordinatorChat ? .coordinator : f.coordinatorRun.map { .coordinatorAgent(run: $0) }
             ?? (f.sub ? .sub : f.todoRunning ? .todo : f.goalResume ? .goalResume : .user)
         // A coordinator's agent commits only: the coordinator plans, asks the user and ships (push gate) itself.

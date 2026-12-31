@@ -55,6 +55,7 @@ final class CoordinatorScheduler {
 
     func stop(_ room: UUID) {
         guard let host, let key = host.conversation(room).coordinatorOf else { return }
+        if CoordinatorCenter.openRooms && center.store(project: key).load()?.steps.contains(where: { $0.state == .running }) != true { return }
         wanted.remove(room); timers[room] = nil; waitingBusy[room] = nil; nudges[room] = nil
         CoordinatorShip.cancel(key)
         // Like the Stop button: a stopped answer holds the queue, so a waiting message cannot unpause the plan at once.
@@ -146,6 +147,11 @@ final class CoordinatorScheduler {
     // the chat to be idle, and the gathered wakes (a place may be free now; a busy project may be free).
     func afterRun(_ room: UUID) {
         guard let host else { return }
+        // Blank rooms have their own wakes (OpenRooms): nothing of the ledger's (stall, reminder, needs-you) applies.
+        if CoordinatorCenter.openRooms, host.conversations.first(where: { $0.id == room })?.coordinatorOf != nil {
+            woken.remove(room); nudged.remove(room); nudges[room] = nil; requests[room] = nil; quiet[room] = 0
+            return
+        }
         let coordinatorChat = host.conversations.first(where: { $0.id == room })?.coordinatorOf != nil
         if coordinatorChat { recordTools(room) }
         let reminder = nudged.remove(room) != nil
@@ -237,7 +243,7 @@ final class CoordinatorScheduler {
     }
 
     private func startWake(_ room: UUID) {
-        guard let host, CoordinatorCenter.enabled, host.conversations.contains(where: { $0.id == room }) else { wanted.remove(room); return }
+        guard let host, CoordinatorCenter.enabled, !CoordinatorCenter.openRooms, host.conversations.contains(where: { $0.id == room }) else { wanted.remove(room); return }
         guard let (_, ledger) = ledger(room), ledger.room == room, ledger.paused == nil, ledger.pendingOperation == nil,
               !center.saveFailures.contains(ledger.project) else { wanted.remove(room); return }
         // Still answering: afterRun wakes it. No free place: afterRun of any chat, or the retry.

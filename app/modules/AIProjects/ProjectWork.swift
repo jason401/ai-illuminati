@@ -265,6 +265,10 @@ public final class ProjectRun {
     // A coordinator's agent (AIChat RunPolicy): it commits only; the coordinator's push gate pushes. No remote Git tools.
     public var coordinatorRun: UUID?
     var remoteToolsOff: Bool { isSubRoom || noPush || coordinatorRun != nil }
+    // An agent of a blank room (AIChat OpenRooms). It pushes with the room's own `push`, which also works from a copy; in a
+    // copy (`copy`) the branch tools are left out, as in a sub-room: the copy keeps its branch.
+    public enum OpenSeat { case main, copy }
+    public var openSeat: OpenSeat?
     let todoStore: TodoStore
     let todoAttempt: TodoItem?
     let todoSplitBase: String?
@@ -882,6 +886,7 @@ public final class GitLink: ToolProvider {
                 tool("git_publish_stable", "Publish an exact main SHA to stable after the user's approval card."),
                 tool("git_branch", "Create a new branch from a clean tree.", ["name": string], ["name"]), tool("git_switch", "Switch an existing branch with a clean tree.", ["name": string], ["name"]),
                 run_]
+        if let seat = run.openSeat { return all.filter { let n = $0["name"] as? String ?? ""; return seat == .copy ? !Self.notInSubRooms.contains(n) : n != "git_push" } }
         return run.remoteToolsOff ? all.filter { !Self.notInSubRooms.contains($0["name"] as? String ?? "") } : all
     }
     // A sub-room stays on its own branch and never reaches the remote (the main room pushes after merging).
@@ -956,6 +961,16 @@ public final class GitLink: ToolProvider {
         guard remote == sha else { throw ProjectError.make("The remote does not show \(sha.prefix(9)) on \(branch) after the push.") }
         return output
     }
+    // A blank room's `push` (AIChat OpenRoomTools), which an agent uses when its order says so: the branch checked out in the
+    // project's main folder as it is now. Same branch rules as git_push (never stable, never force).
+    public static func pushCurrent(_ binding: ProjectBinding, token: DebateCancellation? = nil) throws -> (sha: String, branch: String) {
+        guard try ProjectProcess.current(binding) == binding else { throw ProjectError.make("Project repository or remote changed. Reconnect it first.") }
+        let branch = try ProjectWork.git(["branch", "--show-current"], root: binding.root, token: token)
+        guard pushable(branch) else { throw ProjectError.make("Push supports main or a feature/fix/codex branch. Use the publish tool for stable.") }
+        let sha = try ProjectWork.git(["rev-parse", "HEAD"], root: binding.root, token: token)
+        _ = try pushVerified(binding, sha: sha, branch: branch, token: token)
+        return (sha, branch)
+    }
     private func execute(_ name: String, _ args: [String: Any], _ run: ProjectRun, _ generation: Int, app: Bool = false) throws -> String {
         func git(_ argv: [String], timeout: TimeInterval = 120) throws -> String { try run.validate(generation); return try ProjectWork.git(argv, root: run.binding.root, token: run.attempt, timeout: min(timeout, run.deadline.timeIntervalSinceNow)) }
         func clean() throws { guard try git(["status", "--porcelain"]).isEmpty else { throw ProjectError.make("Working tree is not clean; preserve edits and do not pull/switch/stash.") } }
@@ -977,6 +992,9 @@ public final class GitLink: ToolProvider {
         if run.isSubRoom && Self.notInSubRooms.contains(name) { throw ProjectError.make("A sub-room has no \(name): it commits on its own branch and reports with sub_report; the main room merges and pushes.") }
         if run.noPush && Self.notInSubRooms.contains(name) {
             throw ProjectError.make("A TODO step has no \(name): it commits locally, and the finish step pushes.")
+        }
+        if run.openSeat == .copy && Self.notInSubRooms.contains(name) || run.openSeat == .main && name == "git_push" {
+            throw ProjectError.make("No \(name) in a blank room\(run.openSeat == .copy ? "'s copy" : ""): use push (and merge for a copy) when your order says so.")
         }
         if run.coordinatorRun != nil && Self.notInSubRooms.contains(name) {
             throw ProjectError.make("A coordinator's agent has no \(name): commit only, then report; the coordinator ships after the full test.")

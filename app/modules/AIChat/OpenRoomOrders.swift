@@ -1,0 +1,128 @@
+import Foundation
+import AIAccounts
+import AIProjects
+
+// What the coordinator (or the user) ordered in blank rooms (docs/OPEN_ROOM_PLAN.md): one form instead of the app's ways of
+// answering. An opinion, a meeting, work or a check is only a different `text`; the app never sorts or refuses by it.
+struct RoomOrder: Codable, Equatable, Identifiable {
+    // waiting: for the orders in `after`. done also when only some of its agents answered (the posts say who failed).
+    enum State: String, Codable { case waiting, running, done, failed, stopped; var ended: Bool { self != .waiting && self != .running } }
+    // Where its agents work: the project's main folder, a new copy each (work tree), the copy that agent already has here,
+    // or the folder another order's agent worked in.
+    enum Place: Codable, Equatable { case main, copy, own, of(Int) }
+    // How much of the room its agents get: all posts, only the order, or these posts.
+    enum See: Codable, Equatable { case all, order, posts([Int]) }
+    struct Slot: Codable, Equatable { var account: String?; var model: String? }   // account nil: picked by usage when it starts
+    // One agent's work on it, in the current round.
+    struct Run: Codable, Equatable, Identifiable {
+        var id = UUID()
+        var seat: UUID?
+        var account: String?, model: String?
+        var name = ""
+        var state = State.running
+        var base: String?         // the folder's HEAD when it started (room_diff)
+        var root: String?, branch: String?   // the folder it worked in; the copy's branch
+        var post: Int?            // its answer in the room
+        var error: String?
+        var begun: Bool?          // its turn was started
+    }
+    var id: Int
+    var room: UUID
+    var coordinator: UUID
+    var byUser = false
+    var text: String
+    var slots: [Slot]
+    var except: [String] = []     // accounts an automatic pick leaves out
+    var effort: String?
+    var place = Place.main
+    var see = See.all
+    var rounds = 1, round = 1
+    var after: [Int] = []
+    var state = State.waiting
+    var runs: [Run] = []
+    var batch: UUID?              // the coordinator's answer that sent it: those sent together wake it once
+    var told = false              // the coordinator read its result (or need not)
+    var at = Date()
+    var ended: Date?
+}
+
+// A project's orders, in `rooms.json` beside the coordinator's ledger. Written whole on each change, before anything it
+// says is started, so a restart never gives an order twice. Main thread only.
+struct OrderBook: Codable, Equatable {
+    var version = 1
+    var project: String
+    var nextOrder = 1, nextRoom = 1
+    var plan = ""                 // the coordinator's own notes for large work (plan_write)
+    var orders: [RoomOrder] = []
+    static let kept = 300
+    func order(_ id: Int) -> RoomOrder? { orders.first { $0.id == id } }
+    mutating func trim() {
+        let extra = orders.count - Self.kept
+        if extra > 0 { let old = Set(orders.filter { $0.state.ended && $0.told }.prefix(extra).map(\.id)); orders.removeAll { old.contains($0.id) } }
+    }
+}
+
+final class OrderStore {
+    let project: String, folder: URL
+    var url: URL { folder.appendingPathComponent("rooms.json") }
+    // What went wrong with coordinators here, one line each (mistake_note); read at the start of every coordinator turn.
+    var mistakesURL: URL { folder.appendingPathComponent("mistakes.md") }
+    private var saved: OrderBook?
+    var onChange: ((OrderBook) -> Void)?
+    init(project: String, folder: URL) { self.project = project; self.folder = folder }
+
+    var book: OrderBook {
+        if let saved { return saved }
+        var book = OrderBook(project: project)
+        if let data = try? Data(contentsOf: url) {
+            if let read = try? JSONDecoder().decode(OrderBook.self, from: data), read.version == 1, read.project == project { book = read }
+            else {
+                // Kept for a person, never written over.
+                let stamp = Int(Date().timeIntervalSince1970)
+                try? FileManager.default.moveItem(at: url, to: folder.appendingPathComponent("rooms.broken-\(stamp).json"))
+            }
+        }
+        saved = book
+        return book
+    }
+
+    // Not saved: nothing changed, for the app too.
+    func update(_ edit: (inout OrderBook) throws -> Void) throws {
+        precondition(Thread.isMainThread)
+        var next = book
+        try edit(&next)
+        guard next != saved else { return }
+        next.trim()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(next).write(to: url, options: .atomic)
+        saved = next
+        onChange?(next)
+    }
+
+    var mistakes: [String] { ((try? String(contentsOf: mistakesURL, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init).filter { $0.hasPrefix("- ") } }
+    func noteMistake(_ text: String) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let day = ISO8601DateFormatter().string(from: Date()).prefix(10)
+        let before = (try? String(contentsOf: mistakesURL, encoding: .utf8)) ?? "# Coordinator mistakes\n"
+        try (before + "- \(day): \(text.replacingOccurrences(of: "\n", with: " "))\n").write(to: mistakesURL, atomically: true, encoding: .utf8)
+    }
+}
+
+// Which seats (an agent's hidden chat) work now, read from any thread: the run rules, the tools, the answering places.
+final class SeatRuns {
+    struct Run: Equatable {
+        var id: UUID, order: Int, room: UUID
+        var allowed: Set<String>      // who may do it: the one named, or everyone an automatic pick may take
+        var copy: Bool
+        var see: RoomOrder.See
+        var upTo: Int                 // the room's newest post when it started (`see` posts and later ones it may not read)
+    }
+    static let shared = SeatRuns()
+    private let lock = NSLock()
+    private var runs: [UUID: Run] = [:]
+    var isEmpty: Bool { lock.lock(); defer { lock.unlock() }; return runs.isEmpty }
+    func run(seat: UUID) -> Run? { lock.lock(); defer { lock.unlock() }; return runs[seat] }
+    func begin(_ run: Run, seat: UUID) { lock.lock(); runs[seat] = run; lock.unlock() }
+    func end(seat: UUID, run: UUID) { lock.lock(); if runs[seat]?.id == run { runs[seat] = nil }; lock.unlock() }
+}

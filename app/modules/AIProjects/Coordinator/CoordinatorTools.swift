@@ -19,14 +19,14 @@ public final class CoordinatorLink: ToolProvider {
 
     // The coordinator chat answering this very message, and its project.
     private func scope(_ context: ToolContext) -> CoordinatorRoom? {
-        guard CoordinatorCenter.enabled, context.origin == .member, let turn = context.turn, let chats = center.chats else { return nil }
+        guard CoordinatorCenter.enabled, !CoordinatorCenter.openRooms, context.origin == .member, let turn = context.turn, let chats = center.chats else { return nil }
         guard let room = main({ chats.coordinator(room: context.room) }), room.openTurn == turn else { return nil }
         return room
     }
 
     // Why a coordinator chat's session gets no tools (its turn's record shows it); nil for every other chat.
     private func missing(_ context: ToolContext) -> String? {
-        guard CoordinatorCenter.enabled, let chats = center.chats, let room = main({ chats.coordinator(room: context.room) }) else { return nil }
+        guard CoordinatorCenter.enabled, !CoordinatorCenter.openRooms, let chats = center.chats, let room = main({ chats.coordinator(room: context.room) }) else { return nil }
         if context.origin != .member { return "asked as \(context.origin.rawValue), not as the chat's member" }
         if context.turn == nil { return "the session names no turn (no account, or a screen-only session)" }
         return room.openTurn == nil ? "no answer is open in the chat" : "the session belongs to an earlier turn"
@@ -220,7 +220,7 @@ public final class CoordinatorLink: ToolProvider {
     }
 
     private func scopeForDispatch(_ id: UUID, _ original: CoordinatorRoom) -> Bool {
-        CoordinatorCenter.enabled && center.chats?.coordinator(room: id) == original
+        CoordinatorCenter.enabled && !CoordinatorCenter.openRooms && center.chats?.coordinator(room: id) == original
     }
 
     private func dispatch(_ id: String, room: CoordinatorRoom, coordinator: UUID, store: LedgerStore) throws -> [String: Any] {

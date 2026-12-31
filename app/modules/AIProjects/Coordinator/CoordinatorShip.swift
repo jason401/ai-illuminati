@@ -24,9 +24,17 @@ public enum CoordinatorShip {
         let result: Result
         do { result = .pushed(try gate(project: project, store: store, room: room, fullAuto: fullAuto, token: token)) }
         catch { result = .refused(error.localizedDescription) }
+        // Pushed: the merged steps' work trees go (SubWork.remove keeps any whose work is not in the pushed main).
+        var removed = 0
+        if case .pushed = result, let ledger = store.load() {
+            for step in ledger.steps where step.state == .done && step.merged != nil {
+                guard let tree = step.tree, FileManager.default.fileExists(atPath: tree.path) else { continue }
+                if (try? SubWork.remove(project, tree, token: token)) != nil { removed += 1 }
+            }
+        }
         _ = try? store.update { l in
             switch result {
-            case .pushed(let sha): l.events.append(LedgerEvent(kind: .gate, text: "shipped: the full test passed and \(sha) was pushed"))
+            case .pushed(let sha): l.events.append(LedgerEvent(kind: .gate, text: "shipped: the full test passed and \(sha) was pushed" + (removed > 0 ? "; \(removed) merged work tree(s) removed" : "")))
             case .refused(let why): l.events.append(LedgerEvent(kind: .gate, text: "not shipped: " + why))
             }
         }

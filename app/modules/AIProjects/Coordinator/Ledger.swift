@@ -17,6 +17,7 @@ public struct Ledger: Codable, Equatable {
 
     public static let mostDecisions = 200, mostEvents = 500
     public static let mostAttempts = 2        // a step that failed this often is not handed out again
+    public static let mostRunning = 9         // agents at once (each in its own work tree; the answering places limit it first)
 
     public init(project: String, room: UUID, goal: String = "", doneWhen: [String] = []) {
         self.project = project; self.room = room; self.goal = goal; self.doneWhen = doneWhen
@@ -91,6 +92,9 @@ public struct LedgerStep: Codable, Equatable, Identifiable {
     public var review = false                 // a reviewer of another company checks the agent's work
     public var stopping = false               // agent_stop asked; running until the turn is seen to end
     public var dispatchedAt: Date?
+    public var tree: SubWork.Tree?            // its own work tree and branch (stage 5); nil: an older step on the main work tree
+    public var merged: String?                // the main HEAD after `merge` took it in
+    public var conflicts: [String]?           // its last merge found these against main: main goes into its tree before it runs again
 
     public init(id: String, title: String, brief: String, scope: [String], review: Bool = false) {
         self.id = id; self.title = title; self.brief = brief; self.scope = scope; self.review = review

@@ -11,9 +11,9 @@ public enum CoordinatorBrief {
     public static func prompt(_ ledger: Ledger, ledgerFile: String) -> String {
         func line(_ text: String, _ most: Int) -> String { String(text.replacingOccurrences(of: "\n", with: " ").prefix(most)) }
         var lines = ["[Project coordinator]",
-                     "You are this project's coordinator. You plan, hand one step at a time to an agent chat, check what it did and change "
-                     + "the plan from it. You never change the project yourself: this turn reads the project only. Your tools: ledger_read, "
-                     + "plan_update, dispatch, agent_status, agent_stop, read_report, step_diff, ship.",
+                     "You are this project's coordinator. You plan, hand steps to agent chats (each in its own work tree), check what they did, "
+                     + "merge it and change the plan from it. You never change the project yourself: this turn reads the project only. Your tools: "
+                     + "ledger_read, plan_update, dispatch, agent_status, agent_stop, read_report, step_diff, merge, ship.",
                      "", "Goal: " + (ledger.goal.isEmpty ? "(none yet: ask the user, or set it with plan_update when the user's message gives it)" : line(ledger.goal, 600))]
         for (n, done) in ledger.doneWhen.enumerated() { lines.append("Done when \(n + 1): " + line(done, 300)) }
         if let paused = ledger.paused { lines.append("Paused: " + paused) }
@@ -30,9 +30,11 @@ public enum CoordinatorBrief {
         let unseen = ledger.events.filter { !$0.seen }
         lines += ["", "New events since your last turn:"] + (unseen.isEmpty ? ["(none)"] : unseen.map { "- \($0.kind.rawValue)\($0.step.map { " " + $0 } ?? ""): \(line($0.text, 600))" })
         lines += ["", "Rules:",
-                  "- Keep each step small, with a narrow scope (paths, folders ending in /, globs). Only one step runs at a time.",
+                  "- Keep each step small, with a narrow scope (paths, folders ending in /, globs). Steps whose scopes do not overlap run "
+                  + "at the same time: dispatch each of them. Overlapping ones are refused until the other is merged.",
                   "- A step that failed twice cannot be handed out again: change the plan (a new, different step) instead.",
-                  "- A step in review: read_report (and step_diff), then plan_update edit {id, state: done} or {id, state: planned} with what to fix.",
+                  "- A step in review: read_report (and step_diff), then merge it (that makes it done), or plan_update edit {id, state: planned} "
+                  + "with what to fix. Merge refuses files outside the scope; with conflicts, mark it planned and dispatch it again.",
                   "- plan_update needs a why. The goal and done-when change only in a turn the user's message began.",
                   "- Do not ask the user what you can decide. When every done-when is met and every step is done or dropped: "
                   + "ship (it runs the full test and pushes only the SHA that passed; you are woken with the result).",
@@ -45,6 +47,11 @@ public enum CoordinatorBrief {
         var text = "Goal of the plan: \(ledger.goal)\nStep \(step.id): \(step.title)\n\(step.brief)\n\nScope (change only these): "
             + (step.scope.isEmpty ? "(none given: change nothing, report what you would change under outside)" : step.scope.joined(separator: ", "))
         if let failure = step.lastFailure, step.attempts > 0 { text += "\nThe last try failed: \(failure.prefix(600))" }
+        if let tree = step.tree { text += "\nYou work in this step's own work tree (\(tree.path), branch \(tree.branch)); commit there. The main work tree is read only." }
+        if let conflicts = step.conflicts, !conflicts.isEmpty {
+            text += "\nMain was merged into your work tree and conflicts with your earlier work: resolve the conflict markers in "
+                + conflicts.joined(separator: ", ") + ", keep both sides' intent, then git_commit (it finishes the merge)."
+        }
         return text
     }
 

@@ -74,7 +74,7 @@ final class CoordinatorScheduler {
         let end = center.chats?.ended(room: ended.room) ?? .none
         let root = host.conversation(room).workspace?.project?.root
         var check: AgentCheck?
-        if case .text = end, let root, let base = step.base { check = try? AgentCheck.compute(root: root, base: base, scope: step.scope) }
+        if case .text = end, let root { check = (try? AgentCheck.of(step, root: root)) ?? nil }
         var outcome = CoordinatorCenter.Settled.ignored
         do { try store.update { l in outcome = try CoordinatorCenter.settle(&l, ended: ended, end: end, check: check) } } catch { return }
         switch outcome {

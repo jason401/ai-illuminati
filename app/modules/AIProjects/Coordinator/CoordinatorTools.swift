@@ -4,14 +4,15 @@ import AIWorkspace
 
 // The coordinator chat's tools (docs/COORDINATOR.md): read and change the plan, hand a step to an agent, watch and stop it,
 // read what it did. Only for the project's coordinator chat, while its newest message is being answered, with the switch on.
-// The rules are kept here, not in the prompt: one step runs at a time, a step failed twice is not handed out again, the goal
-// changes only in a turn the user's message began, a step is done only when Git shows a commit and nothing outside its scope.
+// The rules are kept here, not in the prompt: each step runs in its own work tree and steps whose scopes overlap never run at
+// once, a step failed twice is not handed out again, the goal changes only in a turn the user's message began, a step is done
+// only once Git shows a commit with nothing outside its scope and `merge` took it into the main work tree.
 public final class CoordinatorLink: ToolProvider {
     public static let shared = CoordinatorLink()
     var center: CoordinatorCenter { CoordinatorCenter.shared }
     public var active: Bool { CoordinatorCenter.enabled }
     public func tools() -> [[String: Any]] { [] }
-    static let names: Set<String> = ["ledger_read", "plan_update", "dispatch", "agent_status", "agent_stop", "read_report", "step_diff", "ship"]
+    static let names: Set<String> = ["ledger_read", "plan_update", "dispatch", "agent_status", "agent_stop", "read_report", "step_diff", "merge", "ship"]
     static let diffLimit = 20_000
 
     private func main<T>(_ work: () throws -> T) rethrows -> T { Thread.isMainThread ? try work() : try DispatchQueue.main.sync(execute: work) }
@@ -31,12 +32,12 @@ public final class CoordinatorLink: ToolProvider {
             ["name": "ledger_read", "description": "The whole plan: goal, done-when, every step with its state, scope, attempts, commit, report, recent decisions and events.",
              "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]],
             ["name": "plan_update",
-             "description": "Change the plan. add: new steps {title, brief (what to do and how to check it, for an agent that never saw this chat), scope (paths, folders ending in /, globs), review (a reviewer of another company checks the agent)}. edit: {id, title?, brief?, scope?, review?} for planned or failed steps, or {id, state: \"done\" | \"planned\"} for a step in review (done needs a commit and nothing outside its scope; planned = fix it, put what to fix in brief). drop: ids of planned or failed steps. goal, done_when: only when the user's message began this turn. why: required, one line for the record.",
+             "description": "Change the plan. add: new steps {title, brief (what to do and how to check it, for an agent that never saw this chat), scope (paths, folders ending in /, globs), review (a reviewer of another company checks the agent)}. edit: {id, title?, brief?, scope?, review?} for planned or failed steps, or {id, state: \"planned\"} for a step in review (fix it: put what to fix in brief; it runs again in its own work tree). A step in review becomes done with merge (an older step without a work tree: state \"done\", which needs a commit and nothing outside its scope). drop: ids of planned or failed steps. goal, done_when: only when the user's message began this turn. why: required, one line for the record.",
              "inputSchema": ["type": "object", "properties": [
                 "add": ["type": "array", "items": ["type": "object", "properties": ["title": string, "brief": string, "scope": strings, "review": ["type": "boolean"]], "required": ["title", "brief", "scope"], "additionalProperties": false]],
                 "edit": ["type": "array", "items": ["type": "object", "properties": ["id": string, "title": string, "brief": string, "scope": strings, "review": ["type": "boolean"], "state": ["type": "string", "enum": ["done", "planned"]]], "required": ["id"], "additionalProperties": false]],
                 "drop": strings, "goal": string, "done_when": strings, "why": string], "required": ["why"], "additionalProperties": false]],
-            ["name": "dispatch", "description": "Hand a planned (or once failed) step to an agent chat. It works on the project, commits and reports; you are woken when it ends. Refused while another step runs.",
+            ["name": "dispatch", "description": "Hand a planned (or once failed) step to an agent chat. It works in the step's own work tree (a branch from the main HEAD), commits and reports; you are woken when it ends. Steps whose scopes do not overlap run at the same time (as many as answering places allow, up to 9): dispatch each one. Refused while a running or in-review step's scope overlaps.",
              "inputSchema": stepArg],
             ["name": "agent_status", "description": "Each running step: its agent chat, how long it has run and whether it still answers. step: only that one.",
              "inputSchema": ["type": "object", "properties": ["step": string], "additionalProperties": false]],
@@ -46,6 +47,8 @@ public final class CoordinatorLink: ToolProvider {
              "inputSchema": stepArg],
             ["name": "step_diff", "description": "Read a step's changes from Git. step (its base to its commit) or range (sha, sha..sha, sha..HEAD); mode: diff (default), log, stat; paths: only these. Read only, cut at 20000 characters.",
              "inputSchema": ["type": "object", "properties": ["step": string, "range": string, "mode": ["type": "string", "enum": ["diff", "log", "stat"]], "paths": strings], "additionalProperties": false]],
+            ["name": "merge", "description": "Take a step in review into the main work tree (after read_report and step_diff). Refused when it changed files outside its scope or the main work tree has uncommitted changes; with conflicts against main nothing is merged (mark it planned: main goes into its work tree and the agent resolves them). Merged, the step is done. Merge steps one by one.",
+             "inputSchema": stepArg],
             ["name": "ship", "description": "When every step is done or dropped and the done-when is met: the app checks the work tree is clean, runs the project's full test command (test) and pushes exactly the SHA that passed. It runs in the background; you are woken with the result (a gate event). Agents never push.",
              "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]],
         ]
@@ -64,6 +67,7 @@ public final class CoordinatorLink: ToolProvider {
             case "agent_status": return status(ledger, only: Self.text(arguments, "step"))
             case "agent_stop": return try stop(Self.text(arguments, "step"), why: Self.text(arguments, "why"), coordinator: context.room, store: store)
             case "read_report": return try report(Self.text(arguments, "step"), ledger: ledger, root: room.project.root)
+            case "merge": return try merge(Self.text(arguments, "step"), room: room, coordinator: context.room, store: store, by: context.asker.map { $0.name } ?? "coordinator")
             case "ship": return try ship(room: room, coordinator: context.room, store: store, ledger: ledger)
             default: return try diff(arguments, ledger: ledger, root: room.project.root)
             }
@@ -90,8 +94,9 @@ public final class CoordinatorLink: ToolProvider {
         var checks: [String: AgentCheck] = [:]
         for edit in edits where Self.text(edit, "state") == "done" {
             let id = Self.text(edit, "id")
-            guard let step = before?.step(id), step.state == .review, let base = step.base else { continue }
-            let check = try AgentCheck.compute(root: room.project.root, base: base, head: step.commit ?? "HEAD", scope: step.scope)
+            guard let step = before?.step(id), step.state == .review, step.base != nil else { continue }
+            guard step.tree == nil else { throw ProjectError.make("\(id) works in its own work tree: take it into main with merge (that makes it done). Nothing was changed.") }
+            guard let check = try AgentCheck.of(step, root: room.project.root) else { continue }
             guard !check.commits.isEmpty else { throw ProjectError.make("\(id) cannot be done: Git shows no commit after its base. Nothing was changed.") }
             guard check.outside.isEmpty else { throw ProjectError.make("\(id) cannot be done: it changed files outside its scope (\(check.outside.prefix(10).joined(separator: ", "))). Mark it planned with what to fix, or widen the scope of a new step. Nothing was changed.") }
             checks[id] = check
@@ -139,29 +144,76 @@ public final class CoordinatorLink: ToolProvider {
         return Self.reply("Plan changed: " + done.joined(separator: ", ") + ".")
     }
 
+    // Why a step may not run now beside the others: as many running as allowed, or a running or in-review (not merged yet)
+    // step whose scope overlaps (its files would conflict at the merge). nil: it may.
+    static func refusal(_ id: String, in ledger: Ledger) -> String? {
+        guard let step = ledger.step(id) else { return "No step \(id)." }
+        let running = ledger.steps.filter { $0.state == .running }
+        if running.count >= Ledger.mostRunning { return "\(running.count) steps run already (at most \(Ledger.mostRunning)): hand this out after one ends." }
+        if let other = ledger.steps.first(where: { $0.id != id && ($0.state == .running || ($0.state == .review && $0.merged == nil)) && Scope.overlaps($0.scope, step.scope) }) {
+            return "\(other.id) (\(other.state.rawValue)) has an overlapping scope (\(other.scope.joined(separator: ", "))): steps that may change the same files run one after another. Hand \(id) out once \(other.id) is merged, or narrow the scopes."
+        }
+        return nil
+    }
+
+    // The step's own work tree: the one it already has (main merged into it first when its last merge found conflicts, the
+    // markers left for the agent; a merge of main still half done there is left as it is for the agent to finish), else a
+    // new one from the main HEAD, under the main work tree's lock (another chat writing the project makes it wait). Several
+    // tries of a step that lost its tree take the next of 9 numbers.
+    static func workTree(_ step: LedgerStep, ledger: Ledger, project: ProjectBinding) throws -> (tree: SubWork.Tree, conflicts: [String]) {
+        if let tree = step.tree, FileManager.default.fileExists(atPath: tree.path) {
+            if (try? ProjectProcess.git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], root: tree.path)) != nil {
+                let left = try ProjectProcess.git(["diff", "--name-only", "--diff-filter=U"], root: tree.path).split(whereSeparator: \.isNewline).map(String.init)
+                return (tree, left.isEmpty ? step.conflicts ?? [] : left)
+            }
+            guard let old = step.conflicts, !old.isEmpty else { return (tree, []) }
+            return (tree, try SubWork.resync(project, tree))
+        }
+        let split = "co-" + ledger.room.uuidString.prefix(8).lowercased() + "-" + step.id.lowercased()
+        guard let n = try (1...9).first(where: { n in
+            let left = try SubWork.leftover(project, split: split, n: n)
+            return !left.exists && !left.branch && left.listed == nil
+        }) else { throw ProjectError.make("\(step.id) has used all 9 of its work trees; add a new step instead.") }
+        let main = WorkspaceBinding(roots: [WorkspaceRoot(path: project.root, directory: true, writable: true)], level: .execute, project: project)
+        let held = try ProjectWork.acquire(main)
+        defer { ProjectWork.release(held, notify: false) }
+        return (try SubWork.create(project, split: split, n: n), [])
+    }
+
     private func dispatch(_ id: String, room: CoordinatorRoom, coordinator: UUID, store: LedgerStore) throws -> [String: Any] {
         guard let chats = center.chats else { throw ProjectError.make("The chats are not ready.") }
         guard let ledger = store.load(), let step = ledger.step(id) else { throw ProjectError.make("No step \(id).") }
         guard ledger.paused == nil else { throw ProjectError.make("The coordinator is paused (\(ledger.paused ?? "")); the user's next message lets it go on.") }
         guard [.planned, .failed].contains(step.state) else { throw ProjectError.make("\(id) is \(step.state.rawValue): only a planned or failed step is handed out.") }
         guard step.attempts < Ledger.mostAttempts else { throw ProjectError.make("\(id) failed \(step.attempts) times and is not handed out again. Change the plan: a different step, or drop it.") }
-        if let busy = ledger.steps.first(where: { $0.state == .running }) { throw ProjectError.make("\(busy.id) is still running: one step at a time.") }
-        let base = try ProjectProcess.git(["rev-parse", "HEAD"], root: room.project.root)
+        if let why = Self.refusal(id, in: ledger) { throw ProjectError.make(why) }
+        let slots = "No answering place is free for an agent now (two stay for the user's chats). You are woken when a running agent ends; hand it out then."
+        guard main({ chats.freeAgentSlots }) > 0 else { throw ProjectError.make(slots) }
+        let (tree, conflicts) = try Self.workTree(step, ledger: ledger, project: room.project)
+        // Kept at once, so a start that fails below leaves no work tree the plan does not know (the next try reuses it).
+        if step.tree != tree { try store.update { l in if let i = l.steps.firstIndex(where: { $0.id == id }) { l.steps[i].tree = tree } } }
+        // Where its work starts: where its branch meets the main HEAD; with main's merge still open in it, the main it takes in.
+        let mainHead = try ProjectProcess.git(["rev-parse", "HEAD"], root: room.project.root)
+        let open = try? ProjectProcess.git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], root: tree.path)
+        let base = try ProjectProcess.git(["merge-base", mainHead, open ?? "HEAD"], root: tree.path)
         // On the main thread from the save to the start, so the agent's end (main thread too) never comes before the step runs.
         let refused: String? = try main {
-            guard chats.freeAgentSlots > 0 else { return "No answering place is free for an agent now (two stay for the user's chats). Try again after a chat ends." }
+            guard chats.freeAgentSlots > 0 else { return slots }
             let agent = step.room.flatMap { chats.exists(room: $0) ? $0 : nil }
                 ?? chats.agentRoom(project: room.project, title: "\(id) \(step.title)", coordinator: coordinator, step: id, lock: room.lock)
+            guard chats.attach(room: agent, tree: tree, project: room.project) else { return "The agent chat or the step's work tree is gone." }
             let run = UUID()
             let saved = try store.update { l in
                 // Again inside the save: two dispatches at once never both pass.
-                if let busy = l.steps.first(where: { $0.state == .running }) { throw ProjectError.make("\(busy.id) is still running: one step at a time.") }
+                if let why = Self.refusal(id, in: l) { throw ProjectError.make(why) }
                 guard (l.step(id)?.attempts ?? 0) < Ledger.mostAttempts else { throw ProjectError.make("\(id) failed \(Ledger.mostAttempts) times and is not handed out again.") }
                 if l.step(id)?.state == .failed { try l.move(id, to: .planned) }
                 try l.move(id, to: .running)
                 guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
                 l.steps[i].run = run; l.steps[i].room = agent; l.steps[i].base = base; l.steps[i].dispatchedAt = Date(); l.steps[i].commit = nil
-                l.events.append(LedgerEvent(kind: .dispatch, step: id, run: run, text: "handed to its agent chat at \(base.prefix(9))", seen: true))
+                l.steps[i].tree = tree; l.steps[i].conflicts = conflicts.isEmpty ? nil : conflicts; l.steps[i].merged = nil
+                l.events.append(LedgerEvent(kind: .dispatch, step: id, run: run, text: "handed to its agent chat in \(tree.branch) at \(base.prefix(9))"
+                                            + (conflicts.isEmpty ? "" : "; main went into its work tree with conflicts left in " + conflicts.joined(separator: ", ")), seen: true))
             }
             guard let current = saved.step(id) else { return "No step \(id)." }
             if let why = chats.dispatch(room: agent, run: run, brief: CoordinatorBrief.agent(current, ledger: saved), review: current.review) {
@@ -175,7 +227,40 @@ public final class CoordinatorLink: ToolProvider {
         }
         if let refused { throw ProjectError.make(refused) }
         center.noteActed(room: coordinator)
-        return Self.reply("\(id) handed to its agent. You are woken when it ends; end this answer now unless something else needs doing.")
+        return Self.reply("\(id) handed to its agent (work tree \(tree.branch)). You are woken when it ends. Hand out other steps whose scopes do not overlap now, or end this answer.")
+    }
+
+    // A step in review into the main work tree: strict (nothing outside its scope), conflicts checked against main as it is
+    // now, under the main work tree's lock. Merged: done. Conflicts: recorded, nothing merged; planned again, main goes into
+    // its work tree for the agent to resolve.
+    private func merge(_ id: String, room: CoordinatorRoom, coordinator: UUID, store: LedgerStore, by: String) throws -> [String: Any] {
+        guard let step = store.load()?.step(id) else { throw ProjectError.make("No step \(id).") }
+        guard step.state == .review else { throw ProjectError.make("\(id) is \(step.state.rawValue): only a step in review is merged.") }
+        guard let tree = step.tree else { throw ProjectError.make("\(id) has no work tree of its own (it worked on main): mark it done with plan_update.") }
+        guard let sha = step.commit else { throw ProjectError.make("\(id) has no commit to merge.") }
+        let main = WorkspaceBinding(roots: [WorkspaceRoot(path: room.project.root, directory: true, writable: true)], level: .execute, project: room.project)
+        let held = try ProjectWork.acquire(main)
+        defer { ProjectWork.release(held) }
+        let result = try SubWork.merge(room.project, tree, sha: sha, owned: step.scope, reported: true, strict: true)
+        guard let merged = result.merged else {
+            try store.update { l in
+                guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
+                l.steps[i].conflicts = result.conflicts
+                l.events.append(LedgerEvent(kind: .gate, step: id, text: "not merged: conflicts with main \(result.head.prefix(9)) in " + result.conflicts.joined(separator: ", "), seen: true))
+            }
+            center.noteActed(room: coordinator)
+            return Self.reply("Not merged: \(id) conflicts with main (\(result.head.prefix(9))) in " + result.conflicts.joined(separator: ", ")
+                              + ". Mark it planned with plan_update (main goes into its work tree and the agent resolves the conflicts), or drop it.")
+        }
+        try store.update { l in
+            try l.move(id, to: .done)
+            guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
+            l.steps[i].merged = merged; l.steps[i].conflicts = nil
+            l.decisions.append(LedgerDecision(by: by, what: "merge \(id) → \(merged.prefix(9))", why: "reviewed; inside its scope"))
+            l.events.append(LedgerEvent(kind: .gate, step: id, text: "merged into main: \(merged.prefix(9))", seen: true))
+        }
+        center.noteActed(room: coordinator)
+        return Self.reply("Merged \(id) (\(sha.prefix(9))): main is now \(merged.prefix(9)). \(id) is done.")
     }
 
     // The checks that need no lock or test are made now, so a plain mistake comes back at once; the gate makes them again.
@@ -218,10 +303,11 @@ public final class CoordinatorLink: ToolProvider {
     private func report(_ id: String, ledger: Ledger, root: String) throws -> [String: Any] {
         guard let step = ledger.step(id) else { throw ProjectError.make("No step \(id).") }
         var lines: [String] = []
-        if let base = step.base {
-            let check = try AgentCheck.compute(root: root, base: base, head: step.commit ?? "HEAD", scope: step.scope)
+        if let base = step.base, let check = try AgentCheck.of(step, root: root) {
             if !check.outside.isEmpty { lines.append("WARNING: files changed outside the scope: " + check.outside.joined(separator: ", ")) }
             if check.dirty { lines.append("WARNING: uncommitted changes are left in the project.") }
+            if let tree = step.tree { lines.append("Work tree: \(tree.path) (branch \(tree.branch))" + (step.merged.map { "; merged into main at \($0.prefix(9))" } ?? "")) }
+            if let conflicts = step.conflicts { lines.append("Its last merge conflicted with main in: " + conflicts.joined(separator: ", ")) }
             lines.append("Git after base \(base.prefix(9)): \(check.commits.count) commit(s) \(check.commits.map { String($0.prefix(9)) }.joined(separator: " ")); changed: \(check.changed.joined(separator: ", "))")
         } else { lines.append("Not handed out yet.") }
         lines.append("State: \(step.state.rawValue), attempts \(step.attempts)" + (step.lastFailure.map { ", last failure: " + $0 } ?? ""))
@@ -241,11 +327,13 @@ public final class CoordinatorLink: ToolProvider {
         return range.range(of: "^\(sha)(\\.\\.(\(sha)|HEAD))?$", options: .regularExpression) != nil
     }
     private func diff(_ arguments: [String: Any], ledger: Ledger, root: String) throws -> [String: Any] {
-        var range = Self.text(arguments, "range")
+        var range = Self.text(arguments, "range"), root = root
         let id = Self.text(arguments, "step")
         if !id.isEmpty {
             guard let step = ledger.step(id), let base = step.base else { throw ProjectError.make("\(id) has no base yet (never handed out).") }
             range = base + ".." + (step.commit ?? "HEAD")
+            // HEAD of a step still working is its own work tree's.
+            if step.commit == nil, let tree = step.tree, FileManager.default.fileExists(atPath: tree.path) { root = tree.path }
         }
         guard Self.validRange(range) else { throw ProjectError.make("Give a step or a range: sha, sha..sha or sha..HEAD.") }
         let paths = Self.list(arguments["paths"]) ?? []

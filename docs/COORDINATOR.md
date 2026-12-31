@@ -1,6 +1,6 @@
 # Project coordinator
 
-A project's coordinator is one chat that keeps the project's plan (the ledger), hands one step at a time to an agent chat,
+A project's coordinator is one chat that keeps the project's plan (the ledger), hands steps to agent chats (each in its own work tree),
 reads what the agent did (checked again with Git) and changes the plan from it. Settings ▸ Collaboration ▸ Coordinator
 (`coordinatorEnabled`, off by default); off, the app works as before. Built in stages; this file grows with them.
 
@@ -52,7 +52,7 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
 - `CoordinatorLink` (AIProjects, listed by ToolHub) gives that chat, on its open turn, as a member, with the switch on:
   `ledger_read`, `plan_update` (why required; goal and done-when only in a turn the user's message began, decided `by: user`;
   title/brief/scope/review only for planned or failed steps; `state: done|planned` only from review, done only with a commit
-  after the base and nothing outside the scope), `dispatch` (planned or failed, fewer than 2 attempts, nothing else running,
+  after the base and nothing outside the scope), `dispatch` (planned or failed, fewer than 2 attempts, nothing else running (stage 5: no running step with an overlapping scope),
   a free agent place; base = HEAD; the step's agent chat is reused while it exists), `agent_status`, `agent_stop` (stopping;
   running until its end is seen, then planned), `read_report` (report and `AgentCheck`, warnings first), `step_diff` (fixed
   `git diff`/`log --oneline`/`show --stat` with a sha range, paths inside the project, 20000 characters). Named `step_diff`,
@@ -86,3 +86,21 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   (`Discussion.openCoordinator`). The coordinator chat is first in its project with its own icon; its agent chats are attached
   like sub-rooms (`meetingOf` with `coordinatorAgent`): listed under it with their step's state, read only for the user,
   deleted with it. Off: no panel, no tools, no wakes; agent turns already running finish; the ledger files stay.
+
+## Stage 5: steps in their own work trees, at the same time
+- `dispatch` makes the step its own work tree (`SubWork.create`, split `co-<coordinator chat>-<step>`, branch
+  `sub/<split>/<n>` with the next free n of 9) from the main HEAD, under the main work tree's lock (another chat writing the
+  project refuses it), and reuses it on the next try. Its agent chat writes only that tree (`CoordinatorChats.attach`; the
+  main repository and shared folders stay read only, as for a sub-room, so agents never lock each other out). The step's
+  base is where its branch meets the main HEAD.
+- Steps run at the same time when their scopes do not overlap (`Scope.overlaps`: paths and folders inside one another,
+  a glob by its literal start; it errs on the side of overlap). A step whose scope overlaps a running step, or one in review
+  that is not merged yet, is refused until that one is merged. At most `Ledger.mostRunning` (9) run; the answering places
+  limit it first, two always kept for the user's chats.
+- The agent's end is checked in its tree (`AgentCheck.of`: commits after the base, changed and outside files, uncommitted
+  changes there). A step in review becomes done only by `merge`: `SubWork.merge(strict: true)` under the main work tree's lock
+  refuses files outside the scope (nothing merged) and a main work tree with uncommitted changes; conflicts with main are
+  recorded on the step (`conflicts`) and nothing is merged; marked planned and dispatched again, main is merged into its tree
+  first (`SubWork.resync`) and the agent's brief names the files with conflict markers. Merged: `merged` = the new main HEAD,
+  done. `plan_update state: done` stays only for an older step without a work tree.
+- After a passing `ship` the merged steps' work trees and branches go (`SubWork.remove`: only when in the pushed main).

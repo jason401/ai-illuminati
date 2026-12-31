@@ -120,9 +120,10 @@ public enum SubWork {
     // its branch, a sub-room still writing, a main work tree that is not clean. Checks conflicts against the main HEAD as it
     // is now (`merge-tree --write-tree`, nothing touched), so a second sub-room is checked after the first was merged; with
     // conflicts nothing is merged and the files are returned. Files changed outside `owned` (paths, folders or globs) are
-    // only reported. The caller holds the main work tree (its turn).
+    // only reported; `strict` (a coordinator's step) refuses them instead, before anything is merged. The caller holds the
+    // main work tree (its turn).
     public static func merge(_ binding: ProjectBinding, _ tree: Tree, sha asked: String, owned: [String], reported: Bool,
-                             token: DebateCancellation? = nil) throws -> Merge {
+                             strict: Bool = false, token: DebateCancellation? = nil) throws -> Merge {
         _ = try project(binding)
         guard reported else { throw fail("하위방이 아직 보고하지 않았어요.", "The sub-room has not reported yet.") }
         guard asked.range(of: "^[0-9a-f]{7,64}$", options: .regularExpression) != nil else { throw ProjectError.make("Give the reported commit SHA.") }
@@ -141,6 +142,10 @@ public enum SubWork {
                 // Only the sub-room's own changes: from where it meets the main HEAD (after a resync, the main it took in).
                 let changed = paths(try git(["diff", "-z", "--name-only", "--no-renames", head + "..." + sha], binding.root, token))
                 let outside = changed.filter { path in !owned.contains { owns($0, path) } }
+                if strict && !outside.isEmpty {
+                    throw fail("범위 밖 파일을 바꿔서 합치지 않았어요: " + outside.prefix(20).joined(separator: ", "),
+                               "Not merged: it changed files outside its scope: " + outside.prefix(20).joined(separator: ", "))
+                }
                 if try isAncestor(sha, head, binding.root, token) { return Merge(merged: head, conflicts: [], outside: outside, head: head) }
                 let check = try reply(["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", head, sha], binding.root, token)
                 guard check.status <= 1 else { throw ProjectError.make("git merge-tree failed: " + check.output) }
@@ -148,6 +153,16 @@ public enum SubWork {
                     var seen = Set<String>()
                     let files = paths(check.output).dropFirst().filter { seen.insert($0).inserted }
                     return Merge(merged: nil, conflicts: Array(files), outside: outside, head: head)
+                }
+                // Strict: also what the merge would change in main (Git may carry the step's edit to a file main renamed
+                // outside the scope), from the tree merge-tree wrote.
+                if strict, let written = paths(check.output).first {
+                    let landing = paths(try git(["diff", "-z", "--name-only", "--no-renames", head, written], binding.root, token))
+                    let carried = landing.filter { path in !owned.contains { owns($0, path) } }
+                    if !carried.isEmpty {
+                        throw fail("합치면 범위 밖 파일이 바뀌어서 합치지 않았어요: " + carried.prefix(20).joined(separator: ", "),
+                                   "Not merged: merging would change files outside its scope: " + carried.prefix(20).joined(separator: ", "))
+                    }
                 }
                 let message = "Merge \(tree.branch) (\(sha.prefix(10)))"
                 let result = try started(["merge", "--no-ff", "--no-edit", "-m", message, sha], binding.root, token)

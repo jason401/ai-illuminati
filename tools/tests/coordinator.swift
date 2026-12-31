@@ -483,8 +483,10 @@ func testCoordinatorGuards() {
     expect(coordinatorFailed(wakeGoal) && f.store.load()!.goal == "Sync the papers", "a woken turn cannot change the goal: \(coordinatorText(wakeGoal))")
     expect(coordinatorFailed(f.call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])), "a planned step cannot be marked done")
     try! f.store.update { try $0.move("S1", to: .running) }
+    expect(!coordinatorFailed(f.call("plan_update", ["edit": [["id": "S2", "scope": ["app/Bib/refs.bib"]]], "why": "inside S1's folder"])), "a planned step's scope changes")
     let second = f.call("dispatch", ["step": "S2"])
-    expect(coordinatorFailed(second) && coordinatorText(second).contains("S1"), "one step at a time: \(coordinatorText(second))")
+    expect(coordinatorFailed(second) && coordinatorText(second).contains("S1") && coordinatorText(second).contains("overlapping"),
+           "a step whose scope overlaps a running one waits: \(coordinatorText(second))")
     expect(coordinatorFailed(f.call("plan_update", ["edit": [["id": "S1", "title": "New"]], "why": "x"])), "a running step's text does not change")
     try! f.store.update { l in try l.move("S1", to: .failed); l.steps[0].attempts = Ledger.mostAttempts }
     let third = f.call("dispatch", ["step": "S1"])
@@ -544,12 +546,15 @@ func testCoordinatorRound() {
             let agent = DispatchQueue.main.sync { f.chat.conversations.first { $0.coordinatorAgent != nil && prompt.contains("Step \($0.coordinatorAgent!.step):") }?.id }
             let context = ToolContext(room: agent ?? UUID(), roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
             agentTools = Set(GitLink.shared.tools(context: context).compactMap { $0["name"] as? String })
+            // Each step's agent works in its own work tree, not in the main one.
+            let tree = URL(fileURLWithPath: binding.project?.root ?? f.root.path)
+            if tree.path == f.project.root { note("an agent worked in the main work tree") }
             if prompt.contains("Step S1:") {
-                try! FileManager.default.createDirectory(at: f.root.appendingPathComponent("app/Bib"), withIntermediateDirectories: true)
-                try! "parser\n".write(to: f.root.appendingPathComponent("app/Bib/Parser.swift"), atomically: true, encoding: .utf8)
+                try! FileManager.default.createDirectory(at: tree.appendingPathComponent("app/Bib"), withIntermediateDirectories: true)
+                try! "parser\n".write(to: tree.appendingPathComponent("app/Bib/Parser.swift"), atomically: true, encoding: .utf8)
                 let commit = GitLink.shared.call("git_commit", ["paths": ["app/Bib/Parser.swift"], "message": "S1"], context: context)
                 if coordinatorFailed(commit) { note("S1 commit failed: \(coordinatorText(commit))") }
-                return .success("Parsed.\n[report]\nstatus: done\ncommit: \(f.git(["rev-parse", "HEAD"]))\nchanged: app/Bib/Parser.swift\ntests: test-quick pass\nunsure: none\noutside: none\n[/report]")
+                return .success("Parsed.\n[report]\nstatus: done\ncommit: \(f.git(["rev-parse", "HEAD"], at: tree))\nchanged: app/Bib/Parser.swift\ntests: test-quick pass\nunsure: none\noutside: none\n[/report]")
             }
             return .success("Could not.\n[report]\nstatus: failed\ncommit: none\nunsure: the bib file is missing\n[/report]")
         }
@@ -573,8 +578,9 @@ func testCoordinatorRound() {
         if ledger.step("S1")?.state == .review {
             let report = call("read_report", ["step": "S1"])
             if !coordinatorText(report).contains("1 commit") { note("read_report: \(coordinatorText(report))") }
-            let done = call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "commit inside the scope"])
-            if coordinatorFailed(done) { note("done S1: \(coordinatorText(done))") }
+            if !coordinatorFailed(call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])) { note("a work tree step was marked done without merge") }
+            let done = call("merge", ["step": "S1"])
+            if coordinatorFailed(done) { note("merge S1: \(coordinatorText(done))") }
             _ = call("dispatch", ["step": "S2"])
             return .success("S1 done, S2 handed out.")
         }
@@ -603,7 +609,10 @@ func testCoordinatorRound() {
     expect(agentPrompts.first?.contains("Scope (change only these): app/Bib/") == true && agentPrompts.count == 3, "each agent got its step and scope: \(agentPrompts.count)")
     expect(!agentTools.contains("git_push") && agentTools.contains("git_commit"), "agents commit and have no push: \(agentTools)")
     let s1 = ledger.step("S1"), s2 = ledger.step("S2")
-    expect(s1?.state == .done && s1?.commit == f.git(["rev-parse", "HEAD"]), "S1 is done with its commit: \(String(describing: s1))")
+    expect(s1?.state == .done && s1?.merged == f.git(["rev-parse", "HEAD"]) && s1?.commit.map { f.git(["merge-base", "--is-ancestor", $0, "HEAD"]) } == "",
+           "S1 is done, merged into main with its commit: \(String(describing: s1))")
+    expect(FileManager.default.fileExists(atPath: f.root.appendingPathComponent("app/Bib/Parser.swift").path) && f.git(["status", "--porcelain"]).isEmpty,
+           "its work reached the main work tree by the merge, which is clean")
     expect(s2?.attempts == Ledger.mostAttempts && s2?.lastFailure?.contains("the bib file is missing") == true, "S2 failed twice with the agent's reason: \(String(describing: s2))")
     expect(ledger.events.contains { $0.kind == .report && $0.step == "S1" } && ledger.events.allSatisfy(\.seen), "reports are recorded and shown")
     let requests = f.chat.conversation(f.room).turns.compactMap(\.inputRequest)
@@ -776,4 +785,223 @@ func testCoordinatorShip() {
     expect(events.count == 8 && events.last?.text.contains(head) == true && events.dropLast().allSatisfy { $0.text.hasPrefix("not shipped") },
            "every gate result is recorded: \(events.map(\.text))")
     expect(gates == 8, "the coordinator is woken after every gate: \(gates)")
+}
+
+// Stage 5: each step in its own work tree, steps with overlapping scopes one after another, strict merges.
+
+// SubWork.merge(strict:) refuses a step that changed files outside its scope before merging anything; without strict (the
+// sub-rooms) the same merge goes through with the files reported. The scope overlap rule errs on the side of overlap.
+func testCoordinatorStrictMerge() {
+    let overlaps: [(String, String, Bool)] = [
+        ("app/A/", "app/A/x.swift", true), ("app/A", "app/A/x.swift", true), ("app/A/", "app/AB/x.swift", false), ("./README.md", "README.md", true),
+        ("app/A/", "app/B/", false), ("docs/", "app/", false), ("app/*.swift", "app/A/", true), ("app/*.swift", "docs/a.md", false),
+        ("*.md", "docs/a.md", true), ("*.md", "app/", true), ("app/a*", "app/b.swift", false), ("", "app/", false),
+    ]
+    var differ: [String] = []
+    for (a, b, want) in overlaps where Scope.overlaps([a], [b]) != want || Scope.overlaps([b], [a]) != want { differ.append("\(a) ~ \(b)") }
+    expect(differ.isEmpty, "the scope overlap table: \(differ)")
+    expect(!Scope.overlaps([], ["app/"]), "an empty scope overlaps nothing")
+
+    let base = coordinatorFolder("strict")
+    let root = base.appendingPathComponent("repo"), origin = base.appendingPathComponent("origin.git")
+    func git(_ args: [String], at folder: URL? = nil) -> String { try! ProjectProcess.git(args, root: (folder ?? root).path) }
+    _ = git(["init", "-q", "--bare", origin.path], at: base); _ = git(["init", "-q", "-b", "main", root.path], at: base)
+    _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"]); _ = git(["remote", "add", "origin", origin.path])
+    try! "First\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "."]); _ = git(["commit", "-q", "-m", "Initial"]); _ = git(["push", "-q", "-u", "origin", "main"])
+    let project = try! ProjectProcess.inspect(root.path)
+    let tree = try! SubWork.create(project, split: "co-strict-s1", n: 1)
+    let at = URL(fileURLWithPath: tree.path)
+    try! FileManager.default.createDirectory(at: at.appendingPathComponent("app/A"), withIntermediateDirectories: true)
+    try! "a\n".write(to: at.appendingPathComponent("app/A/x.swift"), atomically: true, encoding: .utf8)
+    try! "changed\n".write(to: at.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = git(["add", "."], at: at); _ = git(["commit", "-q", "-m", "A and README"], at: at)
+    let sha = git(["rev-parse", "HEAD"], at: at), head = git(["rev-parse", "HEAD"])
+    do {
+        _ = try SubWork.merge(project, tree, sha: sha, owned: ["app/A/"], reported: true, strict: true)
+        expect(false, "a strict merge with a file outside the scope throws")
+    } catch { expect(error.localizedDescription.contains("README.md"), "it names the file outside: \(error.localizedDescription)") }
+    expect(git(["rev-parse", "HEAD"]) == head && git(["status", "--porcelain"]).isEmpty && !SubWork.halfMerged(project), "nothing was merged and main is untouched")
+    let loose = try! SubWork.merge(project, tree, sha: sha, owned: ["app/A/"], reported: true)
+    expect(loose.merged != nil && loose.outside == ["README.md"], "without strict the merge goes on and only reports it: \(loose)")
+
+    // Main moved a file out of the scope after the tree started; the step's edit of it would follow the rename out of the scope.
+    let moved = try! SubWork.create(project, split: "co-strict-s2", n: 1)
+    let mt = URL(fileURLWithPath: moved.path)
+    try! (1...30).map { "line \($0)" }.joined(separator: "\n").write(to: mt.appendingPathComponent("app/A/x.swift"), atomically: true, encoding: .utf8)
+    _ = git(["add", "."], at: mt); _ = git(["commit", "-q", "-m", "edit x"], at: mt)
+    try! FileManager.default.createDirectory(at: root.appendingPathComponent("other"), withIntermediateDirectories: true)
+    _ = git(["mv", "app/A/x.swift", "other/x.swift"]); _ = git(["commit", "-q", "-m", "move x out"])
+    let beforeMove = git(["rev-parse", "HEAD"])
+    do {
+        _ = try SubWork.merge(project, moved, sha: git(["rev-parse", "HEAD"], at: mt), owned: ["app/A/"], reported: true, strict: true)
+        expect(false, "a strict merge that would change a renamed file outside the scope throws")
+    } catch { expect(error.localizedDescription.contains("other/x.swift"), "it names where the change would land: \(error.localizedDescription)") }
+    expect(git(["rev-parse", "HEAD"]) == beforeMove && git(["status", "--porcelain"]).isEmpty, "nothing was merged")
+
+    // The coordinator's merge tool is strict: a step in review with a file outside its scope stays in review.
+    let f = CoordinatorFixture("strict-tool")
+    defer { f.done() }
+    var step = LedgerStep(id: "S1", title: "A", brief: "b", scope: ["app/A/"])
+    let stepTree = try! SubWork.create(f.project, split: "co-tool-s1", n: 1)
+    let st = URL(fileURLWithPath: stepTree.path)
+    try! "outside\n".write(to: st.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "."], at: st); _ = f.git(["commit", "-q", "-m", "outside"], at: st)
+    step.tree = stepTree; step.base = stepTree.base; step.commit = f.git(["rev-parse", "HEAD"], at: st)
+    try! f.store.update { l in l.steps = [step]; try l.move("S1", to: .running); try l.move("S1", to: .review) }
+    _ = f.openTurn(CoordinatorBrief.wakeMark + " report S1")
+    let refused = f.call("merge", ["step": "S1"])
+    expect(coordinatorFailed(refused) && coordinatorText(refused).contains("outside"), "merge refuses a step outside its scope: \(coordinatorText(refused))")
+    expect(coordinatorFailed(f.call("plan_update", ["edit": [["id": "S1", "state": "done"]], "why": "x"])), "nor can it be marked done another way")
+    let report = coordinatorText(f.call("read_report", ["step": "S1"]))
+    expect(report.contains("WARNING: files changed outside the scope: README.md") && report.contains(stepTree.branch), "read_report warns and names its work tree: \(report)")
+    expect(f.store.load()?.step("S1")?.state == .review && f.git(["rev-parse", "HEAD"]) == f.git(["rev-parse", "refs/remotes/origin/main"]), "S1 stays in review, main unchanged")
+    f.closeTurn()
+}
+
+// Steps whose scopes overlap a running or unmerged step are refused; a separate scope runs beside it; at most
+// Ledger.mostRunning run at once. A merge that conflicts with main records the files, and handing it out again puts main
+// into its work tree for the agent to resolve.
+func testCoordinatorScopeOverlap() {
+    var crowded = Ledger(project: "p", room: UUID())
+    crowded.steps = (1...(Ledger.mostRunning + 1)).map { LedgerStep(id: "S\($0)", title: "t", brief: "b", scope: ["m\($0)/"]) }
+    for n in 1...Ledger.mostRunning { try! crowded.move("S\(n)", to: .running) }
+    expect(CoordinatorLink.refusal("S\(Ledger.mostRunning + 1)", in: crowded)?.contains("at most \(Ledger.mostRunning)") == true, "at most \(Ledger.mostRunning) run at once")
+
+    let f = CoordinatorFixture("overlap")
+    defer { f.done() }
+    // No wakes here: this test drives the coordinator's tools on one open turn itself (the agents' ends are not settled).
+    let savedFinished = CoordinatorCenter.shared.onFinished
+    CoordinatorCenter.shared.onFinished = { _ in }
+    defer { CoordinatorCenter.shared.onFinished = savedFinished }
+    let release = DispatchSemaphore(value: 0)
+    var conflictPrompt = ""
+    f.chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
+        guard prompt.contains("[Coordinator's agent]") else { return .success("ok") }
+        if prompt.contains("Step S1:") { _ = release.wait(timeout: .now() + 60) }   // S1 keeps running while the others are handed out
+        if prompt.contains("conflict markers") { conflictPrompt = prompt }
+        return .success("[report]\nstatus: blocked\n[/report]")
+    }
+    _ = f.openTurn("Three steps")
+    _ = f.call("plan_update", ["goal": "g", "why": "user", "add": [["title": "A", "brief": "b", "scope": ["app/A/"]],
+                                                                    ["title": "A file", "brief": "b", "scope": ["app/A/x.swift"]],
+                                                                    ["title": "Docs", "brief": "b", "scope": ["docs/"]]]])
+    expect(!coordinatorFailed(f.call("dispatch", ["step": "S1"])), "S1 is handed out")
+    let s2 = f.call("dispatch", ["step": "S2"])
+    expect(coordinatorFailed(s2) && coordinatorText(s2).contains("S1"), "S2 overlaps the running S1: \(coordinatorText(s2))")
+    let s3 = f.call("dispatch", ["step": "S3"])
+    expect(!coordinatorFailed(s3), "S3's scope is apart: it runs beside S1: \(coordinatorText(s3))")
+    var ledger = f.store.load()!
+    let t1 = ledger.step("S1")?.tree, t3 = ledger.step("S3")?.tree
+    expect(ledger.steps.filter { $0.state == .running }.count == 2 && t1 != nil && t3 != nil && t1?.path != t3?.path && t1?.branch != t3?.branch,
+           "two steps run at once, each in its own work tree: \(String(describing: t1)) \(String(describing: t3))")
+    expect(f.chat.conversation(ledger.step("S1")!.room!).workspace?.project?.root == t1?.path, "the agent chat works in its step's tree")
+    expect(f.chat.conversation(ledger.step("S1")!.room!).workspace?.roots.contains { $0.path == f.project.root && $0.writable != true } == true
+           && f.chat.soloBinding(ledger.step("S1")!.room!).roots.contains { $0.path == f.project.root && $0.writable != true }, "the main repository is read only for it, also in its turn")
+    release.signal()
+    coordinatorSpin(60) { f.chat.runningRooms.isEmpty }
+    f.closeTurn()
+
+    // A merge that conflicts with main: the files are recorded, nothing merged; dispatched again, main goes into its tree.
+    let tree = f.store.load()!.step("S3")!.tree!
+    let at = URL(fileURLWithPath: tree.path)
+    try! FileManager.default.createDirectory(at: at.appendingPathComponent("docs"), withIntermediateDirectories: true)
+    try! "mine\n".write(to: at.appendingPathComponent("docs/a.md"), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "."], at: at); _ = f.git(["commit", "-q", "-m", "S3 docs"], at: at)
+    try! FileManager.default.createDirectory(at: f.root.appendingPathComponent("docs"), withIntermediateDirectories: true)
+    try! "theirs\n".write(to: f.root.appendingPathComponent("docs/a.md"), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "."]); _ = f.git(["commit", "-q", "-m", "main docs"])
+    try! f.store.update { l in
+        try l.move("S3", to: .planned); try l.move("S3", to: .running); try l.move("S3", to: .review)
+        l.steps[2].commit = f.git(["rev-parse", "HEAD"], at: at)
+    }
+    _ = f.openTurn(CoordinatorBrief.wakeMark + " report S3")
+    let mainHead = f.git(["rev-parse", "HEAD"])
+    let conflicted = f.call("merge", ["step": "S3"])
+    ledger = f.store.load()!
+    expect(coordinatorText(conflicted).contains("conflicts") && ledger.step("S3")?.conflicts == ["docs/a.md"] && f.git(["rev-parse", "HEAD"]) == mainHead,
+           "a conflicting merge records the files and merges nothing: \(coordinatorText(conflicted))")
+    expect(!coordinatorFailed(f.call("plan_update", ["edit": [["id": "S3", "state": "planned"]], "why": "resolve the conflict"])), "S3 is planned again")
+    expect(!coordinatorFailed(f.call("dispatch", ["step": "S3"])), "S3 is handed out again")
+    coordinatorSpin(60) { !conflictPrompt.isEmpty && f.chat.runningRooms.isEmpty }
+    expect(conflictPrompt.contains("docs/a.md") && SubWork.halfMerged(try! ProjectProcess.inspect(tree.path)),
+           "main went into S3's tree with the conflict left for its agent: \(conflictPrompt.suffix(300))")
+    expect(f.store.load()?.step("S3")?.tree == tree && f.store.load()?.step("S3")?.base == mainHead, "it kept its work tree; its work starts at the main it takes in")
+    // The resolving agent stopped before it committed: the next try goes on with the merge left open (no second resync).
+    try! f.store.update { try $0.move("S3", to: .failed) }
+    conflictPrompt = ""
+    let again = f.call("dispatch", ["step": "S3"])
+    expect(!coordinatorFailed(again), "a half-done merge of main in its tree does not block the next try: \(coordinatorText(again))")
+    coordinatorSpin(60) { !conflictPrompt.isEmpty && f.chat.runningRooms.isEmpty }
+    expect(conflictPrompt.contains("docs/a.md") && f.store.load()?.step("S3")?.base == mainHead, "the agent is told the same conflict again")
+    f.closeTurn()
+}
+
+// Three steps in separate modules with fake AIs: the agents run at the same time in their own work trees, the coordinator
+// merges each one in turn, ships the tested SHA and the merged work trees go.
+func testCoordinatorParallel() {
+    let f = CoordinatorFixture("parallel")
+    defer { f.done() }
+    let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
+    defer { CoordinatorScheduler.gatherDelay = savedGather }
+    try! #"{"version":1,"commands":{"test":{"executable":"/usr/bin/true","args":[]}}}"#.write(to: f.root.appendingPathComponent(".ai-illuminati.json"), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "."]); _ = f.git(["commit", "-q", "-m", "Test command"]); _ = f.git(["push", "-q", "origin", "main"])
+    let lock = NSLock()
+    var active = 0, most = 0, roots = Set<String>(), notes: [String] = [], merges: [String] = []
+    func note(_ text: String) { lock.lock(); notes.append(text); lock.unlock() }
+    let modules = ["S1": "app/A", "S2": "app/B", "S3": "docs"]
+    f.chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
+        if prompt.contains("[Coordinator's agent]") {
+            guard let id = modules.keys.first(where: { prompt.contains("Step \($0):") }), let root = binding.project?.root else { return .failure(.failed("no step")) }
+            lock.lock(); active += 1; most = max(most, active); roots.insert(root); lock.unlock()
+            // Wait a little for a second agent, so two are seen at once (only while none has been).
+            let deadline = Date().addingTimeInterval(15)
+            while Date() < deadline { lock.lock(); let seen = most; lock.unlock(); if seen >= 2 { break }; Thread.sleep(forTimeInterval: 0.05) }
+            let agent = DispatchQueue.main.sync { f.chat.conversations.first { $0.coordinatorAgent?.step == id }?.id }
+            let context = ToolContext(room: agent ?? UUID(), roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
+            let folder = URL(fileURLWithPath: root).appendingPathComponent(modules[id]!)
+            try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try! "\(id)\n".write(to: folder.appendingPathComponent("\(id).txt"), atomically: true, encoding: .utf8)
+            let commit = GitLink.shared.call("git_commit", ["paths": ["\(modules[id]!)/\(id).txt"], "message": id], context: context)
+            if coordinatorFailed(commit) { note("\(id) commit: \(coordinatorText(commit))") }
+            lock.lock(); active -= 1; lock.unlock()
+            return .success("Done.\n[report]\nstatus: done\ncommit: x\nchanged: \(modules[id]!)/\(id).txt\n[/report]")
+        }
+        guard prompt.contains("[Project coordinator]") else { return .success("ok") }
+        let context = f.context()
+        func call(_ name: String, _ args: [String: Any]) -> [String: Any] { CoordinatorLink.shared.call(name, args, context: context) }
+        var ledger = f.store.load()!
+        if ledger.steps.isEmpty {
+            _ = call("plan_update", ["goal": "Three modules", "why": "the user asked",
+                                     "add": ["S1", "S2", "S3"].map { ["title": $0, "brief": "Add \($0).txt", "scope": [modules[$0]! + "/"]] }])
+            ledger = f.store.load()!
+        }
+        for step in ledger.steps where step.state == .review {
+            let merged = call("merge", ["step": step.id])
+            if coordinatorFailed(merged) { note("merge \(step.id): \(coordinatorText(merged))") } else { lock.lock(); merges.append(step.id); lock.unlock() }
+        }
+        for step in f.store.load()!.steps where step.state == .planned { _ = call("dispatch", ["step": step.id]) }   // as many as places allow
+        ledger = f.store.load()!
+        if ledger.steps.allSatisfy({ $0.state == .done }) && !ledger.events.contains(where: { $0.kind == .gate && $0.text.hasPrefix("ship") }) {
+            let shipped = call("ship", [:])
+            if coordinatorFailed(shipped) { note("ship: \(coordinatorText(shipped))") }
+        }
+        return .success("ok")
+    }
+    expect(f.chat.startTurn(room: f.room, question: "Add the three modules") == nil, "the user's message starts the coordinator")
+    let shipped = coordinatorSpin(240) {
+        f.store.load()!.events.contains { $0.kind == .gate && $0.text.hasPrefix("shipped") } && f.chat.runningRooms.isEmpty
+    }
+    let ledger = f.store.load()!
+    expect(shipped, "the plan ships: \(ledger.steps.map { "\($0.id) \($0.state)" }) events \(ledger.events.suffix(6).map(\.text)) notes \(notes)")
+    expect(notes.isEmpty, "every tool did what was asked: \(notes)")
+    expect(most >= 2, "two agents ran at the same time: \(most)")
+    expect(roots.count == 3 && !roots.contains(f.project.root), "each agent had its own work tree: \(roots)")
+    expect(Set(merges) == ["S1", "S2", "S3"] && merges.count == 3, "each step was merged once: \(merges)")
+    let head = f.git(["rev-parse", "HEAD"])
+    expect(f.git(["rev-parse", "refs/heads/main"], at: f.origin) == head, "the tested HEAD was pushed")
+    expect(ledger.steps.allSatisfy { s in s.merged != nil && f.git(["merge-base", "--is-ancestor", s.commit ?? "x", head]) == "" }, "every step's commit is in the pushed main")
+    expect(["app/A/S1.txt", "app/B/S2.txt", "docs/S3.txt"].allSatisfy { FileManager.default.fileExists(atPath: f.root.appendingPathComponent($0).path) }, "all three files are in main")
+    expect(ledger.steps.allSatisfy { s in s.tree.map { !FileManager.default.fileExists(atPath: $0.path) } == true }, "the merged work trees were removed after the push")
+    expect(f.git(["branch", "--list", "sub/*"]).isEmpty, "and their branches")
 }

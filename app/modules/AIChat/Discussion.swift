@@ -1535,8 +1535,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         if linked?.project == nil, (try? FileManager.default.createDirectory(at: SpaceStore.root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])) != nil {
             roots.append(WorkspaceRoot(path: SpaceStore.root.path, directory: true, writable: true))
         }
-        // A sub-room (Delegate.swift) writes only its own work tree: shared folders and the main repository stay read only.
-        let sub = conversations.first(where: { $0.id == room })?.subOf != nil
+        // A sub-room (Delegate.swift) or a coordinator's agent writes only its own work tree: shared folders and the main
+        // repository stay read only (writable, they would also be locked, so agents of one project could not run at once).
+        let sub = conversations.first(where: { $0.id == room }).map { $0.subOf != nil || $0.coordinatorAgent != nil } ?? false
         for path in model.activeSharedFolders where FileManager.default.fileExists(atPath: path) {
             roots.append(WorkspaceRoot(path: path, directory: true, writable: !sub && model.writableSharedFolders.contains(path) ? true : nil))
         }

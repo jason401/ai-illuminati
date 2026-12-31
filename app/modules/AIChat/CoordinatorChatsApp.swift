@@ -44,6 +44,26 @@ final class CoordinatorChatsApp: CoordinatorChats {
         return room
     }
 
+    // Like a sub-room's chat (SplitScheduler.openSubRoom): it writes only the step's work tree, the main repository is read
+    // only, and the tree belongs to the coordinator's project (same id, so the same groupKey).
+    func attach(room: UUID, tree: SubWork.Tree?, project: ProjectBinding) -> Bool {
+        guard let host, exists(room: room) else { return false }
+        var roots = project.linkedRoots, working = project
+        if let tree {
+            guard var inTree = try? ProjectProcess.inspect(tree.path) else { return false }
+            inTree.id = project.id
+            roots = [WorkspaceRoot(path: tree.path, directory: true, writable: true), WorkspaceRoot(path: project.root, directory: true)]
+            working = inTree
+        }
+        let current = host.conversation(room).workspace
+        guard current?.project?.root != working.root || current?.roots != roots else { return true }
+        host.change(room, save: true) { c in
+            if c.workspace == nil { c.workspace = WorkspaceBinding(roots: roots, project: working) }
+            else { c.workspace?.roots = roots; c.workspace?.project = working }
+        }
+        return true
+    }
+
     func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String? {
         guard let host, host.conversations.contains(where: { $0.id == room }) else { return L("에이전트 대화를 찾지 못했어요.", "The agent chat is gone.") }
         let chat = host.conversation(room)
@@ -62,7 +82,9 @@ final class CoordinatorChatsApp: CoordinatorChats {
         if chat.workspace?.fullAuto != fullAuto { host.change(room, save: true) { $0.workspace?.fullAuto = fullAuto } }
         let members = [crew.lead.id] + (review ? crew.reviewer.map { [$0.id] } ?? [] : [])
         host.setCrew(room: room, members: members, lead: crew.lead.id)
-        guard CoordinatorCenter.shared.register(run: run, room: room, step: link.step, project: project.groupKey) else {
+        // The coordinator's project, also when the agent works in a work tree of it.
+        let key = host.conversations.first { $0.id == link.room }?.coordinatorOf ?? project.groupKey
+        guard CoordinatorCenter.shared.register(run: run, room: room, step: link.step, project: key) else {
             return L("이 에이전트 대화는 아직 답하는 중이에요.", "This agent chat is still answering.")
         }
         if let reason = host.startTurn(room: room, question: brief, forced: .work, extra: CoordinatorBrief.agentNote) {

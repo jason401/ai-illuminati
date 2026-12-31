@@ -61,6 +61,24 @@ public struct AgentReport: Codable, Equatable {
 // or a glob matched by fnmatch without FNM_PATHNAME, so "*" and "**" both cross "/". An empty scope owns nothing.
 public enum Scope {
     public static func matches(_ path: String, _ patterns: [String]) -> Bool { patterns.contains { SubWork.owns($0, path) } }
+
+    // Two steps' scopes may touch the same file (they then run one after another). Plain paths and folders: one inside the
+    // other. A glob: its literal start (before the first *, ? or [) against the other's, which errs on the side of overlap.
+    public static func overlaps(_ a: [String], _ b: [String]) -> Bool { a.contains { x in b.contains { overlaps(x, $0) } } }
+    static func overlaps(_ a: String, _ b: String) -> Bool {
+        func clean(_ p: String) -> String { (p.hasPrefix("./") ? String(p.dropFirst(2)) : p).trimmingCharacters(in: .whitespaces) }
+        func literal(_ p: String) -> String { String(p.prefix { !"*?[".contains($0) }) }
+        let x = clean(a), y = clean(b)
+        guard !x.isEmpty, !y.isEmpty else { return false }
+        let gx = literal(x) != x, gy = literal(y) != y
+        if !gx && !gy {
+            let u = x.hasSuffix("/") ? String(x.dropLast()) : x, v = y.hasSuffix("/") ? String(y.dropLast()) : y
+            return u == v || u.hasPrefix(v + "/") || v.hasPrefix(u + "/")
+        }
+        if !gx && SubWork.owns(y, x) || !gy && SubWork.owns(x, y) { return true }
+        let px = literal(x), py = literal(y)
+        return px.hasPrefix(py) || py.hasPrefix(px)
+    }
 }
 
 // What the agent did, from Git instead of its own words: the commits after the step's base, the files they changed, those
@@ -78,5 +96,14 @@ public struct AgentCheck: Codable, Equatable {
         let changed = try git(["diff", "-z", "--name-only", "--no-renames", base + ".." + head]).split(separator: "\0").map(String.init).filter { !$0.isEmpty }
         let dirty = !(try git(["status", "--porcelain"])).isEmpty
         return AgentCheck(commits: commits, changed: changed, outside: changed.filter { !Scope.matches($0, scope) }, dirty: dirty)
+    }
+    // A handed-out step's check: in its own work tree while it has one (what it left uncommitted is there), else the main
+    // work tree. nil: never handed out.
+    public static func of(_ step: LedgerStep, root: String, token: DebateCancellation? = nil) throws -> AgentCheck? {
+        guard let base = step.base else { return nil }
+        if let tree = step.tree, FileManager.default.fileExists(atPath: tree.path) {
+            return try compute(root: tree.path, base: base, head: step.commit ?? "HEAD", scope: step.scope, token: token)
+        }
+        return try compute(root: root, base: base, head: step.commit ?? step.tree.map { "refs/heads/" + $0.branch } ?? "HEAD", scope: step.scope, token: token)
     }
 }

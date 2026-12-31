@@ -4,6 +4,7 @@ AgentCheck.commits | var commits: [String]
 AgentCheck.compute(root:base:head:scope:token:) | static func compute(root: String, base: String, head: String = "HEAD", scope: [String], token: DebateCancellation? = nil) throws -> AgentCheck
 AgentCheck.dirty | var dirty: Bool
 AgentCheck.init(from:) | init(from decoder: any Decoder) throws
+AgentCheck.of(_:root:token:) | static func of(_ step: LedgerStep, root: String, token: DebateCancellation? = nil) throws -> AgentCheck?
 AgentCheck.outside | var outside: [String]
 AgentReport | struct AgentReport
 AgentReport.Status | enum Status
@@ -117,6 +118,7 @@ CoordinatorCenter.store(project:) | func store(project: String) -> LedgerStore
 CoordinatorCenter.takeActed(room:) | func takeActed(room: UUID) -> Bool
 CoordinatorChats | protocol CoordinatorChats : AnyObject
 CoordinatorChats.agentRoom(project:title:coordinator:step:lock:) | func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID
+CoordinatorChats.attach(room:tree:project:) | func attach(room: UUID, tree: SubWork.Tree?, project: ProjectBinding) -> Bool
 CoordinatorChats.coordinator(room:) | func coordinator(room: UUID) -> CoordinatorRoom?
 CoordinatorChats.dispatch(room:run:brief:review:) | func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String?
 CoordinatorChats.ended(room:) | func ended(room: UUID) -> CoordinatorTurnEnd
@@ -186,6 +188,7 @@ Ledger.markdown | var markdown: String { get }
 Ledger.mostAttempts | static let mostAttempts: Int
 Ledger.mostDecisions | static let mostDecisions: Int
 Ledger.mostEvents | static let mostEvents: Int
+Ledger.mostRunning | static let mostRunning: Int
 Ledger.move(_:to:) | mutating func move(_ id: String, to state: StepState) throws
 Ledger.nextStepID | var nextStepID: String { get }
 Ledger.paused | var paused: String?
@@ -225,11 +228,13 @@ LedgerStep.attempts | var attempts: Int
 LedgerStep.base | var base: String?
 LedgerStep.brief | var brief: String
 LedgerStep.commit | var commit: String?
+LedgerStep.conflicts | var conflicts: [String]?
 LedgerStep.dispatchedAt | var dispatchedAt: Date?
 LedgerStep.id | var id: String
 LedgerStep.init(from:) | init(from decoder: any Decoder) throws
 LedgerStep.init(id:title:brief:scope:review:) | init(id: String, title: String, brief: String, scope: [String], review: Bool = false)
 LedgerStep.lastFailure | var lastFailure: String?
+LedgerStep.merged | var merged: String?
 LedgerStep.report | var report: AgentReport?
 LedgerStep.review | var review: Bool
 LedgerStep.room | var room: UUID?
@@ -238,6 +243,7 @@ LedgerStep.scope | var scope: [String]
 LedgerStep.state | var state: StepState { get }
 LedgerStep.stopping | var stopping: Bool
 LedgerStep.title | var title: String
+LedgerStep.tree | var tree: SubWork.Tree?
 LedgerStore | final class LedgerStore
 LedgerStore.archiveURL | var archiveURL: URL { get }
 LedgerStore.folder | let folder: URL
@@ -669,6 +675,7 @@ RunMode.init(rawValue:) | init?(rawValue: String)
 RunMode.stopOnIssue | case stopOnIssue
 Scope | enum Scope
 Scope.matches(_:_:) | static func matches(_ path: String, _ patterns: [String]) -> Bool
+Scope.overlaps(_:_:) | static func overlaps(_ a: [String], _ b: [String]) -> Bool
 SkillAction | enum SkillAction
 SkillAction.add | case add
 SkillAction.delete | case delete
@@ -822,7 +829,7 @@ SubWork.create(_:split:n:token:) | static func create(_ binding: ProjectBinding,
 SubWork.discard(_:_:token:) | static func discard(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil) throws -> String?
 SubWork.halfMerged(_:) | static func halfMerged(_ binding: ProjectBinding) -> Bool
 SubWork.leftover(_:split:n:) | static func leftover(_ binding: ProjectBinding, split: String, n: Int) throws -> SubWork.Leftover
-SubWork.merge(_:_:sha:owned:reported:token:) | static func merge(_ binding: ProjectBinding, _ tree: SubWork.Tree, sha asked: String, owned: [String], reported: Bool, token: DebateCancellation? = nil) throws -> SubWork.Merge
+SubWork.merge(_:_:sha:owned:reported:strict:token:) | static func merge(_ binding: ProjectBinding, _ tree: SubWork.Tree, sha asked: String, owned: [String], reported: Bool, strict: Bool = false, token: DebateCancellation? = nil) throws -> SubWork.Merge
 SubWork.remove(_:_:token:) | static func remove(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil) throws
 SubWork.report(_:token:) | static func report(_ tree: SubWork.Tree, token: DebateCancellation? = nil) throws -> (sha: String, changed: [String])
 SubWork.resync(_:_:token:) | static func resync(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil) throws -> [String]

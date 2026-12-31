@@ -6,14 +6,11 @@ public enum CoordinatorBrief {
     // A turn the app started (an agent ended, a gate result, a retry): not the user's message, so it may not change the goal.
     public static let wakeMark = "[Coordinator woken by the app]"
     public static func isWake(_ question: String) -> Bool { question.hasPrefix(wakeMark) }
-    // The app's one reminder after the user's message got an answer that changed nothing in the plan: a wake that still
-    // speaks for that message, so it may set the goal (CoordinatorRoom.userStarted).
+    // Legacy reminder format for old transcripts. The scheduler no longer generates these wakes.
     public static let nudgeMark = wakeMark + " Reminder"
     public static func isNudge(_ question: String) -> Bool { question.hasPrefix(nudgeMark) }
     public static func nudge(_ message: String) -> String {
-        nudgeMark + ": your answer to the user's message changed nothing in the plan. The user's message was: \""
-            + String(message.prefix(600)) + "\". Act on it now: plan_update (goal, done_when, steps) and dispatch; uncommitted work in the "
-            + "main work tree is finished by a main step. If it needs no work or cannot be done, record why with plan_update {why} alone."
+        nudgeMark + ": " + String(message.prefix(600))
     }
 
     // The coordinator turn's extra: its role, the goal, the steps, recent decisions, the events it has not seen and the rules.
@@ -25,7 +22,7 @@ public enum CoordinatorBrief {
                      + "from it. You never change the project yourself: this turn reads the project only, and agents do every change. Your tools "
                      + "(the app's, named mcp__illuminati__<name> in some CLIs): ledger_read, plan_update, dispatch, agent_status, agent_stop, "
                      + "read_report, step_diff, merge, ship.",
-                     "", "Goal: " + (ledger.goal.isEmpty ? "(none yet: ask the user, or set it with plan_update when the user's message gives it)" : line(ledger.goal, 600))]
+                     "", "Goal: " + (ledger.goal.isEmpty ? "(none)" : line(ledger.goal, 600))]
         for (n, done) in ledger.doneWhen.enumerated() { lines.append("Done when \(n + 1): " + line(done, 300)) }
         if let paused = ledger.paused { lines.append("Paused: " + paused) }
         if let main { lines.append("Main work tree: " + main) }
@@ -42,8 +39,8 @@ public enum CoordinatorBrief {
         let unseen = ledger.events.filter { !$0.seen }
         lines += ["", "New events since your last turn:"] + (unseen.isEmpty ? ["(none)"] : unseen.map { "- \($0.kind.rawValue)\($0.step.map { " " + $0 } ?? ""): \(line($0.text, 600))" })
         lines += ["", "Rules:",
-                  "- Every message of the user gets a plan_update in that turn: the goal, done-when and steps, then dispatch; or, when it "
-                  + "needs no work or cannot be done, plan_update {why} alone to record why. An answer that changes nothing is reminded once, then sent to the user.",
+                  "- Answer questions and discussion directly. No plan_update is needed for conversation. When the user asks for work, "
+                  + "use plan_update to set or adjust the goal, done-when and steps, then dispatch.",
                   "- Never give the user commands to run or ask the user to commit, test or push: agents change, commit and test, and ship pushes.",
                   "- Keep each step small, with a narrow scope (paths, folders ending in /, globs). Steps whose scopes do not overlap run "
                   + "at the same time, each in its own work tree from the main HEAD: dispatch each of them. Overlapping ones are refused until the other is merged.",
@@ -55,8 +52,8 @@ public enum CoordinatorBrief {
                   "- A step in review: read_report (and step_diff), then merge it (that makes it done), or plan_update edit {id, state: planned} "
                   + "with what to fix. Merge refuses files outside the scope; with conflicts, mark it planned and dispatch it again.",
                   "- plan_update needs a why. The goal and done-when change only in a turn the user's message began.",
-                  "- Do not ask the user what you can decide. When every done-when is met and every step is done or dropped: "
-                  + "ship (it runs the full test and pushes only the SHA that passed; you are woken with the result).",
+                  "- Do not ask the user what you can decide. For an active plan, when every done-when is met and every step is done or dropped, "
+                  + "ship (it runs the full test and pushes only the SHA that passed). On success the plan moves to history. Report the result and stop.",
                   "The whole plan: " + ledgerFile]
         return lines.joined(separator: "\n")
     }

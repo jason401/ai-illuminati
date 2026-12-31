@@ -12,12 +12,15 @@ public struct Ledger: Codable, Equatable {
     public var steps: [LedgerStep] = []
     public var decisions: [LedgerDecision] = []
     public var events: [LedgerEvent] = []
+    var history: [LedgerArchive] = []
+    private var lastArchivedStep: Int?       // survives even if the last numbered goal ages out of history
     // Written before an external operation. A restart must reconcile it, never repeat it.
     public var pendingOperation: String?
     public var paused: String?                // why it stopped (no progress, waiting after two failures); nil: going on
     public var updated = Date()
 
     public static let mostDecisions = 200, mostEvents = 500
+    static let mostHistory = 50
     public static let mostAttempts = 2        // a step that failed this often is not handed out again
     public static let mostRunning = 9         // agents at once (each in its own work tree; the answering places limit it first)
     static let mainScope = ["*"]       // a main step's scope: every path, so it overlaps every other step
@@ -26,10 +29,44 @@ public struct Ledger: Codable, Equatable {
         self.project = project; self.room = room; self.goal = goal; self.doneWhen = doneWhen
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(Int.self, forKey: .version)
+        project = try c.decode(String.self, forKey: .project)
+        room = try c.decode(UUID.self, forKey: .room)
+        goal = try c.decode(String.self, forKey: .goal)
+        doneWhen = try c.decode([String].self, forKey: .doneWhen)
+        steps = try c.decode([LedgerStep].self, forKey: .steps)
+        decisions = try c.decode([LedgerDecision].self, forKey: .decisions)
+        events = try c.decode([LedgerEvent].self, forKey: .events)
+        history = try c.decodeIfPresent([LedgerArchive].self, forKey: .history) ?? []
+        lastArchivedStep = try c.decodeIfPresent(Int.self, forKey: .lastArchivedStep)
+        pendingOperation = try c.decodeIfPresent(String.self, forKey: .pendingOperation)
+        paused = try c.decodeIfPresent(String.self, forKey: .paused)
+        updated = try c.decode(Date.self, forKey: .updated)
+    }
+
     public func step(_ id: String) -> LedgerStep? { steps.first { $0.id == id } }
-    // The app numbers the steps: S1, S2, … (a dropped step keeps its number).
-    public var nextStepID: String {
-        "S\((steps.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1)"
+    var hasPlan: Bool { !goal.isEmpty || !doneWhen.isEmpty || !steps.isEmpty }
+    private var lastStepNumber: Int {
+        let archived = lastArchivedStep ?? history.flatMap(\.steps).compactMap { Int($0.id.dropFirst()) }.max() ?? 0
+        return max(archived, steps.compactMap { Int($0.id.dropFirst()) }.max() ?? 0)
+    }
+    public var nextStepID: String { "S\(lastStepNumber + 1)" }
+
+    mutating func record(_ decision: LedgerDecision) {
+        if let last = decisions.last, last.what == decision.what && last.why == decision.why { return }
+        decisions.append(decision)
+    }
+
+    // Ship has already checked that every step is done or dropped. Keep events for the next wake.
+    mutating func archiveShipped(_ sha: String, removedTrees: Set<String> = []) {
+        guard hasPlan else { return }
+        lastArchivedStep = lastStepNumber
+        let archived = steps.map { LedgerArchive.Step($0, removed: removedTrees.contains($0.id)) }
+        history.append(LedgerArchive(goal: goal, doneWhen: doneWhen, steps: archived,
+                                     shipped: sha, date: Date(), decisions: decisions))
+        goal = ""; doneWhen = []; steps = []; decisions = []
     }
 
     public static func allowed(_ from: StepState, _ to: StepState) -> Bool {
@@ -52,12 +89,14 @@ public struct Ledger: Codable, Equatable {
         if state != .running { steps[i].stopping = false }
     }
 
-    // Keeps the newest decisions and events; the older ones go to the archive (LedgerStore writes them as JSON lines).
-    mutating func trim() -> (decisions: [LedgerDecision], events: [LedgerEvent]) {
-        let oldDecisions = decisions.count > Self.mostDecisions ? Array(decisions.prefix(decisions.count - Self.mostDecisions)) : []
+    // LedgerStore writes older entries as JSON lines.
+    mutating func trim(priorNotes: Int) -> (decisions: [LedgerDecision], events: [LedgerEvent], history: [LedgerArchive]) {
+        let oldHistory = Array(history.dropLast(Self.mostHistory))
+        let oldDecisions = Array(decisions.prefix(max(hasPlan ? priorNotes : 0, decisions.count - Self.mostDecisions)))
         let oldEvents = events.count > Self.mostEvents ? Array(events.prefix(events.count - Self.mostEvents)) : []
         decisions.removeFirst(oldDecisions.count); events.removeFirst(oldEvents.count)
-        return (oldDecisions, oldEvents)
+        history.removeFirst(oldHistory.count)
+        return (oldDecisions, oldEvents, oldHistory)
     }
 
     // ledger.md: the same plan for a person to read.
@@ -73,8 +112,28 @@ public struct Ledger: Codable, Equatable {
         lines += ["", "## Recent decisions", ""]
         let iso = ISO8601DateFormatter()
         for d in decisions.suffix(10).reversed() { lines.append("- \(iso.string(from: d.at)) (\(d.by)) \(cell(d.what)) — \(cell(d.why))") }
+        if !history.isEmpty {
+            lines += ["", "## History", ""]
+            for item in history.suffix(10).reversed() {
+                lines.append("- \(iso.string(from: item.date)) · \(item.shipped.prefix(9)) · \(cell(String(item.goal.prefix(120)))) (\(item.steps.count) steps)")
+            }
+        }
         return lines.joined(separator: "\n") + "\n"
     }
+}
+
+struct LedgerArchive: Codable, Equatable {
+    struct Step: Codable, Equatable {
+        let id: String, title: String, commit: String?, merged: String?
+        let state: StepState
+        let tree: SubWork.Tree?     // a dropped branch with unmerged work, or cleanup failed
+        init(_ step: LedgerStep, removed: Bool) {
+            id = step.id; title = step.title; commit = step.commit; merged = step.merged; state = step.state
+            tree = removed ? nil : step.tree
+        }
+    }
+    let goal: String, doneWhen: [String], steps: [Step]
+    let shipped: String, date: Date, decisions: [LedgerDecision]
 }
 
 public enum StepState: String, Codable, CaseIterable { case planned, running, review, done, failed, dropped }

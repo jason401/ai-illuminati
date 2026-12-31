@@ -64,7 +64,12 @@ public enum Scope {
 
     // Two steps' scopes may touch the same file (they then run one after another). Plain paths and folders: one inside the
     // other. A glob: its literal start (before the first *, ? or [) against the other's, which errs on the side of overlap.
-    public static func overlaps(_ a: [String], _ b: [String]) -> Bool { a.contains { x in b.contains { overlaps(x, $0) } } }
+    public static func overlaps(_ a: [String], _ b: [String]) -> Bool { firstOverlap(a, b) != nil }
+    // The first pair that overlaps (a's entry, b's entry), so a refusal can name the paths.
+    static func firstOverlap(_ a: [String], _ b: [String]) -> (String, String)? {
+        for x in a { if let y = b.first(where: { overlaps(x, $0) }) { return (x, y) } }
+        return nil
+    }
     static func overlaps(_ a: String, _ b: String) -> Bool {
         func clean(_ p: String) -> String { (p.hasPrefix("./") ? String(p.dropFirst(2)) : p).trimmingCharacters(in: .whitespaces) }
         func literal(_ p: String) -> String { String(p.prefix { !"*?[".contains($0) }) }

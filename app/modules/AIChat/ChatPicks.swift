@@ -197,7 +197,7 @@ struct TurnPlan {
 
     // Read the target room, even if the user has a different chat open. No saves or worker registration here.
     static func select(_ host: Discussion, room id: UUID, question: String, mentioned: [String],
-                       forced: RouteChoice?, todo: TodoItem?) -> Decision {
+                       forced: RouteChoice?, todo: TodoItem?, appWork: Bool? = nil) -> Decision {
         let model = host.model, picks = host.picks
         let config = host.configuration(of: id)
         let plain = config.mode == 0
@@ -210,7 +210,8 @@ struct TurnPlan {
         let pickedMembers = plain ? picks.memberIDs(room: id) : []
         let leadID = config.leadID
         let handLocal = plain && project ? ChatMembers.handPickedLocal(mentioned: mentioned, members: pickedMembers, leadID: leadID, accounts: model.accounts) : nil
-        let todoRun = todo != nil
+        // Work the app started (RunPolicy.appWork); without it, a TODO's run.
+        let todoRun = appWork ?? (todo != nil)
         let crew = plain && mentioned.isEmpty ? picks.crew(project: project, room: id, fresh: !todoRun && !ChatGoal.isResume(question)) : nil
         let members = crew.map { project ? [$0.lead] : [$0.lead] + $0.others } ?? []
         let localChecker = handLocal == nil ? nil : ChatMembers.localReviewer(members: pickedMembers, accounts: model.accounts,

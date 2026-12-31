@@ -1240,10 +1240,12 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         }
         let plain = configuration(of: id).mode == 0
         if plain { settleMembers(room: id) }
-        let todo = TodoStore.shared.current.items.first { $0.room == id && $0.state == .running }
-        let todoRun = todo != nil
+        // The turn's kind and run rules (RunPolicy): app work (a TODO's run, a coordinator's agent) skips steering and waiting.
+        let todo = RunFacts.runningTodo(id)
+        let policy = RunPolicy.make(RunFacts.collect(chat: conversation(id), room: id, question: question))
+        let appWork = policy.appWork
         let plan: TurnPlan
-        switch TurnPlan.select(self, room: id, question: question, mentioned: mentioned, forced: forced, todo: todo) {
+        switch TurnPlan.select(self, room: id, question: question, mentioned: mentioned, forced: forced, todo: todo, appWork: appWork) {
         case .rejected(let reason): return reason
         case .ready(let selected): plan = selected
         }
@@ -1251,7 +1253,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
             configure(room: id) { $0.lastSoloAccountID = lead }
         }
         let team = plan.team, project = plan.project, meeting = plan.choice == .meeting
-        let holder = project && !todoRun ? busyHolder(room: id) : ""
+        let holder = project && !appWork ? busyHolder(room: id) : ""
         var turn = ChatTurn(question: question)
         turn.askedAt = Date()
         turn.mentions = mentioned.isEmpty ? nil : mentioned
@@ -1308,15 +1310,15 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let meetingID = meeting ? openMeeting(for: id, turn: turn, history: history) : UUID()
         let cancellation = DebateCancellation()
         // Steering for a plain chat's answer (not a meeting or a TODO's run); only one AI answering alone uses it (Solo).
-        let steer = plain && !meeting && !todoRun ? scheduler.steerChannel(room: id, index: index) : nil
+        let steer = plain && !meeting && !appWork ? scheduler.steerChannel(room: id, index: index) : nil
         // The values prepared above, its pictures in a new box (TurnPictures.copy).
         let context = self.turn.forWorker(room: id, cancellation: cancellation, steer: steer, models: models)
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         // Work in a project chat while another chat or TODO is changing the project does not wait: the plan is answered read
         // only and a card asks the user (BusyPlanRun). Only the chat's goal, a loop the user set going, waits for its turn
         // (RunScheduler.acquireWaiting, naming who it waits for). A TODO's own run still fails as busy: its scheduler tries again without counting.
-        let waitBusy = project && !todoRun && chat.goal?.live == true
-        let answer = AnswerRun(plan: plan, id: id, index: index, config: config, forced: forced, todoRun: todoRun,
+        let waitBusy = project && !appWork && chat.goal?.live == true
+        let answer = AnswerRun(plan: plan, id: id, index: index, config: config, forced: forced, appWork: appWork,
                                waitBusy: waitBusy, holder: holder, meetingID: meetingID, perAI: perAI, extra: extra)
         let turnID = turn.id
         scheduler.launch(context, room: id, index: index) { worker in

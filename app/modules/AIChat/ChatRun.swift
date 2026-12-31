@@ -101,7 +101,7 @@ struct AnswerRun {
     let index: Int
     let config: ChatConfiguration
     let forced: RouteChoice?
-    let todoRun: Bool
+    let appWork: Bool     // RunPolicy.appWork: a busy project fails the turn (its scheduler tries again)
     let waitBusy: Bool
     let holder: String
     let meetingID: UUID
@@ -165,7 +165,7 @@ struct AnswerRun {
                 do {
                     guard let got = try RunScheduler.acquireWaiting(context, id, index, wait: waitBusy, holder: holder, cancellation: cancellation, host: worker) else { return SoloRun.end(context, id, index, stopped: true, host: worker) }
                     projectLocks = got.locks; waited = got.waited
-                } catch where ProjectWork.isBusy(error.localizedDescription) && !todoRun {
+                } catch where ProjectWork.isBusy(error.localizedDescription) && !appWork {
                     let lead = plan.busyLead
                     return BusyPlanRun(config: config, holder: holder, note: Discussion.routeNote(.work, by: by, names: lead.map(name), forced: forced != nil),
                                        planned: by == L("규칙", "rule") || (forced == .work && history.last?.question == question),
@@ -211,7 +211,7 @@ struct AnswerRun {
             do {
                 guard let got = try RunScheduler.acquireWaiting(context, id, index, wait: waitBusy, holder: holder, cancellation: cancellation, host: worker) else { return SoloRun.end(context, id, index, stopped: true, host: worker) }
                 projectLocks = got.locks; waited = got.waited
-            } catch where project && !todoRun && ProjectWork.isBusy(error.localizedDescription) {
+            } catch where project && !appWork && ProjectWork.isBusy(error.localizedDescription) {
                 // Work picked with @ while another job writes the project: the plan and the card, as above.
                 let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
                 return BusyPlanRun(config: config, holder: holder, note: plan.localNote ?? Discussion.routeNote(.work, by: nil, names: plan.called.prefix(1).map(name), forced: true),

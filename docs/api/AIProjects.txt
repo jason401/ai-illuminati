@@ -49,6 +49,10 @@ AutoApproval.wait | static var wait: TimeInterval { get }
 AutoApproval.waitKey | static let waitKey: String
 AutoApproval.waitTitle(_:) | static func waitTitle(_ seconds: TimeInterval) -> String
 AutoApproval.waits | static let waits: [TimeInterval]
+CoordinatorCenter | final class CoordinatorCenter
+CoordinatorCenter.enabled | static var enabled: Bool { get }
+CoordinatorCenter.enabledKey | static let enabledKey: String
+CoordinatorCenter.shared | static let shared: CoordinatorCenter
 GitLink | final class GitLink
 GitLink.active | var active: Bool { get }
 GitLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -411,6 +415,7 @@ ProjectRun.bigWork | var bigWork: Bool { get }
 ProjectRun.binding | let binding: ProjectBinding
 ProjectRun.checkpoint(_:) | func checkpoint(_ note: String) -> String
 ProjectRun.committed | var committed: Bool
+ProjectRun.coordinatorRun | var coordinatorRun: UUID?
 ProjectRun.deadline | let deadline: Date
 ProjectRun.deferPush | var deferPush: Bool
 ProjectRun.endAttempt() | func endAttempt()

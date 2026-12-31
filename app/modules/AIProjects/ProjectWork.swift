@@ -262,6 +262,9 @@ public final class ProjectRun {
     // A sub-room's turn (docs/SUBROOM_PLAN.md 4): it works on its own sub/ branch, so its Git tools leave out push, pull,
     // publish and branch changes; the app merges its reported commit.
     public var isSubRoom = false
+    // A coordinator's agent (AIChat RunPolicy): it commits only; the coordinator's push gate pushes. No remote Git tools.
+    public var coordinatorRun: UUID?
+    var remoteToolsOff: Bool { isSubRoom || noPush || coordinatorRun != nil }
     let todoStore: TodoStore
     let todoAttempt: TodoItem?
     let todoSplitBase: String?
@@ -879,7 +882,7 @@ public final class GitLink: ToolProvider {
                 tool("git_publish_stable", "Publish an exact main SHA to stable after the user's approval card."),
                 tool("git_branch", "Create a new branch from a clean tree.", ["name": string], ["name"]), tool("git_switch", "Switch an existing branch with a clean tree.", ["name": string], ["name"]),
                 run_]
-        return run.isSubRoom || run.noPush ? all.filter { !Self.notInSubRooms.contains($0["name"] as? String ?? "") } : all
+        return run.remoteToolsOff ? all.filter { !Self.notInSubRooms.contains($0["name"] as? String ?? "") } : all
     }
     // A sub-room stays on its own branch and never reaches the remote (the main room pushes after merging).
     static let notInSubRooms: Set<String> = ["git_pull", "git_push", "git_publish_stable", "git_branch", "git_switch"]
@@ -959,6 +962,9 @@ public final class GitLink: ToolProvider {
         if run.isSubRoom && Self.notInSubRooms.contains(name) { throw ProjectError.make("A sub-room has no \(name): it commits on its own branch and reports with sub_report; the main room merges and pushes.") }
         if run.noPush && Self.notInSubRooms.contains(name) {
             throw ProjectError.make("A TODO step has no \(name): it commits locally, and the finish step pushes.")
+        }
+        if run.coordinatorRun != nil && Self.notInSubRooms.contains(name) {
+            throw ProjectError.make("A coordinator's agent has no \(name): commit only, then report; the coordinator ships after the full test.")
         }
         switch name {
         case "git_status": return try git(["status", "--short", "--branch"])

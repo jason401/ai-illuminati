@@ -557,10 +557,15 @@ struct ProjectSoloRun {
         // A split decision reads the chat's own setting (soloBinding carries the same switch into the run).
         let run = ProjectRun(room: id, binding: selected, token: cancellation, fullAuto: fullAuto,
                              todoSplitFullAuto: host.conversation(id).workspace?.isFullAuto)
+        // The turn's run rules (RunPolicy), read once from the chat, this run and who works.
+        let chat = host.conversation(id)
+        let policy = RunPolicy.make(RunFacts.collect(chat: chat, room: id, question: question, project: selected, run: run,
+                                                     pickedLocal: pickedLocal != nil, reviewersEmpty: reviewers.isEmpty))
+        if case .coordinatorAgent(let coordinated) = policy.origin { run.coordinatorRun = coordinated }
         // Only the turn's final result goes to the remote, once, after the review and its fixes (TODOs and plain chats).
-        run.deferPush = !selected.isDocuments && !selected.isFolderless && !run.noPush
+        run.deferPush = policy.deferPush
         // A sub-room's turn (Delegate.swift) gets its part and the Git tools of a sub-room; a main room's, when to split.
-        let sub = host.conversation(id).subOf
+        let sub = policy.registerSub ? chat.subOf : nil
         let split = sub.flatMap { SplitStore.shared.split($0.room, $0.split) }, part = sub.flatMap { link in split?.parts.first { $0.n == link.n } }
         if let sub {
             run.isSubRoom = true
@@ -568,8 +573,12 @@ struct ProjectSoloRun {
             SplitStore.shared.changePart(sub) { $0.live = true; if $0.state != .merged { $0.state = .running } }
         }
         defer { if sub != nil { DelegateLink.shared.unregister(run) } }
-        let splitNote = part.flatMap { p in split.map { Split.subNote(p, split: $0) } }
-            ?? (sub == nil && !run.isTodoPiece && run.deferPush && DelegateLink.enabled && DelegateLink.shared.host != nil ? Split.delegateNote(fullAuto: host.conversation(id).workspace?.isFullAuto != false) : "")
+        let splitNote: String
+        switch policy.note {
+        case .sub: splitNote = part.flatMap { p in split.map { Split.subNote(p, split: $0) } } ?? ""
+        case .delegate: splitNote = Split.delegateNote(fullAuto: chat.workspace?.isFullAuto != false)
+        case .none, .coordinatorAgent: splitNote = ""   // the coordinator's brief comes with the turn (extra)
+        }
         let extraNote = (run.deferPush ? (note.isEmpty ? "" : note + "\n") + Discussion.deferredPushNote : note) + (splitNote.isEmpty ? "" : "\n" + splitNote)
         run.onNote = { [weak host] log in host?.changeTurn(id, index) { $0.projectLog = log; $0.lastActivityAt = Date() } }
         run.onPlan = { [weak host] steps, note in host?.changeTurn(id, index) { $0.plan = steps; $0.planNote = note; $0.lastActivityAt = Date() } }
@@ -651,12 +660,12 @@ struct ProjectSoloRun {
         // What the AI wrote before it stopped goes to the next one, with the checkpoint (where it was, what came next).
         let saidLock = NSLock()
         var said = ""
-        let offersRequest = Discussion.canRequestInput(host.conversation(id), room: id)
+        let offersRequest = policy.offersRequest
         // The chat's goal (ChatGoal.swift): goal_set/goal_update during this run, saved with the chat on every change. Not for a
         // sub-room or a model on this Mac picked by hand (also a TODO it leads: a cloud AI checks and commits its work).
-        let goalOn = sub == nil && pickedLocal == nil
+        let goalOn = policy.goalOn
         // A TODO's run (TODO Goal 2/4): the app's checklist from its detail, kept across its attempts; task_done waits for it.
-        let todo = goalOn ? TodoStore.shared.current.items.first(where: { $0.room == id && $0.state == .running }) : nil
+        let todo = policy.todoLookup ? RunFacts.runningTodo(id) : nil
         var goalStart = goalOn ? host.savedConversation(id)?.goal : nil
         if let todo {
             // The TODO's chat is the TODO's: its goal replaces another (an older chat goal, another TODO's).
@@ -708,7 +717,7 @@ struct ProjectSoloRun {
         // Before the work starts: what the project looks like, so the review covers only this answer's changes
         // (also when another AI took over after a usage limit).
         let reviewRoot = selected.isFolderless ? ChatFolders.folder(id).path : selected.root
-        var start = reviewers.isEmpty || run.noPush ? nil : selected.isDocuments
+        var start = !policy.reviewBase ? nil : selected.isDocuments
             ? backup.flatMap { ProjectSnapshot.documents(backup: $0, root: reviewRoot) } : ProjectSnapshot.take(root: reviewRoot)
         if let todoReviewBase { start?.head = todoReviewBase }
         // A paper project (PaperProject): where it stood, so the check after the answer runs only when the answer changed it.

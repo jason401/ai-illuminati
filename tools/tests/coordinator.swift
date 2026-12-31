@@ -1100,6 +1100,59 @@ func testCoordinatorScopeOverlap() {
     expect(coordinatorSpin(60) { !conflictPrompt.isEmpty && f.chat.runningRooms.isEmpty }, "conflict agent finished")
     expect(conflictPrompt.contains("docs/a.md") && f.store.load()?.step("S3")?.base == mainHead, "the agent is told the same conflict again")
     f.closeTurn()
+    testCoordinatorSharedFiles()
+}
+
+// Shared files (tools/coordinator_shared.txt in the main work tree): the same listed file on both sides is no overlap; a
+// folder or glob around it, or the same unlisted file, still is. Folder and glob lines are ignored and named.
+func testCoordinatorSharedFiles() {
+    let shared: Set<String> = ["CHANGELOG.md", "docs/USAGE.md"]
+    func overlaps(_ a: [String], _ b: [String]) -> Bool { Scope.firstOverlap(a, b, shared: shared) != nil }
+    expect(!overlaps(["CHANGELOG.md", "app/A/x.swift"], ["./CHANGELOG.md", "app/B/y.swift"])
+           && overlaps(["docs/"], ["docs/USAGE.md"]) && overlaps(["docs/USAGE.md"], ["*.md"])
+           && overlaps(["README.md"], ["README.md"]) && Scope.overlaps(["CHANGELOG.md"], ["CHANGELOG.md"]),
+           "only the same listed file is shared; a folder or glob around it and an unlisted file overlap")
+    let pair = Scope.firstOverlap(["CHANGELOG.md", "app/A/"], ["CHANGELOG.md", "app/A/x.swift"], shared: shared)
+    expect(pair?.0 == "app/A/" && pair?.1 == "app/A/x.swift", "the refusal names the pair past the shared file: \(String(describing: pair))")
+
+    let folder = coordinatorFolder("shared-list")
+    expect(Scope.shared(root: folder.path).files.isEmpty && Scope.shared(root: folder.path).ignored.isEmpty, "no list: nothing shared")
+    try! FileManager.default.createDirectory(at: folder.appendingPathComponent("tools/tests"), withIntermediateDirectories: true)
+    try! "# shared\nCHANGELOG.md  # notes\n./docs/USAGE.md\n\ndocs/\n*.md\ntools/tests\n../x.md\n./\n".write(to: folder.appendingPathComponent(Scope.sharedList), atomically: true, encoding: .utf8)
+    let list = Scope.shared(root: folder.path)
+    expect(list.files == shared && list.ignored == ["docs/", "*.md", "tools/tests", "../x.md", "./"], "exact files only; folders and globs are ignored: \(list)")
+
+    var ledger = Ledger(project: "p", room: UUID())
+    ledger.steps = [LedgerStep(id: "S1", title: "t", brief: "b", scope: ["app/A/", "README.md"]), LedgerStep(id: "S2", title: "t", brief: "b", scope: ["app/B/", "README.md"])]
+    try! ledger.move("S1", to: .running)
+    expect(CoordinatorLink.refusal("S2", in: ledger, shared: shared)?.contains("S2's README.md is also in S1's README.md") == true
+           && CoordinatorLink.refusal("S2", in: ledger, shared: ["README.md"]) == nil, "the same file overlaps unless it is listed")
+
+    // Through dispatch: two steps that share only the listed CHANGELOG.md run at the same time; a folder line is named.
+    let f = CoordinatorFixture("shared")
+    defer { f.done() }
+    let savedFinished = CoordinatorCenter.shared.onFinished
+    CoordinatorCenter.shared.onFinished = { _ in }
+    defer { CoordinatorCenter.shared.onFinished = savedFinished }
+    f.chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("[report]\nstatus: blocked\n[/report]") }
+    try! FileManager.default.createDirectory(at: f.root.appendingPathComponent("tools"), withIntermediateDirectories: true)
+    try! "CHANGELOG.md\ndocs/\n".write(to: f.root.appendingPathComponent(Scope.sharedList), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "."]); _ = f.git(["commit", "-q", "-m", "Shared list"])
+    _ = f.openTurn("Two steps")
+    _ = f.call("plan_update", ["new_item": ["goal": "Both", "done_when": ["works"]], "why": "user",
+                               "add": [["title": "A", "brief": "b", "scope": ["app/A/x.swift", "CHANGELOG.md"]],
+                                       ["title": "B", "brief": "b", "scope": ["app/B/y.swift", "CHANGELOG.md"]],
+                                       ["title": "C", "brief": "b", "scope": ["docs/"]]]])
+    let s1 = f.call("dispatch", ["step": "S1"]), s2 = f.call("dispatch", ["step": "S2"])
+    expect(!coordinatorFailed(s1) && !coordinatorFailed(s2) && coordinatorText(s2).contains("ignores docs/"),
+           "steps overlapping only on a shared file both run, and the folder line is named: \(coordinatorText(s1)) \(coordinatorText(s2))")
+    expect(coordinatorSpin(60) { f.chat.runningRooms.isEmpty }, "both agent chats ended")
+    try! FileManager.default.removeItem(at: f.root.appendingPathComponent(Scope.sharedList))
+    try! f.store.update { l in l.steps[2].scope = ["CHANGELOG.md"] }
+    let s3 = f.call("dispatch", ["step": "S3"])
+    expect(coordinatorFailed(s3) && coordinatorText(s3).contains("S3's CHANGELOG.md is also in S1's CHANGELOG.md"),
+           "without the list the same file overlaps as before: \(coordinatorText(s3))")
+    f.closeTurn()
 }
 
 // Three steps in separate modules with fake AIs: the agents run at the same time in their own work trees, the coordinator

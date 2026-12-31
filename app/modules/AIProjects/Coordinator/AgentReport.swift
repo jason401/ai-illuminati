@@ -65,13 +65,40 @@ public enum Scope {
     // Two steps' scopes may touch the same file (they then run one after another). Plain paths and folders: one inside the
     // other. A glob: its literal start (before the first *, ? or [) against the other's, which errs on the side of overlap.
     public static func overlaps(_ a: [String], _ b: [String]) -> Bool { firstOverlap(a, b) != nil }
-    // The first pair that overlaps (a's entry, b's entry), so a refusal can name the paths.
-    static func firstOverlap(_ a: [String], _ b: [String]) -> (String, String)? {
-        for x in a { if let y = b.first(where: { overlaps(x, $0) }) { return (x, y) } }
+    // The first pair that overlaps (a's entry, b's entry), so a refusal can name the paths. Shared files (sharedList) are
+    // the exception: the same listed file on both sides does not count, since git merges most added lines and a real
+    // conflict comes back as a planned step. A folder or glob holding a shared file still overlaps.
+    static func firstOverlap(_ a: [String], _ b: [String], shared: Set<String> = []) -> (String, String)? {
+        for x in a {
+            if let y = b.first(where: { overlaps(x, $0) && !(clean(x) == clean($0) && shared.contains(clean(x))) }) { return (x, y) }
+        }
         return nil
     }
+
+    // The shared files of a project, from its main work tree: one repo-relative file per line, "#" starts a comment.
+    // Folders, globs and paths leaving the project are ignored and returned to be named. No file: none shared.
+    static let sharedList = "tools/coordinator_shared.txt"
+    static func shared(root: String) -> (files: Set<String>, ignored: [String]) {
+        guard let text = try? String(contentsOfFile: root + "/" + sharedList, encoding: .utf8) else { return ([], []) }
+        var files = Set<String>(), ignored: [String] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let raw = line.prefix { $0 != "#" }.trimmingCharacters(in: .whitespaces)
+            guard !raw.isEmpty else { continue }
+            let path = clean(raw)
+            var folder: ObjCBool = false
+            if path.isEmpty || path.hasSuffix("/") || path.contains(where: { "*?[".contains($0) }) || path.hasPrefix("/") || path.split(separator: "/").contains("..")
+                || FileManager.default.fileExists(atPath: root + "/" + path, isDirectory: &folder) && folder.boolValue {
+                ignored.append(path.isEmpty ? raw : path)
+            } else { files.insert(path) }
+        }
+        return (files, ignored)
+    }
+
+    private static func clean(_ p: String) -> String {
+        let t = p.trimmingCharacters(in: .whitespaces)
+        return t.hasPrefix("./") ? String(t.dropFirst(2)) : t
+    }
     static func overlaps(_ a: String, _ b: String) -> Bool {
-        func clean(_ p: String) -> String { (p.hasPrefix("./") ? String(p.dropFirst(2)) : p).trimmingCharacters(in: .whitespaces) }
         func literal(_ p: String) -> String { String(p.prefix { !"*?[".contains($0) }) }
         let x = clean(a), y = clean(b)
         guard !x.isEmpty, !y.isEmpty else { return false }

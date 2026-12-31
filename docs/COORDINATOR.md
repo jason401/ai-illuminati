@@ -156,6 +156,16 @@ caught an answer that changed nothing.
 Tests: `testCoordinatorMainStep`, `testCoordinatorNudge`, `testChatThroughCLI` (coordinator part). Preview:
 `CHAT_COORDINATOR_EMPTY=1 zsh tools/tests/render_chat.sh <out> --coordinator`.
 
+## Shared files
+Files many steps each add a line to (the changelog, `docs/USAGE.md`, the test lists) are listed in
+`tools/coordinator_shared.txt`: one repo-relative file per line, `#` starts a comment. Two scopes overlap only somewhere
+other than these: the same listed file on both sides does not count, but a folder or glob holding it still does (it covers
+other files too), and so does the same unlisted file. Only exact files count: folder and glob lines are ignored and `dispatch`
+names them. `dispatch` reads the list from the main work tree each time (no file: nothing shared), so editing the list needs
+no restart and is a normal commit. `merge` is unchanged: still strict about the scope, and a real conflict in a shared file is
+recorded and the step goes back to planned, its agent resolving it against main on the next dispatch.
+Tests: `testCoordinatorSharedFiles` (run by `testCoordinatorScopeOverlap`).
+
 ## Recovery, cancellation and handoff
 
 The project ledger is local. Sharing a conversation exports text without a coordinator identity, workspace binding

@@ -1331,6 +1331,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
                 }
             }
         }
+        // A coordinator's agent turn: its end (RunScheduler.runFinished) tells the coordinator once, for this run only.
+        if case .coordinatorAgent(let run) = policy.origin { scheduler.noteCoordinatorRun(run, room: id) }
         return nil
     }
 
@@ -1812,7 +1814,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
 
     func canRequestInput(_ room: UUID) -> Bool { Self.canRequestInput(conversation(room), room: room) }
     static func canRequestInput(_ chat: Conversation, room: UUID) -> Bool {
-        chat.meetingOf == nil && chat.subOf == nil && !TodoStore.shared.current.items.contains { $0.room == room }
+        chat.meetingOf == nil && chat.subOf == nil && chat.coordinatorAgent == nil && !TodoStore.shared.current.items.contains { $0.room == room }
     }
 
     // App meetings point to themselves and are temporary. Only publish saved chats.

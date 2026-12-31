@@ -1,0 +1,79 @@
+import Foundation
+import AIAccounts
+import AIChatRecords
+import AILocalization
+import AIRuntime
+import AIWorkspace
+import AIProjects
+
+// The chats a project coordinator works through (AIProjects' CoordinatorChats, docs/COORDINATOR.md): its agent chats are
+// project chats folded under the coordinator chat; an agent's turn is a plain work turn the policy marks as the coordinator's
+// (RunPolicy .coordinatorAgent: commit only, no push, goal, sub-rooms or needs-you). The turn's end reaches the coordinator
+// from RunScheduler.runFinished, once its place is free. Not an extension of Discussion: it holds the host weakly.
+final class CoordinatorChatsApp: CoordinatorChats {
+    weak var host: Discussion?
+    private static var linked: CoordinatorChatsApp?
+
+    init(host: Discussion) { self.host = host }
+
+    // The host chat list links it once it has loaded (Discussion.linkChatTools).
+    static func link(_ host: Discussion) {
+        let app = CoordinatorChatsApp(host: host)
+        linked = app
+        CoordinatorCenter.shared.chats = app
+    }
+
+    // Two answering places stay for the user's own chats (a TODO keeps one: Todo.swift).
+    static let keptForChats = 2
+    var freeAgentSlots: Int {
+        guard let host else { return 0 }
+        return max(0, host.maxAnswering - host.runningRooms.count - Self.keptForChats)
+    }
+
+    func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID {
+        guard let host else { preconditionFailure("CoordinatorChatsApp without its host") }
+        let room = host.addProjectChat(project, title: title, open: false, lock: lock)
+        host.change(room, save: true) { $0.coordinatorAgent = CoordinatorAgentLink(room: coordinator, step: step) }
+        return room
+    }
+
+    func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String? {
+        guard let host, host.conversations.contains(where: { $0.id == room }) else { return L("에이전트 대화를 찾지 못했어요.", "The agent chat is gone.") }
+        let chat = host.conversation(room)
+        guard let project = chat.workspace?.project, let link = chat.coordinatorAgent else {
+            return L("프로젝트에 연결된 에이전트 대화가 아니에요.", "Not an agent chat of a project.")
+        }
+        // A room that still answers or already does a run keeps it: its end must still reach the coordinator.
+        if host.runningRooms.contains(room) || CoordinatorCenter.shared.run(room: room) != nil {
+            return L("이 에이전트 대화는 아직 답하는 중이에요.", "This agent chat is still answering.")
+        }
+        // The lead and reviewer the same way a TODO's crew is picked (usage, lock, automatic picks).
+        let lock = host.lock(of: room)
+        guard let crew = host.crew(lock: lock, allowed: [], local: false) else { return host.noCrew([], lock: lock) }
+        let members = [crew.lead.id] + (review ? crew.reviewer.map { [$0.id] } ?? [] : [])
+        host.setCrew(room: room, members: members, lead: crew.lead.id)
+        guard CoordinatorCenter.shared.register(run: run, room: room, step: link.step, project: project.groupKey) else {
+            return L("이 에이전트 대화는 아직 답하는 중이에요.", "This agent chat is still answering.")
+        }
+        if let reason = host.startTurn(room: room, question: brief, forced: .work, extra: CoordinatorBrief.agentNote) {
+            CoordinatorCenter.shared.cancel(room: room, run: run)
+            return reason
+        }
+        return nil
+    }
+
+    func ended(room: UUID) -> CoordinatorTurnEnd {
+        guard let host, host.conversations.contains(where: { $0.id == room }), let turn = host.conversation(room).turns.last else { return .none }
+        if let by = turn.stoppedBy { return .stopped(byUser: by == "user") }
+        if let error = turn.error, !error.isEmpty {
+            if ProjectWork.isBusy(error) { return .busy }
+            if ModelFailures.isOutOfUsage(.failed(error)) { return .usageLimit }
+            return .error(error)
+        }
+        if let final = turn.final, !final.isEmpty { return .text(final) }
+        return .error(L("답이 없어요.", "No answer."))
+    }
+
+    func isAnswering(room: UUID) -> Bool { host?.runningRooms.contains(room) == true }
+    func stop(room: UUID) { host?.runToken(room)?.cancel() }
+}

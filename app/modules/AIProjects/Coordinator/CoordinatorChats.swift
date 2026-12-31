@@ -1,0 +1,28 @@
+import Foundation
+import AIAccounts
+import AIWorkspace
+
+// What the coordinator does through the chats (AIChat's CoordinatorChatsApp): AIProjects names no chat type, so the chat
+// side makes the agent's chat, picks who works, starts its turn and says how it ended.
+public protocol CoordinatorChats: AnyObject {
+    // Places an agent may take now: the answering places left, less two kept for the user's own chats.
+    var freeAgentSlots: Int { get }
+    // A new project chat for a step's agent, folded under the coordinator chat.
+    func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID
+    // Picks a lead (and, with `review`, a reviewer of another company) and starts the agent's turn as `run`.
+    // nil: started; else why not (nothing is left registered then).
+    func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String?
+    // How the chat's last turn ended.
+    func ended(room: UUID) -> CoordinatorTurnEnd
+    func isAnswering(room: UUID) -> Bool
+    func stop(room: UUID)
+}
+
+public enum CoordinatorTurnEnd: Equatable {
+    case text(String)                         // the final answer
+    case error(String)
+    case stopped(byUser: Bool)
+    case usageLimit                           // out of usage: not the agent's failure
+    case busy                                 // another chat writes the project: not the agent's failure
+    case none                                 // no turn yet
+}

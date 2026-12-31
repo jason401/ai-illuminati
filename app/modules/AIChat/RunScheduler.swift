@@ -36,6 +36,7 @@ final class RunScheduler {
     private struct ActiveRun {
         let worker: Discussion
         var sendNext = false
+        var coordinatorRun: UUID?   // a coordinator's agent turn (RunPolicy): told to CoordinatorCenter when it ends
     }
     private var active: [UUID: ActiveRun] = [:]
 
@@ -75,6 +76,9 @@ final class RunScheduler {
         register(worker, room: room)
         return true
     }
+
+    // startTurn, right after launch on the main thread: this room's answer is the coordinator's run `run`.
+    func noteCoordinatorRun(_ run: UUID, room: UUID) { active[room]?.coordinatorRun = run }
 
     // The channel a plain chat's answer reads messages from while it runs (enqueue offers them).
     func steerChannel(room id: UUID, index: Int) -> SteerChannel {
@@ -120,6 +124,9 @@ final class RunScheduler {
         host.model.onAccountsChange?()   // refresh the usage numbers after the answer
         host.publishFinishedRoom(room)
         host.noteFinished(room, stopped: stopped)
+        // After its place is free (the coordinator may hand out the next step at once) and before the queue takes it:
+        // a coordinator's agent turn ended. CoordinatorCenter passes it on only for the run it registered, once.
+        if let coordinated = run.coordinatorRun { CoordinatorCenter.shared.finished(room: room, run: coordinated) }
         restoreQueue(room, run: run, paused: pause)
         host.splits.splitTurnEnded(room, stopped: stopped || cancelled)
         host.drainJobWakes(after: room, paused: pause)

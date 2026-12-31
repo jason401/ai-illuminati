@@ -342,6 +342,8 @@ public struct Conversation: Identifiable, Codable {
     public var subOf: SubRoomLink?
     // A Claude subagent's record (AgentRooms.swift): attached like a meeting (meetingOf) too, read only.
     public var agentOf: AgentRoomLink?
+    // A project coordinator's agent chat (CoordinatorChatsApp): the coordinator chat and the step it works on; folded under it.
+    var coordinatorAgent: CoordinatorAgentLink?
     // Messages sent while it answered, waiting for the answer to end (Discussion.flushQueue sends them together).
     public var queued: [QueuedMessage]?
     // What the user asked this project chat to finish (ChatGoal.swift): the work goes on until every item is done or blocked.
@@ -350,7 +352,7 @@ public struct Conversation: Identifiable, Codable {
     // Something worth keeping: messages, materials or a linked folder. A chat with only settings is
     // "blank": it is not kept in the list once you leave it.
     public var hasContent: Bool { !turns.isEmpty || !(documents ?? []).isEmpty || workspace != nil }
-    var sidebarParent: UUID? { meetingOf?.room ?? subOf?.room ?? agentOf?.room }
+    var sidebarParent: UUID? { meetingOf?.room ?? subOf?.room ?? agentOf?.room ?? coordinatorAgent?.room }
     public init(id: UUID = UUID(), title: String = L("새 대화", "New chat"), createdAt: Date = Date(), updatedAt: Date = Date(), turns: [ChatTurn] = [], summary: String = "", configuration: ChatConfiguration? = nil, documents: [RoomDocument]? = nil, workspace: WorkspaceBinding? = nil, pinned: Bool? = nil, origin: SyncOrigin? = nil, shareToDevices: Bool? = nil, enterpriseLock: EnterpriseLock? = nil, meetingOf: MeetingLink? = nil) {
         self.id = id
         self.title = title
@@ -375,6 +377,12 @@ public struct SubRoomLink: Codable, Equatable {
     public var split: String
     public var n: Int
     public init(room: UUID, split: String, n: Int) { self.room = room; self.split = split; self.n = n }
+}
+
+// A coordinator's agent chat: the coordinator chat `room` and the ledger step it was made for.
+struct CoordinatorAgentLink: Codable, Equatable {
+    var room: UUID
+    var step: String
 }
 
 // A subagent's record (AgentRooms.swift): the Agent call `toolUseID` made in the answer to turn `turn` of chat `room`.

@@ -1,3 +1,31 @@
+AgentCheck | struct AgentCheck
+AgentCheck.changed | var changed: [String]
+AgentCheck.commits | var commits: [String]
+AgentCheck.compute(root:base:scope:token:) | static func compute(root: String, base: String, scope: [String], token: DebateCancellation? = nil) throws -> AgentCheck
+AgentCheck.dirty | var dirty: Bool
+AgentCheck.init(from:) | init(from decoder: any Decoder) throws
+AgentCheck.outside | var outside: [String]
+AgentReport | struct AgentReport
+AgentReport.Status | enum Status
+AgentReport.Status.blocked | case blocked
+AgentReport.Status.done | case done
+AgentReport.Status.failed | case failed
+AgentReport.Status.init(rawValue:) | init?(rawValue: String)
+AgentReport.Status.unknown | case unknown
+AgentReport.Test | struct Test
+AgentReport.Test.command | var command: String
+AgentReport.Test.init(from:) | init(from decoder: any Decoder) throws
+AgentReport.Test.passed | var passed: Bool?
+AgentReport.changed | var changed: [String]
+AgentReport.commit | var commit: String?
+AgentReport.init(from:) | init(from decoder: any Decoder) throws
+AgentReport.outside | var outside: String?
+AgentReport.parse(_:) | static func parse(_ text: String) -> AgentReport
+AgentReport.raw | var raw: String
+AgentReport.rawLimit | static let rawLimit: Int
+AgentReport.status | var status: AgentReport.Status
+AgentReport.tests | var tests: [AgentReport.Test]
+AgentReport.unsure | var unsure: String?
 ApprovalScope | enum ApprovalScope
 ApprovalScope.chat | case chat
 ApprovalScope.init(rawValue:) | init?(rawValue: String)
@@ -49,10 +77,40 @@ AutoApproval.wait | static var wait: TimeInterval { get }
 AutoApproval.waitKey | static let waitKey: String
 AutoApproval.waitTitle(_:) | static func waitTitle(_ seconds: TimeInterval) -> String
 AutoApproval.waits | static let waits: [TimeInterval]
+CoordinatorBrief | enum CoordinatorBrief
+CoordinatorBrief.agentNote | static let agentNote: String
 CoordinatorCenter | final class CoordinatorCenter
+CoordinatorCenter.Running | struct Running
+CoordinatorCenter.Running.project | var project: String
+CoordinatorCenter.Running.room | var room: UUID
+CoordinatorCenter.Running.run | var run: UUID
+CoordinatorCenter.Running.step | var step: String
+CoordinatorCenter.cancel(room:run:) | func cancel(room: UUID, run: UUID)
+CoordinatorCenter.chats | weak var chats: (any CoordinatorChats)?
 CoordinatorCenter.enabled | static var enabled: Bool { get }
 CoordinatorCenter.enabledKey | static let enabledKey: String
+CoordinatorCenter.finished(room:run:) | func finished(room: UUID, run: UUID)
+CoordinatorCenter.ledgers | @Published var ledgers: [String : Ledger] { get set }
+CoordinatorCenter.onFinished | var onFinished: ((CoordinatorCenter.Running) -> Void)?
+CoordinatorCenter.register(run:room:step:project:) | @discardableResult func register(run: UUID, room: UUID, step: String, project: String) -> Bool
+CoordinatorCenter.registered(room:) | func registered(room: UUID) -> CoordinatorCenter.Running?
+CoordinatorCenter.run(room:) | func run(room: UUID) -> UUID?
 CoordinatorCenter.shared | static let shared: CoordinatorCenter
+CoordinatorCenter.store(project:) | func store(project: String) -> LedgerStore
+CoordinatorChats | protocol CoordinatorChats : AnyObject
+CoordinatorChats.agentRoom(project:title:coordinator:step:lock:) | func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID
+CoordinatorChats.dispatch(room:run:brief:review:) | func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String?
+CoordinatorChats.ended(room:) | func ended(room: UUID) -> CoordinatorTurnEnd
+CoordinatorChats.freeAgentSlots | var freeAgentSlots: Int { get }
+CoordinatorChats.isAnswering(room:) | func isAnswering(room: UUID) -> Bool
+CoordinatorChats.stop(room:) | func stop(room: UUID)
+CoordinatorTurnEnd | enum CoordinatorTurnEnd
+CoordinatorTurnEnd.busy | case busy
+CoordinatorTurnEnd.error(_:) | case error(String)
+CoordinatorTurnEnd.none | case none
+CoordinatorTurnEnd.stopped(byUser:) | case stopped(byUser: Bool)
+CoordinatorTurnEnd.text(_:) | case text(String)
+CoordinatorTurnEnd.usageLimit | case usageLimit
 GitLink | final class GitLink
 GitLink.active | var active: Bool { get }
 GitLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -76,6 +134,78 @@ JobLink.shared | static let shared: JobLink
 JobLink.stop(id:room:) | @discardableResult func stop(id: String, room: UUID) -> Bool
 JobLink.tools() | func tools() -> [[String : Any]]
 JobLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+Ledger | struct Ledger
+Ledger.allowed(_:_:) | static func allowed(_ from: StepState, _ to: StepState) -> Bool
+Ledger.decisions | var decisions: [LedgerDecision]
+Ledger.doneWhen | var doneWhen: [String]
+Ledger.events | var events: [LedgerEvent]
+Ledger.goal | var goal: String
+Ledger.init(from:) | init(from decoder: any Decoder) throws
+Ledger.init(project:room:goal:doneWhen:) | init(project: String, room: UUID, goal: String = "", doneWhen: [String] = [])
+Ledger.markdown | var markdown: String { get }
+Ledger.mostDecisions | static let mostDecisions: Int
+Ledger.mostEvents | static let mostEvents: Int
+Ledger.move(_:to:) | mutating func move(_ id: String, to state: StepState) throws
+Ledger.nextStepID | var nextStepID: String { get }
+Ledger.paused | var paused: String?
+Ledger.project | var project: String
+Ledger.room | var room: UUID
+Ledger.step(_:) | func step(_ id: String) -> LedgerStep?
+Ledger.steps | var steps: [LedgerStep]
+Ledger.updated | var updated: Date
+Ledger.version | var version: Int
+LedgerDecision | struct LedgerDecision
+LedgerDecision.at | var at: Date
+LedgerDecision.by | var by: String
+LedgerDecision.init(at:by:what:why:) | init(at: Date = Date(), by: String, what: String, why: String)
+LedgerDecision.init(from:) | init(from decoder: any Decoder) throws
+LedgerDecision.what | var what: String
+LedgerDecision.why | var why: String
+LedgerEvent | struct LedgerEvent
+LedgerEvent.Kind | enum Kind
+LedgerEvent.Kind.dispatch | case dispatch
+LedgerEvent.Kind.gate | case gate
+LedgerEvent.Kind.init(rawValue:) | init?(rawValue: String)
+LedgerEvent.Kind.lost | case lost
+LedgerEvent.Kind.report | case report
+LedgerEvent.Kind.stop | case stop
+LedgerEvent.Kind.user | case user
+LedgerEvent.Kind.wait | case wait
+LedgerEvent.at | var at: Date
+LedgerEvent.init(at:kind:step:run:text:) | init(at: Date = Date(), kind: LedgerEvent.Kind, step: String? = nil, run: UUID? = nil, text: String)
+LedgerEvent.init(from:) | init(from decoder: any Decoder) throws
+LedgerEvent.kind | var kind: LedgerEvent.Kind
+LedgerEvent.run | var run: UUID?
+LedgerEvent.seen | var seen: Bool
+LedgerEvent.step | var step: String?
+LedgerEvent.text | var text: String
+LedgerStep | struct LedgerStep
+LedgerStep.attempts | var attempts: Int
+LedgerStep.base | var base: String?
+LedgerStep.brief | var brief: String
+LedgerStep.commit | var commit: String?
+LedgerStep.dispatchedAt | var dispatchedAt: Date?
+LedgerStep.id | var id: String
+LedgerStep.init(from:) | init(from decoder: any Decoder) throws
+LedgerStep.init(id:title:brief:scope:review:) | init(id: String, title: String, brief: String, scope: [String], review: Bool = false)
+LedgerStep.lastFailure | var lastFailure: String?
+LedgerStep.report | var report: AgentReport?
+LedgerStep.review | var review: Bool
+LedgerStep.room | var room: UUID?
+LedgerStep.run | var run: UUID?
+LedgerStep.scope | var scope: [String]
+LedgerStep.state | var state: StepState { get }
+LedgerStep.stopping | var stopping: Bool
+LedgerStep.title | var title: String
+LedgerStore | final class LedgerStore
+LedgerStore.archiveURL | var archiveURL: URL { get }
+LedgerStore.folder | let folder: URL
+LedgerStore.init(project:base:) | init(project: String, base: URL = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("coordinator"))
+LedgerStore.load() | func load() -> Ledger?
+LedgerStore.markdownURL | var markdownURL: URL { get }
+LedgerStore.project | let project: String
+LedgerStore.update(new:_:) | @discardableResult func update(new: Ledger? = nil, _ edit: (inout Ledger) throws -> Void) throws -> Ledger
+LedgerStore.url | var url: URL { get }
 PaperProject | enum PaperProject
 PaperProject.Check | struct Check
 PaperProject.Check.errors | var errors: Int { get }
@@ -487,6 +617,8 @@ RunMode.auto | case auto
 RunMode.checkEach | case checkEach
 RunMode.init(rawValue:) | init?(rawValue: String)
 RunMode.stopOnIssue | case stopOnIssue
+Scope | enum Scope
+Scope.matches(_:_:) | static func matches(_ path: String, _ patterns: [String]) -> Bool
 SkillAction | enum SkillAction
 SkillAction.add | case add
 SkillAction.delete | case delete
@@ -610,6 +742,14 @@ SkillTombstone.id | var id: UUID
 SkillTombstone.init(from:) | init(from decoder: any Decoder) throws
 SkillTombstone.init(id:name:deletedAt:) | init(id: UUID, name: String? = nil, deletedAt: Date = Date())
 SkillTombstone.name | var name: String?
+StepState | enum StepState
+StepState.done | case done
+StepState.dropped | case dropped
+StepState.failed | case failed
+StepState.init(rawValue:) | init?(rawValue: String)
+StepState.planned | case planned
+StepState.review | case review
+StepState.running | case running
 SubWork | enum SubWork
 SubWork.Leftover | struct Leftover
 SubWork.Leftover.branch | var branch: Bool

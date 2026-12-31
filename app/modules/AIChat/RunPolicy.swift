@@ -17,6 +17,7 @@ struct RunFacts: Equatable {
     var meeting = false, todoAny = false     // a meeting's chat; any TODO (any state) has this chat as its room
     var coordinatorRun: UUID?                // the coordinator's run this chat's turn does (CoordinatorCenter)
     var coordinatorChat = false              // the project's coordinator chat itself
+    var agentRoom = false                    // a coordinator's agent chat (it never asks the user itself)
 
     static func runningTodo(_ room: UUID) -> TodoItem? {
         TodoStore.shared.current.items.first { $0.room == room && $0.state == .running }
@@ -40,6 +41,8 @@ struct RunFacts: Equatable {
         f.pickedLocal = pickedLocal; f.reviewersEmpty = reviewersEmpty
         f.goalResume = ChatGoal.isResume(question)
         f.meeting = chat.meetingOf != nil
+        f.coordinatorRun = CoordinatorCenter.shared.run(room: room)
+        f.agentRoom = chat.coordinatorAgent != nil
         return f
     }
 }
@@ -71,6 +74,6 @@ struct RunPolicy: Equatable {
         let note: Note = f.part ? .sub : !f.sub && !f.isTodoPiece && deferPush && f.delegateEnabled && f.delegateHost ? .delegate : .none
         return RunPolicy(origin: origin, appWork: f.todoRunning, deferPush: deferPush, registerSub: f.sub, goalOn: goalOn,
                          todoLookup: goalOn && f.todoRunning, reviewBase: !f.reviewersEmpty && !f.noPush,
-                         offersRequest: !f.meeting && !f.sub && !f.todoAny, note: note)
+                         offersRequest: !f.meeting && !f.sub && !f.todoAny && !f.agentRoom, note: note)
     }
 }

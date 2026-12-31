@@ -112,6 +112,28 @@ import AIAccounts
         pump(0.3)
         precondition(SidebarCount.hovers == 39, "the rows' hover changed \(SidebarCount.hovers) of 39 times")
         report("hover20", started)
+        // Same widths, text and notes toggles on both sides of the history cutoff.
+        if ProcessInfo.processInfo.environment["AI_ILLUMINATI_RESIZE_SAMPLES"] == "1" {
+            for turns in [2, 100] {
+                let paragraph = String(repeating: "A sentence that wraps. 한글 문단도 다시 배치한다. ", count: 40)
+                chat.change(room) { c in c.turns = (0..<turns).map { ChatTurn(question: "Question \($0)", final: paragraph) } }
+                pump(0.2)
+                let original = chat.draft
+                for notes in [false, true] {
+                    chat.navigation.noteNotesPanel(notes, room: room)
+                    pump(0.12)
+                    var ms: [Double] = []
+                    for width in [1320, 1250, 1180, 1110, 1040, 970, 900, 970, 1040, 1110, 1180, 1250, 1320] {
+                        let begin = ProcessInfo.processInfo.systemUptime
+                        window.setContentSize(NSSize(width: CGFloat(width), height: 720))
+                        pump(0)
+                        ms.append((ProcessInfo.processInfo.systemUptime - begin) * 1000)
+                    }
+                    precondition(chat.draft == original && chat.current.turns.count == turns)
+                    print("resize chats=\(count) turns=\(turns) notes=\(notes) medianMS=\(ms.sorted()[6]) maxMS=\(ms.max()!)")
+                }
+            }
+        }
         window.contentView = nil
     }
 }

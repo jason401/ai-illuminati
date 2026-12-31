@@ -1526,9 +1526,12 @@ private struct CollabSettingsCard: View {
             Divider()
             SettingsRow(title: L("Coordinator (실험)", "Coordinator (experimental)")) {
                 Toggle(L("Coordinator", "Coordinator"), isOn: $coordinator).labelsHidden().toggleStyle(.switch)
+                    .onChange(of: coordinator) { enabled in
+                        if !enabled { CoordinatorShip.cancel() }
+                    }
             }
-            .help(L("프로젝트마다 계획을 세우고 작업 대화에 일을 하나씩 나눠 주는 채팅이에요. 결과를 Git으로 확인해 계획을 고치고, 전체 테스트를 통과한 커밋만 push해요. 프로젝트 폴더 메뉴의 \"Coordinator 열기\"로 시작해요. 끄면 지금과 같아요(돌고 있는 작업은 끝까지 가고, 계획 파일은 남아요).",
-                    "A chat per project that plans and hands work to agent chats one step at a time. It checks the results with Git, changes the plan, and pushes only a commit that passed the full test. Start it from the project folder's menu, \"Open Coordinator\". Off, the app works as before (work already running finishes; the plan file stays)."))
+            .help(L("프로젝트마다 계획을 세우고 작업 대화에 독립 작업을 나눠 주는 채팅이에요. 결과를 Git으로 확인해 계획을 고치고, 전체 테스트를 통과한 커밋만 push해요. 프로젝트 폴더 메뉴의 \"Coordinator 열기\"로 시작해요. 끄면 에이전트는 마무리하고 대기 중인 Push는 중지해요. 계획은 남아요.",
+                    "A chat per project that plans and assigns independent steps to agent chats. It checks the results with Git, changes the plan, and pushes only a commit that passed the full test. Start it from the project folder's menu, \"Open Coordinator\". Turning it off lets agents finish, cancels pending pushes and keeps the plan."))
             Divider()
             Text(model.collaboration.summary)
                 .font(.system(size: 11)).foregroundStyle(.secondary)

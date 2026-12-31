@@ -46,15 +46,11 @@ final class CoordinatorChatsApp: CoordinatorChats {
 
     // Like a sub-room's chat (SplitScheduler.openSubRoom): it writes only the step's work tree, the main repository is read
     // only, and the tree belongs to the coordinator's project (same id, so the same groupKey).
-    func attach(room: UUID, tree: SubWork.Tree?, project: ProjectBinding) -> Bool {
-        guard let host, exists(room: room) else { return false }
-        var roots = project.linkedRoots, working = project
-        if let tree {
-            guard var inTree = try? ProjectProcess.inspect(tree.path) else { return false }
-            inTree.id = project.id
-            roots = [WorkspaceRoot(path: tree.path, directory: true, writable: true), WorkspaceRoot(path: project.root, directory: true)]
-            working = inTree
-        }
+    func attach(room: UUID, tree: ProjectBinding, project: ProjectBinding) -> Bool {
+        guard let host, exists(room: room), tree.root != project.root, tree.common == project.common else { return false }
+        var working = tree
+        working.id = project.id
+        let roots = [WorkspaceRoot(path: tree.root, directory: true, writable: true), WorkspaceRoot(path: project.root, directory: true)]
         let current = host.conversation(room).workspace
         guard current?.project?.root != working.root || current?.roots != roots else { return true }
         host.change(room, save: true) { c in
@@ -116,7 +112,8 @@ final class CoordinatorChatsApp: CoordinatorChats {
     func coordinator(room: UUID) -> CoordinatorRoom? {
         guard let host, exists(room: room) else { return nil }
         let chat = host.conversation(room)
-        guard chat.coordinatorOf != nil, let project = chat.workspace?.project else { return nil }
+        guard let project = chat.workspace?.project, chat.coordinatorOf == project.groupKey,
+              !host.stoppingRooms.contains(room), !host.store.unsaved.contains(room) else { return nil }
         let open = chat.turns.last.flatMap { $0.answeredAt == nil ? $0 : nil }
         return CoordinatorRoom(project: project, openTurn: open?.id, userStarted: open.map { !CoordinatorBrief.isWake($0.question) } ?? false,
                                lock: chat.enterpriseLock, fullAuto: chat.workspace?.isFullAuto == true)

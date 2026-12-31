@@ -11,6 +11,7 @@ public final class LedgerStore {
     public let folder: URL
     private let lock = NSLock()
     private var revision = 0
+    var onFailure: (() -> Void)?
     var onChange: ((Ledger, Int) -> Void)?   // after each save, with its revision (counted in save order)
 
     public init(project: String, base: URL = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("coordinator")) {
@@ -31,20 +32,23 @@ public final class LedgerStore {
     // nil: no ledger yet, it did not read (then it was moved aside) or the file could not be read.
     public func load() -> Ledger? {
         lock.lock(); defer { lock.unlock() }
-        return try? read()
+        do { return try read() }
+        catch { onFailure?(); return nil }
     }
 
-    // nil only when there is no file, or a broken one was moved aside. A file that is there but cannot be read, or a broken
-    // one that cannot be moved, throws: a save must not go on and write over it.
+    // Only an absent file returns nil. Even successful quarantine aborts this write.
     private func read() throws -> Ledger? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let data = try Data(contentsOf: url)
-        if let ledger = try? Self.decoder.decode(Ledger.self, from: data) { return ledger }
+        if let ledger = try? Self.decoder.decode(Ledger.self, from: data) {
+            guard ledger.project == project, ledger.version == 1 else { throw ProjectError.make("Unexpected plan identity or version.") }
+            return ledger
+        }
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
         var aside = folder.appendingPathComponent("ledger.broken-\(stamp).json"), n = 1
         while FileManager.default.fileExists(atPath: aside.path) { n += 1; aside = folder.appendingPathComponent("ledger.broken-\(stamp)-\(n).json") }
         try FileManager.default.moveItem(at: url, to: aside)
-        return nil
+        throw ProjectError.make("The unreadable plan was kept for recovery.")
     }
 
     // Read, change and write in one step (two callers never lose a change). `new`: the ledger to start from when there is none.
@@ -54,21 +58,34 @@ public final class LedgerStore {
         let saved: Ledger, number: Int
         do {
             defer { lock.unlock() }
+            var recording = true
+            var savedOK = false
+            defer { if recording && !savedOK { onFailure?() } }
             guard var ledger = try read() ?? new else { throw ProjectError.make("This project has no coordinator plan yet.") }
+            recording = false
             try edit(&ledger)
+            recording = true
+            guard ledger.project == project else { throw ProjectError.make("Wrong project for this plan.") }
             ledger.updated = Date()
             let old = ledger.trim()
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             // The archive gets the trimmed lines first; if the ledger then fails to save, they are taken back out, so a retry
             // does not archive them twice.
             let archived = (try? FileManager.default.attributesOfItem(atPath: archiveURL.path)[.size] as? UInt64) ?? nil
-            if !old.decisions.isEmpty || !old.events.isEmpty { try archive(old.decisions, old.events) }
-            do { try Self.encoder.encode(ledger).write(to: url, options: .atomic) }
+            let trimming = !old.decisions.isEmpty || !old.events.isEmpty
+            if trimming && archived == nil && FileManager.default.fileExists(atPath: archiveURL.path) {
+                throw ProjectError.make("Cannot establish archive size.")
+            }
+            do {
+                if trimming { try archive(old.decisions, old.events) }
+                try Self.encoder.encode(ledger).write(to: url, options: .atomic)
+            }
             catch {
                 if !old.decisions.isEmpty || !old.events.isEmpty { truncateArchive(to: archived ?? 0) }
                 throw error
             }
             try? Data(ledger.markdown.utf8).write(to: markdownURL, options: .atomic)
+            savedOK = true
             revision += 1
             saved = ledger; number = revision
         }

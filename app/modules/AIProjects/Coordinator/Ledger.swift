@@ -12,6 +12,8 @@ public struct Ledger: Codable, Equatable {
     public var steps: [LedgerStep] = []
     public var decisions: [LedgerDecision] = []
     public var events: [LedgerEvent] = []
+    // Written before an external operation. A restart must reconcile it, never repeat it.
+    public var pendingOperation: String?
     public var paused: String?                // why it stopped (no progress, waiting after two failures); nil: going on
     public var updated = Date()
 

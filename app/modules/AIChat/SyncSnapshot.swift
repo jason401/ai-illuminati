@@ -39,6 +39,7 @@ public struct SyncSnapshot: Codable, Equatable {
     // Use the same rules when exporting and when continuing a copy from an older Mac.
     static func portable(_ turn: ChatTurn, pictures: inout Int) -> ChatTurn {
         var t = turn
+        t.coordinatorRunID = nil
         func withoutImages(_ entry: ChatTurn.Entry) -> ChatTurn.Entry {
             var e = entry
             pictures += e.images?.count ?? 0

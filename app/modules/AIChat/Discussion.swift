@@ -745,9 +745,15 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     /// Stops every chat that is working (quitting the app).
     // The app is quitting: every answer stops, and what each answering chat holds now (the reply so far) is saved at once,
     // before the app ends; the next launch finds the turn unfinished (recoverInterrupted).
+    // Called on main before termination or an update. Never silently discard a failed save.
+    public func pendingSaveCount(retry: Bool) -> Int {
+        if retry { store.retrySaves() }
+        return store.unsaved.count + CoordinatorCenter.shared.saveFailures.count
+    }
+
     public func cancelAll() {
         for room in runningRooms { change(room) { c in if let i = c.turns.indices.last { c.turns[i].stoppedBy = "quit" } } }
-        if !isWorker { scheduler.cancelAll(); store.retrySaves() }
+        if !isWorker { CoordinatorShip.cancel(); scheduler.cancelAll(); store.retrySaves() }
         for room in runningRooms { if let chat = conversations.first(where: { $0.id == room }) { store.persist(chat) } }
     }
     // The stop button of the chat that is answering now (create_project waits on it).
@@ -854,6 +860,11 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     public var canDeleteAll: Bool {
         !stoppingJobsForDeletion && !anyRunning && !importingMaterials && conversations.contains { $0.hasContent && $0.meetingOf == nil }
     }
+    private var retainedPlanNotice: String {
+        L("\n질문과 보고서 일부를 담은 프로젝트 계획과 보관 기록, 병합하지 않은 Git 작업 폴더는 남아요.",
+          "\nProject plans and archives, including excerpts of requests and reports, and unmerged Git work trees are kept.")
+    }
+
     public func deleteAll() {
         guard !stoppingJobsForDeletion, !anyRunning, !importingMaterials else { return }
         let saved = conversations.filter { $0.hasContent && $0.meetingOf == nil }
@@ -863,6 +874,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         alert.messageText = L("대화 \(saved.count)개를 모두 지울까요?", "Delete all \(saved.count) chats?")
         alert.informativeText = L("각 대화의 질문·답변·그림·첨부 사본·작업 결과, 그 대화들이 만든 세션 기록과 파일 백업까지 지워져요. 되돌릴 수 없어요. 연결한 원본 폴더와 Gemini 자체 기록은 그대로예요.",
                                   "Each chat's messages, pictures, attachment copies, results, and the sessions and file backups they created are deleted. This cannot be undone. Linked original folders and Gemini's own history stay.")
+        if saved.contains(where: { $0.coordinatorOf != nil }) { alert.informativeText += retainedPlanNotice }
         alert.addButton(withTitle: L("모두 삭제", "Delete all"))
         if pinnedCount > 0 { alert.addButton(withTitle: L("고정한 \(pinnedCount)개는 남기기", "Keep \(pinnedCount) pinned")) }
         alert.addButton(withTitle: L("취소", "Cancel"))
@@ -960,6 +972,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     func removeChats(_ chats: [Conversation]) -> Int {
         var failed = 0
         for conversation in chats {
+            if conversation.coordinatorOf.map(CoordinatorShip.running) == true { failed += 1; continue }
             // Its meetings first: a chat whose meeting could not be deleted is kept, so no meeting is left without its chat.
             guard removeMeetings(of: conversation.id) == 0 else { failed += 1; continue }
             do {
@@ -1074,6 +1087,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         }
         func refusal(_ s: (chats: [Conversation], meetings: Int, lists: Set<UUID>, todos: Int)) -> String? {
             let rooms = s.chats.flatMap { [$0.id] + meetings(of: $0.id).map(\.id) }
+            if s.chats.contains(where: { $0.coordinatorOf.map(CoordinatorShip.running) == true }) {
+                return L("프로젝트 Push가 끝난 뒤 다시 시도하세요.", "Wait for the project push to finish.")
+            }
             if !runningRooms.isDisjoint(with: rooms) { return L("이 프로젝트의 채팅이 답하는 중이에요. 끝난 뒤 다시 해 주세요.", "A chat of this project is answering. Try again when it is done.") }
             if TodoStore.shared.current.items.contains(where: { s.lists.contains($0.listID) && $0.state == .running }) {
                 return L("이 프로젝트의 TODO가 진행 중이에요. 끝나거나 멈춘 뒤 다시 해 주세요.", "A TODO of this project is running. Try again when it is done or stopped.")
@@ -1093,6 +1109,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         alert.messageText = L("‘\(name)’ 프로젝트를 삭제할까요?", "Delete the project “\(name)”?")
         alert.informativeText = L("앱에서 이 프로젝트를 통째로 영구 삭제해요. 되돌릴 수 없어요.\n• 채팅 \(first.chats.count)개 (고정한 채팅, 같은 저장소의 다른 작업 폴더 채팅 포함)와 회의 기록 \(first.meetings)개, 그 세션·작업 결과·Undo 백업\n• TODO \(first.todos)개와 그 첨부\n• 프로젝트 정보 (바꾼 이름, 폴더, 링크)\n\n디스크의 프로젝트 폴더와 파일, Git 기록은 그대로예요. 나중에 폴더를 다시 연결하면 새 프로젝트로 시작해요.",
                                   "This permanently deletes the whole project from the app. This cannot be undone.\n• \(first.chats.count) chats (pinned ones and the chats of other worktrees of this repository too) and \(first.meetings) meeting records, with their sessions, results and Undo backups\n• \(first.todos) TODOs and their attachments\n• The project info (its name, folders and links)\n\nThe project folder on disk, its files and its Git history stay. Linking the folder again starts a new project.")
+        if first.chats.contains(where: { $0.coordinatorOf != nil }) { alert.informativeText += retainedPlanNotice }
         alert.addButton(withTitle: L("프로젝트 삭제", "Delete Project"))
         alert.addButton(withTitle: L("취소", "Cancel"))
         alert.buttons.first?.hasDestructiveAction = true
@@ -1138,6 +1155,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         alert.informativeText = L("‘\(conversation.title)’의 질문, 답변, 대화 요약을 저장된 파일과 함께 삭제합니다. 되돌릴 수 없어요.", "This deletes all messages, answers, and the summary in “\(conversation.title)”, including its saved file. This cannot be undone.")
         alert.informativeText += L("\n이 방이 만든 세션 기록, 자료·첨부 사본, 작업 결과, 파일 백업도 함께 지워져요. 연결한 원본 폴더와 Gemini 자체 기록은 그대로예요.",
                                    "\nThe sessions, material and attachment copies, results and file backups this chat created are deleted too. Linked original folders and Gemini's own history stay.")
+        if conversation.coordinatorOf != nil {
+            alert.informativeText += retainedPlanNotice
+        }
         confirmJobDeletion([conversation], alert: alert, confirm: confirm) {
             guard self.runningRooms.isDisjoint(with: self.deletionRooms([conversation])) else {
                 self.deletionBlocked(L("이 채팅이나 하위 채팅에서 답변 중이에요. 끝난 뒤 다시 시도해 주세요.", "This chat or one of its sub-chats is answering. Try again when it finishes."))
@@ -1181,6 +1201,9 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     }
 
     private func remove(_ conversation: Conversation) throws {
+        if conversation.coordinatorOf.map(CoordinatorShip.running) == true {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey: L("Push가 끝난 뒤 다시 시도하세요.", "Wait for the push to finish.")])
+        }
         let id = conversation.id
         try ChatStore.delete(conversation)
         conversations.removeAll { $0.id == id }
@@ -1254,6 +1277,11 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // A project's coordinator chat: every turn reads only (one AI's view, so no lock, backup or Git writes) with its plan
         // made again from the ledger (CoordinatorScheduler.brief).
         let coordinator = policy.origin == .coordinator
+        if coordinator, let key = conversation(id).coordinatorOf,
+           CoordinatorCenter.shared.saveFailures.contains(key) || CoordinatorShip.running(key) ||
+           CoordinatorCenter.shared.store(project: key).load()?.pendingOperation != nil {
+            return L("먼저 계획 저장 상태와 진행 중인 작업을 확인하세요.", "Check the saved plan or pending operation first.")
+        }
         let forced: RouteChoice? = coordinator ? .one : forced
         let plan: TurnPlan
         switch TurnPlan.select(self, room: id, question: question, mentioned: mentioned, forced: forced, todo: todo, appWork: appWork) {
@@ -1266,6 +1294,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let team = plan.team, project = plan.project, meeting = plan.choice == .meeting
         let holder = project && !appWork ? busyHolder(room: id) : ""
         var turn = ChatTurn(question: question)
+        if case .coordinatorAgent(let run) = policy.origin { turn.coordinatorRunID = run }
         turn.askedAt = Date()
         turn.mentions = mentioned.isEmpty ? nil : mentioned
         let config = configuration(of: id)

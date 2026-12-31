@@ -59,6 +59,11 @@ public final class CoordinatorLink: ToolProvider {
         guard let room = scope(context) else { return ProjectTools.failure("Coordinator tools work only in a project's coordinator chat while it answers, with the coordinator turned on.") }
         let store = center.store(project: room.project.groupKey)
         guard let ledger = store.load() else { return ProjectTools.failure("This project has no coordinator plan (\(store.url.path)).") }
+        guard ledger.room == context.room else { return ProjectTools.failure("This plan belongs to another room.") }
+        if ["dispatch", "merge", "plan_update", "ship"].contains(name),
+           ledger.pendingOperation != nil || ledger.paused != nil || main({ center.saveFailures.contains(room.project.groupKey) }) {
+            return ProjectTools.failure("Wait for the pending operation or check the saved plan.")
+        }
         do {
             switch name {
             case "ledger_read": return Self.reply(String(decoding: try LedgerStore.encoder.encode(ledger), as: UTF8.self) + "\n\nFor a person: " + store.markdownURL.path)
@@ -162,6 +167,7 @@ public final class CoordinatorLink: ToolProvider {
     // tries of a step that lost its tree take the next of 9 numbers.
     static func workTree(_ step: LedgerStep, ledger: Ledger, project: ProjectBinding) throws -> (tree: SubWork.Tree, conflicts: [String]) {
         if let tree = step.tree, FileManager.default.fileExists(atPath: tree.path) {
+            _ = try checkedTree(tree, project: project)
             if (try? ProjectProcess.git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], root: tree.path)) != nil {
                 let left = try ProjectProcess.git(["diff", "--name-only", "--diff-filter=U"], root: tree.path).split(whereSeparator: \.isNewline).map(String.init)
                 return (tree, left.isEmpty ? step.conflicts ?? [] : left)
@@ -180,6 +186,19 @@ public final class CoordinatorLink: ToolProvider {
         return (try SubWork.create(project, split: split, n: n), [])
     }
 
+    private static func checkedTree(_ tree: SubWork.Tree, project: ProjectBinding) throws -> ProjectBinding {
+        let working = try ProjectProcess.inspect(tree.path)
+        guard working.common == project.common, working.root != project.root, tree.branch.hasPrefix("sub/"),
+              try ProjectProcess.git(["branch", "--show-current"], root: working.root) == tree.branch else {
+            throw ProjectError.make("The step's checkout no longer matches its project and branch.")
+        }
+        return working
+    }
+
+    private func scopeForDispatch(_ id: UUID, _ original: CoordinatorRoom) -> Bool {
+        CoordinatorCenter.enabled && center.chats?.coordinator(room: id) == original
+    }
+
     private func dispatch(_ id: String, room: CoordinatorRoom, coordinator: UUID, store: LedgerStore) throws -> [String: Any] {
         guard let chats = center.chats else { throw ProjectError.make("The chats are not ready.") }
         guard let ledger = store.load(), let step = ledger.step(id) else { throw ProjectError.make("No step \(id).") }
@@ -196,14 +215,17 @@ public final class CoordinatorLink: ToolProvider {
         let mainHead = try ProjectProcess.git(["rev-parse", "HEAD"], root: room.project.root)
         let open = try? ProjectProcess.git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], root: tree.path)
         let base = try ProjectProcess.git(["merge-base", mainHead, open ?? "HEAD"], root: tree.path)
+        let working = try Self.checkedTree(tree, project: room.project)
         // On the main thread from the save to the start, so the agent's end (main thread too) never comes before the step runs.
         let refused: String? = try main {
+            guard scopeForDispatch(coordinator, room) else { return "The coordinator stopped or changed." }
             guard chats.freeAgentSlots > 0 else { return slots }
             let agent = step.room.flatMap { chats.exists(room: $0) ? $0 : nil }
                 ?? chats.agentRoom(project: room.project, title: "\(id) \(step.title)", coordinator: coordinator, step: id, lock: room.lock)
-            guard chats.attach(room: agent, tree: tree, project: room.project) else { return "The agent chat or the step's work tree is gone." }
+            guard chats.attach(room: agent, tree: working, project: room.project) else { return "The agent chat or the step's work tree is gone." }
             let run = UUID()
             let saved = try store.update { l in
+                guard l.paused == nil, l.pendingOperation == nil, l.room == coordinator else { throw ProjectError.make("Plan changed.") }
                 // Again inside the save: two dispatches at once never both pass.
                 if let why = Self.refusal(id, in: l) { throw ProjectError.make(why) }
                 guard (l.step(id)?.attempts ?? 0) < Ledger.mostAttempts else { throw ProjectError.make("\(id) failed \(Ledger.mostAttempts) times and is not handed out again.") }
@@ -241,10 +263,26 @@ public final class CoordinatorLink: ToolProvider {
         let main = WorkspaceBinding(roots: [WorkspaceRoot(path: room.project.root, directory: true, writable: true)], level: .execute, project: room.project)
         let held = try ProjectWork.acquire(main)
         defer { ProjectWork.release(held) }
-        let result = try SubWork.merge(room.project, tree, sha: sha, owned: step.scope, reported: true, strict: true)
+        guard self.main({ scopeForDispatch(coordinator, room) }) else { throw ProjectError.make("Coordinator changed.") }
+        let before = try ProjectProcess.git(["rev-parse", "HEAD"], root: room.project.root)
+        try store.update { l in
+            guard l.paused == nil, l.pendingOperation == nil, l.step(id) == step else { throw ProjectError.make("Step changed during merge.") }
+            l.pendingOperation = "merge " + id + " " + sha
+        }
+        let result: SubWork.Merge
+        do { result = try SubWork.merge(room.project, tree, sha: sha, owned: step.scope, reported: true, strict: true) }
+        catch {
+            if !SubWork.halfMerged(room.project),
+               (try? ProjectProcess.git(["rev-parse", "HEAD"], root: room.project.root)) == before,
+               (try? ProjectProcess.git(["status", "--porcelain"], root: room.project.root)) == "" {
+                try store.update { $0.pendingOperation = nil }
+            }
+            throw error
+        }
         guard let merged = result.merged else {
             try store.update { l in
                 guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
+                l.pendingOperation = nil
                 l.steps[i].conflicts = result.conflicts
                 l.events.append(LedgerEvent(kind: .gate, step: id, text: "not merged: conflicts with main \(result.head.prefix(9)) in " + result.conflicts.joined(separator: ", "), seen: true))
             }
@@ -255,6 +293,7 @@ public final class CoordinatorLink: ToolProvider {
         try store.update { l in
             try l.move(id, to: .done)
             guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
+            l.pendingOperation = nil
             l.steps[i].merged = merged; l.steps[i].conflicts = nil
             l.decisions.append(LedgerDecision(by: by, what: "merge \(id) → \(merged.prefix(9))", why: "reviewed; inside its scope"))
             l.events.append(LedgerEvent(kind: .gate, step: id, text: "merged into main: \(merged.prefix(9))", seen: true))
@@ -266,11 +305,7 @@ public final class CoordinatorLink: ToolProvider {
     // The checks that need no lock or test are made now, so a plain mistake comes back at once; the gate makes them again.
     private func ship(room: CoordinatorRoom, coordinator: UUID, store: LedgerStore, ledger: Ledger) throws -> [String: Any] {
         try CoordinatorShip.allDone(store)
-        guard !CoordinatorShip.running(room.project.groupKey) else { throw ProjectError.make("A ship is already running for this project.") }
-        try store.update { $0.events.append(LedgerEvent(kind: .gate, text: "ship started", seen: true)) }
-        DispatchQueue.global(qos: .utility).async {
-            _ = CoordinatorShip.ship(project: room.project, store: store, room: coordinator, fullAuto: room.fullAuto)
-        }
+        try CoordinatorShip.start(room: room, coordinator: coordinator, store: store)
         center.noteActed(room: coordinator)
         return Self.reply("Ship started: the full test runs, then the tested SHA is pushed if it passed. End this answer; you are woken with the result.")
     }

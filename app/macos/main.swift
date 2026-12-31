@@ -103,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         model.updater.activeWork = { [weak self] in
             guard let self else { return 0 }
             let d = self.discussion
-            return Updater.blockingWork(d.runningRooms) { d.conversation($0).meetingOf?.room } + (d.importingMaterials ? 1 : 0)
+            return Updater.blockingWork(d.runningRooms) { d.conversation($0).meetingOf?.room } + (d.importingMaterials ? 1 : 0) + (CoordinatorShip.busy || d.pendingSaveCount(retry: false) > 0 ? 1 : 0)
         }
         model.updater.isBusy = { [weak self] in (self?.model.updater.activeWork() ?? 0) > 0 }
         // Published values arrive before assignment; deliver on the main queue to read the new state.
@@ -207,6 +207,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         }
         TokenStatsModel.shared.start(model)
         model.refreshLoginItemStatus()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let pending = discussion.pendingSaveCount(retry: true)
+        guard pending > 0 || CoordinatorShip.busy else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = L("종료 전에 확인하세요", "Check before quitting")
+        alert.informativeText = L("미저장 항목 \(pending)개. 종료하면 저장하지 못한 변경을 잃을 수 있고 진행 중인 Push의 결과를 확인해야 해요.",
+                                  "\(pending) unsaved items. Quitting may lose changes. Verify any push in progress before retrying.")
+        alert.addButton(withTitle: L("돌아가기", "Go Back"))
+        alert.addButton(withTitle: L("종료", "Quit Anyway"))
+        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {

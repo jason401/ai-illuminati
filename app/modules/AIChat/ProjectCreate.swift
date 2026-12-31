@@ -24,7 +24,10 @@ extension Discussion {
         }
         let room = addProjectChat(project, title: "Coordinator", open: false, lock: projectLock(project.groupKey, todos: TodoStore.shared.current))
         change(room, save: true) { c in c.coordinatorOf = project.groupKey; c.workspace?.fullAuto = true }
-        _ = try? CoordinatorCenter.shared.store(project: project.groupKey).update(new: Ledger(project: project.groupKey, room: room)) { $0.room = room }
+        _ = try? CoordinatorCenter.shared.store(project: project.groupKey).update(new: Ledger(project: project.groupKey, room: room)) { plan in
+            if plan.room != room { plan.paused = "Plan reattached. Check the retained work before continuing." }
+            plan.room = room
+        }
         if open { self.open(room); navigation.focusRequest += 1 }
         return room
     }

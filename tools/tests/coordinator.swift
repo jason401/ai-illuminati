@@ -676,6 +676,7 @@ func testCoordinatorRestart() {
     f.chat.change(rooms[1], save: true) { $0.turns.append(done) }
     f.chat.runningRooms.insert(rooms[0])   // still answering
     f.chat.coordinators.recover()
+    expect(coordinatorSpin(15) { f.store.load()?.step("S2")?.state == .review }, "Git verification finishes off the main thread")
     var ledger = f.store.load()!
     expect(ledger.step("S1")?.state == .running && CoordinatorCenter.shared.run(room: rooms[0]) == runs[0], "a step still answering is registered again")
     expect(ledger.step("S2")?.state == .review && ledger.step("S2")?.commit == f.git(["rev-parse", "HEAD"]), "a step that ended meanwhile is read from its answer: \(String(describing: ledger.step("S2")))")
@@ -791,6 +792,8 @@ func testCoordinatorShip() {
     expect(events.count == 8 && events.last?.text.contains(head) == true && events.dropLast().allSatisfy { $0.text.hasPrefix("not shipped") },
            "every gate result is recorded: \(events.map(\.text))")
     expect(gates == 8, "the coordinator is woken after every gate: \(gates)")
+    testCoordinatorSafety()
+
 }
 
 // Stage 5: each step in its own work tree, steps with overlapping scopes one after another, strict merges.
@@ -905,9 +908,15 @@ func testCoordinatorScopeOverlap() {
     expect(f.chat.conversation(ledger.step("S1")!.room!).workspace?.roots.contains { $0.path == f.project.root && $0.writable != true } == true
            && f.chat.soloBinding(ledger.step("S1")!.room!).roots.contains { $0.path == f.project.root && $0.writable != true }, "the main repository is read only for it, also in its turn")
     release.signal()
-    coordinatorSpin(60) { f.chat.runningRooms.isEmpty }
+    expect(coordinatorSpin(60) { f.chat.runningRooms.isEmpty }, "both agent chats ended")
     f.closeTurn()
 
+    var wrong = f.store.load()!.step("S1")!
+    wrong.tree?.path = f.root.path
+    do {
+        _ = try CoordinatorLink.workTree(wrong, ledger: ledger, project: f.project)
+        expect(false, "never use main as a writable agent tree")
+    } catch {}
     // A merge that conflicts with main: the files are recorded, nothing merged; dispatched again, main goes into its tree.
     let tree = f.store.load()!.step("S3")!.tree!
     let at = URL(fileURLWithPath: tree.path)
@@ -929,7 +938,7 @@ func testCoordinatorScopeOverlap() {
            "a conflicting merge records the files and merges nothing: \(coordinatorText(conflicted))")
     expect(!coordinatorFailed(f.call("plan_update", ["edit": [["id": "S3", "state": "planned"]], "why": "resolve the conflict"])), "S3 is planned again")
     expect(!coordinatorFailed(f.call("dispatch", ["step": "S3"])), "S3 is handed out again")
-    coordinatorSpin(60) { !conflictPrompt.isEmpty && f.chat.runningRooms.isEmpty }
+    expect(coordinatorSpin(60) { !conflictPrompt.isEmpty && f.chat.runningRooms.isEmpty }, "conflict agent finished")
     expect(conflictPrompt.contains("docs/a.md") && SubWork.halfMerged(try! ProjectProcess.inspect(tree.path)),
            "main went into S3's tree with the conflict left for its agent: \(conflictPrompt.suffix(300))")
     expect(f.store.load()?.step("S3")?.tree == tree && f.store.load()?.step("S3")?.base == mainHead, "it kept its work tree; its work starts at the main it takes in")
@@ -938,7 +947,7 @@ func testCoordinatorScopeOverlap() {
     conflictPrompt = ""
     let again = f.call("dispatch", ["step": "S3"])
     expect(!coordinatorFailed(again), "a half-done merge of main in its tree does not block the next try: \(coordinatorText(again))")
-    coordinatorSpin(60) { !conflictPrompt.isEmpty && f.chat.runningRooms.isEmpty }
+    expect(coordinatorSpin(60) { !conflictPrompt.isEmpty && f.chat.runningRooms.isEmpty }, "conflict agent finished")
     expect(conflictPrompt.contains("docs/a.md") && f.store.load()?.step("S3")?.base == mainHead, "the agent is told the same conflict again")
     f.closeTurn()
 }
@@ -946,6 +955,7 @@ func testCoordinatorScopeOverlap() {
 // Three steps in separate modules with fake AIs: the agents run at the same time in their own work trees, the coordinator
 // merges each one in turn, ships the tested SHA and the merged work trees go.
 func testCoordinatorParallel() {
+    if ProcessInfo.processInfo.environment["AI_ILLUMINATI_COORDINATOR_SAMPLES"] == "1" { coordinatorSamples() }
     let f = CoordinatorFixture("parallel")
     defer { f.done() }
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
@@ -1013,4 +1023,135 @@ func testCoordinatorParallel() {
     expect(["app/A/S1.txt", "app/B/S2.txt", "docs/S3.txt"].allSatisfy { FileManager.default.fileExists(atPath: f.root.appendingPathComponent($0).path) }, "all three files are in main")
     expect(ledger.steps.allSatisfy { s in s.tree.map { !FileManager.default.fileExists(atPath: $0.path) } == true }, "the merged and dropped work trees were removed after the push")
     expect(f.git(["branch", "--list", "sub/*"]).isEmpty, "and their branches")
+}
+
+// No external push. Stop, switch off, and permission changes must leave the fixture remote untouched.
+private func testCoordinatorSafety() {
+    let f = CoordinatorFixture("safety")
+    let priorGate = CoordinatorCenter.shared.onGate
+    CoordinatorCenter.shared.onGate = nil
+    defer { CoordinatorCenter.shared.onGate = priorGate }
+    f.chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("fixture") }
+    defer { f.done() }
+    let key = f.project.groupKey, center = CoordinatorCenter.shared
+    let before = f.git(["rev-parse", "HEAD"])
+    let marker = f.root.deletingLastPathComponent().appendingPathComponent("testing")
+    let script = marker.appendingPathExtension("sh")
+    try! "touch '\(marker.path)'\nsleep 1\n".write(to: script, atomically: true, encoding: .utf8)
+    let cmd = #"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["\#(script.path)"]}}}"#
+    try! cmd.write(to: f.root.appendingPathComponent(".ai-illuminati.json"), atomically: true, encoding: .utf8)
+    _ = f.git(["add", "."]); _ = f.git(["commit", "-qm", "fixture"])
+    _ = f.openTurn("ship")
+    for action in ["stop", "disable", "revoke"] {
+        try? FileManager.default.removeItem(at: marker)
+        try! f.store.update { $0.paused = nil }
+        expect(!coordinatorFailed(f.call("ship")), "ship accepted")
+        expect(coordinatorFailed(f.call("ship")), "duplicate ship rejected before testing")
+        expect(coordinatorSpin(20) { FileManager.default.fileExists(atPath: marker.path) }, "test reached")
+        expect(f.chat.deleteAsked(f.room) != nil && f.chat.conversations.contains { $0.id == f.room }, "cannot delete during ship")
+        switch action {
+        case "stop": f.chat.coordinators.stop(f.room)
+        case "disable": UserDefaults.app.set(false, forKey: CoordinatorCenter.enabledKey)
+        default: f.chat.change(f.room) { $0.workspace?.fullAuto = false }
+        }
+        expect(coordinatorSpin(20) { !CoordinatorShip.running(key) }, "ship ends after \(action)")
+        expect(f.git(["rev-parse", "refs/heads/main"], at: f.origin) == before, "\(action) prevents push")
+        UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
+    }
+    try! f.store.update { $0.pendingOperation = "ship" }
+    f.chat.coordinators.recover()
+    expect(coordinatorFailed(f.call("ship")) && !CoordinatorShip.running(key), "interrupted ship is never replayed")
+    try! f.store.update { $0.pendingOperation = nil }
+    let saved = try! Data(contentsOf: f.store.url)
+    chmod(f.store.folder.path, 0o555)
+    do { try f.store.update { $0.goal = "lost" }; expect(false, "read-only plan rejected") } catch {}
+    chmod(f.store.folder.path, 0o755)
+    expect(coordinatorSpin(3) { center.saveFailures.contains(key) }, "plan failure reaches the UI")
+    expect((try? Data(contentsOf: f.store.url)) == saved && coordinatorFailed(f.call("ship")), "original preserved and push blocked")
+    expect(center.retry(project: key) && !center.saveFailures.contains(key), "explicit plan recovery")
+    f.closeTurn()
+    let agent = center.chats!.agentRoom(project: f.project, title: "Stale", coordinator: f.room, step: "S1", lock: nil)
+    var stale = ChatTurn(question: "Earlier work", final: "done")
+    stale.coordinatorRunID = UUID()
+    f.chat.change(agent, save: true) { $0.turns.append(stale) }
+    try! f.store.update { l in
+        var step = LedgerStep(id: "S1", title: "Check", brief: "Check", scope: ["README.md"])
+        step.run = UUID(); step.room = agent
+        l.steps.append(step)
+        try l.move("S1", to: .running)
+    }
+    f.chat.coordinators.recover()
+    expect(f.store.load()?.step("S1")?.state == .failed && f.store.load()?.paused != nil, "wrong run cannot complete or restart a step")
+    expect(f.chat.deleteAsked(f.room) == nil && !f.chat.conversations.contains { $0.id == agent }, "deleting the coordinator removes its agent")
+    let replacement = f.chat.openCoordinator(project: f.project, open: false)
+    let retained = f.store.load()
+    expect(replacement != f.room && retained?.room == replacement && retained?.paused != nil && retained?.step("S1") != nil,
+           "recreated coordinator retains a paused project plan")
+}
+
+// Compare orchestration up to the same local result. Fake model time and prompt bytes are not billing estimates.
+private func coordinatorSamples() {
+    let cases = [("readme", ["README.md"]), ("ui", ["Label.swift"]), ("bug", ["Fix.swift"]),
+                 ("multi", ["Data.swift", "View.swift"]), ("independent", ["A.swift", "B.swift", "C.swift"]),
+                 ("retry", ["Retry.swift"])]
+    for (label, paths) in cases {
+        for coordinated in [false, true] {
+            let f = CoordinatorFixture("sample-\(label)-\(coordinated)")
+            defer { f.chat.fakeModels.onWorkspace = nil; f.done() }
+            let room = coordinated ? f.room : f.chat.addProjectChat(f.project, title: "Direct", open: false)
+            if !coordinated { f.chat.configure(room: room) { $0.mode = 0; $0.leadID = "co-lead" } }
+            let units = label == "independent" ? paths.map { [$0] } : [paths]
+            let lock = NSLock()
+            var calls = 0, bytes = 0, attempts = 0, reviews = 0
+            f.chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
+                lock.withLock { calls += 1; bytes += prompt.utf8.count }
+                if prompt.hasPrefix("[REVIEW]") {
+                    lock.withLock { reviews += 1 }
+                    return .success("No issues")
+                }
+                if prompt.contains("[Project coordinator]") {
+                    if f.store.load()!.steps.isEmpty {
+                        _ = f.call("plan_update", ["goal": label, "why": "fixture",
+                            "add": units.map { ["title": $0[0], "brief": "Write fixture", "scope": $0] as [String: Any] }])
+                    }
+                    for step in f.store.load()!.steps where step.state == .review {
+                        lock.withLock { reviews += 1 }
+                        _ = f.call("merge", ["step": step.id])
+                    }
+                    for step in f.store.load()!.steps where step.state == .planned || step.state == .failed {
+                        _ = f.call("dispatch", ["step": step.id])
+                    }
+                    return .success("ok")
+                }
+                guard let root = binding.project?.root else { return .failure(.failed("missing project")) }
+                let url = URL(fileURLWithPath: root)
+                let files = coordinated ? units.enumerated().first { prompt.contains("Step S\($0.offset + 1):") }?.element ?? [] : paths
+                guard !files.isEmpty else { return .failure(.failed("missing scope")) }
+                let fail = lock.withLock { attempts += 1; return label == "retry" && attempts == 1 }
+                if fail && !FileManager.default.fileExists(atPath: url.appendingPathComponent(files[0]).path) {
+                    if coordinated { return .success("[report]\nstatus: blocked\nunsure: fixture check failed\n[/report]") }
+                    lock.withLock { attempts += 1 }
+                }
+                for file in files {
+                    try! "fixture\n".write(to: url.appendingPathComponent(file), atomically: true, encoding: .utf8)
+                }
+                _ = f.git(["add", "--"] + files, at: url)
+                _ = f.git(["commit", "-qm", label], at: url)
+                return .success("[report]\nstatus: done\ncommit: x\nchanged: \(files.joined(separator: ", "))\n[/report]")
+            }
+            let start = Date()
+            expect(f.chat.startTurn(room: room, question: "Edit " + paths.joined(separator: " "), mentioned: ["co-lead"],
+                                    forced: coordinated ? .one : .work) == nil, "sample starts")
+            let ok = coordinatorSpin(90) {
+                guard f.chat.runningRooms.isEmpty else { return false }
+                if !coordinated { return true }
+                let steps = f.store.load()!.steps
+                return steps.count == units.count && steps.allSatisfy { $0.state == .done }
+            }
+            let ms = Int(-start.timeIntervalSinceNow * 1000)
+            expect(ok && paths.allSatisfy { (try? String(contentsOf: f.root.appendingPathComponent($0), encoding: .utf8)) == "fixture\n" }
+                   && f.git(["status", "--porcelain"]).isEmpty, "same result \(label) \(coordinated) \(f.store.load()!.events.suffix(3).map(\.text))")
+            print("CO_SAMPLE scenario=\(label) coordinated=\(coordinated) ms=\(ms) calls=\(calls) bytes=\(bytes) attempts=\(attempts) reviews=\(reviews)")
+        }
+    }
 }

@@ -99,6 +99,7 @@ final class RunScheduler {
         guard let host, host.runningRooms.contains(room) else { return nil }
         if let expected, active[room]?.worker !== expected { return nil }
         guard let token = runToken(room) else { return L("이 답은 멈출 수 없어요.", "This answer cannot be stopped.") }
+        if !sendNext, CoordinatorCenter.enabled { host.coordinators.stop(room) }
         if sendNext { active[room]?.sendNext = true }
         host.stoppingRooms.insert(room)
         token.cancel()

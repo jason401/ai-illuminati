@@ -108,3 +108,32 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
 - After a passing `ship` the merged and the dropped steps' work trees and branches go (`SubWork.remove`: only when their
   work is in the pushed main, so a dropped step's own commits stay on its branch).
 - `step_diff` ranges: a hex sha or `HEAD`, each with `~n` or `^`, alone or `a..b` (models write `HEAD~3..HEAD`).
+
+## Recovery, cancellation and handoff
+
+The project ledger is local. Sharing a conversation exports text without a coordinator identity, workspace binding
+or run ID. The hidden agent rooms stay local. Deleting a coordinator removes its child chats. The separate project
+ledger (including excerpts of requests and reports), archive and unmerged Git work can remain on disk. A new coordinator
+for the same project adopts the retained plan in a paused state. Check the retained work before sending a message.
+
+- Each agent handoff records its run UUID on the step and the agent turn. A stale result cannot complete a newer
+  step. Old steps without a checkout can use the legacy time check. Agent report verification and work tree
+  inspection run on the tool or utility queue. Only results for the same room, step and run can settle.
+- The plan panel offers Retry after a storage failure. Retry checks that the current ledger can be saved and
+  rechecks interrupted work. It cannot reconstruct an arbitrary edit that never reached disk. Preserve the
+  ledger folder before manually restoring a corrupt file. A ledger with an unknown version or project is rejected.
+  A malformed one is quarantined under ledger.broken-*.json. The Markdown rendering is only a convenience copy.
+- Stop project work pauses the plan, cancels current agent runs and signals a pending ship. Turning the feature off
+  leaves running agents to finish and cancels pending ships. If the active project, permission or destination changes,
+  the gate refuses to push. A separate Git push URL requires manual reconciliation. Cancellation cannot recall a
+  push already accepted by a server.
+- A merge or ship in progress is written to pendingOperation. After an interruption, inspect git status,
+  git log, git worktree list and the remote branch before acknowledging the operation. If a merge is unfinished,
+  resolve it first. Compare the recorded commit to the local and remote history. Acknowledging clears the marker
+  and leaves the plan paused until a new message. It performs no Git operation.
+- Update replacement waits for unsaved data and background shipping. Quit retries chat saves and offers a return
+  to the app if there are unresolved writes or a ship is still running.
+
+Regression entry points are testLedgerStore, testCoordinatorRestart, testCoordinatorShip, testCoordinatorScopeOverlap,
+testCoordinatorParallel and testDeviceSync. Set AI_ILLUMINATI_COORDINATOR_SAMPLES=1 to run six extra fake-model
+comparisons under testCoordinatorParallel. Only temporary local repositories are used.

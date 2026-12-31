@@ -9,9 +9,8 @@ public protocol CoordinatorChats: AnyObject {
     var freeAgentSlots: Int { get }
     // A new project chat for a step's agent, folded under the coordinator chat.
     func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID
-    // The agent chat works in the step's own work tree (`tree`; the main repository stays readable), or in the project's
-    // main work tree when nil. false: the chat or the tree is gone.
-    func attach(room: UUID, tree: SubWork.Tree?, project: ProjectBinding) -> Bool
+    // AIProjects checks the work tree off the main thread. Only that tree is writable.
+    func attach(room: UUID, tree: ProjectBinding, project: ProjectBinding) -> Bool
     // Picks a lead (and, with `review`, a reviewer of another company) and starts the agent's turn as `run`.
     // nil: started; else why not (nothing is left registered then).
     func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String?

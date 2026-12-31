@@ -31,6 +31,7 @@ final class CoordinatorScheduler {
     init(host: any CoordinatorSchedulerHost) { self.host = host }
 
     private var wanted: Set<UUID> = []           // coordinator chats to wake once they and a place are free
+    private var checking: Set<UUID> = []
     private var flushing = false
     private var woken: Set<UUID> = []            // the coordinator chat's open turn is a wake
     private var quiet: [UUID: Int] = [:]         // woken turns in a row that changed nothing
@@ -45,6 +46,18 @@ final class CoordinatorScheduler {
         guard let host, let project = host.conversations.first(where: { $0.id == room })?.coordinatorOf else { return nil }
         let store = center.store(project: project)
         return store.load().map { (store, $0) }
+    }
+
+    func stop(_ room: UUID) {
+        guard let host, let key = host.conversation(room).coordinatorOf else { return }
+        wanted.remove(room); timers[room] = nil; waitingBusy[room] = nil
+        CoordinatorShip.cancel(key)
+        center.chats?.stop(room: room)
+        let store = center.store(project: key)
+        guard let plan = (try? store.update { $0.paused = "Stopped by user" }) ?? center.ledgers[key] else { return }
+        for step in plan.steps where step.state == .running {
+            if let agent = step.room, let run = step.run, center.run(room: agent) == run { center.chats?.stop(room: agent) }
+        }
     }
 
     // startTurn of a coordinator chat (main thread): the turn's brief from the ledger. A user's message is recorded, lets a
@@ -73,8 +86,21 @@ final class CoordinatorScheduler {
               let step = ledger.step(ended.step) else { return }
         let end = center.chats?.ended(room: ended.room) ?? .none
         let root = host.conversation(room).workspace?.project?.root
-        var check: AgentCheck?
-        if case .text = end, let root { check = (try? AgentCheck.of(step, root: root)) ?? nil }
+        guard step.run == ended.run, step.state == .running, checking.insert(ended.run).inserted else { return }
+        if case .text = end, let root {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let check = try? AgentCheck.of(step, root: root)
+                DispatchQueue.main.async {
+                    self?.settle(ended, room: room, store: store, end: end, check: check)
+                }
+            }
+        } else { settle(ended, room: room, store: store, end: end, check: nil) }
+    }
+
+    private func settle(_ ended: CoordinatorCenter.Running, room: UUID, store: LedgerStore,
+                        end: CoordinatorTurnEnd, check: AgentCheck?) {
+        checking.remove(ended.run)
+        guard coordinatorRoom(project: ended.project) == room else { return }
         var outcome = CoordinatorCenter.Settled.ignored
         do { try store.update { l in outcome = try CoordinatorCenter.settle(&l, ended: ended, end: end, check: check) } } catch { return }
         switch outcome {
@@ -168,9 +194,10 @@ final class CoordinatorScheduler {
 
     private func startWake(_ room: UUID) {
         guard let host, CoordinatorCenter.enabled, host.conversations.contains(where: { $0.id == room }) else { wanted.remove(room); return }
-        guard let (_, ledger) = ledger(room), ledger.paused == nil else { wanted.remove(room); return }
+        guard let (_, ledger) = ledger(room), ledger.room == room, ledger.paused == nil, ledger.pendingOperation == nil,
+              !center.saveFailures.contains(ledger.project) else { wanted.remove(room); return }
         // Still answering: afterRun wakes it. No free place: afterRun of any chat, or the retry.
-        if host.runningRooms.contains(room) { return }
+        if host.runningRooms.contains(room) || checking.contains(where: { run in ledger.steps.contains { $0.run == run } }) { return }
         guard host.hasWorkSlot else { schedule(room, after: Self.retryDelay); return }
         wanted.remove(room); timers[room] = nil; waitingBusy[room] = nil
         let news = ledger.events.filter { !$0.seen }.suffix(8).map { "\($0.kind.rawValue)\($0.step.map { " " + $0 } ?? ""): \($0.text.prefix(160))" }
@@ -207,17 +234,34 @@ final class CoordinatorScheduler {
         guard let host, CoordinatorCenter.enabled, let chats = center.chats else { return }
         for chat in host.conversations {
             guard let project = chat.coordinatorOf, let (store, ledger) = ledger(chat.id) else { continue }
+            guard ledger.room == chat.id else { continue }
+            if let operation = ledger.pendingOperation {
+                if !CoordinatorShip.running(project) {
+                    ask(chat.id, L("중단된 작업이 있어요. Git 상태를 확인하세요.", "Check Git before resuming the interrupted operation.") + " " + operation)
+                }
+                continue
+            }
             var changed = false
             for step in ledger.steps where step.state == .running {
                 guard let run = step.run, let agent = step.room else { continue }
                 if center.run(room: agent) == run { continue }
                 let ended = CoordinatorCenter.Running(run: run, room: agent, step: step.id, project: project)
+                let savedRun = host.conversation(agent).turns.last?.coordinatorRunID
+                if savedRun != run && (savedRun != nil || step.tree != nil) {
+                    _ = try? store.update {
+                        guard $0.step(step.id)?.run == run else { return }
+                        try CoordinatorCenter.lose(&$0, step: step.id)
+                        $0.paused = "Check the interrupted agent's work before continuing."
+                    }
+                    changed = true
+                    continue
+                }
                 if chats.isAnswering(room: agent) {
                     if center.register(run: run, room: agent, step: step.id, project: project) { host.noteCoordinatorRun(run, room: agent) }
                     continue
                 }
-                if let asked = chats.lastAsked(room: agent), let since = step.dispatchedAt, asked >= since.addingTimeInterval(-1),
-                   case .text = chats.ended(room: agent) {
+                let legacy = step.tree == nil && savedRun == nil && (chats.lastAsked(room: agent) ?? .distantPast) >= (step.dispatchedAt ?? .distantFuture).addingTimeInterval(-1)
+                if savedRun == run || legacy, case .text = chats.ended(room: agent) {
                     agentFinished(ended)
                     continue
                 }

@@ -218,6 +218,15 @@ private func testSyncSwitch(base: URL) throws {
     let writer = DeviceSync(deviceID: "writing", persist: false, settings: settings)
     let reader = DeviceSync(deviceID: "reading", persist: false, settings: settings)
     var chat = Conversation(); chat.title = "before"; chat.turns = [ChatTurn(question: "hello", final: "world")]
+    var plan = chat
+    plan.coordinatorOf = "local-project"
+    plan.turns[0].coordinatorRunID = UUID()
+    let copy = DeviceSync.snapshot(plan, school: false, busy: false, state: nil, stateTurn: nil)
+        .localChat(device: "mac-a", deviceName: "Test", modes: [0])
+    expect(copy.coordinatorOf == nil && copy.coordinatorAgent == nil && copy.workspace == nil &&
+           copy.turns.first?.coordinatorRunID == nil && copy.turns.first?.final == "world", "chat text travels without a coordinator or run")
+    plan.meetingOf = MeetingLink(room: UUID(), turn: UUID())
+    expect(!writer.shares(plan), "coordinator agents stay local even with share all")
     writer.conversations = { [chat] }
     writer.reconcile(); writer.waitForWrites()
     let original = writer.myChats.appendingPathComponent(chat.id.uuidString + ".json")

@@ -29,7 +29,38 @@ struct CoordinatorDock: View {
         let chat = discussion.current
         if let key = chat.coordinatorOf {
             Group {
-                if let ledger = center.ledgers[key] { card(ledger) }
+                if center.saveFailures.contains(key) {
+                    HStack {
+                        Text(L("계획 저장 오류 · 자동 진행 보류", "Plan storage error · automation paused")).foregroundStyle(.orange)
+                        Button(L("다시 확인", "Retry")) {
+                            discussion.store.retrySaves()
+                            let store = center.store(project: key)
+                            if center.ledgers[key] == nil, !FileManager.default.fileExists(atPath: store.url.path),
+                               discussion.current.id == chat.id, chat.turns.isEmpty {
+                                _ = try? store.update(new: Ledger(project: key, room: chat.id)) { _ in }
+                            }
+                            if center.retry(project: key) { discussion.coordinators.recover() }
+                        }
+                    }
+                }
+                if let ledger = center.ledgers[key] {
+                    if let operation = ledger.pendingOperation, !CoordinatorShip.running(key), !discussion.runningRooms.contains(chat.id) {
+                        HStack {
+                            Text(L("Git 상태 확인 필요", "Check Git before continuing") + " · " + operation).lineLimit(2)
+                            Button(L("Git 확인 완료", "I checked Git")) {
+                                guard !CoordinatorShip.running(key) else { return }
+                                _ = try? center.store(project: key).update { l in
+                                    guard l.pendingOperation == operation else { return }
+                                    l.pendingOperation = nil
+                                    l.paused = "Check the result before continuing"
+                                }
+                            }
+                        }
+                    } else if CoordinatorShip.running(key) || ledger.steps.contains(where: { $0.state == .running }) {
+                        Button(L("프로젝트 작업 중지", "Stop project work")) { discussion.coordinators.stop(chat.id) }
+                    }
+                    card(ledger)
+                }
             }
             .onAppear { center.refresh(project: key) }
             .onChange(of: key) { center.refresh(project: $0) }

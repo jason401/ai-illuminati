@@ -96,6 +96,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     public var activity: String?       // mode 0: what that AI is doing now (reading files, searching…)
     public var voteOptions: [String]?  // mode 4: the choices voted on
     public var votes: [VoteBallot]?    // mode 4: one ballot per AI, in the team's order
+    var coordinatorRunID: UUID?   // local recovery only, never used to resume a portable copy
     public var askedAt: Date?          // when the message was sent (missing in older chats)
     public var answeredAt: Date?       // when the answer finished
     public var peerNotes: [Entry]?     // mode 0: opinions the AI asked for and reviews of the work (Peer.swift)

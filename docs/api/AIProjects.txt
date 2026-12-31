@@ -111,14 +111,16 @@ CoordinatorCenter.onGate | var onGate: ((String) -> Void)?
 CoordinatorCenter.refresh(project:) | func refresh(project: String)
 CoordinatorCenter.register(run:room:step:project:) | @discardableResult func register(run: UUID, room: UUID, step: String, project: String) -> Bool
 CoordinatorCenter.registered(room:) | func registered(room: UUID) -> CoordinatorCenter.Running?
+CoordinatorCenter.retry(project:) | func retry(project: String) -> Bool
 CoordinatorCenter.run(room:) | func run(room: UUID) -> UUID?
+CoordinatorCenter.saveFailures | @Published var saveFailures: Set<String> { get set }
 CoordinatorCenter.settle(_:ended:end:check:) | static func settle(_ ledger: inout Ledger, ended: CoordinatorCenter.Running, end: CoordinatorTurnEnd, check: AgentCheck?) throws -> CoordinatorCenter.Settled
 CoordinatorCenter.shared | static let shared: CoordinatorCenter
 CoordinatorCenter.store(project:) | func store(project: String) -> LedgerStore
 CoordinatorCenter.takeActed(room:) | func takeActed(room: UUID) -> Bool
 CoordinatorChats | protocol CoordinatorChats : AnyObject
 CoordinatorChats.agentRoom(project:title:coordinator:step:lock:) | func agentRoom(project: ProjectBinding, title: String, coordinator: UUID, step: String, lock: EnterpriseLock?) -> UUID
-CoordinatorChats.attach(room:tree:project:) | func attach(room: UUID, tree: SubWork.Tree?, project: ProjectBinding) -> Bool
+CoordinatorChats.attach(room:tree:project:) | func attach(room: UUID, tree: ProjectBinding, project: ProjectBinding) -> Bool
 CoordinatorChats.coordinator(room:) | func coordinator(room: UUID) -> CoordinatorRoom?
 CoordinatorChats.dispatch(room:run:brief:review:) | func dispatch(room: UUID, run: UUID, brief: String, review: Bool) -> String?
 CoordinatorChats.ended(room:) | func ended(room: UUID) -> CoordinatorTurnEnd
@@ -144,8 +146,9 @@ CoordinatorShip | enum CoordinatorShip
 CoordinatorShip.Result | enum Result
 CoordinatorShip.Result.pushed(_:) | case pushed(String)
 CoordinatorShip.Result.refused(_:) | case refused(String)
+CoordinatorShip.busy | static var busy: Bool { get }
+CoordinatorShip.cancel(_:) | static func cancel(_ project: String? = nil)
 CoordinatorShip.running(_:) | static func running(_ project: String) -> Bool
-CoordinatorShip.ship(project:store:room:fullAuto:token:) | static func ship(project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation? = nil) -> CoordinatorShip.Result
 CoordinatorTurnEnd | enum CoordinatorTurnEnd
 CoordinatorTurnEnd.busy | case busy
 CoordinatorTurnEnd.error(_:) | case error(String)
@@ -192,6 +195,7 @@ Ledger.mostRunning | static let mostRunning: Int
 Ledger.move(_:to:) | mutating func move(_ id: String, to state: StepState) throws
 Ledger.nextStepID | var nextStepID: String { get }
 Ledger.paused | var paused: String?
+Ledger.pendingOperation | var pendingOperation: String?
 Ledger.project | var project: String
 Ledger.room | var room: UUID
 Ledger.step(_:) | func step(_ id: String) -> LedgerStep?

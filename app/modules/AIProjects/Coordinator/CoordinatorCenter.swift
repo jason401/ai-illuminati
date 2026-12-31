@@ -27,6 +27,7 @@ public final class CoordinatorCenter: ObservableObject {
     public var onGate: ((String) -> Void)?
     // The ledgers by project groupKey, for the plan panel; updated on the main thread after every save.
     @Published public private(set) var ledgers: [String: Ledger] = [:]
+    @Published public private(set) var saveFailures: Set<String> = []
     private var published: [String: Int] = [:]       // main thread: the newest revision shown per project
 
     private let lock = NSLock()
@@ -118,7 +119,14 @@ public final class CoordinatorCenter: ObservableObject {
         ledger.events.append(LedgerEvent(kind: .lost, step: id, text: "lost when the app stopped; not counted as a failure"))
     }
 
-    // The plan panel opened (main thread): the saved ledger, shown before any change of this session. A later save is newer.
+    // Only explicit recovery clears the warning. A later unrelated write cannot restore a lost report.
+    public func retry(project: String) -> Bool {
+        let store = store(project: project)
+        guard (try? store.update { _ in }) != nil else { return false }
+        saveFailures.remove(project)
+        return true
+    }
+
     public func refresh(project: String) {
         guard ledgers[project] == nil, let ledger = store(project: project).load() else { return }
         ledgers[project] = ledger
@@ -129,6 +137,12 @@ public final class CoordinatorCenter: ObservableObject {
         if let store = stores[project] { return store }
         let store = base.map { LedgerStore(project: project, base: $0) } ?? LedgerStore(project: project)
         // Saves from several threads reach the main thread in any order: an older revision never replaces a newer one.
+        store.onFailure = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.saveFailures.contains(project) else { return }
+                self.saveFailures.insert(project)
+            }
+        }
         store.onChange = { [weak self] ledger, revision in
             let publish: () -> Void = {
                 guard let self, revision > self.published[ledger.project] ?? -1 else { return }

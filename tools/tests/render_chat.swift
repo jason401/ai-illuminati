@@ -506,6 +506,15 @@ import AIWorkspace
                 let lights = zoom.convert(zoom.bounds, to: nil)
                 precondition(button.minX > lights.maxX && button.minX - lights.maxX < 40 && abs(button.midY - lights.midY) < 2,
                              "the sidebar button sits right of the traffic lights: \(button) vs \(lights)")
+                let header = window.toolbar!.items.last!.view as! ChatHeader
+                let title = header.path.convert(header.path.bounds, to: nil)
+                let slot = header.convert(header.bounds, to: nil)
+                if state == "pinned" {
+                    precondition(abs(title.midX - (ChatViewSize.sidebarWidth + 1 + window.frame.width) / 2) < 1)
+                    precondition(header.hitTest(NSPoint(x: header.frame.minX + 30, y: header.frame.midY)) == nil, "empty space stays native")
+                } else {
+                    precondition(abs(title.minX - slot.minX) < 1, "peeking and hidden titles start beside the sidebar button")
+                }
                 spots.insert("\(button)")
                 try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("toolbar-\(state)-\(theme).png"))
                 print("\(theme) \(state): button \(button), traffic lights end \(lights.maxX), content top inset \(window.frame.height - window.contentLayoutRect.maxY)")
@@ -564,15 +573,15 @@ import AIWorkspace
             let theme = appearance == .darkAqua ? "dark" : "light"
             let window = chatWindow(chat, model, appearance)
             let toolbar = window.toolbar!
-            let path = toolbar.items.first { $0.itemIdentifier == ChatToolbar.path }!.view!
-            let controls = toolbar.items.last!.view!
-            func click(_ view: NSView, x: CGFloat, count: Int = 1) {
+            let header = toolbar.items.last!.view as! ChatHeader
+            let path = header.path, controls = header.controls
+            func click(_ view: NSView, x: CGFloat, count: Int = 1, delay: Double = 0.2) {
                 let point = view.convert(NSPoint(x: x, y: view.bounds.midY), to: nil)
                 for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                     window.sendEvent(NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1)!)
                 }
-                settle(window, 0.2)
+                settle(window, delay)
             }
             // Stop tracking before an action is chosen. Nothing in these menus should run in a preview.
             func checkMenu(x: CGFloat) {
@@ -580,17 +589,25 @@ import AIWorkspace
                 let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
                     guard let menu = note.object as? NSMenu else { return }
                     opened = true
-                    menu.cancelTracking()
+                    let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                                                  isARepeat: false, keyCode: 53)!
+                    NSApp.postEvent(escape, atStart: true)
+                    // AppKit posts didBeginTracking before it starts its nested event loop.
+                    RunLoop.main.perform(inModes: [.eventTracking, .common]) { menu.cancelTracking() }
                 }
                 click(controls, x: x)
                 NotificationCenter.default.removeObserver(token)
+                precondition(opened, "menu still opens from its short mark")
                 print("menu at \(x): \(opened)")
             }
             for room in [plain, project] {
                 chat.currentID = room.id
+                chat.showNotesPanel(false, room: room.id)
                 settle(window, 0.4)
                 print("room change: \(path.convert(path.bounds, to: nil)) \(controls.convert(controls.bounds, to: nil))")
                 precondition(controls.convert(controls.bounds, to: nil).maxX <= window.frame.width)
+                precondition(abs(controls.frame.width - controls.intrinsicContentSize.width) < 1, "room change updates marks without resize")
                 let name = room.workspace == nil ? "plain" : "project"
                 var widePath: CGFloat = 0, wideControls: CGFloat = 0
                 for width in [1040, ChatViewSize.minSize.width] {
@@ -600,7 +617,7 @@ import AIWorkspace
                     print("\(stem) window \(window.frame.width) path \(path.frame.width) fitting \(path.fittingSize.width) controls \(controls.frame.width) intrinsic \(controls.intrinsicContentSize.width)")
                     try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent(stem + ".png"))
                     let visible = toolbar.visibleItems?.compactMap(\.view) ?? []
-                    precondition(visible.contains(path) && visible.contains(controls) && window.frame.width == width)
+                    precondition(visible.contains(header) && path.window === window && controls.window === window && window.frame.width == width)
                     if width == ChatViewSize.minSize.width {
                         precondition(path.frame.width < widePath && controls.frame.width >= wideControls - 1)
                     } else {
@@ -618,17 +635,44 @@ import AIWorkspace
                         NSApp.abortModal()
                     }
                     RunLoop.main.add(timer, forMode: .modalPanel)
-                    click(path, x: 40)
+                    click(path, x: 40, delay: 0.02)
                     click(path, x: 40, count: 2)
                     timer.invalidate()
                     print("rename dialog: \(renamed)")
+                    precondition(renamed, "double click on the title opens Rename")
                 } else {
-                    checkMenu(x: controls.bounds.maxX - 60)
+                    checkMenu(x: controls.bounds.maxX - 12)
                 }
             }
-            click(controls, x: controls.bounds.maxX - 12)
+            let pin = SidebarPin.shared
+            chat.conversations[1].title = "Window spacing"
+            window.setContentSize(NSSize(width: 1320, height: 600))
+            for pinned in [true, false] {
+                pin.pinned = pinned
+                for open in [false, true] {
+                    if open { AutoApproval.start(AutoApproval.forever) } else { AutoApproval.stop() }
+                    chat.conversations[1].workspace?.fullAuto = pinned
+                    chat.showNotesPanel(open, room: project.id)
+                    settle(window, 0.5)
+                    let stem = "marks-\(pinned ? "pinned" : "hidden")-\(open ? "notes" : "closed")-\(theme)"
+                    let title = path.convert(path.bounds, to: nil), marks = controls.convert(controls.bounds, to: nil)
+                    let slot = header.convert(header.bounds, to: nil)
+                    print("\(stem) slot \(slot) title \(title) marks \(marks)")
+                    try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent(stem + ".png"))
+                    let right = window.frame.width - (open ? ChatViewSize.panelWidth : 0)
+                    let center = (ChatViewSize.sidebarWidth + 1 + right) / 2
+                    precondition(abs(pinned ? title.midX - center : title.minX - slot.minX) < 1)
+                    precondition(abs(marks.maxX - (open ? right : slot.maxX - 30)) < 1 && slot.maxX > window.frame.width - 40)
+                }
+            }
+            AutoApproval.stop()
+            chat.conversations[1] = project
+            chat.showNotesPanel(false, room: project.id)
+            window.setContentSize(NSSize(width: ChatViewSize.minSize.width, height: 600))
+            settle(window, 0.4)
+            click(header.toggle, x: 12)
             precondition(ChatPanelVisibility.current(chat).panel == .notes)
-            click(controls, x: controls.bounds.maxX - 12)
+            click(header.toggle, x: 12)
             precondition(ChatPanelVisibility.current(chat).panel == .none)
             click(path, x: 12)
             settle(window, 0.4)
@@ -649,11 +693,18 @@ import AIWorkspace
             print("busy: \(path.convert(path.bounds, to: nil)) \(controls.convert(controls.bounds, to: nil))")
             try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("header-busy-\(theme).png"))
             print("busy path \(path.frame.width) controls \(controls.frame.width) intrinsic \(controls.intrinsicContentSize.width)")
-            precondition(toolbar.visibleItems?.contains { $0.view === controls } == true && path.window === window)
+            precondition(toolbar.visibleItems?.contains { $0.view === header } == true && path.window === window)
             precondition(controls.convert(controls.bounds, to: nil).maxX <= window.frame.width)
-            click(controls, x: controls.bounds.maxX - 12)
+            click(header.toggle, x: 12)
             precondition(ChatPanelVisibility.current(chat).panel == .notes)
-            click(controls, x: controls.bounds.maxX - 12)
+            settle(window, 0.3)
+            try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("header-busy-notes-\(theme).png"))
+            let narrowMarks = controls.convert(controls.bounds, to: nil)
+            let sidebar = try sidebarItem(window)
+            precondition(narrowMarks.minX >= sidebar.convert(sidebar.bounds, to: nil).maxX && narrowMarks.maxX == window.frame.width - ChatViewSize.panelWidth)
+            precondition(controls.fittingSize.width <= narrowMarks.width, "the compact row fits without overlapping the sidebar button")
+            print("narrow marks \(narrowMarks), fitting \(controls.fittingSize), intrinsic \(controls.intrinsicContentSize)")
+            click(header.toggle, x: 12)
             chat.running = false
             chat.conversations[1] = project
             model.accounts = []

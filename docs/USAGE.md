@@ -41,6 +41,10 @@ Replies are shown with Markdown: bold, italics, code, links, headings, tables an
 
 **Shared folders** in the sidebar (**+ → Local Folder…**) are read as files by the AI of plain chats (AIs asked along and meetings read only; discussion modes do not get them); they are read only unless their pencil allows changes. A folder linked to a chat with **+ → Link folder** can be read, edited and deleted by that chat's AI; it is backed up before each answer (APFS clones), changed files are listed under the answer, and **Undo** restores the folder. Linked single files are read only. Each chat also has its own folder (right-click the chat → **Show this chat's folder**) where its AI saves new drafts and documents as Markdown.
 
+## Chat title bar
+
+Pin the sidebar to center the title over the chat. Hiding the sidebar or peeking at it keeps the title on the left. Click the project name for project info or double-click the chat title to rename it. The shield shows auto-approval time remaining (∞ means until turned off). An outline means off. The link or lightning bolt shows the folder count, with the bolt indicating full auto. These controls stay to the left of an open right panel.
+
 ## Sidebar: Working, Unread and Inbox
 
 **Working** lists chats answering now. **Unread** lists answers, finished work and ordinary failures you have not opened (**Mark all read** clears it). **Inbox** holds what needs you: approval cards, TODO decisions and reviews, and requests the answering AI marked as needing your answer. An AI's request leaves the Inbox when you reply. (Beta: you can also take it out without replying, with hover ✓ or right-click on the Mac and a left swipe on the iPhone; this marks the chat read and can be undone once while it is the last turn. Approvals, TODO decisions and Apply/Reject cannot be taken out.) An approval that timed out can be asked again from its chat.

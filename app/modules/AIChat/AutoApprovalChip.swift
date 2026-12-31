@@ -4,11 +4,16 @@ import AILocalization
 import AIAccounts
 import AIProjects
 
-// The approval timer (AutoApproval) in a chat's title bar, left of the linked folders (the user's wish, 2026-12-04): the same
-// app-wide timer as Settings › AI settings › Auto-approve, so it can be switched on where a card shows up. Gray "Auto-approve"
-// while off, accent with the time left (or "until turned off") while on. Its menu sets the scope, the wait and the length
-// (2026-12-26). Never disabled while an AI answers: a waiting card is the moment to switch it on.
+// Keep the full timer summary in help and VoiceOver. A waiting card is the moment to switch it on.
 struct AutoApprovalChip: View {
+    static func shortLeft(_ until: Double, now: Date) -> String? {
+        let remaining = until - now.timeIntervalSince1970
+        guard remaining > 0 else { return nil }
+        if AutoApproval.endless(until) { return "∞" }
+        let minutes = Int(ceil(remaining / 60))
+        return minutes >= 60 ? "\((minutes + 59) / 60)h" : "\(minutes)m"
+    }
+
     let room: UUID
     @AppStorage(AutoApproval.untilKey, store: .app) private var until: Double = 0
     @AppStorage(AutoApproval.choiceKey, store: .app) private var choice: Double = 0
@@ -18,10 +23,18 @@ struct AutoApprovalChip: View {
     @ObservedObject private var center = ProjectCenter.shared
     @StateObject private var panel = ChatPermissionPanel()
 
+    @ViewBuilder private func mark(_ left: String?) -> some View {
+        if let left {
+            Label(left, systemImage: "checkmark.shield.fill").font(.system(size: 12))
+        } else {
+            Image(systemName: "checkmark.shield").font(.system(size: 12))
+        }
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             // The stored values redraw it; what it shows is what holds.
-            let left = AutoApproval.shownLeft(self.until > 0 ? AutoApproval.untilSeconds : 0, now: context.date), on = left != nil
+            let left = Self.shortLeft(self.until > 0 ? AutoApproval.untilSeconds : 0, now: context.date), on = left != nil
             let scope = self.scope.isEmpty ? "" : AutoApproval.scope.rawValue, wait = self.wait >= 0 ? AutoApproval.wait : 0
             Menu {
                 Section(L("범위", "Scope")) {
@@ -51,12 +64,15 @@ struct AutoApprovalChip: View {
                 Text(L("남기는 4개: stable · 비밀번호 · 자기 창 · 디스크 지우기", "Always yours: stable · passwords · the app's own windows · wiping disks"))
                 Text(L("켜면 이미 기다림보다 오래 기다린 카드는 바로 허용돼요 (모든 채팅)", "Switching on allows cards that already waited longer at once (all chats)"))
             } label: {
-                Label(left.map { L("자동 승인 · ", "Auto-approve · ") + $0 } ?? L("자동 승인", "Auto-approve"),
-                      systemImage: on ? "checkmark.shield.fill" : "checkmark.shield")
-                    .font(.system(size: 12))
+                mark(left)
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .foregroundColor(on ? .accentColor : .secondary)   // on the menu, as the linked-folders menu
+            // AppKit draws a borderless menu label in the toolbar's default color even with foregroundStyle.
+            .opacity(0.02)
+            .overlay {
+                mark(left).foregroundColor(on ? .accentColor : .secondary)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
             .help(on
                   ? L("자동 승인 켜짐: ", "Auto-approve on: ") + (AutoApproval.summary(now: context.date) ?? "")
                     + L(". 범위 안의 카드는 기다림 동안 내 답이 없으면 앱이 허용해요(바로: 카드 없이). stable 배포, sudo·Keychain 같은 비밀번호, 디스크 지우기는 항상 내가 정해요. 모든 채팅에 같이 적용돼요.",

@@ -59,13 +59,13 @@ func testWindowDrag() {
     ChatToolbar.style(styled, discussion: Discussion(model: AppModel(persist: false)))
     let toolbar = styled.toolbar
     expect(styled.toolbarStyle == .unifiedCompact && toolbar?.allowsUserCustomization == false && toolbar?.displayMode == .iconOnly
-           && toolbar?.items.map(\.itemIdentifier) == [ChatToolbar.sidebar, ChatToolbar.path, .flexibleSpace, ChatToolbar.controls]
-           && toolbar?.items.first?.view is SidebarHover, "the chat toolbar keeps the sidebar and path left, controls right")
-    let path = toolbar?.items.first { $0.itemIdentifier == ChatToolbar.path }
-    let controls = toolbar?.items.last
-    expect(path?.visibilityPriority == .low && controls?.visibilityPriority == .high
-           && path?.view?.mouseDownCanMoveWindow == false && controls?.view?.mouseDownCanMoveWindow == false,
-           "the path yields to the controls and neither starts window drags")
+           && toolbar?.items.map(\.itemIdentifier) == [ChatToolbar.sidebar, ChatToolbar.controls]
+           && toolbar?.items.first?.view is SidebarHover, "the sidebar and flexible header stay in the native toolbar")
+    let header = toolbar?.items.last?.view as? ChatHeader
+    expect(toolbar?.items.last?.visibilityPriority == .high && header?.path.mouseDownCanMoveWindow == false
+           && header?.controls.mouseDownCanMoveWindow == false && header?.toggle.mouseDownCanMoveWindow == false,
+           "the title and controls share one high-priority item and never start window drags")
+    testChatHeader()
     func dragViews(_ view: NSView) -> Bool { view is WindowDragView || view.subviews.contains(where: dragViews) }
     expect(!styled.titlebarAppearsTransparent && styled.isMovable && styled.styleMask.contains(.fullSizeContentView)
            && !dragViews(styled.contentView!.superview!), "the toolbar keeps the title bar opaque and native-dragged")
@@ -76,4 +76,26 @@ func testWindowDrag() {
     expect(toolbar?.isVisible == true && !styled.validateMenuItem(hide) && !styled.validateUserInterfaceItem(hide),
            "the toolbar cannot be hidden: it holds the sidebar button")
     print("PASS: native window drag from empty header areas (performDrag, double-click preferences, traffic lights and resize edges)")
+}
+
+private func testChatHeader() {
+    let now = Date(timeIntervalSince1970: 1000)
+    func short(_ seconds: Double) -> String? { AutoApprovalChip.shortLeft(now.timeIntervalSince1970 + seconds, now: now) }
+    expect(short(10800) == "3h" && short(10700) == "3h" && short(2700) == "45m" && short(1) == "1m", "short approval countdown")
+    expect(AutoApprovalChip.shortLeft(Date.distantFuture.timeIntervalSince1970, now: now) == "∞"
+           && AutoApprovalChip.shortLeft(0, now: now) == nil && short(0) == nil, "indefinite, off and expired approval")
+    let slot = NSRect(x: 120, y: 0, width: 1200, height: 24)
+    for open in [false, true] {
+        let right = slot.maxX - (open ? ChatViewSize.panelWidth : 0)
+        for pinned in [false, true] {
+            let layout = ChatHeaderLayout(width: slot.maxX, slot: slot, pinned: pinned, panel: open, titleWidth: 220, marksWidth: 80)
+            expect(layout.marks.maxX == right, "marks end at the chat edge with or without the panel")
+            expect(pinned ? layout.title.midX == (ChatViewSize.sidebarWidth + 1 + right) / 2 : layout.title.minX == slot.minX,
+                   "only a visible pinned sidebar centers the title")
+        }
+    }
+    let floating = ChatHeaderLayout(width: 560, slot: slot, pinned: true, panel: true, titleWidth: 100, marksWidth: 50)
+    expect(floating.title.minX == slot.minX && floating.title.width >= 28, "overlapping floating panels leave space beside the button")
+    let narrow = ChatHeaderLayout(width: 560, slot: slot, pinned: false, panel: false, titleWidth: 800, marksWidth: 130)
+    expect(narrow.title.maxX < narrow.marks.minX && narrow.marks.width == 130, "title yields to the controls")
 }

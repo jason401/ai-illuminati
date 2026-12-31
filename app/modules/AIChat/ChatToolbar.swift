@@ -1,4 +1,5 @@
 import Cocoa
+import Combine
 import SwiftUI
 import AILocalization
 import AIProjects
@@ -9,9 +10,8 @@ import AIWorkspace
 // empty toolbar space moves the window natively.
 final class ChatToolbar: NSToolbar, NSToolbarDelegate {
     static let sidebar = NSToolbarItem.Identifier("chat.sidebar")
-    static let path = NSToolbarItem.Identifier("chat.path")
     static let controls = NSToolbarItem.Identifier("chat.controls")
-    private static let order: [NSToolbarItem.Identifier] = [sidebar, path, .flexibleSpace, controls]
+    private static let order: [NSToolbarItem.Identifier] = [sidebar, controls]
     private let discussion: Discussion
 
     init(_ discussion: Discussion) {
@@ -36,32 +36,137 @@ final class ChatToolbar: NSToolbar, NSToolbarDelegate {
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: id)
         item.isBordered = false
-        item.visibilityPriority = id == Self.path ? .low : .high   // the title shortens before any control goes to overflow
+        item.visibilityPriority = .high
         switch id {
         case Self.sidebar:
             item.label = L("사이드바", "Sidebar")
             item.view = SidebarHover(StillHostingView(rootView: SidebarButton()))
-        case Self.path:
-            // Below the title's ideal width AppKit may compress it (fittingSizeCompression = 50).
-            item.label = L("채팅 제목", "Chat title")
-            item.view = Self.host(ChatPath(discussion: discussion), resistance: .init(48), minWidth: 82)
         case Self.controls:
-            item.label = L("채팅 도구", "Chat controls")
-            item.view = Self.host(ChatControls(discussion: discussion).labelStyle(.titleAndIcon), resistance: .required, minWidth: nil)
+            item.label = L("채팅 제목과 도구", "Chat title and controls")
+            item.view = ChatHeader(discussion)
         default: return nil
         }
         return item
     }
+}
 
-    // The toolbar, not SwiftUI's min/max constraints, places the view when its size changes (room switch).
-    private static func host<V: View>(_ view: V, resistance: NSLayoutConstraint.Priority, minWidth: CGFloat?) -> NSView {
+struct ChatHeaderLayout {
+    let title: NSRect
+    let marks: NSRect
+
+    // Window coordinates. A floating right panel covers the same width as an inline one.
+    init(width: CGFloat, slot: NSRect, pinned: Bool, panel: Bool, titleWidth: CGFloat, marksWidth: CGFloat) {
+        let left = pinned ? ChatViewSize.sidebarWidth + 1 : 0
+        let right = width - (panel ? ChatViewSize.panelWidth : 0)
+        let end = min(right, slot.maxX)
+        // A pinned sidebar can float over a narrow window. Fall back beside the button if
+        // the two panels would consume the entire title, keeping the marks inside the chat.
+        let centered = pinned && end - marksWidth - left >= 28 + 8
+        let first = centered ? max(slot.minX, left) : slot.minX
+        // At minimum width with Notes over the chat, even the jobs count may need to fold.
+        let used = min(marksWidth, max(0, end - slot.minX))
+        marks = NSRect(x: end - used, y: slot.minY, width: used, height: slot.height)
+        let last = marks.minX - 8
+        let size = min(titleWidth, max(0, last - first))
+        let start = centered ? max(first, min((left + right - size) / 2, last - size)) : first
+        title = NSRect(x: start, y: slot.minY, width: size, height: slot.height)
+    }
+}
+
+// One flexible native toolbar item. Only its three hosts take clicks, leaving gaps to AppKit.
+final class ChatHeader: NSView {
+    let path: NSView
+    let controls: NSView
+    let toggle: NSView
+    private let discussion: Discussion
+    private var changes: AnyCancellable?
+    private var lastPanel: Bool?
+    private var pending = false
+
+    init(_ discussion: Discussion) {
+        self.discussion = discussion
+        path = Self.host(ChatPath(discussion: discussion).clipped())
+        controls = Self.host(ChatControls(discussion: discussion))
+        toggle = Self.host(NotesToggle(discussion: discussion))
+        super.init(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
+        heightAnchor.constraint(equalToConstant: 24).isActive = true
+        widthAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
+        setContentCompressionResistancePriority(.init(48), for: .horizontal)
+        for view in [path, controls, toggle] { addSubview(view) }
+        changes = Publishers.MergeMany([discussion.objectWillChange, ChatLayout.shared.objectWillChange,
+                                        SidebarPin.shared.objectWillChange, MacConnect.shared.objectWillChange,
+                                        DeviceSync.shared.objectWillChange])
+            .sink { [weak self] _ in self?.refresh() }
+    }
+    required init?(coder: NSCoder) { nil }
+
+    // A room change can resize both SwiftUI rows without resizing the toolbar. Measure
+    // after the published change and coalesce invalidations from the same update.
+    func refresh() {
+        guard !pending else { return }
+        pending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.path.layoutSubtreeIfNeeded()
+            self.controls.layoutSubtreeIfNeeded()
+            self.needsLayout = true
+            self.layoutSubtreeIfNeeded()
+            self.pending = false
+        }
+    }
+
+    private static func host<V: View>(_ view: V) -> NSView {
         let host = StillHostingView(rootView: view)
         host.sizingOptions = [.intrinsicContentSize]
-        host.setContentCompressionResistancePriority(resistance, for: .horizontal)
-        host.heightAnchor.constraint(equalToConstant: 24).isActive = true
-        if let minWidth { host.widthAnchor.constraint(greaterThanOrEqualToConstant: minWidth).isActive = true }
         return host
     }
+
+    // Prefer all the remaining toolbar width, but compress freely down to the explicit minimum.
+    override var intrinsicContentSize: NSSize { NSSize(width: 10000, height: 24) }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        return hit === self ? nil : hit
+    }
+
+    override func layout() {
+        super.layout()
+        guard let window else { return }
+        let chat = discussion.showingChat
+        let panel = chat && (discussion.navigation.inboxShown || ChatPanelVisibility.shownMac != nil ||
+                             ChatPanelVisibility.current(discussion).panel != .none)
+        var slot = convert(bounds, to: nil)
+        toggle.isHidden = !chat
+        toggle.frame = NSRect(x: bounds.maxX - 24, y: 0, width: 24, height: bounds.height)
+        if chat { slot.size.width = max(0, slot.width - 30) }
+        let placement = ChatHeaderLayout(width: window.frame.width, slot: slot, pinned: chat && SidebarPin.shared.showsPinned,
+                                         panel: panel, titleWidth: max(0, path.intrinsicContentSize.width),
+                                         marksWidth: max(0, controls.intrinsicContentSize.width))
+        let animate = lastPanel != nil && panel != lastPanel && !window.inLiveResize && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        lastPanel = panel
+        path.isHidden = placement.title.width < 28
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = animate ? 0.16 : 0
+            for (view, target) in [(path, placement.title), (controls, placement.marks)] {
+                let rect = convert(target, from: nil)
+                if view.frame != rect { (animate ? view.animator() : view).frame = rect }
+            }
+        }
+    }
+}
+
+// Handle the title bar's native click count only over the title text. AppKit otherwise
+// handles the second click as a window action before SwiftUI's tap gesture recognizes it.
+private struct RenameTarget: NSViewRepresentable {
+    let rename: () -> Void
+    final class Target: NSView {
+        var rename: (() -> Void)?
+        override var mouseDownCanMoveWindow: Bool { false }
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 { rename?() }
+        }
+    }
+    func makeNSView(context: Context) -> Target { Target() }
+    func updateNSView(_ view: Target, context: Context) { view.rename = rename }
 }
 
 struct ChatPath: View {
@@ -91,7 +196,12 @@ struct ChatPath: View {
                 Text(titled ? discussion.current.title : "")
                     .font(.system(size: 13, weight: .medium)).lineLimit(1)
                     .frame(minWidth: titled ? 28 : 0, alignment: .leading).contentShape(Rectangle())
-                    .onTapGesture(count: 2) { discussion.rename(discussion.currentID) }
+                    .overlay {
+                        if titled && !discussion.running && !discussion.importingMaterials {
+                            RenameTarget { discussion.rename(discussion.currentID) }
+                        }
+                    }
+                    .accessibilityAction { discussion.rename(discussion.currentID) }
                     .help(L("두 번 눌러 이름 바꾸기", "Double-click to rename"))
                     .disabled(discussion.running || discussion.importingMaterials)
                 if !discussion.sessionNote.isEmpty {
@@ -154,21 +264,33 @@ struct TodoPanelButton: View {
     }
 }
 
+// Measure the chosen row itself. A maxWidth frame around ViewThatFits reports the whole
+// budget even when it switches to a much smaller icon row, needlessly truncating the title.
+private struct MarksLayout: Layout {
+    let limit: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(ProposedViewSize(width: min(proposal.width ?? limit, limit), height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 struct ChatControls: View {
     @ObservedObject var discussion: Discussion
     @ObservedObject private var layout = ChatLayout.shared
-    @ObservedObject private var pin = SidebarPin.shared
-    @ObservedObject private var connect = MacConnect.shared
-    @ObservedObject private var sync = DeviceSync.shared
 
     var body: some View {
         if discussion.showingChat {
             // Reserve the traffic lights, sidebar and a usable path even with jobs and local GPU stats.
-            ViewThatFits(in: .horizontal) {
-                controls(compact: false).fixedSize()
-                controls(compact: true).fixedSize()
+            MarksLayout(limit: layout.wide ? 580 : 340) {
+                ViewThatFits(in: .horizontal) {
+                    controls(compact: false).labelStyle(.titleAndIcon).fixedSize()
+                    controls(compact: true).labelStyle(.iconOnly).fixedSize()
+                }
             }
-            .frame(maxWidth: layout.wide ? 580 : 340, alignment: .trailing)
         } else if discussion.viewingBoard, discussion.navigation.boardTab == .info, let project = discussion.boardProject {
             TodoPanelButton(discussion: discussion, project: project).fixedSize()
         } else if let space = discussion.navigation.viewingSpace {
@@ -180,12 +302,14 @@ struct ChatControls: View {
 
     private func controls(compact: Bool) -> some View {
         let room = discussion.currentID
-        let notesShown = ChatPanelVisibility.current(discussion).panel == .notes
-        return HStack(spacing: 6) {
+        return HStack(spacing: compact ? 2 : 6) {
             LocalChip(discussion: discussion, compact: compact)
             ChatJobsChip(room: room).id(room)
-            if compact { AutoApprovalChip(room: room).labelStyle(.iconOnly) } else { AutoApprovalChip(room: room) }
+            AutoApprovalChip(room: room)
             if let workspace = discussion.current.workspace {
+                let count = workspace.roots.count
+                let summary = (workspace.isFullAuto ? L("완전 자동 · ", "Full auto · ") : "")
+                    + L("연결 \(count)개", count == 1 ? "1 linked folder" : "\(count) linked folders")
                 Menu {
                     ForEach(workspace.roots, id: \.path) { root in
                         Button(root.path) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: root.path)]) }
@@ -193,15 +317,31 @@ struct ChatControls: View {
                     Divider()
                     Button(L("연결 끊기", "Disconnect")) { discussion.restartRoomSessions(disconnect: true) }
                 } label: {
-                    Label((workspace.isFullAuto ? L("완전 자동 · ", "Full auto · ") : "") + L("연결 \(workspace.roots.count)개", "\(workspace.roots.count) linked"),
-                          systemImage: workspace.isFullAuto ? "bolt.fill" : "link").font(.system(size: 12))
+                    Label("\(count)", systemImage: workspace.isFullAuto ? "bolt.fill" : "link")
+                        .font(.system(size: 12))
                 }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .disabled(discussion.running || discussion.importingMaterials).foregroundColor(.secondary)
-                .help(discussion.configuration.mode == 0
+                .accessibilityLabel(summary)
+                .help(summary + "\n" + (discussion.configuration.mode == 0
                       ? L("이 대화에 연결한 폴더: AI가 읽고 쓰고 지울 수 있어요 (답하기 전에 자동 백업)", "Folders linked to this chat: its AI may read, edit and delete (backed up before each answer)")
-                      : L("이 대화에 연결한 폴더: 권한은 모드 설정(입력창 오른쪽)에서 정해요", "Folders linked to this chat: set access in the mode settings (right of the message box)"))
+                      : L("이 대화에 연결한 폴더: 권한은 모드 설정(입력창 오른쪽)에서 정해요", "Folders linked to this chat: set access in the mode settings (right of the message box)")))
             }
+        }
+    }
+}
+
+private struct NotesToggle: View {
+    @ObservedObject var discussion: Discussion
+    @ObservedObject private var layout = ChatLayout.shared
+    @ObservedObject private var pin = SidebarPin.shared
+    @ObservedObject private var connect = MacConnect.shared
+    @ObservedObject private var sync = DeviceSync.shared
+
+    var body: some View {
+        if discussion.showingChat {
+            let room = discussion.currentID
+            let notesShown = ChatPanelVisibility.current(discussion).panel == .notes
             Button(action: { discussion.navigation.answersPanel = nil; discussion.showNotesPanel(!notesShown, room: room) }) {
                 Image(systemName: "note.text").frame(width: 24, height: 24)
             }
@@ -227,22 +367,9 @@ struct SidebarButton: View {
 private final class StillHostingView<V: View>: NSHostingView<V> {
     override var mouseDownCanMoveWindow: Bool { false }
 
-    // A changed intrinsic width resizes the host around its old center. Ask the toolbar to place
-    // its items again too, even if the window didn't resize (chat switch, jobs, timer).
-    private var measuredWidth: CGFloat?
-    private var pending = false
     override func invalidateIntrinsicContentSize() {
         super.invalidateIntrinsicContentSize()
-        guard superview != nil, !pending else { return }
-        pending = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let first = self.superview else { self?.pending = false; return }
-            self.pending = false
-            let width = self.intrinsicContentSize.width
-            guard width != self.measuredWidth else { return }
-            self.measuredWidth = width
-            for view in sequence(first: first, next: { $0.superview }) { view.needsUpdateConstraints = true; view.needsLayout = true }
-        }
+        (superview as? ChatHeader)?.refresh()
     }
 }
 

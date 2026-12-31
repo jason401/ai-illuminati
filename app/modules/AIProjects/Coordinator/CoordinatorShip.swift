@@ -4,7 +4,7 @@ import AIWorkspace
 
 // The coordinator's push gate (docs/COORDINATOR.md, stage 4): agents only commit; the coordinator's `ship` pushes, and only
 // a SHA that passed the project's full test. Every check in order; any one that fails pushes nothing and says why:
-// no step running or in review, the repository lock, a pushable branch with no half-done merge and a clean tree, HEAD
+// all steps of this item done or dropped, the repository lock, a pushable branch with no half-done merge and a clean tree, HEAD
 // recorded, the registered `test` command (approved unless the coordinator chat is in full auto) exits 0, HEAD and the tree
 // unchanged, then exactly that SHA is pushed and found on the remote. The result is a gate event; the coordinator is woken.
 public enum CoordinatorShip {
@@ -12,6 +12,25 @@ public enum CoordinatorShip {
     static let testDeadline: TimeInterval = 2700
     private static let lock = NSLock()
     private static var shipping: [String: DebateCancellation] = [:]
+
+    // A new work tree can branch from HEAD while this app holds main for a ship. Retain
+    // that exact lease until creation finishes, even if the gate ends in the meantime.
+    private final class MainLease {
+        let held: [String]
+        init(_ workspace: WorkspaceBinding) throws { held = try ProjectWork.acquire(workspace) }
+        deinit { ProjectWork.release(held) }
+    }
+    private static var leases: [String: MainLease] = [:]
+
+    static func createTree(_ project: ProjectBinding, split: String, n: Int) throws -> SubWork.Tree {
+        if let lease = lock.withLock({ leases[project.root] }) {
+            return try withExtendedLifetime(lease) { try SubWork.create(project, split: split, n: n) }
+        }
+        let main = WorkspaceBinding(roots: [WorkspaceRoot(path: project.root, directory: true, writable: true)], level: .execute, project: project)
+        let held = try ProjectWork.acquire(main)
+        defer { ProjectWork.release(held, notify: false) }
+        return try SubWork.create(project, split: split, n: n)
+    }
 
     public static func running(_ project: String) -> Bool { lock.withLock { shipping[project] != nil } }
     public static var busy: Bool { lock.withLock { !shipping.isEmpty } }
@@ -27,7 +46,7 @@ public enum CoordinatorShip {
     }
 
     // Reserve before returning from the tool. Stop can now reach the gate even before the queue starts.
-    static func start(room: CoordinatorRoom, coordinator: UUID, store: LedgerStore) throws {
+    static func start(item: String, room: CoordinatorRoom, coordinator: UUID, store: LedgerStore) throws {
         let key = room.project.groupKey, token = DebateCancellation()
         try reserve(key, token)
         do {
@@ -35,15 +54,20 @@ public enum CoordinatorShip {
                 guard $0.room == coordinator, $0.pendingOperation == nil, $0.paused == nil else {
                     throw ProjectError.make("Check the pending plan before shipping.")
                 }
-                $0.pendingOperation = "ship"
-                $0.events.append(LedgerEvent(kind: .gate, text: "ship started", seen: true))
+                try allDone(item, in: $0)
+                guard let i = $0.items.firstIndex(where: { $0.id == item && $0.state == .active }) else {
+                    throw ProjectError.make("No active item \(item).")
+                }
+                $0.items[i].state = .shipping
+                $0.pendingOperation = "ship " + item
+                $0.events.append(LedgerEvent(kind: .gate, text: "ship started for " + item, seen: true))
             }
         } catch {
             lock.withLock { shipping[key] = nil }
             throw error
         }
         DispatchQueue.global(qos: .utility).async {
-            _ = perform(project: room.project, store: store, room: coordinator, fullAuto: room.fullAuto, token: token) {
+            _ = perform(item: item, project: room.project, store: store, room: coordinator, fullAuto: room.fullAuto, token: token) {
                 DispatchQueue.main.sync {
                     guard CoordinatorCenter.enabled, !CoordinatorCenter.shared.saveFailures.contains(key),
                           let now = CoordinatorCenter.shared.chats?.coordinator(room: coordinator) else { return false }
@@ -54,25 +78,25 @@ public enum CoordinatorShip {
     }
 
     // Synchronous fixture entry. Production callers must use start, which checks the live chat.
-    static func ship(project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation? = nil) -> Result {
+    static func ship(item: String, project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation? = nil) -> Result {
         let token = token ?? DebateCancellation()
         do { try reserve(project.groupKey, token) } catch { return .refused(error.localizedDescription) }
-        return perform(project: project, store: store, room: room, fullAuto: fullAuto, token: token, authorized: { true })
+        return perform(item: item, project: project, store: store, room: room, fullAuto: fullAuto, token: token, authorized: { true })
     }
 
-    private static func perform(project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation,
+    private static func perform(item: String, project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation,
                                 authorized: () -> Bool) -> Result {
         let result: Result
         var reused = false
         do {
-            let pushed = try gate(project: project, store: store, room: room, fullAuto: fullAuto, token: token, authorized: authorized)
+            let pushed = try gate(item: item, project: project, store: store, room: room, fullAuto: fullAuto, token: token, authorized: authorized)
             result = .pushed(pushed.sha); reused = pushed.reused
         } catch { result = .refused(error.localizedDescription) }
         // Pushed: the merged and the dropped steps' work trees go (SubWork.remove keeps any whose work is not in the pushed
         // main, so a dropped step's unmerged commits stay findable on its branch).
         var removed = Set<String>()
         if case .pushed = result, let ledger = store.load() {
-            for step in ledger.steps where (step.state == .done && step.merged != nil) || step.state == .dropped {
+            for step in ledger.steps where step.item == item && ((step.state == .done && step.merged != nil) || step.state == .dropped) {
                 guard let tree = step.tree, FileManager.default.fileExists(atPath: tree.path) else { continue }
                 if (try? SubWork.remove(project, tree, token: token)) != nil { removed.insert(step.id) }
             }
@@ -84,10 +108,10 @@ public enum CoordinatorShip {
             if token.isCancelled { l.paused = "Ship cancelled" }
             switch result {
             case .pushed(let sha):
-                l.archiveShipped(sha, removedTrees: removed)
-                l.events.append(LedgerEvent(kind: .gate, text: "shipped: the full test passed" + (reused ? " (an earlier run on this same SHA, not run again)" : "")
+                l.archive(item: item, sha: sha, removedTrees: removed)
+                l.events.append(LedgerEvent(kind: .gate, text: "shipped \(item): the full test passed" + (reused ? " (an earlier run on this same SHA, not run again)" : "")
                                             + " and \(sha) was pushed" + (removed.isEmpty ? "" : "; \(removed.count) work tree(s) removed")))
-            case .refused(let why): l.events.append(LedgerEvent(kind: .gate, text: "not shipped: " + why))
+            case .refused(let why): l.events.append(LedgerEvent(kind: .gate, text: "not shipped \(item): " + why))
             }
         }
         lock.withLock { shipping[project.groupKey] = nil }
@@ -95,26 +119,36 @@ public enum CoordinatorShip {
         return result
     }
 
-    // Every step done or dropped (a planned or failed one is work not done yet).
-    static func allDone(_ store: LedgerStore) throws {
-        guard let ledger = store.load() else { throw ProjectError.make("This project has no coordinator plan.") }
-        if let open = ledger.steps.first(where: { $0.state != .done && $0.state != .dropped }) {
-            throw ProjectError.make("\(open.id) is \(open.state.rawValue): every step must be done or dropped before shipping.")
+    private static func allDone(_ item: String, in ledger: Ledger) throws {
+        guard ledger.items.contains(where: { $0.id == item && ($0.state == .active || $0.state == .shipping) }) else {
+            throw ProjectError.make("Give an active item id to ship.")
+        }
+        if let open = ledger.steps.first(where: { $0.item == item && $0.state != .done && $0.state != .dropped }) {
+            throw ProjectError.make("\(open.id) is \(open.state.rawValue): every step of \(item) must be done or dropped before shipping.")
+        }
+        // An agent working directly on HEAD may already have committed an unreviewed change there.
+        if let other = ledger.steps.first(where: { $0.onMain && ($0.state == .running || $0.state == .review) }) {
+            throw ProjectError.make("Check \(other.item) \(other.id) on main before shipping shared HEAD.")
         }
     }
 
-    private static func gate(project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation, authorized: () -> Bool) throws -> (sha: String, reused: Bool) {
+    private static func gate(item: String, project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation, authorized: () -> Bool) throws -> (sha: String, reused: Bool) {
         func check() throws {
             guard !token.isCancelled, authorized(), let ledger = store.load(), ledger.room == room, ledger.paused == nil else {
                 throw ProjectError.make("Ship stopped or coordinator permission changed.")
             }
+            try allDone(item, in: ledger)
         }
         try check()
         guard !project.isDocuments, !project.isFolderless, !project.remote.isEmpty else { throw ProjectError.make("Ship needs a Git project with a remote.") }
-        try allDone(store)
         let workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: project.root, directory: true, writable: true)], level: .execute, project: project)
-        let held = try ProjectWork.acquire(workspace)
-        defer { ProjectWork.release(held) }
+        let lease = try MainLease(workspace)
+        lock.withLock { leases[project.root] = lease }
+        defer {
+            // Release outside the mutex (projectReleased observers may query ship status).
+            lock.withLock { leases[project.root] = nil }
+            withExtendedLifetime(lease) {}
+        }
         func git(_ argv: [String]) throws -> String { try ProjectWork.git(argv, root: project.root, token: token) }
         let branch = try git(["branch", "--show-current"])
         guard GitLink.pushable(branch) else { throw ProjectError.make("\(branch.isEmpty ? "No branch" : branch) is checked out: ship pushes main or a feature/fix/codex branch.") }
@@ -142,17 +176,17 @@ public enum CoordinatorShip {
         }
         guard try git(["rev-parse", "HEAD"]) == sha else { throw ProjectError.make("HEAD moved while the test ran; the tested \(sha.prefix(9)) is no longer HEAD.") }
         guard try git(["status", "--porcelain"]).isEmpty else { throw ProjectError.make("The test left uncommitted changes.") }
-        try allDone(store)   // the plan may have changed while the test ran
         guard try git(["branch", "--show-current"]) == branch else { throw ProjectError.make("The checked-out branch changed.") }
         try check()
         guard try git(["remote", "get-url", "--push", "--all", project.remote]) == project.remoteURL else {
             throw ProjectError.make("Check the project's push destination before continuing.")
         }
         try store.update { plan in
-            guard plan.room == room, plan.paused == nil, plan.pendingOperation == "ship" || plan.pendingOperation == nil else {
+            guard plan.room == room, plan.paused == nil, plan.pendingOperation == "ship " + item || plan.pendingOperation == nil else {
                 throw ProjectError.make("The project plan changed.")
             }
-            plan.pendingOperation = "push " + branch + " " + sha
+            try allDone(item, in: plan)
+            plan.pendingOperation = "push " + branch + " " + sha + " " + item
         }
         try check()
         _ = try GitLink.pushVerified(project, sha: sha, branch: branch, token: token)

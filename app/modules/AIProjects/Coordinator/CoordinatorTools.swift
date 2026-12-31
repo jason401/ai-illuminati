@@ -41,14 +41,16 @@ public final class CoordinatorLink: ToolProvider {
         let string: [String: Any] = ["type": "string"], strings: [String: Any] = ["type": "array", "items": string]
         let stepArg: [String: Any] = ["type": "object", "properties": ["step": string], "required": ["step"], "additionalProperties": false]
         return [
-            ["name": "ledger_read", "description": "The whole plan: goal, done-when, every step with its state, scope, attempts, commit, report, recent decisions and events.",
+            ["name": "ledger_read", "description": "The whole ledger: work items with goals and done-when, every step with its state, scope, attempts, commit, report, recent decisions and events.",
              "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]],
             ["name": "plan_update",
-             "description": "Change the plan. add: new steps {title, brief (what to do and how to check it, for an agent that never saw this chat), scope (paths, folders ending in /, globs), review (a reviewer of another company checks the agent), main (true: it works in the main work tree itself, alone, with the whole repository as its scope: to finish uncommitted work left there or for one small change)}. edit: {id, title?, brief?, scope?, review?} for planned or failed steps, or {id, state: \"planned\"} for a step in review (fix it: put what to fix in brief; it runs again in its own work tree). A step in review becomes done with merge (an older step without a work tree: state \"done\", which needs a commit and nothing outside its scope). drop: ids of planned or failed steps. goal, done_when: only when the user's message began this turn. why: required, one line for the record; given alone, it records a decision (why the message needs no work or cannot be done).",
+             "description": "Change one work item. Give item (W id) for existing work, or new_item {goal, done_when} for an independent request in a user turn. add: new steps {title, brief (what to do and how to check it, for an agent that never saw this chat), scope (paths, folders ending in /, globs), review (a reviewer of another company checks the agent), main (true: it works in the main work tree itself, alone, with the whole repository as its scope: to finish uncommitted work left there or for one small change)}. edit: {id, title?, brief?, scope?, review?} for planned or failed steps, or {id, state: \"planned\"} for a step in review (fix it: put what to fix in brief; it runs again in its own work tree). A step in review becomes done with merge (an older step without a work tree: state \"done\", which needs a commit and nothing outside its scope). drop: ids of planned or failed steps. To cancel a whole item in a user turn, give only item, drop_item: true and why (no running or review steps). goal, done_when: only when the user's message began this turn. why: required, one line for the record; given alone, it records a decision (why the message needs no work or cannot be done).",
              "inputSchema": ["type": "object", "properties": [
+                "item": string, "new_item": ["type": "object", "properties": ["goal": string, "done_when": strings],
+                                              "required": ["goal", "done_when"], "additionalProperties": false],
                 "add": ["type": "array", "items": ["type": "object", "properties": ["title": string, "brief": string, "scope": strings, "review": ["type": "boolean"], "main": ["type": "boolean"]], "required": ["title", "brief"], "additionalProperties": false]],
                 "edit": ["type": "array", "items": ["type": "object", "properties": ["id": string, "title": string, "brief": string, "scope": strings, "review": ["type": "boolean"], "state": ["type": "string", "enum": ["done", "planned"]]], "required": ["id"], "additionalProperties": false]],
-                "drop": strings, "goal": string, "done_when": strings, "why": string], "required": ["why"], "additionalProperties": false]],
+                "drop_item": ["type": "boolean"], "drop": strings, "goal": string, "done_when": strings, "why": string], "required": ["why"], "additionalProperties": false]],
             ["name": "dispatch", "description": "Hand a planned (or once failed) step to an agent chat. It works in the step's own work tree (a branch from the main HEAD; a main step: the main work tree), commits and reports; you are woken when it ends. Steps whose scopes do not overlap run at the same time (as many as answering places allow, up to 9): dispatch each one. Refused while a running or in-review step's scope overlaps.",
              "inputSchema": stepArg],
             ["name": "agent_status", "description": "Each running step: its agent chat, how long it has run and whether it still answers. step: only that one.",
@@ -61,8 +63,8 @@ public final class CoordinatorLink: ToolProvider {
              "inputSchema": ["type": "object", "properties": ["step": string, "range": string, "mode": ["type": "string", "enum": ["diff", "log", "stat"]], "paths": strings], "additionalProperties": false]],
             ["name": "merge", "description": "Take a step in review into the main work tree (after read_report and step_diff); a main step is already there: merge checks its commit is on main and nothing is left uncommitted, and marks it done. Refused when it changed files outside its scope or the main work tree has uncommitted changes; with conflicts against main nothing is merged (mark it planned: main goes into its work tree and the agent resolves them). Merged, the step is done. Merge steps one by one.",
              "inputSchema": stepArg],
-            ["name": "ship", "description": "When every step is done or dropped and the done-when is met: the app checks the work tree is clean, runs the project's full test command (test; not again when it already passed on exactly this SHA, as after a main step) and pushes exactly the SHA that passed. It runs in the background; you are woken with the result (a gate event). Agents never push.",
-             "inputSchema": ["type": "object", "properties": [:], "additionalProperties": false]],
+            ["name": "ship", "description": "Ship one item (W id) when all its steps are done or dropped and its done-when is met. Ships run one at a time on shared HEAD: the app checks the work tree is clean, runs the project's full test command (test; not again when it already passed on exactly this SHA, as after a main step) and pushes exactly the SHA that passed. It runs in the background; you are woken with the result (a gate event). Agents never push.",
+             "inputSchema": ["type": "object", "properties": ["item": string], "required": ["item"], "additionalProperties": false]],
         ]
     }
 
@@ -74,13 +76,23 @@ public final class CoordinatorLink: ToolProvider {
         return reply
     }
 
+    // Only a live ship allows concurrent work. An interrupted push or merge must still be reconciled.
+    private func available(_ ledger: Ledger, for name: String, item: String, mainStep: Bool = false) -> Bool {
+        guard ledger.pendingOperation != nil else { return true }
+        guard name == "plan_update" || (name == "dispatch" && !mainStep),
+              let shipping = ledger.items.first(where: { $0.state == .shipping }), shipping.id != item,
+              CoordinatorShip.running(ledger.project) else { return false }
+        return ledger.pendingOperation == "ship " + shipping.id || ledger.pendingOperation?.hasPrefix("push ") == true
+    }
+
     private func perform(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] {
         guard let room = scope(context) else { return ProjectTools.failure("Coordinator tools work only in a project's coordinator chat while it answers, with the coordinator turned on.") }
         let store = center.store(project: room.project.groupKey)
         guard let ledger = store.load() else { return ProjectTools.failure("This project has no coordinator plan (\(store.url.path)).") }
         guard ledger.room == context.room else { return ProjectTools.failure("This plan belongs to another room.") }
         if ["dispatch", "merge", "plan_update", "ship"].contains(name),
-           ledger.pendingOperation != nil || ledger.paused != nil || main({ center.saveFailures.contains(room.project.groupKey) }) {
+           ledger.paused != nil || main({ center.saveFailures.contains(room.project.groupKey) }) ||
+            !available(ledger, for: name, item: Self.text(arguments, "item")) {
             return ProjectTools.failure("Wait for the pending operation or check the saved plan.")
         }
         do {
@@ -92,7 +104,7 @@ public final class CoordinatorLink: ToolProvider {
             case "agent_stop": return try stop(Self.text(arguments, "step"), why: Self.text(arguments, "why"), coordinator: context.room, store: store)
             case "read_report": return try report(Self.text(arguments, "step"), ledger: ledger, root: room.project.root)
             case "merge": return try merge(Self.text(arguments, "step"), room: room, coordinator: context.room, store: store, by: context.asker.map { $0.name } ?? "coordinator")
-            case "ship": return try ship(room: room, coordinator: context.room, store: store, ledger: ledger)
+            case "ship": return try ship(Self.text(arguments, "item"), room: room, coordinator: context.room, store: store)
             default: return try diff(arguments, ledger: ledger, root: room.project.root)
             }
         } catch { return ProjectTools.failure(error.localizedDescription) }
@@ -107,9 +119,25 @@ public final class CoordinatorLink: ToolProvider {
     private func planUpdate(_ arguments: [String: Any], room: CoordinatorRoom, coordinator: UUID, store: LedgerStore, asker: Account?) throws -> [String: Any] {
         let why = Self.text(arguments, "why")
         guard !why.isEmpty else { throw ProjectError.make("plan_update needs a why.") }
-        let goal = arguments["goal"] as? String, doneWhen = Self.list(arguments["done_when"])
-        if (goal != nil || doneWhen != nil) && !room.userStarted {
-            throw ProjectError.make("The goal and done-when change only in a turn the user's message began; this turn was started by the app. Nothing was changed.")
+        let new = arguments["new_item"] as? [String: Any]
+        let target = Self.text(arguments, "item")
+        guard arguments["new_item"] == nil || (new != nil && arguments["item"] == nil && arguments["goal"] == nil && arguments["done_when"] == nil) else {
+            throw ProjectError.make("Give new_item with its own goal and done_when, or item for existing work.")
+        }
+        let cancel = arguments["drop_item"] as? Bool == true
+        if cancel && (!room.userStarted || target.isEmpty || !Set(arguments.keys).isSubset(of: ["item", "drop_item", "why"])) {
+            throw ProjectError.make("Cancel work only in a user turn with item, drop_item: true and why.")
+        }
+        let fields = new ?? arguments
+        let userGoal = fields["goal"] != nil || fields["done_when"] != nil || new != nil
+        if userGoal && !room.userStarted {
+            throw ProjectError.make("Only a user turn can create an item or change its goal or done-when.")
+        }
+        let goal = Self.text(fields, "goal"), doneWhen = Self.list(fields["done_when"])
+        guard (new == nil || (!goal.isEmpty && doneWhen != nil)),
+              (fields["goal"] == nil || !goal.isEmpty),
+              (fields["done_when"] == nil || fields["done_when"] is [String]) else {
+            throw ProjectError.make("Give a nonempty goal and a list of done_when conditions.")
         }
         let adds = (arguments["add"] as? [[String: Any]]) ?? [], edits = (arguments["edit"] as? [[String: Any]]) ?? []
         let drops = Self.list(arguments["drop"]) ?? []
@@ -118,7 +146,7 @@ public final class CoordinatorLink: ToolProvider {
         var checks: [String: AgentCheck] = [:]
         for edit in edits where Self.text(edit, "state") == "done" {
             let id = Self.text(edit, "id")
-            guard let step = before?.step(id), step.state == .review, step.base != nil else { continue }
+            guard let step = before?.step(id), step.item == target, step.state == .review, step.base != nil else { continue }
             guard !step.onMain else { throw ProjectError.make("\(id) worked in the main work tree: merge checks its commit and the clean tree and makes it done. Nothing was changed.") }
             guard step.tree == nil else { throw ProjectError.make("\(id) works in its own work tree: take it into main with merge (that makes it done). Nothing was changed.") }
             guard let check = try AgentCheck.of(step, root: room.project.root) else { continue }
@@ -127,24 +155,49 @@ public final class CoordinatorLink: ToolProvider {
             checks[id] = check
         }
         let by = asker.map { $0.name } ?? "coordinator"
-        var done: [String] = []
+        var done: [String] = [], item = target
         try store.update { l in
             // Stop or a ship may have started during the Git checks above.
-            guard l.room == coordinator, l.paused == nil, l.pendingOperation == nil else { throw ProjectError.make("The plan was paused or an operation started. Nothing was changed.") }
-            let userGoal = goal != nil || doneWhen != nil
-            if let goal { l.goal = goal.trimmingCharacters(in: .whitespacesAndNewlines); done.append("goal: " + l.goal) }
-            if let doneWhen { l.doneWhen = doneWhen; done.append("done when: " + doneWhen.joined(separator: "; ")) }
+            guard l.room == coordinator, l.paused == nil, available(l, for: "plan_update", item: target) else { throw ProjectError.make("The plan was paused or an operation started. Nothing was changed.") }
+            // Older CLI sessions set the first goal at the top level. Never infer an existing target.
+            let firstGoal = arguments["item"] == nil && !goal.isEmpty && l.items.isEmpty
+            if new != nil || firstGoal {
+                item = l.addItem(goal: goal, doneWhen: doneWhen ?? [])
+            } else if arguments["item"] == nil && !userGoal && adds.isEmpty && edits.isEmpty && drops.isEmpty {
+                l.record(LedgerDecision(by: by, what: "note", why: why))
+                return
+            } else {
+                guard let i = l.items.firstIndex(where: { $0.id == item && $0.state == .active }) else {
+                    throw ProjectError.make("Give an active item id or new_item for a new request.")
+                }
+                if cancel {
+                    for step in l.steps where step.item == item && step.state != .done && step.state != .dropped {
+                        guard step.state == .planned || step.state == .failed else {
+                            throw ProjectError.make("Resolve \(step.id) (\(step.state.rawValue)) before cancelling \(item).")
+                        }
+                        try l.move(step.id, to: .dropped)
+                    }
+                    done.append("cancel \(item)")
+                    l.record(LedgerDecision(item: item, by: "user", what: "cancel", why: why))
+                    l.archive(item: item, sha: nil)
+                    return
+                }
+                if !goal.isEmpty { l.items[i].goal = goal }
+                if let doneWhen { l.items[i].doneWhen = doneWhen }
+            }
+            if !goal.isEmpty { done.append("goal: " + goal) }
+            if let doneWhen { done.append("done when: " + doneWhen.joined(separator: "; ")) }
             for add in adds {
                 let title = Self.text(add, "title"), brief = Self.text(add, "brief")
                 guard !title.isEmpty, !brief.isEmpty else { throw ProjectError.make("A new step needs a title and a brief. Nothing was changed.") }
                 let main = add["main"] as? Bool ?? false
                 guard main || add["scope"] != nil else { throw ProjectError.make("\(title): give a scope, or main: true for a step in the main work tree. Nothing was changed.") }
-                let step = LedgerStep(id: l.nextStepID, title: String(title.prefix(200)), brief: brief, scope: Self.list(add["scope"]) ?? [], review: add["review"] as? Bool ?? false, main: main)
+                let step = LedgerStep(id: l.nextStepID, item: item, title: String(title.prefix(200)), brief: brief, scope: Self.list(add["scope"]) ?? [], review: add["review"] as? Bool ?? false, main: main)
                 l.steps.append(step); done.append("add \(step.id)" + (main ? " (main)" : ""))
             }
             for edit in edits {
                 let id = Self.text(edit, "id")
-                guard let i = l.steps.firstIndex(where: { $0.id == id }) else { throw ProjectError.make("No step \(id). Nothing was changed.") }
+                guard let i = l.steps.firstIndex(where: { $0.id == id && $0.item == item }) else { throw ProjectError.make("No step \(id) in \(item). Nothing was changed.") }
                 let state = Self.text(edit, "state")
                 if !state.isEmpty {
                     guard l.steps[i].state == .review else { throw ProjectError.make("\(id) is \(l.steps[i].state.rawValue): only a step in review is marked done or planned. Nothing was changed.") }
@@ -165,11 +218,14 @@ public final class CoordinatorLink: ToolProvider {
                     done.append("edit \(id) (\(fields.joined(separator: ", ")))")
                 }
             }
-            for id in drops { try l.move(id, to: .dropped); done.append("drop \(id)") }
-            l.record(LedgerDecision(by: userGoal ? "user" : by, what: done.isEmpty ? "note" : done.joined(separator: ", "), why: why))
+            for id in drops {
+                guard l.step(id)?.item == item else { throw ProjectError.make("No step \(id) in \(item). Nothing was changed.") }
+                try l.move(id, to: .dropped); done.append("drop \(id)")
+            }
+            l.record(LedgerDecision(item: item, by: userGoal ? "user" : by, what: done.isEmpty ? "note" : done.joined(separator: ", "), why: why))
         }
         center.noteActed(room: coordinator)
-        return Self.reply(done.isEmpty ? "Recorded: " + why : "Plan changed: " + done.joined(separator: ", ") + ".")
+        return Self.reply(done.isEmpty ? "Recorded: " + why : "Plan changed: " + item + " · " + done.joined(separator: ", ") + ".")
     }
 
     // Why a step may not run now beside the others: as many running as allowed, or a running or in-review (not merged yet)
@@ -203,10 +259,7 @@ public final class CoordinatorLink: ToolProvider {
             let left = try SubWork.leftover(project, split: split, n: n)
             return !left.exists && !left.branch && left.listed == nil
         }) else { throw ProjectError.make("\(step.id) has used all 9 of its work trees; add a new step instead.") }
-        let main = WorkspaceBinding(roots: [WorkspaceRoot(path: project.root, directory: true, writable: true)], level: .execute, project: project)
-        let held = try ProjectWork.acquire(main)
-        defer { ProjectWork.release(held, notify: false) }
-        return (try SubWork.create(project, split: split, n: n), [])
+        return (try CoordinatorShip.createTree(project, split: split, n: n), [])
     }
 
     private static func checkedTree(_ tree: SubWork.Tree, project: ProjectBinding) throws -> ProjectBinding {
@@ -225,6 +278,9 @@ public final class CoordinatorLink: ToolProvider {
     private func dispatch(_ id: String, room: CoordinatorRoom, coordinator: UUID, store: LedgerStore) throws -> [String: Any] {
         guard let chats = center.chats else { throw ProjectError.make("The chats are not ready.") }
         guard let ledger = store.load(), let step = ledger.step(id) else { throw ProjectError.make("No step \(id).") }
+        guard available(ledger, for: "dispatch", item: step.item, mainStep: step.onMain) else {
+            throw ProjectError.make("Wait for the pending operation before dispatching this step.")
+        }
         guard ledger.paused == nil else { throw ProjectError.make("The coordinator is paused (\(ledger.paused ?? "")); the user's next message lets it go on.") }
         guard [.planned, .failed].contains(step.state) else { throw ProjectError.make("\(id) is \(step.state.rawValue): only a planned or failed step is handed out.") }
         guard step.attempts < Ledger.mostAttempts else { throw ProjectError.make("\(id) failed \(step.attempts) times and is not handed out again. Change the plan: a different step, or drop it.") }
@@ -257,7 +313,7 @@ public final class CoordinatorLink: ToolProvider {
             guard attached else { return "The agent chat or the step's work tree is gone." }
             let run = UUID()
             let saved = try store.update { l in
-                guard l.paused == nil, l.pendingOperation == nil, l.room == coordinator else { throw ProjectError.make("Plan changed.") }
+                guard l.paused == nil, l.room == coordinator, available(l, for: "dispatch", item: step.item, mainStep: step.onMain) else { throw ProjectError.make("Plan changed.") }
                 // Again inside the save: two dispatches at once never both pass.
                 if let why = Self.refusal(id, in: l) { throw ProjectError.make(why) }
                 guard (l.step(id)?.attempts ?? 0) < Ledger.mostAttempts else { throw ProjectError.make("\(id) failed \(Ledger.mostAttempts) times and is not handed out again.") }
@@ -329,7 +385,7 @@ public final class CoordinatorLink: ToolProvider {
             guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
             l.pendingOperation = nil
             l.steps[i].merged = merged; l.steps[i].conflicts = nil
-            l.record(LedgerDecision(by: by, what: "merge \(id) → \(merged.prefix(9))", why: "reviewed; inside its scope"))
+            l.record(LedgerDecision(item: step.item, by: by, what: "merge \(id) → \(merged.prefix(9))", why: "reviewed; inside its scope"))
             l.events.append(LedgerEvent(kind: .gate, step: id, text: "merged into main: \(merged.prefix(9))", seen: true))
         }
         center.noteActed(room: coordinator)
@@ -351,7 +407,7 @@ public final class CoordinatorLink: ToolProvider {
             try l.move(id, to: .done)
             guard let i = l.steps.firstIndex(where: { $0.id == id }) else { return }
             l.steps[i].merged = sha
-            l.record(LedgerDecision(by: by, what: "\(id) done on main at \(sha.prefix(9))", why: "reviewed; committed on main, nothing left uncommitted"))
+            l.record(LedgerDecision(item: step.item, by: by, what: "\(id) done on main at \(sha.prefix(9))", why: "reviewed; committed on main, nothing left uncommitted"))
             l.events.append(LedgerEvent(kind: .gate, step: id, text: "done on main: \(sha.prefix(9))", seen: true))
         }
         center.noteActed(room: coordinator)
@@ -359,11 +415,10 @@ public final class CoordinatorLink: ToolProvider {
     }
 
     // The checks that need no lock or test are made now, so a plain mistake comes back at once; the gate makes them again.
-    private func ship(room: CoordinatorRoom, coordinator: UUID, store: LedgerStore, ledger: Ledger) throws -> [String: Any] {
-        try CoordinatorShip.allDone(store)
-        try CoordinatorShip.start(room: room, coordinator: coordinator, store: store)
+    private func ship(_ item: String, room: CoordinatorRoom, coordinator: UUID, store: LedgerStore) throws -> [String: Any] {
+        try CoordinatorShip.start(item: item, room: room, coordinator: coordinator, store: store)
         center.noteActed(room: coordinator)
-        return Self.reply("Ship started: the full test runs, then the tested SHA is pushed if it passed. End this answer; you are woken with the result.")
+        return Self.reply("Ship started for \(item): the full test runs, then the tested SHA is pushed if it passed. End this answer; you are woken with the result.")
     }
 
     private func status(_ ledger: Ledger, only: String) -> [String: Any] {
@@ -373,7 +428,7 @@ public final class CoordinatorLink: ToolProvider {
         return Self.reply(steps.map { s in
             let answering = s.room.map { room in main { chats?.isAnswering(room: room) == true } } ?? false
             let minutes = s.dispatchedAt.map { Int(Date().timeIntervalSince($0) / 60) }
-            return "\(s.id) \(s.state.rawValue)\(s.stopping ? " (stopping)" : "") · agent chat \(s.room?.uuidString ?? "none") · "
+            return "\(s.item) \(s.id) \(s.state.rawValue)\(s.stopping ? " (stopping)" : "") · agent chat \(s.room?.uuidString ?? "none") · "
                 + (answering ? "answering" : "not answering") + (minutes.map { " · \($0) min since handed out" } ?? "")
         }.joined(separator: "\n"))
     }

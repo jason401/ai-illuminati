@@ -629,7 +629,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         below()
         if shown || selectedChild != nil || steps.contains(where: { $0.id == state.currentID }) {
             ForEach(shown ? rooms : rooms.filter { $0.id == selectedChild }) { openRoomRow($0, depth: depth) }
-            ForEach(shown ? steps : steps.filter { $0.id == state.currentID }) { stepRow($0, coordinator: conversation, depth: depth) }
+            ForEach(shown ? steps : steps.filter { $0.id == state.currentID }) { CoordinatorStepRow(room: $0, project: conversation.coordinatorOf, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) }
             ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) }
             let all = state.meetingsAll.contains(conversation.id)
             // The open meeting or record stays listed even when it is older than the newest 5 or 8.
@@ -653,19 +653,6 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         } trailing: {
             if discussion.childWorking(room) { ProgressView().controlSize(.mini).help(L("작업 중", "Working")) } else { Text(dateText(room.updatedAt)) }
         }
-    }
-
-    // A coordinator's agent chat: its step's state (the plan panel's colors) and title, a spinner while it answers.
-    private func stepRow(_ room: Conversation, coordinator: Conversation, depth: Int) -> some View {
-        let step = coordinator.coordinatorOf.flatMap { CoordinatorCenter.shared.ledgers[$0] }.flatMap { l in room.coordinatorAgent.flatMap { l.step($0.step) } }
-        return ChildRoomRow(room: room, title: room.title, help: room.title + (step.map { " · " + CoordinatorDock.label($0.state) } ?? ""),
-                            key: "step." + room.id.uuidString, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) {
-            Circle().fill(step.map { CoordinatorDock.color($0.state) } ?? Color.secondary).frame(width: 7, height: 7)
-        } trailing: {
-            if feed.state.runningRooms.contains(room.id) { ProgressView().controlSize(.mini).help(L("작업 중", "Working")) }
-            else if let step { Text(CoordinatorDock.label(step.state)) }
-        }
-        .onAppear { if let key = coordinator.coordinatorOf { CoordinatorCenter.shared.refresh(project: key) } }
     }
 
     // A meeting held for the chat above: its topic and when, or a spinner while it is held (its chat is read only).
@@ -995,5 +982,28 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         f.locale = AppLanguage.current.locale
         f.setLocalizedDateFormatFromTemplate(Calendar.current.isDateInToday(date) ? "jm" : "MdEEE")
         return f.string(from: date)
+    }
+}
+
+// Observe ledger saves only in agent rows, keeping the rest of the sidebar independent.
+private struct CoordinatorStepRow: View {
+    let room: Conversation
+    let project: String?
+    let discussion: Discussion
+    @ObservedObject var feed: SidebarFeed
+    let hover: SidebarRowHover
+    let depth: Int
+    @ObservedObject private var coordinators = CoordinatorCenter.shared
+
+    var body: some View {
+        let state = project.flatMap { coordinators.ledgers[$0] }.flatMap { l in room.coordinatorAgent.flatMap { l.anyStep($0.step) } }
+        return ChildRoomRow(room: room, title: room.title, help: room.title + (state.map { " · " + CoordinatorDock.label($0) } ?? ""),
+                            key: "step." + room.id.uuidString, discussion: discussion, feed: feed, hover: hover, depth: depth) {
+            Circle().fill(state.map { CoordinatorDock.color($0) } ?? Color.secondary).frame(width: 7, height: 7)
+        } trailing: {
+            if feed.state.runningRooms.contains(room.id) { ProgressView().controlSize(.mini).help(L("작업 중", "Working")) }
+            else if let state { Text(CoordinatorDock.label(state)) }
+        }
+        .onAppear { if let key = project { coordinators.refresh(project: key) } }
     }
 }

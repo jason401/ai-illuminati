@@ -513,7 +513,10 @@ import AIWorkspace
                     precondition(abs(title.midX - (ChatViewSize.sidebarWidth + 1 + window.frame.width) / 2) < 1)
                     precondition(header.hitTest(NSPoint(x: header.frame.minX + 30, y: header.frame.midY)) == nil, "empty space stays native")
                 } else {
-                    precondition(abs(title.minX - slot.minX) < 1, "peeking and hidden titles start beside the sidebar button")
+                    // Hiding the sidebar makes room for Notes, which opens on its own; the peek floats and moves nothing.
+                    let right = window.frame.width - (ChatPanelVisibility.current(chat).panel != .none ? ChatViewSize.panelWidth : 0)
+                    precondition(abs(title.midX - right / 2) < 1 && title.minX >= slot.minX,
+                                 "peeking and hidden titles center from the window edge: \(title) in \(slot), chat ends at \(right)")
                 }
                 spots.insert("\(button)")
                 try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("toolbar-\(state)-\(theme).png"))
@@ -660,8 +663,8 @@ import AIWorkspace
                     print("\(stem) slot \(slot) title \(title) marks \(marks)")
                     try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent(stem + ".png"))
                     let right = window.frame.width - (open ? ChatViewSize.panelWidth : 0)
-                    let center = (ChatViewSize.sidebarWidth + 1 + right) / 2
-                    precondition(abs(pinned ? title.midX - center : title.minX - slot.minX) < 1)
+                    let center = ((pinned ? ChatViewSize.sidebarWidth + 1 : 0) + right) / 2
+                    precondition(abs(title.midX - center) < 1)
                     precondition(abs(marks.maxX - (open ? right : slot.maxX - 30)) < 1 && slot.maxX > window.frame.width - 40)
                 }
             }

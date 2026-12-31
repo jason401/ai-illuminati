@@ -90,12 +90,17 @@ private func testChatHeader() {
         for pinned in [false, true] {
             let layout = ChatHeaderLayout(width: slot.maxX, slot: slot, pinned: pinned, panel: open, titleWidth: 220, marksWidth: 80)
             expect(layout.marks.maxX == right, "marks end at the chat edge with or without the panel")
-            expect(pinned ? layout.title.midX == (ChatViewSize.sidebarWidth + 1 + right) / 2 : layout.title.minX == slot.minX,
-                   "only a visible pinned sidebar centers the title")
+            let left = pinned ? ChatViewSize.sidebarWidth + 1 : 0
+            expect(abs(layout.title.midX - (left + right) / 2) < 1 && layout.title.minX >= slot.minX,
+                   "the title centers over the chat, from the window edge when the sidebar is hidden or peeking")
         }
     }
     let floating = ChatHeaderLayout(width: 560, slot: slot, pinned: true, panel: true, titleWidth: 100, marksWidth: 50)
     expect(floating.title.minX == slot.minX && floating.title.width >= 28, "overlapping floating panels leave space beside the button")
     let narrow = ChatHeaderLayout(width: 560, slot: slot, pinned: false, panel: false, titleWidth: 800, marksWidth: 130)
     expect(narrow.title.maxX < narrow.marks.minX && narrow.marks.width == 130, "title yields to the controls")
+    expect(narrow.title.minX == slot.minX, "a narrow window starts the title beside the sidebar button")
+    let wide = NSRect(x: 200, y: 0, width: 1200, height: 24)
+    let short = ChatHeaderLayout(width: 560, slot: wide, pinned: false, panel: false, titleWidth: 200, marksWidth: 130)
+    expect(short.title.minX == wide.minX && short.title.width == 200, "the center never moves left of the sidebar button")
 }

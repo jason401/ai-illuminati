@@ -43,7 +43,7 @@ Replies are shown with Markdown: bold, italics, code, links, headings, tables an
 
 ## Chat title bar
 
-Pin the sidebar to center the title over the chat. Hiding the sidebar or peeking at it keeps the title on the left. Click the project name for project info or double-click the chat title to rename it. The shield shows auto-approval time remaining (∞ means until turned off). An outline means off. The link or lightning bolt shows the folder count, with the bolt indicating full auto. These controls stay to the left of an open right panel.
+The title stays centered over the chat whether the sidebar is pinned, hidden or peeking (a peek floats over the chat, so the title does not move). In a narrow window it starts beside the sidebar button. Click the project name for project info or double-click the chat title to rename it. The shield shows auto-approval time remaining (∞ means until turned off). An outline means off. The link or lightning bolt shows the folder count, with the bolt indicating full auto. These controls stay to the left of an open right panel.
 
 ## Sidebar: Working, Unread and Inbox
 

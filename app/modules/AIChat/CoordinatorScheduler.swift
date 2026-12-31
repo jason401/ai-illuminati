@@ -108,9 +108,11 @@ final class CoordinatorScheduler {
                 wakeAtReset(room)   // the coordinator itself was out of usage: not a turn that moved nothing
             } else if acted || running {
                 quiet[room] = 0
+                if !running { askIfWaiting(room, ledger, said: last?.final) }
             } else {
                 let count = (quiet[room] ?? 0) + 1
                 quiet[room] = count
+                if count < Self.stallTurns { askIfWaiting(room, ledger, said: last?.final) }
                 if count >= Self.stallTurns {
                     quiet[room] = 0
                     _ = try? store.update { $0.paused = "no progress" }
@@ -127,6 +129,18 @@ final class CoordinatorScheduler {
             waitingBusy[coordinator] = nil; wanted.insert(coordinator)
         }
         if !wanted.isEmpty { gather() }
+    }
+
+    // A woken turn after which no agent runs, with no ship, timer or busy wait for it: no event will wake it again. Unless
+    // the plan is shipped (every step done or dropped and the last gate pushed), the user must answer.
+    // A needs-you line already waiting (a second failure) is not replaced.
+    private func askIfWaiting(_ room: UUID, _ ledger: Ledger, said final: String?) {
+        guard requests[room] == nil, timers[room] == nil, waitingBusy[room] == nil, !wanted.contains(room), !CoordinatorShip.running(ledger.project) else { return }
+        let finished = !ledger.steps.isEmpty && ledger.steps.allSatisfy { $0.state == .done || $0.state == .dropped }
+            && ledger.events.last(where: { $0.kind == .gate })?.text.hasPrefix("shipped") == true
+        guard !finished else { return }
+        let said = String((final ?? "").replacingOccurrences(of: "\n", with: " ").prefix(200))
+        ask(room, L("Coordinator가 기다리고 있어요: ", "The coordinator is waiting for you: ") + (said.isEmpty ? L("메시지를 보내면 이어서 해요.", "send a message to let it go on.") : said))
     }
 
     // A needs-you line on the coordinator chat's last turn, once no turn of it runs or is about to start.

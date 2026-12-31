@@ -492,7 +492,8 @@ func testCoordinatorGuards() {
     let third = f.call("dispatch", ["step": "S1"])
     expect(coordinatorFailed(third) && coordinatorText(third).contains("not handed out again"), "a step failed twice is refused: \(coordinatorText(third))")
     expect(!coordinatorFailed(f.call("plan_update", ["drop": ["S1"], "why": "replaced"])), "a failed step can be dropped")
-    expect(coordinatorFailed(f.call("step_diff", ["range": "HEAD; rm -rf /"])) && CoordinatorLink.validRange("abcd1234..HEAD") && !CoordinatorLink.validRange("--output=x"),
+    expect(coordinatorFailed(f.call("step_diff", ["range": "HEAD; rm -rf /"])) && CoordinatorLink.validRange("abcd1234..HEAD") && CoordinatorLink.validRange("HEAD~5..HEAD") && CoordinatorLink.validRange("abcd1234^")
+           && !CoordinatorLink.validRange("--output=x") && !CoordinatorLink.validRange("HEAD~5;x") && !CoordinatorLink.validRange("HEAD@{1}"),
            "step_diff takes only a sha range")
     expect(coordinatorFailed(f.call("step_diff", ["range": f.git(["rev-parse", "HEAD"]), "paths": ["../x"]])), "step_diff paths stay inside the project")
     let start = f.git(["rev-parse", "HEAD"])
@@ -699,6 +700,11 @@ func testCoordinatorStall() {
         f.chat.coordinators.wake(f.room)
         coordinatorSpin(30) { f.chat.conversation(f.room).turns.count == n && f.chat.runningRooms.isEmpty }
         coordinatorSpin(0.2) { false }
+        // Nothing runs and nothing will wake it again: the first idle wake already asks the user, without pausing.
+        if n == 1 {
+            expect(f.chat.conversation(f.room).turns.last?.inputRequest?.contains("waiting for you") == true && f.store.load()?.paused == nil,
+                   "an idle woken turn with nothing left to wake it asks the user: \(String(describing: f.chat.conversation(f.room).turns.last?.inputRequest))")
+        }
     }
     let turns = f.chat.conversation(f.room).turns
     expect(turns.count == CoordinatorScheduler.stallTurns, "one turn per wake: \(turns.count)")
@@ -949,7 +955,7 @@ func testCoordinatorParallel() {
     let lock = NSLock()
     var active = 0, most = 0, roots = Set<String>(), notes: [String] = [], merges: [String] = []
     func note(_ text: String) { lock.lock(); notes.append(text); lock.unlock() }
-    let modules = ["S1": "app/A", "S2": "app/B", "S3": "docs"]
+    let modules = ["S1": "app/A", "S2": "app/B", "S3": "docs", "S4": "tmp"]
     f.chat.fakeModels.onWorkspace = { _, prompt, binding, _, _ in
         if prompt.contains("[Coordinator's agent]") {
             guard let id = modules.keys.first(where: { prompt.contains("Step \($0):") }), let root = binding.project?.root else { return .failure(.failed("no step")) }
@@ -957,6 +963,7 @@ func testCoordinatorParallel() {
             // Wait a little for a second agent, so two are seen at once (only while none has been).
             let deadline = Date().addingTimeInterval(15)
             while Date() < deadline { lock.lock(); let seen = most; lock.unlock(); if seen >= 2 { break }; Thread.sleep(forTimeInterval: 0.05) }
+            if id == "S4" { lock.lock(); active -= 1; lock.unlock(); return .success("[report]\nstatus: blocked\nunsure: nothing to do\n[/report]") }
             let agent = DispatchQueue.main.sync { f.chat.conversations.first { $0.coordinatorAgent?.step == id }?.id }
             let context = ToolContext(room: agent ?? UUID(), roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
             let folder = URL(fileURLWithPath: root).appendingPathComponent(modules[id]!)
@@ -973,16 +980,17 @@ func testCoordinatorParallel() {
         var ledger = f.store.load()!
         if ledger.steps.isEmpty {
             _ = call("plan_update", ["goal": "Three modules", "why": "the user asked",
-                                     "add": ["S1", "S2", "S3"].map { ["title": $0, "brief": "Add \($0).txt", "scope": [modules[$0]! + "/"]] }])
+                                     "add": ["S1", "S2", "S3", "S4"].map { ["title": $0, "brief": "Add \($0).txt", "scope": [modules[$0]! + "/"]] }])
             ledger = f.store.load()!
         }
+        for step in ledger.steps where step.state == .failed { _ = call("plan_update", ["drop": [step.id], "why": "blocked"]) }
         for step in ledger.steps where step.state == .review {
             let merged = call("merge", ["step": step.id])
             if coordinatorFailed(merged) { note("merge \(step.id): \(coordinatorText(merged))") } else { lock.lock(); merges.append(step.id); lock.unlock() }
         }
         for step in f.store.load()!.steps where step.state == .planned { _ = call("dispatch", ["step": step.id]) }   // as many as places allow
         ledger = f.store.load()!
-        if ledger.steps.allSatisfy({ $0.state == .done }) && !ledger.events.contains(where: { $0.kind == .gate && $0.text.hasPrefix("ship") }) {
+        if ledger.steps.allSatisfy({ $0.state == .done || $0.state == .dropped }) && !ledger.events.contains(where: { $0.kind == .gate && $0.text.hasPrefix("ship") }) {
             let shipped = call("ship", [:])
             if coordinatorFailed(shipped) { note("ship: \(coordinatorText(shipped))") }
         }
@@ -996,12 +1004,13 @@ func testCoordinatorParallel() {
     expect(shipped, "the plan ships: \(ledger.steps.map { "\($0.id) \($0.state)" }) events \(ledger.events.suffix(6).map(\.text)) notes \(notes)")
     expect(notes.isEmpty, "every tool did what was asked: \(notes)")
     expect(most >= 2, "two agents ran at the same time: \(most)")
-    expect(roots.count == 3 && !roots.contains(f.project.root), "each agent had its own work tree: \(roots)")
+    expect(roots.count == 4 && !roots.contains(f.project.root), "each agent had its own work tree: \(roots)")
     expect(Set(merges) == ["S1", "S2", "S3"] && merges.count == 3, "each step was merged once: \(merges)")
     let head = f.git(["rev-parse", "HEAD"])
     expect(f.git(["rev-parse", "refs/heads/main"], at: f.origin) == head, "the tested HEAD was pushed")
-    expect(ledger.steps.allSatisfy { s in s.merged != nil && f.git(["merge-base", "--is-ancestor", s.commit ?? "x", head]) == "" }, "every step's commit is in the pushed main")
+    expect(ledger.step("S4")?.state == .dropped && ledger.steps.filter { $0.id != "S4" }.allSatisfy { s in s.merged != nil && f.git(["merge-base", "--is-ancestor", s.commit ?? "x", head]) == "" },
+           "every merged step's commit is in the pushed main; the blocked one was dropped")
     expect(["app/A/S1.txt", "app/B/S2.txt", "docs/S3.txt"].allSatisfy { FileManager.default.fileExists(atPath: f.root.appendingPathComponent($0).path) }, "all three files are in main")
-    expect(ledger.steps.allSatisfy { s in s.tree.map { !FileManager.default.fileExists(atPath: $0.path) } == true }, "the merged work trees were removed after the push")
+    expect(ledger.steps.allSatisfy { s in s.tree.map { !FileManager.default.fileExists(atPath: $0.path) } == true }, "the merged and dropped work trees were removed after the push")
     expect(f.git(["branch", "--list", "sub/*"]).isEmpty, "and their branches")
 }

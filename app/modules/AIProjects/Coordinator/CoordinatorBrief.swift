@@ -32,6 +32,7 @@ public enum CoordinatorBrief {
         lines += ["", "Rules:",
                   "- Keep each step small, with a narrow scope (paths, folders ending in /, globs). Steps whose scopes do not overlap run "
                   + "at the same time: dispatch each of them. Overlapping ones are refused until the other is merged.",
+                  "- Whenever a place may be free (an agent just ended), dispatch every planned step that can run now in this turn; do not leave it for later.",
                   "- A step that failed twice cannot be handed out again: change the plan (a new, different step) instead.",
                   "- A step in review: read_report (and step_diff), then merge it (that makes it done), or plan_update edit {id, state: planned} "
                   + "with what to fix. Merge refuses files outside the scope; with conflicts, mark it planned and dispatch it again.",

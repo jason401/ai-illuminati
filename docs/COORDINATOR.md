@@ -63,7 +63,9 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   that starts with `CoordinatorBrief.wakeMark`. Wakes are gathered: while the coordinator answers, or when several come at
   once, one turn follows. The second failure of a step puts a needs-you line on the coordinator chat's woken turn. Three
   woken turns in a row that change nothing (no plan_update, dispatch or agent_stop, no agent running) pause it
-  (`Ledger.paused = "no progress"`) with a needs-you line; the user's next message lets it go on. After a restart each
+  (`Ledger.paused = "no progress"`) with a needs-you line; the user's next message lets it go on. A woken turn after
+  which no agent, ship, timer or busy wait is left to wake it (and the plan is not shipped) puts a needs-you line
+  on the chat at once ("waiting for you" with the start of its answer), so a coordinator waiting on the user shows in the Inbox. After a restart each
   running step is registered again (still answering), settled from its last answer (ended meanwhile) or lost (failed, not
   counted), then the coordinator is woken once.
 
@@ -103,4 +105,6 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   recorded on the step (`conflicts`) and nothing is merged; marked planned and dispatched again, main is merged into its tree
   first (`SubWork.resync`) and the agent's brief names the files with conflict markers. Merged: `merged` = the new main HEAD,
   done. `plan_update state: done` stays only for an older step without a work tree.
-- After a passing `ship` the merged steps' work trees and branches go (`SubWork.remove`: only when in the pushed main).
+- After a passing `ship` the merged and the dropped steps' work trees and branches go (`SubWork.remove`: only when their
+  work is in the pushed main, so a dropped step's own commits stay on its branch).
+- `step_diff` ranges: a hex sha or `HEAD`, each with `~n` or `^`, alone or `a..b` (models write `HEAD~3..HEAD`).

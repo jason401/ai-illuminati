@@ -24,10 +24,11 @@ public enum CoordinatorShip {
         let result: Result
         do { result = .pushed(try gate(project: project, store: store, room: room, fullAuto: fullAuto, token: token)) }
         catch { result = .refused(error.localizedDescription) }
-        // Pushed: the merged steps' work trees go (SubWork.remove keeps any whose work is not in the pushed main).
+        // Pushed: the merged and the dropped steps' work trees go (SubWork.remove keeps any whose work is not in the pushed
+        // main, so a dropped step's unmerged commits stay findable on its branch).
         var removed = 0
         if case .pushed = result, let ledger = store.load() {
-            for step in ledger.steps where step.state == .done && step.merged != nil {
+            for step in ledger.steps where (step.state == .done && step.merged != nil) || step.state == .dropped {
                 guard let tree = step.tree, FileManager.default.fileExists(atPath: tree.path) else { continue }
                 if (try? SubWork.remove(project, tree, token: token)) != nil { removed += 1 }
             }

@@ -45,7 +45,7 @@ public final class CoordinatorLink: ToolProvider {
              "inputSchema": ["type": "object", "properties": ["step": string, "why": string], "required": ["step", "why"], "additionalProperties": false]],
             ["name": "read_report", "description": "A step's report from its agent and what Git shows after its base: commits, changed files, files outside its scope, uncommitted changes.",
              "inputSchema": stepArg],
-            ["name": "step_diff", "description": "Read a step's changes from Git. step (its base to its commit) or range (sha, sha..sha, sha..HEAD); mode: diff (default), log, stat; paths: only these. Read only, cut at 20000 characters.",
+            ["name": "step_diff", "description": "Read a step's changes from Git. step (its base to its commit) or range (sha, sha..sha, sha..HEAD, HEAD~n..HEAD); mode: diff (default), log, stat; paths: only these. Read only, cut at 20000 characters.",
              "inputSchema": ["type": "object", "properties": ["step": string, "range": string, "mode": ["type": "string", "enum": ["diff", "log", "stat"]], "paths": strings], "additionalProperties": false]],
             ["name": "merge", "description": "Take a step in review into the main work tree (after read_report and step_diff). Refused when it changed files outside its scope or the main work tree has uncommitted changes; with conflicts against main nothing is merged (mark it planned: main goes into its work tree and the agent resolves them). Merged, the step is done. Merge steps one by one.",
              "inputSchema": stepArg],
@@ -321,10 +321,11 @@ public final class CoordinatorLink: ToolProvider {
         return Self.reply(lines.joined(separator: "\n"))
     }
 
-    // Fixed argument lists only: a revision is a hex sha, sha..sha or sha..HEAD; a path never starts with "-" or climbs out.
+    // Fixed argument lists only: a revision is a hex sha or HEAD (with ~n or ^), alone or as a..b; a path never starts with
+    // "-" or climbs out.
     static func validRange(_ range: String) -> Bool {
-        let sha = "[0-9a-fA-F]{4,40}"
-        return range.range(of: "^\(sha)(\\.\\.(\(sha)|HEAD))?$", options: .regularExpression) != nil
+        let rev = "([0-9a-fA-F]{4,40}|HEAD)(~[0-9]{1,3}|\\^{1,3})?"
+        return range.range(of: "^\(rev)(\\.\\.\(rev))?$", options: .regularExpression) != nil
     }
     private func diff(_ arguments: [String: Any], ledger: Ledger, root: String) throws -> [String: Any] {
         var range = Self.text(arguments, "range"), root = root
@@ -335,7 +336,7 @@ public final class CoordinatorLink: ToolProvider {
             // HEAD of a step still working is its own work tree's.
             if step.commit == nil, let tree = step.tree, FileManager.default.fileExists(atPath: tree.path) { root = tree.path }
         }
-        guard Self.validRange(range) else { throw ProjectError.make("Give a step or a range: sha, sha..sha or sha..HEAD.") }
+        guard Self.validRange(range) else { throw ProjectError.make("Give a step or a range: sha, sha..sha, sha..HEAD or HEAD~n..HEAD.") }
         let paths = Self.list(arguments["paths"]) ?? []
         guard paths.allSatisfy({ !$0.hasPrefix("-") && !$0.hasPrefix("/") && !$0.split(separator: "/").contains("..") }) else { throw ProjectError.make("Paths are relative to the project, inside it.") }
         let args: [String]

@@ -880,12 +880,12 @@ do {
     }
     func copied(_ backup: WorkspaceBackup) -> [String] {
         let top = URL(fileURLWithPath: backup.directory).appendingPathComponent("0")
-        // .git/index may change too (git stash create refreshes it); that is Git's own state, put back with the rest.
+        // Git's own state under .git is put back with the rest; the checkpoints never change .git/index.
         return ((fm.enumerator(atPath: top.path)?.allObjects as? [String]) ?? [])
             .filter { !$0.hasPrefix(".git/") && (try? WorkspaceBackup.entry(top.appendingPathComponent($0)).0.kind) != "directory" }.sorted()
     }
     func ref(_ repo: URL, _ backup: WorkspaceBackup) -> Bool {
-        (try? WorkspaceBackup.run("/usr/bin/git", ["-C", repo.path, "rev-parse", "--verify", "-q", "refs/ai-illuminati/" + URL(fileURLWithPath: backup.directory).lastPathComponent])) != nil
+        (try? WorkspaceBackup.run("/usr/bin/git", ["-C", repo.path, "rev-parse", "--verify", "-q", "refs/ai-illuminati/" + URL(fileURLWithPath: backup.directory).lastPathComponent + "/start"])) != nil
     }
     let binding = { (repo: URL) in WorkspaceBinding(roots: [WorkspaceRoot(path: repo.path, directory: true)], level: .write) }
 
@@ -912,7 +912,7 @@ do {
     var newest = try WorkspaceBackup.begin(binding(repo2), room: room2, runID: UUID())
     try "A2".write(to: repo2.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
     try newest.finish()
-    // An answer still writing (another folder: a new backup's git stash create refreshes .git/index, which ends Undo of the one before).
+    // An answer still writing (another folder).
     var running = try WorkspaceBackup.begin(binding(try makeRepo("cleanup-running")), room: room2, runID: UUID())
     let later = Date().addingTimeInterval(30 * 86_400)
     let result = WorkspaceBackup.cleanUp(.init(days: 14, perChat: 5), now: later)
@@ -966,7 +966,6 @@ do {
     // and would block their Undo); it goes once the folder has none.
     let repo5 = try makeRepo("cleanup-packed")
     let room5 = UUID(); try chat(room5)
-    try "dirty".write(to: repo5.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)   // git stash create makes a commit (and ref) only then
     var packed = try WorkspaceBackup.begin(binding(repo5), room: room5, runID: UUID())
     try "P1".write(to: repo5.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
     try packed.finish()
@@ -991,6 +990,92 @@ do {
     for _ in 0..<(WorkspaceBackup.keepPerChat + 1) { var made = try WorkspaceBackup.begin(binding(repo5), room: room6, runID: UUID()); try made.finish() }
     expect(fm.fileExists(atPath: other.directory), "the newest backup of each linked folder survives the count limit")
     print("PASS: backups keep changed files only, multi-step Undo across app refs, cleanup by age/count/restored/deleted chat, in-use and newest kept, packed refs wait")
+}
+
+// Turn checkpoints: a snapshot commit through a temporary index at the answer's start and end (untracked files in,
+// ignored files out, the user's index, stash and HEAD untouched), read by the diff panel, swept with the backups (old
+// single refs too), and the user's "Restore files to before this turn" (git restore from the start, backup first).
+do {
+    let fm = FileManager.default
+    let repo = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("checkpoint-repo").resolvingSymlinksInPath()
+    try? fm.removeItem(at: repo)
+    try fm.createDirectory(at: repo, withIntermediateDirectories: true)
+    func git(_ args: [String]) throws -> String { try WorkspaceBackup.run("/usr/bin/git", ["-C", repo.path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"] + args) }
+    func write(_ name: String, _ body: String) throws { try body.write(to: repo.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+    func text(_ name: String) -> String? { try? String(contentsOf: repo.appendingPathComponent(name), encoding: .utf8) }
+    func files(_ ref: String) throws -> [String] { try git(["ls-tree", "-r", "--name-only", ref]).split(separator: "\n").map(String.init).sorted() }
+    func resolves(_ ref: String) -> Bool { (try? git(["rev-parse", "--verify", "-q", ref + "^{commit}"])) != nil }
+    _ = try git(["init", "-q"])
+    try write(".gitignore", "secret.env\n"); try write("a.txt", "A0"); try write("b.txt", "B0")
+    _ = try git(["add", "."]); _ = try git(["commit", "-qm", "fixture"])
+    // The user's own state: a staged edit, an unstaged one, a stash entry, an untracked and an ignored file.
+    try write("b.txt", "B-stashed"); _ = try git(["stash", "push", "-q", "-m", "user stash"])
+    try write("a.txt", "A-staged"); _ = try git(["add", "a.txt"]); try write("a.txt", "A-worktree")
+    try write("notes.txt", "N0"); try write("secret.env", "S0")
+    let head = try git(["rev-parse", "HEAD"]), stash = try git(["stash", "list", "--format=%H"])
+    let index = try Data(contentsOf: repo.appendingPathComponent(".git/index"))
+    let room = UUID(); try fm.createDirectory(atPath: ChatStore.dir, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: URL(fileURLWithPath: ChatStore.dir).appendingPathComponent(room.uuidString + ".json"))
+    let runID = UUID(), run = "refs/ai-illuminati/" + runID.uuidString
+    var backup = try WorkspaceBackup.begin(WorkspaceBinding(roots: [WorkspaceRoot(path: repo.path, directory: true)], level: .write), room: room, runID: runID)
+    expect(resolves(run + "/start") && !resolves(run + "/end"), "the start checkpoint is made when the answer starts")
+    let startFiles = try files(run + "/start")
+    expect(startFiles == [".gitignore", "a.txt", "b.txt", "notes.txt"], "the start holds the untracked file and leaves the ignored one out: \(startFiles)")
+    let startA = try git(["show", run + "/start:a.txt"]), startParent = try git(["rev-parse", run + "/start^"])
+    expect(startA == "A-worktree" && startParent == head, "the start is the work tree, with HEAD as parent")
+    // The answer edits, adds and deletes.
+    try write("a.txt", "A-ai"); try write("new.txt", "X"); try fm.removeItem(at: repo.appendingPathComponent("notes.txt")); try write("secret.env", "S-ai")
+    try backup.finish()
+    let endFiles = resolves(run + "/end") ? try files(run + "/end") : []
+    expect(endFiles == [".gitignore", "a.txt", "b.txt", "new.txt"], "the end checkpoint is made when the answer ends: \(endFiles)")
+    func same() throws -> Bool {
+        try git(["rev-parse", "HEAD"]) == head && git(["stash", "list", "--format=%H"]) == stash
+            && Data(contentsOf: repo.appendingPathComponent(".git/index")) == index && git(["diff", "--cached", "--name-only"]) == "a.txt"
+    }
+    let untouched = try same()
+    expect(untouched, "checkpoints leave the user's HEAD, stash and index as they were")
+    // What the diff panel reads.
+    let points = WorkspaceBackup.checkpoints(runID: runID)
+    expect(points == [WorkspaceBackup.Checkpoint(root: repo.path, start: run + "/start", end: run + "/end")] && points.first?.untracked == true, "a run's checkpoints: \(points)")
+    expect(WorkspaceBackup.checkpointRuns(room: room).map(\.runID) == [runID], "a chat lists its runs with checkpoints")
+    let preview = WorkspaceBackup.restorePreview(runID: runID).sorted { $0.path < $1.path }
+    expect(preview == [WorkspaceChange(path: repo.path + "/a.txt", kind: "modified"), WorkspaceChange(path: repo.path + "/new.txt", kind: "added"),
+                       WorkspaceChange(path: repo.path + "/notes.txt", kind: "deleted")], "the restore card lists the answer's tracked and untracked changes, not ignored ones: \(preview)")
+    // Restore: files back from the start, HEAD and index kept, a fresh backup first (its Undo takes the restore back).
+    do { try WorkspaceBackup.restoreFiles(runID: runID, paths: [repo.path + "/../outside.txt"]); expect(false, "a path outside the checkpoint is refused") } catch {}
+    do { try WorkspaceBackup.restoreFiles(runID: runID, paths: [repo.path + "/.git/config"]); expect(false, "Git's own folder is refused") } catch {}
+    let fresh = try WorkspaceBackup.restoreFiles(runID: runID, paths: preview.map(\.path))
+    expect(text("a.txt") == "A-worktree" && text("notes.txt") == "N0" && !fm.fileExists(atPath: repo.appendingPathComponent("new.txt").path) && text("secret.env") == "S-ai",
+           "restore brings the start's files back, removes the answer's new file and leaves ignored files")
+    let kept = try same()
+    expect(kept, "restore moves no HEAD and touches neither the index nor the stash")
+    let freshRun = "refs/ai-illuminati/" + URL(fileURLWithPath: fresh.directory).lastPathComponent
+    let freshA = try git(["show", freshRun + "/start:a.txt"]), freshNew = try git(["show", freshRun + "/start:new.txt"])
+    expect(fresh.directory != backup.directory && freshA == "A-ai" && freshNew == "X", "a fresh backup of the state before the restore is made first")
+    var undo = try WorkspaceBackup.load(fresh.directory)
+    try undo.restore()
+    expect(text("a.txt") == "A-ai" && text("new.txt") == "X" && !fm.fileExists(atPath: repo.appendingPathComponent("notes.txt").path), "the fresh backup's Undo takes the restore back")
+    expect(resolves(run + "/start") && resolves(freshRun + "/end"), "Undo keeps the checkpoints' commits (Git's objects are left alone)")
+    // An older backup's single stash ref reads as its start and goes in the normal sweep with the new refs.
+    let oldID = UUID(), oldRun = "refs/ai-illuminati/" + oldID.uuidString
+    let oldFolder = WorkspaceBackup.base.appendingPathComponent(room.uuidString).appendingPathComponent(oldID.uuidString)
+    try fm.createDirectory(at: oldFolder, withIntermediateDirectories: true)
+    var old = WorkspaceBackup(directory: oldFolder.path, roots: [WorkspaceRoot(path: repo.path, directory: true)], before: [:])
+    old.restored = true; try old.save()
+    _ = try git(["update-ref", oldRun, head])
+    expect(WorkspaceBackup.checkpoints(runID: oldID) == [WorkspaceBackup.Checkpoint(root: repo.path, start: oldRun, end: nil)]
+           && WorkspaceBackup.checkpoints(runID: oldID).first?.untracked == false, "an older single ref is read as the start")
+    WorkspaceBackup.cleanUp(.init(days: 14, perChat: 5))   // both restored: the old one and the fresh backup go
+    expect(!resolves(oldRun) && !fm.fileExists(atPath: oldFolder.path), "the sweep removes an older single ref with its backup")
+    expect(!resolves(freshRun + "/start") && !resolves(freshRun + "/end") && !fm.fileExists(atPath: fresh.directory), "the sweep removes a backup's start and end refs")
+    expect(resolves(run + "/start") && resolves(run + "/end"), "a kept backup keeps its checkpoints")
+    var later = try WorkspaceBackup.begin(WorkspaceBinding(roots: [WorkspaceRoot(path: repo.path, directory: true)], level: .write), room: room, runID: UUID())
+    try write("b.txt", "B1"); try later.finish()
+    WorkspaceBackup.cleanUp(.init(days: 14, perChat: 1))
+    expect(!resolves(run + "/start") && !resolves(run + "/end") && !fm.fileExists(atPath: backup.directory), "past the count, a backup goes with both refs")
+    try WorkspaceBackup.purgeRoom(room)
+    expect(((try? git(["for-each-ref", "refs/ai-illuminati/"])) ?? "x").isEmpty, "deleting the chat removes every checkpoint ref")
+    print("PASS: turn checkpoints (untracked in, ignored out, index/stash/HEAD unchanged, start/end refs, API, old refs), sweep and purge, restore files with a backup first")
 }
 
 // Storage by chat: the paths a chat uses are measured (meetings with their chat), deleted chats' data apart,
@@ -1150,8 +1235,9 @@ do {
     expect(!backup.gitStates.isEmpty, "git state not recorded")
     try FileManager.default.removeItem(at: root.appendingPathComponent("tracked"))
     try backup.finish(); try backup.restore()
-    let restored = try WorkspaceBackup.stamps(binding.roots)
-    expect(restored == backup.before, "git working state and untracked hashes not restored")
+    // Git's objects are left as they are (the checkpoints' commits stay readable); everything else is as before.
+    let restored = WorkspaceBackup.comparable(try WorkspaceBackup.stamps(binding.roots))
+    expect(restored == WorkspaceBackup.comparable(backup.before), "git working state and untracked hashes not restored")
     let inventory = binding.inventory()
     expect(inventory.contains { $0.hasSuffix("/tracked") }, "inventory must use unambiguous full file paths")
     print("PASS: git dirty state, untracked preservation and absolute inventory paths")
@@ -5285,6 +5371,7 @@ runTest("testTodoGoal", testTodoGoal)
 runTest("testDocumentsProject", testDocumentsProject)
 runTest("testWorkTreeLocks", testWorkTreeLocks)
 runTest("testSubTrees", testSubTrees)
+runTest("testCopySetup", testCopySetup)
 runTest("testDelegate", testDelegate)
 runTest("testSubRoomScreens", testSubRoomScreens)
 runTest("testDisconnectProjectFolder", testDisconnectProjectFolder)

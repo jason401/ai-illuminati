@@ -12,9 +12,14 @@ import AIWorkspace
 // says why, and only a merge the app itself has just started is aborted. The one exception is the user's own Discard.
 public enum SubWork {
     // One sub-room's work tree: its folder, its local branch sub/<split>/<n> and the main HEAD it started from.
+    // `setupNote`: what the copy's preparation (CopySetup) left the agent to be told: a failed worktreeSetup with its log
+    // tail, .worktreeinclude entries refused. nil: it went well or there was nothing to do.
     public struct Tree: Codable, Equatable {
         public var path: String, branch: String, base: String
-        public init(path: String, branch: String, base: String) { self.path = path; self.branch = branch; self.base = base }
+        public var setupNote: String?
+        public init(path: String, branch: String, base: String, setupNote: String? = nil) {
+            self.path = path; self.branch = branch; self.base = base; self.setupNote = setupNote
+        }
     }
     // What a merge found: `merged` is the new main HEAD (nil: conflicts, nothing merged), `conflicts` the files the check
     // found against `head` (the main HEAD it checked), `outside` the changed files outside the sub-room's owned ones (a warning).
@@ -74,12 +79,14 @@ public enum SubWork {
     // A new work tree for sub-room n of a split, on branch sub/<split>/<n> from the main HEAD. Only from a clean main work
     // tree (the start must be exactly what is committed). The caller holds the main work tree (its turn).
     // `allowDirty` (a blank room's agent): also while main has uncommitted changes; the coordinator is told they are not in the copy.
+    // The one path every agent copy is made by (blank rooms, sub-rooms, coordinator steps): once made, outside the refs lock,
+    // CopySetup brings in .worktreeinclude's files and runs worktreeSetup; its problems come back in `setupNote`.
     public static func create(_ binding: ProjectBinding, split: String, n: Int, allowDirty: Bool = false, token: DebateCancellation? = nil) throws -> Tree {
         guard split.range(of: "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$", options: .regularExpression) != nil, (1...9).contains(n) else {
             throw ProjectError.make("Invalid split id or sub-room number.")
         }
         let common = try project(binding), path = folder(common: common, split: split, n: n), name = branch(split: split, n: n)
-        return try ProjectWork.withRefs(binding.root, token: token) {
+        var tree = try ProjectWork.withRefs(binding.root, token: token) {
             if !allowDirty {
                 try clean(binding.root, token, "메인 작업 폴더에 커밋하지 않은 변경이 있어 나누지 않았어요. 먼저 커밋해 주세요.",
                           "The main work tree has uncommitted changes; commit them before splitting.")
@@ -91,6 +98,8 @@ public enum SubWork {
             _ = try git(["worktree", "add", "-b", name, path, base], binding.root, token, timeout: 300)
             return Tree(path: URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path, branch: name, base: base)
         }
+        tree.setupNote = CopySetup.prepare(main: binding.root, copy: tree.path, token: token).note
+        return tree
     }
 
     // Removes the work tree and its branch, only once its work is in the main HEAD and pushed (the remote-tracking ref of the

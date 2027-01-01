@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from check_module_dependencies import code_only, module_swift_files  # noqa: E402
+from check_module_dependencies import code_only, module_dirs, module_swift_files  # noqa: E402
 from model_access import model_report  # noqa: E402
 from affected_tests import check as test_map_problems  # noqa: E402
 
@@ -39,7 +39,7 @@ warnings, failures = [], []
 
 
 def modules():
-    return sorted(p.name for p in MODULES.iterdir() if p.is_dir())
+    return [p.name for p in module_dirs(MODULES)]
 
 
 def contract(name):
@@ -385,7 +385,7 @@ def measure_sizes(root):
     """Lines per file, and each module's share of all module lines (reported only; no module cap)."""
     app_dir, mod_root = root / "app/macos", root / "app/modules"
     app_files = [p for p in app_dir.glob("*.swift") if p.is_file()] if app_dir.is_dir() else []
-    mod_files = ([p for d in sorted(mod_root.iterdir()) if d.is_dir() for p in module_swift_files(d)]
+    mod_files = ([p for d in module_dirs(mod_root) for p in module_swift_files(d)]
                  if mod_root.is_dir() else [])
     files = {str(p.relative_to(root)): len(p.read_text().splitlines()) for p in sorted(app_files + mod_files)}
     lines = {}

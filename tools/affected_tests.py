@@ -9,6 +9,8 @@ import re
 import sys
 from pathlib import Path
 
+from check_module_dependencies import module_dirs
+
 ROOT = Path(__file__).resolve().parents[1]
 MAP = "tools/test_map.txt"
 MODE2 = "tools/tests/mode2.swift"
@@ -33,7 +35,7 @@ def text(rel):
 
 
 def modules():
-    return sorted(p.name for p in (ROOT / "app/modules").iterdir() if p.is_dir())
+    return [p.name for p in module_dirs(ROOT / "app/modules")]
 
 
 def contract_file(name):

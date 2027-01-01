@@ -69,6 +69,11 @@ def imports(source):
     return set(re.findall(pattern, code_only(source)))
 
 
+def module_dirs(mod_root):
+    """Match the build's directory glob, which skips dot-prefixed entries."""
+    return sorted(p for p in mod_root.iterdir() if not p.name.startswith(".") and p.is_dir())
+
+
 def module_swift_files(folder):
     """Swift source files under a module folder, skipping dot-prefixed hidden entries like zsh **/*.swift."""
     if not folder.is_dir():
@@ -82,7 +87,7 @@ def module_swift_files(folder):
 def check(root):
     errors, graph = [], {}
     modules = root / "app/modules"
-    found = {p.name for p in modules.iterdir() if p.is_dir()}
+    found = {p.name for p in module_dirs(modules)}
     if found != set(ALLOWED):
         errors.append(f"module map differs: {sorted(found ^ set(ALLOWED))}")
     for name in sorted(found):

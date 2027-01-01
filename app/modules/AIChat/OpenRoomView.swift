@@ -189,7 +189,7 @@ private struct OrderReviews: View {
 // and finished copy orders still to decide. For reused copies the latest order owns the buttons. Decided ones (merged,
 // discarded, already in main: OpenRooms.tidyCopies) fold into 기록; a failed one with work left comes first, marked.
 struct OpenRoomDock: View {
-    let discussion: Discussion
+    @ObservedObject var discussion: Discussion   // Switching chats alone doesn't change OpenRooms.
     @ObservedObject var rooms: OpenRooms
     @ObservedObject private var layout = ChatLayout.shared
     static let rowHeight: CGFloat = 64, recordHeight: CGFloat = 24
@@ -243,11 +243,11 @@ struct OpenRoomDock: View {
                                 ScrollView { list }.frame(height: layout.ordersMost)
                             } else { list }
                         }
-                        .id(chat.id)
                         .font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
                         .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10)).padding(.bottom, 2)
                     }
                 }
+                .id(chat.id)   // Order numbers can repeat across projects.
             }
         }
         .onAppear { rooms.load(coordinator: chat.id); rooms.tidyCopies(coordinator: chat.id) }

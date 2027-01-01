@@ -398,14 +398,26 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     let emptyResp = call("GET", "/api/chat/\(coordinator.id.uuidString)", nil).1
     expect((emptyResp["orders"] as? [Row])?.isEmpty == true, "phone orders: coordinator with no open orders returns []")
 
+    // Another project can reuse the same order numbers. Its response and cached sheet belong to its own chat.
+    let otherProject = ProjectBinding(root: "", common: "", remote: "", remoteURL: "", kind: "folderless", id: ProjectBinding.newID())
+    var other = Conversation(title: "Cats", workspace: WorkspaceBinding(roots: [], project: otherProject))
+    other.coordinatorOf = otherProject.groupKey
+    chat.conversations.append(other)
+    let otherStore = chat.openRooms.store(otherProject.groupKey)
+    defer { try? otherStore.update { $0.orders = [] } }
+    let cat = RoomOrder(id: 13, room: UUID(), coordinator: other.id, text: "Cat animation", slots: [], state: .running)
+    try! otherStore.update { $0.orders = [cat] }
+    let otherResp = call("GET", "/api/chat/\(other.id.uuidString)", nil).1
+    expect((otherResp["orders"] as? [Row])?.compactMap { $0["prompt"] as? String } == [cat.text], "phone orders: separate project")
+
     // 4) RemotePage smoke test at iPhone 15 Pro dimensions (393x852).
     let payload = String(decoding: try! JSONSerialization.data(withJSONObject: [
-        listData, regular.1, coordResp.1, manyResp, emptyResp, emptyRoomResp.1, r9Resp.1, r9Updated, badRoom.1,
+        listData, regular.1, coordResp.1, manyResp, emptyResp, emptyRoomResp.1, r9Resp.1, r9Updated, badRoom.1, otherResp,
     ]), as: UTF8.self)
     let wantSubJSON = String(decoding: try! JSONEncoder().encode(wantSub), as: UTF8.self)
     let results = exerciseRemotePage(html, """
         (async () => {
-        const [listData, regularData, sixData, manyData, emptyData, emptyRoomData, r9Data, r9NextData, badRoomData] = \(payload);
+        const [listData, regularData, sixData, manyData, emptyData, emptyRoomData, r9Data, r9NextData, badRoomData, cats] = \(payload);
         let r9Calls = 0, roomCalls = [];
         api = async path => {
           roomCalls.push(path);
@@ -413,6 +425,7 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
           if (path === '/api/chat/' + sixData.id + '/room/R14') return emptyRoomData;
           if (path === '/api/chat/' + sixData.id + '/room/R99') { const e = new Error(badRoomData.error); e.status = 404; throw e; }
           if (path.startsWith('/api/chat/' + sixData.id)) return sixData;
+          if (path.startsWith('/api/chat/' + cats.id)) return cats;
           return {};
         };
         const wait = () => new Promise(r => setTimeout(r, 20));
@@ -508,14 +521,24 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
         draw(emptyData);
         const closedOnEmpty = !sheetOpen && bar.classList.contains('hidden');
 
+        draw(sixData);
+        bar.click();
+        cache[cats.id] = cats;
+        location.hash = '#c=' + cats.id;
+        route();
+        const switched = !sheetOpen && bar.textContent.includes(ordersSummary(cats.orders));
+        bar.click();
+        const catRows = $('sheetBody').querySelectorAll('.osheet .orow');
+        const catsOnly = catRows.length === 1 && catRows[0].textContent.includes('Cat animation');
+
         window.webkit.messageHandlers.testPage.postMessage([
           listSub, hiddenForRegular, barShown, sheetOk && deletedNonTappable, capped, keptScroll,
-          roomOpened, readOnlyOnly, pollRefreshed, backToOrders && emptyRoomOk, errRoomOk, closedRoom && closedOnEmpty
+          roomOpened, readOnlyOnly, pollRefreshed, backToOrders && emptyRoomOk, errRoomOk, closedRoom && closedOnEmpty, switched && catsOnly
         ]);
         })();
         """, width: 393, height: 852)
-    expect(results == Array(repeating: true, count: 12),
-           "phone orders/room page: list subtitle, hidden, bar, rows, 60vh scroll, keep scroll, room md+bottom, read-only, poll refresh, back+empty, 404 error, close: \(String(describing: results))")
+    expect(results == Array(repeating: true, count: 13),
+           "phone orders/room page: list subtitle, hidden, bar, rows, 60vh scroll, keep scroll, room md+bottom, read-only, poll refresh, back+empty, 404 error, close, project switch: \(String(describing: results))")
 }
 
 private func testRemoteComposerKeys(_ html: String) {

@@ -2,8 +2,65 @@ import Cocoa
 import SwiftUI
 import AIAccounts
 import AILocalization
+import AIWorkspace
 @testable import AIProjects
 @testable import AIChat
+
+// Like ChatView, the parent redraws when the selection changes. Keep the same dock mounted.
+private struct DockHost: View {
+    @ObservedObject var discussion: Discussion
+    var body: some View {
+        if discussion.current.coordinatorOf != nil {
+            OpenRoomDock(discussion: discussion, rooms: discussion.openRooms)
+        }
+    }
+}
+
+private func checkDockSwitch(_ folded: CGFloat) {
+    let discussion = Discussion(model: AppModel()), rooms = discussion.openRooms
+    func coordinator(_ name: String, copy: Bool) -> UUID {
+        let project = ProjectBinding(root: "", common: "", remote: "", remoteURL: "", kind: "folderless", id: ProjectBinding.newID())
+        var chat = Conversation(title: name, workspace: WorkspaceBinding(roots: [], project: project))
+        chat.coordinatorOf = project.groupKey
+        chat.turns = [ChatTurn(question: name)]
+        discussion.conversations.append(chat)
+        var first = RoomOrder(id: 1, room: UUID(), coordinator: chat.id, text: name, slots: [])
+        first.state = .running
+        var second = RoomOrder(id: 2, room: first.room, coordinator: chat.id, text: name + " follow-up", slots: [])
+        if copy {
+            second.state = .done
+            second.runs = [.init(state: .done, branch: "copy/2")]
+        } else { second.after = [1] }
+        try! rooms.store(project.groupKey).update { $0.orders = [first, second] }
+        return chat.id
+    }
+    let cats = coordinator("Cats", copy: true), app = coordinator("Illuminati", copy: false)
+    discussion.open(cats)
+    let host = NSHostingView(rootView: DockHost(discussion: discussion).frame(width: 700))
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    func height() -> CGFloat {
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        return host.fittingSize.height
+    }
+    let withCopy = height()
+    precondition(withCopy > folded)
+    precondition(rooms.shownActivity.coordinators[cats]?.orders == 1 && rooms.shownActivity.coordinators[app]?.orders == 2)
+    discussion.open(app)
+    let withoutCopy = height()
+    precondition(withoutCopy == folded, "previous project's copy review stayed in the dock: \(withoutCopy) vs \(folded)")
+    OrderDockFold.shared.toggle(app)
+    defer { OrderDockFold.shared.toggle(app) }
+    let twoRows = height()
+    precondition(twoRows > withCopy)
+    discussion.open(cats)
+    precondition(height() == withCopy, "switching back should restore the folded dock and copy review")
+    discussion.open(app)
+    precondition(height() == twoRows, "the new chat should show its two expanded orders immediately")
+    print("PASS: switching coordinators refreshes orders and copy review independently of order changes")
+}
 
 // Screens that hold still must not redraw themselves. A TODO report card once set its @Published flag on every
 // redraw (the same value), which redrew it again: the app sat at 100% CPU and stopped answering (2026-11-14).
@@ -237,6 +294,7 @@ import AILocalization
     precondition(most == 240 && unfolded >= most && unfolded < most + 60, "unfolded: scrolls inside \(most) (\(unfolded))")
     precondition(OrderDockRows.summary(dockRows) == L("지시 10 · 실행 3 · 대기 7", "Orders 10 · running 3 · waiting 7"))
     print("PASS: the orders dock folds to one line and scrolls 10 orders inside 35% of the chat")
+    checkDockSwitch(folded)
 
     // Settings > Skills & Memory > Manage skills (SkillsWindow.swift): the window shows and holds still, its toggle and
     // turn-all buttons reach the stores, and a skill turned off leaves the [Skills] list the AIs get.

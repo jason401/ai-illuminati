@@ -27,6 +27,13 @@ public enum ProjectProcess {
     public static func run(_ executable: String, _ args: [String], cwd: String, token: DebateCancellation? = nil,
                     deadline: Date = Date().addingTimeInterval(60), guarded: Bool = false, extra: [String: String] = [:],
                     onLine: ((String) -> Void)? = nil) throws -> Reply {
+        try runCommand(executable, args, cwd: cwd, token: token, deadline: deadline, guarded: guarded, extra: extra, onLine: onLine)
+    }
+
+    // Binary protocols need stdout alone, before the text capture limit. The reader drains it even on parse errors.
+    private static func runCommand(_ executable: String, _ args: [String], cwd: String, token: DebateCancellation?,
+                                   deadline: Date, guarded: Bool = false, extra: [String: String],
+                                   onLine: ((String) -> Void)? = nil, stdout: ((Data) -> Void)? = nil) throws -> Reply {
         if token?.isCancelled == true { throw ProjectError.make("Project operation cancelled.") }
         let p = Process(), out = Pipe(), err = Pipe(), lock = NSLock(), done = DispatchGroup()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -46,6 +53,7 @@ public enum ProjectProcess {
                 while true {
                     let data = pipe.fileHandleForReading.availableData
                     if data.isEmpty { break }
+                    if pipe === out, let stdout { stdout(data); continue }
                     lock.lock(); captured.append(data.prefix(max(0, 240_000 - captured.count))); lock.unlock()
                     guard let onLine else { continue }
                     partial.append(data)
@@ -85,9 +93,10 @@ public enum ProjectProcess {
         return reply.output.trimmingCharacters(in: .newlines)
     }
     // The same command with its exit status, for Git answers that use it (merge-tree's 1 = conflicts, is-ancestor's 1 = no).
-    static func gitReply(_ args: [String], root: String, token: DebateCancellation? = nil, timeout: TimeInterval = 60) throws -> Reply {
-        try run("/usr/bin/git", ["--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false"] + args,
-                cwd: root, token: token, deadline: Date().addingTimeInterval(timeout))
+    static func gitReply(_ args: [String], root: String, token: DebateCancellation? = nil, timeout: TimeInterval = 60,
+                         extra: [String: String] = [:], stdout: ((Data) -> Void)? = nil) throws -> Reply {
+        try runCommand("/usr/bin/git", ["--literal-pathspecs", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false"] + args,
+                       cwd: root, token: token, deadline: Date().addingTimeInterval(timeout), extra: extra, stdout: stdout)
     }
     public static func inspect(_ path: String) throws -> ProjectBinding {
         let root = try git(["rev-parse", "--show-toplevel"], root: path)

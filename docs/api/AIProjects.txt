@@ -161,6 +161,46 @@ CoordinatorTurnEnd.none | case none
 CoordinatorTurnEnd.stopped(byUser:) | case stopped(byUser: Bool)
 CoordinatorTurnEnd.text(_:) | case text(String)
 CoordinatorTurnEnd.usageLimit | case usageLimit
+DiffFile | struct DiffFile
+DiffFile.Status | enum Status
+DiffFile.Status.added | case added
+DiffFile.Status.deleted | case deleted
+DiffFile.Status.init(rawValue:) | init?(rawValue: String)
+DiffFile.Status.modified | case modified
+DiffFile.Status.renamed | case renamed
+DiffFile.added | let added: Int
+DiffFile.binary | let binary: Bool
+DiffFile.hunks | var hunks: [DiffHunk] { get }
+DiffFile.oldPath | let oldPath: String?
+DiffFile.path | let path: String
+DiffFile.removed | let removed: Int
+DiffFile.status | let status: DiffFile.Status
+DiffFile.truncated | var truncated: Bool { get }
+DiffHunk | struct DiffHunk
+DiffHunk.header | let header: String
+DiffHunk.lines | var lines: [DiffLine] { get }
+DiffHunk.newCount | let newCount: Int
+DiffHunk.newStart | let newStart: Int
+DiffHunk.oldCount | let oldCount: Int
+DiffHunk.oldStart | let oldStart: Int
+DiffLine | struct DiffLine
+DiffLine.Kind | enum Kind
+DiffLine.Kind.add | case add
+DiffLine.Kind.context | case context
+DiffLine.Kind.del | case del
+DiffLine.kind | let kind: DiffLine.Kind
+DiffLine.newLine | let newLine: Int?
+DiffLine.oldLine | let oldLine: Int?
+DiffLine.text | let text: String
+DiffSource | enum DiffSource
+DiffSource.commit(_:) | case commit(String)
+DiffSource.init(from:) | init(from decoder: any Decoder) throws
+DiffSource.orderRun(base:) | case orderRun(base: String)
+DiffSource.range(_:_:) | case range(String, String)
+DiffSource.subRoom(base:branch:) | case subRoom(base: String, branch: String)
+DiffSource.turn(start:end:) | case turn(start: String, end: String? = nil)
+DiffSource.twoTurns(_:_:) | case twoTurns(String, String)
+DiffSource.workingTree | case workingTree
 GitLink | final class GitLink
 GitLink.active | var active: Bool { get }
 GitLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]
@@ -686,6 +726,11 @@ ProjectWork.release(_:notify:) | static func release(_ paths: [String], notify: 
 ProjectWork.revokeTools | static var revokeTools: (UUID) -> Void { get set }
 ProjectWork.run(for:) | static func run(for context: ToolContext) -> ProjectRun?
 ProjectWork.workBinding(_:project:chatFolder:run:editable:) | static func workBinding(_ binding: WorkspaceBinding, project: ProjectBinding, chatFolder: String, run: ProjectRun, editable: [String] = []) -> WorkspaceBinding
+ReviewDiff | struct ReviewDiff
+ReviewDiff.files | let files: [DiffFile]
+ReviewDiff.load(_:root:paths:) | static func load(_ source: DiffSource, root: String, paths: [String] = []) throws -> ReviewDiff
+ReviewDiff.patch(limit:) | func patch(limit: Int) -> String
+ReviewDiff.stat | var stat: String { get }
 RunMode | enum RunMode
 RunMode.aiThenPark | case aiThenPark
 RunMode.auto | case auto

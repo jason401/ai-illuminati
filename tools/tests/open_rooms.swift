@@ -114,7 +114,14 @@ func testOpenRoomRound() {
     expect(r.posts(room.id).map(\.kind) == [.order, .answer, .order, .answer], "the room keeps orders and answers: \(r.posts(room.id).map(\.kind))")
     expect(r.chat.conversation(r.f.room).turns.count == 3, "no other turn in the coordinator chat")
     let diff = r.f.openTurn("look"); _ = diff
-    expect(coordinatorText(r.call("room_diff", ["order": 1])).contains("a.txt"), "room_diff shows the new file")
+    let patch = coordinatorText(r.call("room_diff", ["order": 1]))
+    expect(patch.contains("a.txt") && patch.contains("+edited"), "room_diff shows untracked file content")
+    let stat = coordinatorText(r.call("room_diff", ["order": 1, "mode": "stat"]))
+    expect(stat.contains("a.txt") && stat.contains("+1") && !stat.contains("+edited"), "room_diff stat uses the same untracked files")
+    try! String(repeating: "x", count: 21_000).write(to: r.f.root.appendingPathComponent("large.txt"), atomically: true, encoding: .utf8)
+    let limited = coordinatorText(r.call("room_diff", ["order": 1, "paths": ["large.txt"]]))
+    expect(!limited.contains("+edited") && limited.hasSuffix("\n… (cut; give paths to see the rest)")
+           && limited.prefix(20_000).last == "x", "room_diff filters paths and cuts long output")
     r.f.closeTurn()
 }
 

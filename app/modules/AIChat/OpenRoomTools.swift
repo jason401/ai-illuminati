@@ -198,11 +198,15 @@ public final class OpenRoomTools: ToolProvider {
         var parts: [String] = []
         for run in order.runs {
             guard let base = run.base, let root = run.root else { parts.append("\(run.name): never started."); continue }
-            let args = mode == "log" ? ["log", "--oneline", "--no-color", base + "..HEAD"] : ["diff", "--no-color", "--no-ext-diff", "--no-textconv"] + (mode == "stat" ? ["--stat"] : []) + [base]
-            let out = try ProjectProcess.git(args + (paths.isEmpty ? [] : ["--"] + paths), root: root)
-            let new = mode == "log" ? "" : try ProjectProcess.git(["ls-files", "--others", "--exclude-standard"], root: root)
-            parts.append("\(run.name) in \(run.branch.map { "copy \($0)" } ?? "the main folder") since \(base.prefix(9)):\n" + (out.isEmpty ? "(no changes in tracked files)" : out)
-                         + (new.isEmpty ? "" : "\nNew files not in Git: " + new.split(separator: "\n").prefix(50).joined(separator: ", ")))
+            let out: String
+            if mode == "log" {
+                out = try ProjectProcess.git(["log", "--oneline", "--no-color", base + "..HEAD", "--"] + paths, root: root)
+            } else {
+                let diff = try ReviewDiff.load(.orderRun(base: base), root: root, paths: paths)
+                out = mode == "stat" ? diff.stat : diff.patch(limit: Self.limit)
+            }
+            parts.append("\(run.name) in \(run.branch.map { "copy \($0)" } ?? "the main folder") since \(base.prefix(9)):\n"
+                         + (out.isEmpty ? "(no changes)" : out))
         }
         let text = parts.joined(separator: "\n\n")
         return text.count > Self.limit ? String(text.prefix(Self.limit)) + "\n… (cut; give paths to see the rest)" : text

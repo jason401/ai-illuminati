@@ -80,7 +80,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // Sub-rooms' hidden chats, places in line, join turns and Stop (SplitScheduler.swift); like `scheduler`, only the host has one.
     lazy var splits: SplitScheduler = {
         precondition(!isWorker, "a worker's split calls go to its host")
-        return SplitScheduler(host: self)
+        let splits = SplitScheduler(host: self)
+        splits.reported = { [weak self] in self?.openRooms.merges.partReported($0) }
+        splits.merging = { [weak self] in self?.openRooms.merging ?? [] }
+        return splits
     }()
     // The chats' goals: the next turn after a run, pause, go on, end (GoalScheduler.swift); like `scheduler`, only the host has one.
     lazy var goals: GoalScheduler = {

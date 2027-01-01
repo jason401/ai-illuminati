@@ -1183,7 +1183,12 @@ function inboxSheet(i) {
   if (sheetItem !== i.id && i.todo && i.todo.result) inboxOpen.add('r.' + i.id);   // ⋯ on a result is there to read it
   let body = '';
   if (i.approval) body = approvalBody(i, 'data-approve="' + esc(i.approval) + '"', i.approval);
-  else { if (i.todo) body += todoBody(i); if (i.actions && i.actions.length) body += actionsBody(i); }
+  else {
+    if (i.todo) body += todoBody(i);
+    // Why it waits (a copy the Mac did not merge by itself: the test's last lines), folded like an approval's details.
+    if (i.detail) body += '<details data-open="d.' + esc(i.id) + '"' + (inboxOpen.has('d.' + i.id) ? ' open' : '') + '><summary>' + esc(S.details) + '</summary><pre>' + esc(i.detail) + '</pre></details>';
+    if (i.actions && i.actions.length) body += actionsBody(i);
+  }
   sheetMenu = null; sheetItem = i.id; sheetText = sheetKey(i); sheetStale = false;
   $('sheetBody').innerHTML = '<h3>' + esc(i.name) + '</h3><div class="ssub' + (i.level === 'red' ? ' red' : '') + '">' + esc([i.line, i.time].filter(Boolean).join(' · ')) + '</div>' +
     '<div class="approval sheetcard">' + body + '</div>' +

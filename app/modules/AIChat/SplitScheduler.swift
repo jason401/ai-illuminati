@@ -30,6 +30,10 @@ final class SplitScheduler {
     // Sub-rooms approved but not answering yet, in order: their places are kept from other chats and TODOs.
     var subWaiting: [(room: UUID, question: String)] = []
     var joinWaiting: Set<UUID> = []                  // main rooms whose join turn found no free place yet
+    // A part reported and its turn ended (CopyAutoMerge.partReported), and the copies the app is merging now: the join
+    // turn waits for those. Set by the host Discussion.
+    var reported: (SubRoomLink) -> Void = { _ in }
+    var merging: () -> Set<String> = { [] }
 
     init(host: any SplitSchedulerHost) { self.host = host }
 
@@ -90,6 +94,7 @@ final class SplitScheduler {
                         else { part.state = .failed; part.error = error ?? "The sub-room's turn ended without sub_report." }
                     }
                 }
+                if !stopped { reported(link) }
             }
             checkJoin(link.room)
         } else if stopped {
@@ -129,18 +134,24 @@ final class SplitScheduler {
         _ = host.stop(room: room)
     }
 
-    // Once per split: every part ended (reported, blocked, failed, cancelled), no sub-room answering, the main room not
-    // answering and its AI not told yet (delegate_result). Marked in the record before the turn starts, so a second
-    // report or a restart never adds another; without a free place it is tried again when one frees.
+    // Once per split: every part ended (reported, blocked, failed, cancelled), no sub-room answering, none being merged
+    // by the app (CopyAutoMerge), the main room not answering and its AI not told yet (delegate_result). Marked in the
+    // record before the turn starts, so a second report or a restart never adds another; without a free place it is
+    // tried again when one frees. Parts the app merged count as news: the main room runs the full test and pushes.
     func checkJoin(_ main: UUID) {
         guard let host, host.conversations.contains(where: { $0.id == main }) else { joinWaiting.remove(main); return }
         guard !host.runningRooms.contains(main) else { return }
+        let merging = merging()
         for split in SplitStore.shared.splits(main) where !split.closed && !split.joinAdded && !split.delivered && !split.paused && split.finished {
-            guard split.parts.contains(where: { $0.state != .merged }),
-                  !split.parts.contains(where: { part in host.runningRooms.contains(part.room) || subWaiting.contains { $0.room == part.room } }) else { continue }
+            guard split.parts.contains(where: { part in
+                      if case .autoMerged = part.review { return true }
+                      return part.state != .merged
+                  }),
+                  !split.parts.contains(where: { part in host.runningRooms.contains(part.room) || subWaiting.contains { $0.room == part.room } || part.tree.map { merging.contains($0.path) } == true }) else { continue }
             SplitStore.shared.change(main, split.id) { $0.joinAdded = true }
             let question = L("하위 작업 결과가 도착했어요. 검토해 주세요.", "The sub-rooms' results have arrived. Please review them.")
-            let extra = "[Sub-rooms ended]\n" + split.report() + "\nSummarize the results and leave the copies for the user to merge or discard on their cards. delegate_result gives the same."
+            let extra = "[Sub-rooms ended]\n" + split.report() + "\nSummarize the results. The app merged the parts marked auto-merged into main after their tests passed;"
+                + " the others wait on their cards for the user. Do not merge into main yourself. If main got merges, run the full test, then git_push. delegate_result gives the same."
             if host.startTurn(room: main, question: question, mentioned: [], images: [], forced: .work, extra: extra) != nil {
                 SplitStore.shared.change(main, split.id) { $0.joinAdded = false }
                 joinWaiting.insert(main)

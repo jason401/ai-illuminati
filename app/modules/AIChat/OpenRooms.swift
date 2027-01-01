@@ -38,6 +38,10 @@ final class OpenRooms: ObservableObject {
     static var tidyGap: TimeInterval = 10
     private var tidied: [String: Date] = [:], tidying: Set<String> = []
     private var pushes: NSObjectProtocol?
+    // Copies the app is checking, testing or merging now (CopyAutoMerge): their cards wait, their orders' news too.
+    @Published private(set) var merging: Set<String> = []
+    func setMerging(_ path: String, _ on: Bool) { if on { merging.insert(path) } else { merging.remove(path) } }
+    private(set) lazy var merges = CopyAutoMerge(host: host, rooms: self)
 
     init(host: Discussion) {
         self.host = host
@@ -207,7 +211,9 @@ final class OpenRooms: ObservableObject {
 
     // Posts an order and starts it once what it waits for has ended. Throws only when it cannot be understood or saved.
     @discardableResult
-    func order(_ ask: Ask, room: UUID, coordinator: UUID, batch: UUID? = nil, byUser: Bool = false) throws -> RoomOrder {
+    // `byApp`: the app's own (CopyAutoMerge sending conflicts back): posted by the app, its end tells the coordinator with the
+    // order it fixes.
+    func order(_ ask: Ask, room: UUID, coordinator: UUID, batch: UUID? = nil, byUser: Bool = false, byApp: Bool = false) throws -> RoomOrder {
         guard let host, let store = store(coordinator: coordinator), host.conversations.contains(where: { $0.id == room }) else { throw MaterialReader.error("No such room.") }
         let text = ask.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw MaterialReader.error("An order needs a text.") }
@@ -222,11 +228,12 @@ final class OpenRooms: ObservableObject {
         for n in ask.after where book.order(n) == nil { throw MaterialReader.error("No order #\(n) to wait for.") }
         if case .of(let n) = ask.place, book.order(n) == nil { throw MaterialReader.error("No order #\(n) whose folder to use.") }
         var order = RoomOrder(id: id, room: room, coordinator: coordinator, text: text, slots: slots)
-        order.byUser = byUser; order.told = byUser; order.except = except; order.effort = ask.effort
+        order.byUser = byUser; order.told = byUser || byApp; order.except = except; order.effort = ask.effort
+        if byApp { order.byApp = true }
         order.place = ask.place; order.see = ask.see; order.rounds = max(1, ask.rounds); order.after = ask.after; order.batch = batch
         try store.update { $0.nextOrder = id + 1; $0.orders.append(order) }
         let to = slots.map { s in s.account.flatMap { id in host.model.accounts.first { $0.id == id } }.map(host.label) ?? L("자동", "auto") }.joined(separator: ", ")
-        post(room, RoomPost(kind: .order, by: byUser ? L("나", "You") : "Coordinator", text: text, order: id, to: to))
+        post(room, RoomPost(kind: .order, by: byUser ? L("나", "You") : byApp ? "AI Illuminati" : "Coordinator", text: text, order: id, to: to))
         startReady(store)
         return store.book.order(id) ?? order
     }
@@ -460,6 +467,7 @@ final class OpenRooms: ObservableObject {
         if let order = store.book.order(id), host?.currentID == order.room { opened(room: order.room) }
         if let root = project(coordinator: store.book.order(id)?.coordinator ?? UUID())?.root { readMain(root) }   // an agent may have changed it
         startReady(store)
+        merges.orderEnded(store, id)
         if let coordinator = store.book.order(id)?.coordinator, !news(store, coordinator).isEmpty { wake(coordinator) }
     }
 
@@ -523,11 +531,14 @@ final class OpenRooms: ObservableObject {
 
     // MARK: The coordinator's turns
 
-    // Ended orders it has not read, once every order sent with them has ended too.
+    // Ended orders it has not read, once every order sent with them has ended too, and their copies are no longer being
+    // merged by the app or fixed for it (CopyAutoMerge tells it then, with the merge).
     private func news(_ store: OrderStore, _ coordinator: UUID) -> [RoomOrder] {
         let mine = store.book.orders.filter { $0.coordinator == coordinator }
         return mine.filter { order in
             order.state.ended && !order.told && !mine.contains { !$0.state.ended && $0.batch == order.batch && order.batch != nil }
+                && !order.runs.contains { $0.root.map(merging.contains) == true }
+                && !mine.contains { !$0.state.ended && $0.byApp == true && $0.place == .of(order.id) }
         }
     }
 
@@ -601,6 +612,8 @@ final class OpenRooms: ObservableObject {
         for run in order.runs {
             text += "\n- \(run.name)\(run.branch.map { " (copy: branch \($0))" } ?? "") \(run.state.rawValue)"
             if let error = run.error { text += ": " + OpenRoomBrief.line(error, 600) }
+            if case .autoMerged(let sha) = run.review { text += "; the app merged this copy into main (merge \(sha.prefix(10))) after its test passed; main is not pushed yet" }
+            else if let held = run.held, run.review?.finished != true { text += "; not merged automatically (the user decides on its card): " + OpenRoomBrief.line(held, 400) }
             if let post = posts.first(where: { $0.id == run.post }) { text += ", post #\(post.id):\n" + OpenRoomBrief.cut(post.text, each) }
         }
         return text
@@ -701,7 +714,9 @@ final class OpenRooms: ObservableObject {
         guard !tidying.contains(key), now || tidied[key].map({ date.timeIntervalSince($0) >= Self.tidyGap }) ?? true else { return }
         tidying.insert(key); tidied[key] = date
         let book = store(key).book, conversations = host.conversations
+        // A copy the app is merging now is busy too: its result is recorded by CopyAutoMerge, never as already in main.
         let checks = Self.copyChecks(book, conversations: conversations) { host.runningRooms.contains($0) || SeatRuns.shared.run(seat: $0) != nil }
+            .map { check -> CopyCheck in var check = check; if merging.contains(check.root) { check.busy = true }; return check }
         let ledger = CoordinatorCenter.shared.store(project: key).load()
         let steps = ledger?.pendingOperation == nil ? (ledger?.steps ?? []).filter { $0.state == .done || $0.state == .dropped }.compactMap(\.tree) : []
         // Every copy a record names; a copy being made now has none yet (strays skips young folders, and all of them then).
@@ -728,7 +743,7 @@ final class OpenRooms: ObservableObject {
             for i in book.orders.indices where book.orders[i].state.ended {
                 for j in book.orders[i].runs.indices {
                     let run = book.orders[i].runs[j]
-                    guard run.branch != nil, run.review?.finished != true, let root = run.root, let state = states[root] else { continue }
+                    guard run.branch != nil, run.review?.finished != true, let root = run.root, !merging.contains(root), let state = states[root] else { continue }
                     switch state {
                     case .inMain: book.orders[i].runs[j].review = .alreadyInMain
                     case .superseded(let sha): book.orders[i].runs[j].review = .superseded(sha)

@@ -26,11 +26,14 @@ struct RoomOrder: Codable, Equatable, Identifiable {
         var error: String?
         var review: CopyDecision?
         var begun: Bool?          // its turn was started
+        var held: String?         // why the app did not merge its copy by itself (CopyAutoMerge): the card waits for the user
+        var sentBack: Bool?       // its copy went back to its AI once for conflicts with main; a second time the card stays
     }
     var id: Int
     var room: UUID
     var coordinator: UUID
     var byUser = false
+    var byApp: Bool?              // given by the app itself (CopyAutoMerge: conflicts back to the copy's AI)
     var text: String
     var slots: [Slot]
     var except: [String] = []     // accounts an automatic pick leaves out

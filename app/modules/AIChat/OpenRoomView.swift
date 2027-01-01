@@ -176,7 +176,9 @@ private struct OrderReviews: View {
                     let label = "#\(order.id) · " + run.name
                     let target = DiffTarget(root: tree.path, source: .orderRun(base: tree.base), label: label, order: ref)
                     CopyReview(discussion: discussion, project: project, tree: tree, target: target,
-                               decision: run.review, running: !order.state.ended, name: label)
+                               decision: run.review, running: !order.state.ended, name: label, held: run.held,
+                               merging: discussion.openRooms.merging.contains(tree.path),
+                               source: .order(coordinator: order.coordinator, id: order.id, run: run.id))
                 }
             }
         }
@@ -206,14 +208,22 @@ struct OpenRoomDock: View {
         return (failed + pending.filter { !failedWithWork($0, open: open) }, ended.filter { o in !pending.contains { $0.id == o.id } }.reversed())
     }
 
+    static func recentAutoMerge(_ record: [RoomOrder], now: Date = Date()) -> Bool {
+        record.contains { order in
+            (order.ended ?? order.at) > now.addingTimeInterval(-86_400) && order.runs.contains { if case .autoMerged = $0.review { return true }; return false }
+        }
+    }
+
     var body: some View {
         let chat = discussion.current
         let book = chat.coordinatorOf.flatMap { rooms.books[$0] }
         let orders = book?.orders.filter { $0.coordinator == chat.id } ?? []
         let hasOpen = orders.contains { !$0.state.ended }
         let (copies, record) = Self.copyLists(orders, open: rooms.openCopies)
+        // A copy the app merged by itself in the last day keeps the list, folded, for its Undo.
+        let recent = Self.recentAutoMerge(record)
         Group {
-            if hasOpen || !copies.isEmpty {
+            if hasOpen || !copies.isEmpty || recent {
                 VStack(alignment: .leading, spacing: 4) {
                     if hasOpen {
                         // Each minute, for the minutes a row shows; everything else redraws it when it changes.
@@ -222,8 +232,8 @@ struct OpenRoomDock: View {
                             if !rows.isEmpty { OrderDockCard(discussion: discussion, coordinator: chat.id, rows: rows, orders: orders) }
                         }
                     }
-                    if !copies.isEmpty {
-                        DisclosureGroup(L("완료된 사본 지시 검토", "Review finished copy orders") + " (\(copies.count))") {
+                    if !copies.isEmpty || recent {
+                        DisclosureGroup(copies.isEmpty ? L("끝난 사본 기록", "Finished copies") : L("완료된 사본 지시 검토", "Review finished copy orders") + " (\(copies.count))") {
                             // As the orders dock: as tall as its rows, at most ordersMost, then it scrolls.
                             let list = VStack(alignment: .leading, spacing: 8) {
                                 ForEach(copies) { order in finishedCopyRow(order) }
@@ -249,7 +259,14 @@ struct OpenRoomDock: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(record) { order in
                     let decided = order.runs.compactMap { run in run.branch == nil ? nil : run.review.map { run.name + " · " + $0.label } }
-                    Text("#\(order.id) " + decided.joined(separator: ", ")).foregroundStyle(.secondary).lineLimit(1).help(order.text)
+                    HStack(spacing: 6) {
+                        Text("#\(order.id) " + decided.joined(separator: ", ")).foregroundStyle(.secondary).lineLimit(1).help(order.text)
+                        ForEach(order.runs) { run in
+                            if case .autoMerged(let sha) = run.review {
+                                AutoMergeUndo(discussion: discussion, source: .order(coordinator: order.coordinator, id: order.id, run: run.id), merge: sha)
+                            }
+                        }
+                    }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

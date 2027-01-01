@@ -274,6 +274,13 @@ public enum RemoteChats {
                 row["actions"] = [action("discard", L("버리기", "Discard"), confirm: L("하위 작업을 버릴까요? 합치지 않은 커밋도 같이 지워져요.", "Discard the sub-rooms' work? Commits not merged go with them.")),
                                   action("resume", L("이어하기", "Continue"), primary: true)]
                 return row
+            case .copy(let copy):
+                // A copy the app did not merge by itself (CopyAutoMerge): the reason, and Merge as the card's.
+                var row = entry(copy.id, "yellow", "copy", name: copy.name, line: L("사본 합치기 대기 · ", "Copy waits for merge · ") + (Inbox.line(copy.why) ?? ""),
+                                time: nil, room: chat(copy.room))
+                row["detail"] = copy.why
+                row["actions"] = [action("merge", L("합치기", "Merge"), primary: true, confirm: L("이 사본을 main에 합칠까요? (테스트 없이)", "Merge this copy into main? (without a test)") + "\n" + copy.name)]
+                return row
             case .failed(let room, let name, let text, _):
                 var row = entry(room, "yellow", "failed", name: name, line: L("답변 실패 · ", "Failed · ") + text, time: nil, room: room.uuidString)
                 row["actions"] = [action("dismiss", L("빼기", "Remove")), action("retry", L("다시 시도", "Try again"), primary: true)]
@@ -373,6 +380,7 @@ public enum RemoteChats {
         case (.expired(let r), "again"): return d.askAgain(r, open: false)
         case (.split(let s), "resume"): d.splits.resumeSplit(s.room, s.id); return nil
         case (.split(let s), "discard"): d.splits.discardSplitLater(s.room, s.id); return nil
+        case (.copy(let copy), "merge"): return d.openRooms.merges.merge(copy)
         case (.failed(let room, _, _, _), "dismiss"): d.markSeen(room); return nil
         case (.failed(let room, _, _, _), "retry"): return d.retryAnswer(room)
         case (.job(let room, _, _, _, _), "dismiss"): d.dismissJobFailures(room); return nil

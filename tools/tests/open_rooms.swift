@@ -159,8 +159,8 @@ func testOpenRoomRound() {
     expect(turn == 3 && r.ended(1, 2), "one wake for each batch, none more: \(turn) turns, \(replies)")
     expect(r.leadPrompts.count == 3 && r.leadPrompts[1].contains("Edited a.txt.") && r.leadPrompts[2].contains("Looks right."), "it reads the answers in its next turn")
     let brief = r.leadPrompts.first ?? ""
-    expect(["room_diff. Only the user can merge", "full test (the test command in AGENTS.md)", "before AGENTS.md", "split by file name", "main's last commit"].allSatisfy(brief.contains),
-           "the coordinator's brief suggests the usual order: copy, test, commit, room_diff, merge, full test, push")
+    expect(["room_diff. When a copy order ends, the app itself", "Never have an agent merge into main", "have an agent push it", "before AGENTS.md", "split by file name", "main's last commit"].allSatisfy(brief.contains),
+           "the coordinator's brief suggests the usual order: copy, test, commit, room_diff, the app's merge, push")
     expect(r.prompts(1).count == 1 && r.prompts(2).count == 1 && r.reviews == 0, "each agent ran once and the app added no review")
     expect(r.prompts(1).first?.account == "co-lead" && r.prompts(2).first?.account == "co-reviewer", "named, then anyone but Lead")
     expect(r.prompts(1).first?.prompt.contains("Edit a.txt only.") == true && r.prompts(1).first?.prompt.contains("Run relevant tests") == false, "only the order, not the app's work rules")
@@ -295,6 +295,107 @@ func testOpenRoomCopyTidy() {
            "pushed: the copy and branch went, the backup ref at its tip")
     expect(FileManager.default.fileExists(atPath: second + "/left.txt") && r.rooms.openCopies.contains(second), "the failed copy with real changes stays")
     expect(r.chat.conversation(one.seat!).seatOf?.discarded == true && r.chat.conversation(two.seat!).seatOf?.discarded != true, "only the tidied copy's seat is retired")
+}
+
+// Copies the app merges by itself (docs/WORKTREES.md "Auto merge"): a clean copy merges after its test passes and the
+// coordinator hears it; a failing test, main with uncommitted changes, no test command and the switch off leave the card
+// (the inbox's Merge, also on the phone); conflicts go back to the same AI and merge after its fix; Undo is a revert commit.
+func testCopyAutoMerge() {
+    let r = RoomsFixture("rooms-automerge")
+    defer { r.done(); r.f.model.autoMergeCopies = true }
+    let main = r.f.root.path
+    func file(_ name: String) -> Bool { FileManager.default.fileExists(atPath: main + "/" + name) }
+    func commit(_ name: String, _ text: String, _ context: ToolContext, _ root: URL) -> String {
+        try! text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": [name], "message": name], context: context))
+    }
+    func run(_ id: Int) -> RoomOrder.Run? { r.book.order(id)?.runs.first }
+    func merged(_ id: Int) -> String? { if case .autoMerged(let sha) = run(id)?.review { return sha }; return nil }
+    func settled(_ id: Int) -> Bool { r.rooms.merging.isEmpty && (run(id)?.review != nil || run(id)?.held != nil) }
+    try! #"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["-c","test ! -e fail.txt"]}}}"#.write(toFile: main + "/.ai-illuminati.json", atomically: true, encoding: .utf8)
+    _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Test command"]); _ = r.f.git(["push", "-q", "origin", "main"])
+    // A sub-room's part (CopyAutoMerge.steps): files outside its part refused before anything is touched; inside, merged.
+    let part = try! SubWork.create(r.f.project, split: "P1", n: 1)
+    try! "p\n".write(toFile: part.path + "/p.txt", atomically: true, encoding: .utf8)
+    _ = r.f.git(["add", "p.txt"], at: URL(fileURLWithPath: part.path)); _ = r.f.git(["commit", "-qm", "Part"], at: URL(fileURLWithPath: part.path))
+    var job = CopyAutoMerge.Job(source: .part(SubRoomLink(room: r.f.room, split: "P1", n: 1)), project: r.f.project, tree: part, owned: ["other/"], retried: false)
+    if case .held(let why) = CopyAutoMerge.steps(job) { expect(why.contains("p.txt") && !file("p.txt"), "outside its part: held, nothing merged") } else { expect(false, "outside its part: held") }
+    job.owned = ["p.txt"]
+    if case .merged(let sha) = CopyAutoMerge.steps(job) { expect(file("p.txt") && r.f.git(["rev-parse", "HEAD"]) == sha, "inside its part: merged") } else { expect(false, "inside its part: merged") }
+
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Auto")
+    func order(_ text: String) { var ask = OpenRooms.Ask(); ask.text = text; ask.place = .copy; try! r.rooms.order(ask, room: room, coordinator: r.f.room) }
+
+    // Clean copy, passing test: merged into main, the coordinator told, the card keeps Undo.
+    r.orders[1] = { _, _, context, root in commit("one.txt", "one\n", context, root) }
+    order("Add one.txt and commit.")
+    r.quiet(); r.wait(60) { settled(1) }
+    expect(merged(1) != nil && file("one.txt") && r.f.git(["rev-list", "--parents", "-n", "1", "HEAD"]).split(separator: " ").count == 3,
+           "a clean copy merged after its test: \(String(describing: run(1)))")
+    r.wait { r.leadPrompts.contains { $0.contains("the app merged this copy into main") } }
+    expect(r.leadPrompts.contains { $0.contains("the app merged this copy into main") }, "the coordinator hears the merge with the order's result")
+    r.quiet()
+
+    // A failing test: no merge, the card stays with the reason; Merge from the inbox (Mac panel and phone) still works.
+    r.orders[2] = { _, _, context, root in commit("fail.txt", "fail\n", context, root) }
+    order("Add fail.txt and commit.")
+    r.quiet(); r.wait(60) { settled(2) }
+    expect(run(2)?.review == nil && run(2)?.held != nil && !file("fail.txt"), "test failed: not merged, held: \(String(describing: run(2)?.held))")
+    // Only this coordinator's: chats of earlier tests in this process may have their own.
+    let waiting = Inbox.of(r.chat).check.compactMap { if case .copy(let c) = $0, c.room == r.f.room { return c }; return nil }
+    let phone = RemoteChats.inbox(r.chat).first { $0["kind"] as? String == "copy" && $0["room"] as? String == r.f.room.uuidString }
+    expect(waiting.count == 1 && (phone?["actions"] as? [[String: Any]])?.contains { $0["do"] as? String == "merge" } == true, "in the inbox with Merge, also on the phone: \(waiting.map(\.name)) / \(RemoteChats.inbox(r.chat).map { $0["kind"] ?? "" })")
+    expect(RemoteChats.inboxAction(r.chat, id: waiting[0].id, do: "merge") == nil, "Merge from the inbox starts")
+    r.wait { if case .merged = run(2)?.review { return true }; return false }
+    expect(file("fail.txt") && Inbox.of(r.chat).check.allSatisfy { if case .copy(let c) = $0 { return c.room != r.f.room }; return true }, "merged by hand, out of the inbox")
+    _ = r.f.git(["rm", "-q", "fail.txt"]); _ = r.f.git(["commit", "-qm", "No fail"])
+    r.quiet()
+
+    // Conflicts with main: back to the same AI in the same copy (an order by the app), merged after its fix.
+    r.orders[3] = { _, _, context, root in
+        try! "main\n".write(toFile: main + "/c.txt", atomically: true, encoding: .utf8)
+        _ = try! ProjectProcess.git(["add", "c.txt"], root: main); _ = try! ProjectProcess.git(["commit", "-qm", "Main c"], root: main)
+        return commit("c.txt", "copy\n", context, root)
+    }
+    r.orders[4] = { _, _, context, root in commit("c.txt", "resolved\n", context, root) }
+    order("Add c.txt and commit.")
+    r.quiet(); r.wait(60) { merged(4) != nil && r.rooms.merging.isEmpty }
+    expect(run(3)?.sentBack == true && r.book.order(4)?.byApp == true && r.book.order(4)?.place == .of(3) && run(4)?.account == run(3)?.account
+           && r.posts(room).contains { $0.order == 4 && $0.kind == .order && $0.by == "AI Illuminati" }, "conflicts went back to the same AI: \(r.book.orders.map(\.id))")
+    expect(merged(4) != nil && (try? String(contentsOfFile: main + "/c.txt", encoding: .utf8)) == "resolved\n", "merged after the fix")
+    r.quiet()
+
+    // Main with uncommitted changes: the card stays.
+    try! "x\n".write(toFile: main + "/dirty.txt", atomically: true, encoding: .utf8)
+    r.orders[5] = { _, _, context, root in commit("five.txt", "five\n", context, root) }
+    order("Add five.txt and commit.")
+    r.quiet(); r.wait(60) { settled(5) }
+    expect(run(5)?.review == nil && run(5)?.held != nil && !file("five.txt"), "dirty main: held: \(String(describing: run(5)?.held))")
+    try! FileManager.default.removeItem(atPath: main + "/dirty.txt")
+
+    // No test command: never merged untested.
+    _ = r.f.git(["rm", "-q", ".ai-illuminati.json"]); _ = r.f.git(["commit", "-qm", "No test"])
+    r.orders[6] = { _, _, context, root in commit("six.txt", "six\n", context, root) }
+    order("Add six.txt and commit.")
+    r.quiet(); r.wait(60) { settled(6) }
+    expect(run(6)?.held == SubWork.untestable(r.f.project) && run(6)?.review == nil && !file("six.txt"), "no test command: held")
+
+    // The switch off: the card as before, nothing recorded.
+    r.f.model.autoMergeCopies = false
+    r.orders[7] = { _, _, context, root in commit("seven.txt", "seven\n", context, root) }
+    order("Add seven.txt and commit.")
+    r.quiet(); coordinatorSpin(0.5) { false }
+    expect(run(7)?.review == nil && run(7)?.held == nil && r.rooms.merging.isEmpty && !file("seven.txt"), "switch off: nothing merged or held")
+
+    // Undo: a revert commit on top of main, the card says reverted.
+    let before = r.f.git(["rev-parse", "HEAD"])
+    var undone: String? = "waiting"
+    r.rooms.merges.undo(.order(coordinator: r.f.room, id: 1, run: run(1)!.id), merge: merged(1)!) { undone = $0 }
+    r.wait { undone != "waiting" }
+    expect(undone == nil && !file("one.txt") && r.f.git(["rev-parse", "HEAD^"]) == before && r.f.git(["log", "-1", "--format=%s"]).hasPrefix("Revert"),
+           "Undo made a revert commit: \(String(describing: undone))")
+    if case .reverted = run(1)?.review {} else { expect(false, "the card says reverted: \(String(describing: run(1)?.review))") }
+    print("PASS: copy auto merge (clean copy merged after its test and the coordinator told, failing test / dirty main / no test command / switch off keep the card, inbox and phone Merge, conflicts back to the same AI then merged, Undo as a revert)")
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.

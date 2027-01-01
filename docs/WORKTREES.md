@@ -73,3 +73,34 @@ per 10 s), off the main thread.
   (`~/Library/Application Support/AI Illuminati/…`, e.g. a chat's files folder) that no record names, whose folder is
   over an hour old (a copy being made has no record yet), clean, merged and pushed; same backup first. A work tree
   elsewhere is never touched, nor the main work tree or its branch.
+
+## Auto merge
+
+With Settings → Chat → "사본 작업 자동 합치기" on (the default), the app merges finished copy work into main by itself
+(`CopyAutoMerge` in AIChat, Git steps in `SubWork`). The app runs one fixed sequence; no AI decides any step.
+
+- When: a copy order's run that ended done (`OpenRooms.finish`), and a sub-room part that reported once its turn ended
+  (`SplitScheduler.splitTurnEnded`). A run with a decision already (merged, discarded, changes requested), or a copy another
+  open order will still work in, is left alone. One copy at a time in the app; the repository's locks guard the rest.
+- Checks first: the chat (the coordinator, or the split's main room) is in full auto (the test runs the copy's own code
+  outside the AI's sandbox, which otherwise needs the user's card); no "Request changes" on the copy; the copy has no
+  uncommitted changes; a sub-room changed no file outside its part (`SubWork.outside`); main's `.ai-illuminati.json` has a
+  `test` command (`SubWork.untestable`). A copy with nothing beyond main is left to the tidy.
+- Then the latest main goes into the copy (`SubWork.takeMain`). Conflicts go back once to the same AI in the same copy: a
+  sub-room as `delegate_resync` does, a copy order as a new order given by the app (`place: .of(n)`, posted by
+  "AI Illuminati"); its end tries again. Conflicts a second time: the merge is aborted in the copy and the card stays.
+- The project's `test` command runs in the copy (`SubWork.test`, through `ProjectCommands`: one at a time per repository,
+  the guarded environment), only when the copy's `.ai-illuminati.json` is byte for byte main's.
+- Passed: `SubWork.mergeTested` merges the tested tip into main only onto the main HEAD the copy took in, with the card's
+  Merge checks (main folder free, branch main, clean, no job, the copy clean and unchanged since its test), `--no-ff`.
+  Main moved meanwhile: back to taking main in, once.
+- After the merge the card records `CopyDecision.autoMerged(<merge commit>)` with "되돌리기" (Undo): `SubWork.revertMerge`
+  makes a new commit with `git revert -m 1` on a clean main, aborted if it does not apply; never a reset. The dock keeps its
+  list (folded) for a day after such a merge so Undo stays in reach. Nothing is pushed: the coordinator hears the merge
+  with the order's result (its wake waits while the sequence runs) and has it pushed; a split's main room gets its join
+  turn once no part is being merged. Once pushed, the cleanup above removes the copy.
+- Anything else leaves the card as before, with the reason on it (`RoomOrder.Run.held`, `Split.Part.held`) and an inbox
+  row with Merge, also on the iPhone (`InboxCheck.copy`): unresolved conflicts, a failed test (its output's end), main
+  with uncommitted changes, not on main or busy, no test command, a changed config, not full auto. The switch off: cards
+  as before, nothing recorded. Discard and "restore files to before this turn" stay the user's.
+- Not kept across a restart: a sequence running when the app quits leaves the card without a reason.

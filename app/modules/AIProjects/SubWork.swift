@@ -315,8 +315,9 @@ public enum SubWork {
         try merge(binding, tree, sha: asked, owned: owned, reported: reported, strict: strict, token: token, review: nil)
     }
 
+    // `onto` (auto merge): only onto that main HEAD, on branch main, the copy clean on its branch; else nothing is merged.
     private static func merge(_ binding: ProjectBinding, _ tree: Tree, sha asked: String, owned: [String], reported: Bool,
-                              strict: Bool, token: DebateCancellation?, review: Review?) throws -> Merge {
+                              strict: Bool, token: DebateCancellation?, review: Review?, onto: String? = nil) throws -> Merge {
         _ = try project(binding)
         guard reported else { throw fail("하위방이 아직 보고하지 않았어요.", "The sub-room has not reported yet.") }
         guard asked.range(of: "^[0-9a-f]{7,64}$", options: .regularExpression) != nil else { throw ProjectError.make("Give the reported commit SHA.") }
@@ -337,9 +338,15 @@ public enum SubWork {
                         throw fail("main과 사본의 작업 상태를 확인해 주세요.", "Check the main branch, running jobs and uncommitted copy changes.")
                     }
                 }
+                if onto != nil {
+                    guard try git(["branch", "--show-current"], binding.root, token) == "main" else { throw fail("main 폴더가 main 브랜치가 아니에요.", "The main folder is not on branch main.") }
+                    try clean(tree.path, token, "사본에 커밋하지 않은 변경이 있어요.", "The copy has uncommitted changes.")
+                    guard try git(["branch", "--show-current"], tree.path, token) == tree.branch else { throw ProjectError.make("The copy is not on " + tree.branch) }
+                }
                 try clean(binding.root, token, "메인 작업 폴더에 커밋하지 않은 변경이 있어 합치지 않았어요. 먼저 커밋해 주세요.",
                           "The main work tree has uncommitted changes; commit them before merging.")
                 let head = try git(["rev-parse", "HEAD"], binding.root, token)
+                if let onto, head != onto { return Merge(merged: nil, conflicts: [], outside: [], head: head) }
                 // Only the sub-room's own changes: from where it meets the main HEAD (after a resync, the main it took in).
                 let changed = paths(try git(["diff", "-z", "--name-only", "--no-renames", head + "..." + sha], binding.root, token))
                 let outside = changed.filter { path in !owned.contains { owns($0, path) } }
@@ -445,6 +452,11 @@ public enum SubWork {
     // (it has no pull or switch). Conflict markers stay for the sub-room; returns the conflicted files (empty: merged
     // cleanly or already up to date). The sub-room's tree must be clean and not being written.
     public static func resync(_ binding: ProjectBinding, _ tree: Tree, token: DebateCancellation? = nil) throws -> [String] {
+        try takeMain(binding, tree, token: token).conflicts
+    }
+    // resync, also saying which main HEAD went in (auto merge lands only onto that same HEAD). `keep` false: with conflicts
+    // the merge is aborted, so the copy stays as it was (the conflicts are only reported).
+    public static func takeMain(_ binding: ProjectBinding, _ tree: Tree, keep: Bool = true, token: DebateCancellation? = nil) throws -> (main: String, conflicts: [String]) {
         _ = try project(binding)
         return try holding(tree) {
             try ProjectWork.withRefs(binding.root, token: token) {
@@ -453,14 +465,95 @@ public enum SubWork {
                 guard try git(["branch", "--show-current"], tree.path, token) == tree.branch else { throw ProjectError.make("The sub-room's work tree is not on " + tree.branch) }
                 let main = try git(["rev-parse", "HEAD"], binding.root, token)
                 let result = try started(["merge", "--no-ff", "--no-edit", "-m", "Merge main (\(main.prefix(10))) into \(tree.branch)", main], tree.path, token)
-                if result.status == 0 { return [] }
+                if result.status == 0 { return (main, []) }
                 let conflicts = paths(try git(["diff", "-z", "--name-only", "--diff-filter=U"], tree.path, token))
                 if conflicts.isEmpty {
                     if try merging(tree.path, token) { _ = try? git(["merge", "--abort"], tree.path, token) }
                     throw ProjectError.make(L("최신 메인을 넣다가 예상과 달리 실패해 방금 시작한 merge만 되돌렸어요: ", "Merging main into the sub-room failed unexpectedly; only that merge was aborted: ") + result.output)
                 }
-                return conflicts
+                if !keep, try merging(tree.path, token) { _ = try? git(["merge", "--abort"], tree.path, token) }
+                return (main, conflicts)
             }
+        }
+    }
+
+    // MARK: Auto merge (docs/WORKTREES.md "Auto merge"): the app's fixed steps for a finished copy, no AI in between.
+
+    // Files the copy changed since it meets main (main...tip) outside `owned` (paths, folders or globs).
+    public static func outside(_ binding: ProjectBinding, _ tree: Tree, owned: [String]) throws -> [String] {
+        _ = try project(binding)
+        let changed = paths(try git(["diff", "-z", "--name-only", "--no-renames", "HEAD...refs/heads/" + tree.branch], binding.root, nil))
+        return changed.filter { path in !owned.contains { owns($0, path) } }
+    }
+
+    // The project's `test` command run in the copy, as project_run runs it (ProjectCommands: one at a time per repository,
+    // the guarded environment). Only when the copy's .ai-illuminati.json is byte for byte main's: a copy never picks the
+    // command the app runs for it. `none`: it could not run (no command, a changed config); `failed`: the output's end.
+    public enum CopyTest: Equatable { case passed, failed(String), none(String) }
+    // Why the project cannot test a copy at all (no `test` in main's .ai-illuminati.json); nil: it has one. Checked before
+    // anything touches the copy.
+    public static func untestable(_ binding: ProjectBinding) -> String? {
+        let why = L("프로젝트에 테스트 명령(.ai-illuminati.json의 test)이 없어요.", "The project has no test command (test in .ai-illuminati.json).")
+        guard let data = FileManager.default.contents(atPath: binding.root + "/.ai-illuminati.json"), data.count < 64_000,
+              let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let commands = config["commands"] as? [String: Any],
+              let test = commands["test"] as? [String: Any], (test["executable"] as? String)?.hasPrefix("/") == true, test["args"] is [String] else { return why }
+        return nil
+    }
+    public static func test(_ binding: ProjectBinding, _ tree: Tree, token: DebateCancellation? = nil, timeout: TimeInterval = 2700) -> CopyTest {
+        let name = ".ai-illuminati.json"
+        guard let mine = FileManager.default.contents(atPath: binding.root + "/" + name) else {
+            return .none(L("프로젝트에 테스트 명령(.ai-illuminati.json의 test)이 없어요.", "The project has no test command (test in .ai-illuminati.json)."))
+        }
+        guard FileManager.default.contents(atPath: tree.path + "/" + name) == mine else {
+            return .none(L("사본이 .ai-illuminati.json을 바꿔서 자동으로 테스트하지 않았어요.", "The copy changed .ai-illuminati.json, so it was not tested automatically."))
+        }
+        let prepared: ProjectCommands.Prepared
+        do { prepared = try ProjectCommands.prepare("test", root: tree.path) }
+        catch { return .none(L("프로젝트에 테스트 명령(.ai-illuminati.json의 test)이 없어요.", "The project has no test command (test in .ai-illuminati.json).")) }
+        do {
+            let reply = try ProjectCommands.run(prepared, token: token, deadline: Date().addingTimeInterval(timeout), guarded: true)
+            return reply.status == 0 ? .passed : .failed(String(reply.output.suffix(1500)))
+        } catch { return .failed(error.localizedDescription) }
+    }
+
+    // Merges a tested copy into main: its branch tip still `tip` (what was tested; else it throws), only onto `main` (the
+    // main HEAD takeMain put into it); nil: main moved since. As mergeReviewed: the main work tree held, on branch main,
+    // clean, no job in it, the copy clean on its branch and not written, inside the refs lock. The tip then descends from main, so it cannot conflict; --no-ff keeps one merge
+    // commit that revert can take back. Returns that commit.
+    public static func mergeTested(_ binding: ProjectBinding, _ tree: Tree, tip tested: String, main: String, owned: [String], strict: Bool) throws -> String? {
+        _ = try project(binding)
+        let held: [String]
+        do { held = try ProjectWork.acquire(WorkspaceBinding(roots: binding.linkedRoots, level: .execute)) }
+        catch where ProjectWork.isBusy(error.localizedDescription) { throw fail("다른 작업이 main 폴더를 쓰고 있어요.", "Another job is writing the main folder.") }
+        defer { ProjectWork.release(held) }
+        if JobLink.shared.working(in: binding.root) || JobLink.shared.working(in: tree.path) { throw fail("main이나 사본에서 작업이 돌고 있어요.", "A job is running in main or in the copy.") }
+        let tip = try git(["rev-parse", "--verify", "refs/heads/" + tree.branch + "^{commit}"], binding.root, nil)
+        guard tip == tested else { throw fail("테스트하는 동안 사본이 바뀌었어요.", "The copy changed while it was tested.") }
+        guard try isAncestor(main, tip, binding.root, nil) else { return nil }
+        return try merge(binding, tree, sha: tip, owned: owned, reported: true, strict: strict, token: nil, review: nil, onto: main).merged
+    }
+
+    // "Undo" on an auto-merged card: a new commit that takes the merge back (`git revert -m 1`), never a reset. Only on
+    // branch main, clean, with the merge in its history; a revert that does not apply cleanly is aborted. Returns it.
+    public static func revertMerge(_ binding: ProjectBinding, _ merge: String) throws -> String {
+        _ = try project(binding)
+        guard merge.range(of: "^[0-9a-f]{7,64}$", options: .regularExpression) != nil else { throw ProjectError.make("Give the merge commit.") }
+        let held = try ProjectWork.acquire(WorkspaceBinding(roots: binding.linkedRoots, level: .execute))
+        defer { ProjectWork.release(held) }
+        if JobLink.shared.working(in: binding.root) { throw fail("main에서 작업이 돌고 있어요.", "A job is running in main.") }
+        return try ProjectWork.withRefs(binding.root) {
+            guard try git(["branch", "--show-current"], binding.root, nil) == "main" else { throw fail("main 폴더가 main 브랜치가 아니에요.", "The main folder is not on branch main.") }
+            try clean(binding.root, nil, "main 폴더에 커밋하지 않은 변경이 있어 되돌리지 않았어요.", "The main folder has uncommitted changes; nothing was reverted.")
+            guard try isAncestor(merge, "HEAD", binding.root, nil),
+                  try git(["rev-list", "--parents", "-n", "1", merge], binding.root, nil).split(separator: " ").count == 3 else {
+                throw fail("그 합치기 커밋이 main에 없어요.", "That merge commit is not in main.")
+            }
+            let result = try reply(["revert", "-m", "1", "--no-edit", merge], binding.root, nil)
+            if result.status != 0 {
+                if try reply(["rev-parse", "-q", "--verify", "REVERT_HEAD"], binding.root, nil).status == 0 { _ = try? git(["revert", "--abort"], binding.root, nil) }
+                throw ProjectError.make(L("되돌리기가 main의 뒤 변경과 겹쳐서 하지 않았어요: ", "The revert conflicts with later changes in main; nothing was changed: ") + result.output)
+            }
+            return try git(["rev-parse", "HEAD"], binding.root, nil)
         }
     }
 }

@@ -3499,6 +3499,82 @@ func testCopyTidy() {
     print("PASS: copy tidy (in main, superseded by main's files or a later main commit, backup ref first, pushed main only, hand-made only inside the app's folder, Git errors change nothing)")
 }
 
+// Auto merge's Git steps (docs/WORKTREES.md "Auto merge"): no test command, main into the copy, the project's test in the
+// copy (main's config only), the merge only onto the tested main and tip, the main folder's checks, and Undo as a revert.
+func testAutoMergeGit() {
+    let base = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("automerge-fixture-" + UUID().uuidString).resolvingSymlinksInPath()
+    let root = base.appendingPathComponent("repo")
+    try! FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    func git(_ args: [String], at folder: String) -> String { try! ProjectProcess.git(args, root: folder) }
+    func write(_ text: String, _ name: String, in folder: String) { try! text.write(toFile: folder + "/" + name, atomically: true, encoding: .utf8) }
+    func commit(_ folder: String, _ message: String) { _ = git(["add", "-A"], at: folder); _ = git(["commit", "-q", "-m", message], at: folder) }
+    let origin = base.appendingPathComponent("origin.git")
+    _ = git(["init", "--bare", origin.path], at: base.path); _ = git(["init", "-b", "main", root.path], at: base.path)
+    let main = root.path
+    _ = git(["config", "user.name", "Fixture"], at: main); _ = git(["config", "user.email", "fixture@example.invalid"], at: main)
+    _ = git(["remote", "add", "origin", origin.path], at: main)
+    write("a\n", "a.txt", in: main); commit(main, "First")
+    _ = git(["push", "-q", "-u", "origin", "main"], at: main)
+    let binding = try! ProjectProcess.inspect(main)
+    expect(SubWork.untestable(binding) != nil, "no .ai-illuminati.json: no test command")
+    // The test fails while fail.txt is there.
+    write(#"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["-c","test ! -e fail.txt"]}}}"#, ".ai-illuminati.json", in: main)
+    commit(main, "Config")
+    expect(SubWork.untestable(binding) == nil, "a test command")
+
+    let copy = try! SubWork.create(binding, split: "A1", n: 1)
+    write("work\n", "w.txt", in: copy.path); commit(copy.path, "Work")
+    write("main\n", "m.txt", in: main); commit(main, "Main moves")
+    let (taken, conflicts) = try! SubWork.takeMain(binding, copy)
+    expect(conflicts.isEmpty && taken == git(["rev-parse", "HEAD"], at: main) && FileManager.default.fileExists(atPath: copy.path + "/m.txt"), "main went into the copy")
+    expect(SubWork.test(binding, copy) == .passed, "the project's test passes in the copy")
+    let tip = git(["rev-parse", "HEAD"], at: copy.path)
+    write("x\n", "dirty.txt", in: main)
+    expect((try? SubWork.mergeTested(binding, copy, tip: tip, main: taken, owned: [], strict: false)) == nil && !FileManager.default.fileExists(atPath: main + "/w.txt"),
+           "main with uncommitted changes: refused, nothing merged")
+    try! FileManager.default.removeItem(atPath: main + "/dirty.txt")
+    _ = git(["switch", "-q", "-c", "side"], at: main)
+    expect((try? SubWork.mergeTested(binding, copy, tip: tip, main: taken, owned: [], strict: false)) == nil, "main folder not on main: refused")
+    _ = git(["switch", "-q", "main"], at: main)
+    expect((try? SubWork.mergeTested(binding, copy, tip: "0000000", main: taken, owned: [], strict: false)) == nil, "the copy moved since its test: refused")
+    let merge = try! SubWork.mergeTested(binding, copy, tip: tip, main: taken, owned: [], strict: false)
+    expect(merge == git(["rev-parse", "HEAD"], at: main) && git(["rev-list", "--parents", "-n", "1", "HEAD"], at: main).split(separator: " ").count == 3
+           && FileManager.default.fileExists(atPath: main + "/w.txt"), "merged with one merge commit")
+
+    // Main moved after its test: nothing merged, the caller takes main in again.
+    let second = try! SubWork.create(binding, split: "A2", n: 1)
+    write("two\n", "t.txt", in: second.path); commit(second.path, "Two")
+    let (before, _) = try! SubWork.takeMain(binding, second)
+    write("later\n", "l.txt", in: main); commit(main, "Later")
+    let secondTip = git(["rev-parse", "HEAD"], at: second.path)
+    expect((try! SubWork.mergeTested(binding, second, tip: secondTip, main: before, owned: [], strict: false)) == nil && !FileManager.default.fileExists(atPath: main + "/t.txt"),
+           "main moved: nil, nothing merged")
+
+    // A failing test and a copy that changed the config are not merged; a conflict kept or aborted.
+    write("fail\n", "fail.txt", in: second.path); commit(second.path, "Fails")
+    if case .failed = SubWork.test(binding, second) {} else { expect(false, "a failing test: failed") }
+    try! FileManager.default.removeItem(atPath: second.path + "/fail.txt")
+    write(#"{"version":1,"commands":{"test":{"executable":"/usr/bin/true","args":[]}}}"#, ".ai-illuminati.json", in: second.path); commit(second.path, "Own config")
+    if case .none = SubWork.test(binding, second) {} else { expect(false, "a copy that changed .ai-illuminati.json is not tested") }
+    let third = try! SubWork.create(binding, split: "A3", n: 1)
+    write("copy\n", "a.txt", in: third.path); commit(third.path, "Copy edits a")
+    write("main\n", "a.txt", in: main); commit(main, "Main edits a")
+    let aborted = try! SubWork.takeMain(binding, third, keep: false)
+    expect(aborted.conflicts == ["a.txt"] && git(["status", "--porcelain"], at: third.path).isEmpty, "keep: false aborts the conflicted merge")
+    let kept = try! SubWork.takeMain(binding, third)
+    expect(kept.conflicts == ["a.txt"] && !git(["status", "--porcelain"], at: third.path).isEmpty, "kept for the copy's AI to resolve")
+    expect((try? SubWork.outside(binding, second, owned: ["t.txt"])) == [".ai-illuminati.json"], "files changed outside the part")
+
+    // Undo: a revert commit, never a reset; main keeps its history.
+    let head = git(["rev-parse", "HEAD"], at: main)
+    let revert = try! SubWork.revertMerge(binding, merge!)
+    expect(revert == git(["rev-parse", "HEAD"], at: main) && git(["rev-parse", "HEAD^"], at: main) == head && !FileManager.default.fileExists(atPath: main + "/w.txt"),
+           "Undo made a revert commit on top")
+    expect((try? SubWork.revertMerge(binding, git(["rev-parse", "HEAD~2"], at: main))) == nil, "not a merge commit: refused")
+    print("PASS: auto merge Git steps (no test command, main into the copy, test in the copy with main's config, merge only onto the tested main and tip, main folder checks, conflicts kept or aborted, Undo as a revert)")
+}
+
 // A new agent copy's environment (docs/WORKTREES.md): .worktreeinclude brings in ignored files only, links that leave the
 // project are refused, worktreeSetup runs once in the copy, and a failing setup keeps the copy and says why.
 func testCopySetup() {

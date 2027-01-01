@@ -312,9 +312,13 @@ struct SplitProgressCard: View {
                 if let tree = part.tree, !part.removed, part.state != .merged,
                    let project = discussion.current.workspace?.project, project.root == split.repo {
                     CopyReview(discussion: discussion, project: project, tree: tree, target: .copy(tree, sub: link),
-                               decision: part.review, running: !part.ended || part.live, owned: part.owned)
+                               decision: part.review, running: !part.ended || part.live, owned: part.owned, held: part.held,
+                               merging: discussion.openRooms.merging.contains(tree.path), source: .part(link))
                 } else if let decision = part.review {
-                    Text(decision.label).font(.caption).textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        Text(decision.label).font(.caption).textSelection(.enabled)
+                        if case .autoMerged(let sha) = decision { AutoMergeUndo(discussion: discussion, source: .part(link), merge: sha) }
+                    }
                 } else if part.state == .merged { line("checkmark.circle", L("합쳐짐", "Merged"), .green) }
                 if let conflicts = part.conflicts, !conflicts.isEmpty {
                     line("exclamationmark.triangle", L("충돌 파일: ", "Conflicting files: ") + conflicts.joined(separator: ", "), .red)

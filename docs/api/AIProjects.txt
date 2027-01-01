@@ -878,6 +878,10 @@ SubWork.CopyState | enum CopyState
 SubWork.CopyState.inMain | case inMain
 SubWork.CopyState.open | case open
 SubWork.CopyState.superseded(_:) | case superseded(String)
+SubWork.CopyTest | enum CopyTest
+SubWork.CopyTest.failed(_:) | case failed(String)
+SubWork.CopyTest.none(_:) | case none(String)
+SubWork.CopyTest.passed | case passed
 SubWork.Leftover | struct Leftover
 SubWork.Leftover.branch | var branch: Bool
 SubWork.Leftover.exists | var exists: Bool
@@ -906,13 +910,19 @@ SubWork.halfMerged(_:) | static func halfMerged(_ binding: ProjectBinding) -> Bo
 SubWork.leftover(_:split:n:) | static func leftover(_ binding: ProjectBinding, split: String, n: Int) throws -> SubWork.Leftover
 SubWork.merge(_:_:sha:owned:reported:strict:token:) | static func merge(_ binding: ProjectBinding, _ tree: SubWork.Tree, sha asked: String, owned: [String], reported: Bool, strict: Bool = false, token: DebateCancellation? = nil) throws -> SubWork.Merge
 SubWork.mergeReviewed(_:_:review:owned:) | static func mergeReviewed(_ binding: ProjectBinding, _ tree: SubWork.Tree, review: SubWork.Review, owned: [String]) throws -> SubWork.Merge
+SubWork.mergeTested(_:_:tip:main:owned:strict:) | static func mergeTested(_ binding: ProjectBinding, _ tree: SubWork.Tree, tip tested: String, main: String, owned: [String], strict: Bool) throws -> String?
+SubWork.outside(_:_:owned:) | static func outside(_ binding: ProjectBinding, _ tree: SubWork.Tree, owned: [String]) throws -> [String]
 SubWork.remove(_:_:token:) | static func remove(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil) throws
 SubWork.report(_:token:) | static func report(_ tree: SubWork.Tree, token: DebateCancellation? = nil) throws -> (sha: String, changed: [String])
 SubWork.resync(_:_:token:) | static func resync(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil) throws -> [String]
+SubWork.revertMerge(_:_:) | static func revertMerge(_ binding: ProjectBinding, _ merge: String) throws -> String
 SubWork.review(_:_:) | static func review(_ binding: ProjectBinding, _ tree: SubWork.Tree) throws -> SubWork.Review
 SubWork.state(_:_:) | static func state(_ binding: ProjectBinding, _ tree: SubWork.Tree) -> SubWork.CopyState
 SubWork.strays(_:known:olderThan:) | static func strays(_ binding: ProjectBinding, known: Set<String>, olderThan: TimeInterval = 3600) -> [SubWork.Tree]
+SubWork.takeMain(_:_:keep:token:) | static func takeMain(_ binding: ProjectBinding, _ tree: SubWork.Tree, keep: Bool = true, token: DebateCancellation? = nil) throws -> (main: String, conflicts: [String])
+SubWork.test(_:_:token:timeout:) | static func test(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil, timeout: TimeInterval = 2700) -> SubWork.CopyTest
 SubWork.tidy(_:_:dirty:token:) | @discardableResult static func tidy(_ binding: ProjectBinding, _ tree: SubWork.Tree, dirty: Bool = true, token: DebateCancellation? = nil) throws -> String
+SubWork.untestable(_:) | static func untestable(_ binding: ProjectBinding) -> String?
 TaskLink | final class TaskLink
 TaskLink.active | var active: Bool { get }
 TaskLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]

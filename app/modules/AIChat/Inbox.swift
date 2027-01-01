@@ -56,12 +56,13 @@ enum ChatInputRequest {
 // The rest wait on the user without an answer box: an approval that ran out of time (Ask again), a split stopped with
 // its main room or by a restart (Continue / Discard), a chat whose answer failed and was not read yet (Try again; it
 // leaves Unread for here), a background job that failed after the answer, an outside MCP server that wants its sign-in.
-// A paper project's [해석] sentences wait for Approve or Reject, one row per paper (PaperInbox).
+// A paper project's [해석] sentences wait for Approve or Reject, one row per paper (PaperInbox). A copy the app did not
+// merge by itself (CopyAutoMerge) waits for Merge, with the reason.
 enum InboxCheck: Identifiable {
     case todo(TodoItem), request(room: UUID, name: String, text: String, at: Date), knowledge(KnowledgeApproval)
     case expired(ProjectApproval), split(Split), failed(room: UUID, name: String, text: String, at: Date)
     case job(room: UUID, turn: UUID, name: String, text: String, at: Date), login(InboxLogin), memoryKind(ProjectMemoryKindChange)
-    case interpretation(PaperInbox.Paper)
+    case interpretation(PaperInbox.Paper), copy(CopyWaiting)
     var id: UUID {
         switch self {
         case .todo(let t): return t.id
@@ -73,6 +74,7 @@ enum InboxCheck: Identifiable {
         case .login(let l): return l.id
         case .memoryKind(let k): return k.id
         case .interpretation(let p): return p.id
+        case .copy(let c): return c.id
         }
     }
     var at: Date {
@@ -85,6 +87,7 @@ enum InboxCheck: Identifiable {
         case .login(let l): return l.at
         case .memoryKind(let k): return k.at
         case .interpretation(let p): return p.since
+        case .copy(let c): return c.at
         }
     }
 }
@@ -123,7 +126,7 @@ struct Inbox {
     static func make(requests: [ProjectApproval], todos: TodoData, conversations: [Conversation], running: Set<UUID>,
                      knowledge: [KnowledgeApproval] = [], expired: [ProjectApproval] = [], splits: [Split] = [],
                      unread: [UUID: Date] = [:], logins: [InboxLogin] = [], kinds: [ProjectMemoryKindChange] = [],
-                     papers: [PaperInbox.Paper] = [], names: [String: String] = [:]) -> Inbox {
+                     papers: [PaperInbox.Paper] = [], names: [String: String] = [:], copies: [CopyWaiting] = []) -> Inbox {
         let todoRooms = Set(todos.items.compactMap(\.room))
         var chatChecks: [InboxCheck] = []
         for chat in conversations where !running.contains(chat.id) && !todoRooms.contains(chat.id) {
@@ -141,7 +144,7 @@ struct Inbox {
         let stopped = splits.filter { split in split.stopped && conversations.contains { $0.id == split.room } }.map(InboxCheck.split)
         let check = todos.items.filter { $0.state == .review }.map(InboxCheck.todo) + chatChecks + knowledge.map(InboxCheck.knowledge)
             + expired.map(InboxCheck.expired) + stopped + logins.map(InboxCheck.login) + kinds.map(InboxCheck.memoryKind)
-            + papers.filter { !$0.items.isEmpty }.map(InboxCheck.interpretation)
+            + papers.filter { !$0.items.isEmpty }.map(InboxCheck.interpretation) + copies.map(InboxCheck.copy)
         return Inbox(blocked: BlockedItem.all(requests: requests, todos: todos),
                      check: check.sorted { $0.at != $1.at ? $0.at > $1.at : $0.id.uuidString < $1.id.uuidString })
     }
@@ -152,7 +155,7 @@ struct Inbox {
         return make(requests: center.requests, todos: TodoStore.shared.snapshot, conversations: d.conversations, running: d.runningRooms,
                     knowledge: KnowledgeInbox.shared.items, expired: center.expired, splits: d.splitRecords.values.flatMap { $0 },
                     unread: d.unreadRooms, logins: InboxOutside.shared.all, kinds: KnowledgeInbox.shared.kinds, papers: PaperInbox.shared.papers,
-                    names: ProjectInfoStore.shared.names)
+                    names: ProjectInfoStore.shared.names, copies: d.isHost ? d.openRooms.merges.waiting() : [])
     }
 
     // A chat whose last answer failed (an error, or every reply failed) and that was not read since: here instead of
@@ -402,6 +405,14 @@ struct InboxPanel: View {
                     Button(L("버리기", "Discard")) { if Self.confirmDiscard() { discussion.splits.discardSplitLater(split.room, split.id) } }
                     Button(L("이어하기", "Continue")) { discussion.splits.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
                         .disabled(!discussion.splits.canResume(split))
+                }
+            }
+        case .copy(let copy):
+            VStack(alignment: .leading, spacing: 0) {
+                row(copy.id, .yellow, name: copy.name, line: L("사본 합치기 대기 · ", "Copy waits for merge · ") + (Inbox.line(copy.why) ?? ""), time: nil,
+                    help: copy.why) { discussion.open(copy.room) }
+                actions(copy.id) {
+                    Button(L("합치기", "Merge")) { act(copy.id) { discussion.openRooms.merges.merge(copy) } }.buttonStyle(.borderedProminent)
                 }
             }
         case .failed(let room, let name, let text, _):

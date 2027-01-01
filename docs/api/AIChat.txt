@@ -169,6 +169,7 @@ ChatSettings | protocol ChatSettings : ObservableObject
 ChatSettings.accounts | var accounts: [Account] { get }
 ChatSettings.activeSharedFolders | var activeSharedFolders: [String] { get }
 ChatSettings.addSharedFolder() | func addSharedFolder()
+ChatSettings.autoMergeCopies | var autoMergeCopies: Bool { get }
 ChatSettings.autoTeamPicks | var autoTeamPicks: [String : Bool] { get }
 ChatSettings.chatRules | var chatRules: String { get }
 ChatSettings.collaboration | var collaboration: CollabMode { get }

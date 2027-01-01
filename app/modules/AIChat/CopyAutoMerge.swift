@@ -1,0 +1,290 @@
+import Foundation
+import AILocalization
+import AIProjects
+import AIWorkspace
+
+// Copies the app merges into main by itself (docs/WORKTREES.md "Auto merge"): a copy order's run that ended done
+// (OpenRooms.finish) and a sub-room part that reported once its turn ended (SplitScheduler.splitTurnEnded). The app runs
+// one fixed sequence, no AI in between: checks, latest main into the copy, the project's `test` in the copy, then the
+// merge into main onto the very HEAD it tested with. Anything in the way leaves the card as before with the reason
+// (`held`), also in the inbox; conflicts go back to the copy's AI once. Its result reaches the coordinator with the
+// order's result (news waits while it runs), a split's main room with its join turn. Main thread; Git on one queue, so
+// the app merges one copy at a time (the repository's locks still guard against everything else).
+final class CopyAutoMerge {
+    private weak var host: Discussion?
+    private weak var rooms: OpenRooms?
+    private let queue = DispatchQueue(label: "AIChat.copyAutoMerge", qos: .utility)
+    static var testTimeout: TimeInterval = 2700
+
+    init(host: Discussion?, rooms: OpenRooms) { self.host = host; self.rooms = rooms }
+
+    enum Source: Equatable { case order(coordinator: UUID, id: Int, run: UUID), part(SubRoomLink) }
+    struct Job { var source: Source; var project: ProjectBinding; var tree: SubWork.Tree; var owned: [String]; var retried: Bool }
+    enum Outcome: Equatable { case merged(String), held(String), sendBack([String]), nothing }
+
+    private var enabled: Bool { host?.model.autoMergeCopies == true }
+    private func working(_ path: String) -> Bool { rooms?.merging.contains(path) == true }
+
+    // MARK: Triggers
+
+    // A copy order ended: each run that finished its work in a copy nobody decided on yet.
+    func orderEnded(_ store: OrderStore, _ id: Int) {
+        guard enabled, let host, let rooms, let order = store.book.order(id), order.state.ended,
+              let project = rooms.project(coordinator: order.coordinator) else { return }
+        for run in order.runs where run.state == .done && run.review == nil && run.held == nil {
+            guard let root = run.root, let branch = run.branch, !working(root),
+                  let tree = run.seat.flatMap({ seat in host.conversations.first { $0.id == seat } })?.seatOf?.tree,
+                  tree.path == root, tree.branch == branch else { continue }
+            let same = store.book.orders.flatMap(\.runs).filter { $0.root == root }
+            // An order still to run in this copy goes on there first; its own end tries again.
+            if store.book.orders.contains(where: { o in !o.state.ended && (o.runs.contains { $0.root == root } || o.place == .of(id) || o.place == .own && o.room == order.room) }) { continue }
+            let source = Source.order(coordinator: order.coordinator, id: id, run: run.id)
+            if same.contains(where: { $0.review == .requested }) {
+                hold(source, L("수정 요청한 사본이라 자동으로 합치지 않았어요.", "Changes were requested on this copy, so it was not merged automatically.")); continue
+            }
+            guard host.conversation(order.coordinator).workspace?.isFullAuto == true else {
+                hold(source, Self.notFullAuto); continue
+            }
+            start(Job(source: source, project: project, tree: tree, owned: [], retried: same.contains { $0.sentBack == true }))
+        }
+    }
+
+    // A sub-room reported and its turn ended.
+    func partReported(_ link: SubRoomLink) {
+        guard enabled, let host, let split = SplitStore.shared.split(link.room, link.split),
+              let part = split.parts.first(where: { $0.n == link.n }), part.state == .reported, !part.live, !part.removed,
+              part.review == nil, part.held == nil, let tree = part.tree, !working(tree.path) else { return }
+        let main = host.conversations.first { $0.id == split.room }
+        guard let project = main?.workspace?.project.flatMap({ $0.root == split.repo ? $0 : nil }) ?? (try? ProjectProcess.inspect(split.repo)) else { return }
+        guard main?.workspace?.isFullAuto == true else { return hold(.part(link), Self.notFullAuto) }
+        start(Job(source: .part(link), project: project, tree: tree, owned: part.owned, retried: part.sentBack == true))
+    }
+
+    // Its test runs the copy's own code outside the AI's sandbox, which a chat not in full auto asks for on a card.
+    static let notFullAuto = L("완전 자동이 아니라 사본의 테스트를 자동으로 돌리지 않았어요.", "Not in full auto, so the copy's test did not run by itself.")
+
+    // MARK: The sequence
+
+    private func start(_ job: Job) {
+        rooms?.setMerging(job.tree.path, true)
+        queue.async { [weak self] in
+            let outcome = Self.steps(job)
+            DispatchQueue.main.async { self?.finish(job, outcome) }
+        }
+    }
+
+    // Off the main thread. Main moved during the test: back to taking main in, once.
+    static func steps(_ job: Job) -> Outcome {
+        let project = job.project, tree = job.tree
+        do {
+            for _ in 0..<2 {
+                let review = try SubWork.review(project, tree)
+                if review.dirty { return .held(L("사본에 커밋하지 않은 변경이 있어요.", "The copy has uncommitted changes.")) }
+                if review.commits.isEmpty { return .nothing }   // already in main: the tidy records it
+                if !job.owned.isEmpty {
+                    let outside = try SubWork.outside(project, tree, owned: job.owned)
+                    if !outside.isEmpty { return .held(L("맡은 범위 밖 파일을 바꿨어요: ", "It changed files outside its part: ") + outside.prefix(20).joined(separator: ", ")) }
+                }
+                if let why = SubWork.untestable(project) { return .held(why) }   // untested work is never merged
+                let (main, conflicts) = try SubWork.takeMain(project, tree, keep: !job.retried)
+                if !conflicts.isEmpty {
+                    return job.retried ? .held(L("최신 main과의 충돌이 풀리지 않았어요: ", "Conflicts with the latest main were not resolved: ") + conflicts.joined(separator: ", "))
+                        : .sendBack(conflicts)
+                }
+                let tip = try SubWork.review(project, tree).tip
+                switch SubWork.test(project, tree, timeout: testTimeout) {
+                case .none(let why): return .held(why)
+                case .failed(let tail): return .held(L("테스트가 실패했어요.", "The test failed.") + "\n" + tail)
+                case .passed: break
+                }
+                if let sha = try SubWork.mergeTested(project, tree, tip: tip, main: main, owned: job.owned, strict: !job.owned.isEmpty) { return .merged(sha) }
+            }
+            return .held(L("테스트하는 동안 main이 또 바뀌었어요.", "Main moved again while the copy was tested."))
+        } catch { return .held(error.localizedDescription) }
+    }
+
+    private func finish(_ job: Job, _ outcome: Outcome) {
+        rooms?.setMerging(job.tree.path, false)
+        switch outcome {
+        case .merged(let sha): record(job.source, tree: job.tree, .autoMerged(sha))
+        case .held(let why): hold(job.source, why)
+        case .sendBack(let conflicts):
+            if sendBack(job, conflicts) { return }   // the fix's end tries again, and is told then
+            hold(job.source, L("충돌 파일: ", "Conflicting files: ") + conflicts.joined(separator: ", "))
+        case .nothing: break
+        }
+        tell(job.source)
+    }
+
+    // MARK: Records
+
+    private func record(_ source: Source, tree: SubWork.Tree, _ decision: CopyDecision) {
+        guard let host else { return }
+        try? CopyReviewRecord(discussion: host).record(decision, for: Self.target(source, tree: tree))
+    }
+    static func target(_ source: Source, tree: SubWork.Tree) -> DiffTarget {
+        switch source {
+        case .order(let coordinator, let id, let run):
+            return DiffTarget(root: tree.path, source: .orderRun(base: tree.base), label: "#\(id)", order: .init(coordinator: coordinator, id: id, run: run))
+        case .part(let link): return .copy(tree, sub: link)
+        }
+    }
+
+    private func hold(_ source: Source, _ why: String) {
+        let why = String(why.prefix(2000))
+        switch source {
+        case .order(let coordinator, let id, let run):
+            try? rooms?.store(coordinator: coordinator)?.update { book in
+                guard let i = book.orders.firstIndex(where: { $0.id == id }), let j = book.orders[i].runs.firstIndex(where: { $0.id == run }) else { return }
+                book.orders[i].runs[j].held = why
+            }
+        case .part(let link): SplitStore.shared.changePart(link) { $0.held = why }
+        }
+    }
+
+    // Conflicts: the copy's AI resolves them in its copy (a sub-room as delegate_resync, an order as a new order in the
+    // same copy, given by the app) and its end tries again. false: it could not be sent.
+    private func sendBack(_ job: Job, _ conflicts: [String]) -> Bool {
+        guard let host, let rooms else { return false }
+        let ask = L("[AI Illuminati] 최신 main을 사본에 넣었더니 충돌이 났어요: ", "[AI Illuminati] Merging the latest main into your copy left conflicts in: ")
+            + conflicts.joined(separator: ", ")
+            + L(". 충돌을 풀고 git_commit으로 커밋해 주세요. 앱이 테스트한 뒤 다시 자동으로 합쳐요. main에 직접 합치지 마세요.",
+                ". Resolve them and commit with git_commit. The app tests the copy and merges it again by itself; do not merge into main yourself.")
+        switch job.source {
+        case .part(let link):
+            guard let split = SplitStore.shared.split(link.room, link.split), let part = split.parts.first(where: { $0.n == link.n }),
+                  host.conversations.contains(where: { $0.id == part.room }) else { return false }
+            SplitStore.shared.changePart(link) { $0.state = .ready; $0.conflicts = conflicts; $0.sha = nil; $0.sentBack = true }
+            SplitStore.shared.change(link.room, link.split) { $0.paused = false; $0.delivered = false }
+            host.splits.queueSub(part.room, question: ask)
+        case .order(let coordinator, let id, let runID):
+            guard let store = rooms.store(coordinator: coordinator), let order = store.book.order(id),
+                  order.runs.first?.id == runID, let account = order.runs.first?.account else { return false }
+            do { try rooms.order(OpenRooms.Ask(to: [account], text: ask, place: .of(id)), room: order.room, coordinator: coordinator, byApp: true) }
+            catch { return false }
+            try? store.update { book in
+                guard let i = book.orders.firstIndex(where: { $0.id == id }), let j = book.orders[i].runs.firstIndex(where: { $0.id == runID }) else { return }
+                book.orders[i].runs[j].sentBack = true
+            }
+        }
+        return true
+    }
+
+    // The coordinator hears it with the order's result (told again, so a result it read already comes back with the
+    // merge); a split's main room with its join turn.
+    private func tell(_ source: Source) {
+        switch source {
+        case .order(let coordinator, let id, _):
+            guard let store = rooms?.store(coordinator: coordinator) else { return }
+            try? store.update { book in if let i = book.orders.firstIndex(where: { $0.id == id }) { book.orders[i].told = false } }
+            rooms?.wake(coordinator)
+        case .part(let link): host?.splits.checkJoin(link.room)
+        }
+    }
+
+    // MARK: The user's buttons
+
+    // Copies the app left for the user (held), for the inbox here and on the phone.
+    func waiting() -> [CopyWaiting] {
+        guard let host, let rooms else { return [] }
+        var all: [CopyWaiting] = []
+        for chat in host.conversations where chat.coordinatorOf != nil {
+            guard let book = rooms.store(coordinator: chat.id)?.book else { continue }
+            for order in book.orders where order.coordinator == chat.id && order.state.ended {
+                for run in order.runs where run.review?.finished != true && run.branch != nil {
+                    guard let why = run.held, let root = run.root, FileManager.default.fileExists(atPath: root) else { continue }
+                    all.append(CopyWaiting(source: .order(coordinator: chat.id, id: order.id, run: run.id), room: chat.id,
+                                           name: chat.displayTitle() + " · #\(order.id) " + run.name, why: why, at: order.ended ?? order.at))
+                }
+            }
+        }
+        for (room, splits) in host.splitRecords where host.conversations.contains(where: { $0.id == room }) {
+            for split in splits where !split.closed {
+                for part in split.parts where !part.removed && part.state != .merged && part.review?.finished != true && part.tree != nil {
+                    guard let why = part.held else { continue }
+                    all.append(CopyWaiting(source: .part(SubRoomLink(room: room, split: split.id, n: part.n)), room: room,
+                                           name: host.conversation(room).displayTitle() + L(" · 하위방 \(part.n)", " · sub-room \(part.n)"), why: why,
+                                           at: part.finished ?? split.created))
+                }
+            }
+        }
+        return all
+    }
+
+    // Merge from the inbox (Mac panel, phone): as the card's Merge, on what the copy holds now. nil: started.
+    func merge(_ item: CopyWaiting) -> String? {
+        guard let host, let (project, tree, owned) = place(item.source) else { return L("사본을 찾지 못했어요.", "The copy was not found.") }
+        guard !working(tree.path) else { return L("자동으로 합치는 중이에요.", "It is being merged automatically.") }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var why: String?, merged: SubWork.Merge?
+            do {
+                let review = try SubWork.review(project, tree)
+                if review.dirty { why = L("사본에 커밋하지 않은 변경이 있어요.", "The copy has uncommitted changes.") }
+                else if review.commits.isEmpty { why = L("합칠 커밋이 없어요.", "Nothing to merge.") }
+                else {
+                    merged = try SubWork.mergeReviewed(project, tree, review: review, owned: owned)
+                    if merged?.merged == nil { why = L("충돌 파일: ", "Conflicting files: ") + (merged?.conflicts ?? []).joined(separator: ", ") }
+                }
+            } catch { why = error.localizedDescription }
+            DispatchQueue.main.async {
+                if let why { self?.hold(item.source, why); return }
+                if let sha = merged?.merged { try? CopyReviewRecord(discussion: host).record(.merged(sha), for: Self.target(item.source, tree: tree), merge: merged) }
+            }
+        }
+        return nil
+    }
+
+    // "Undo" on an auto-merged card: a revert commit in main (SubWork.revertMerge), then the card says reverted.
+    func undo(_ source: Source, merge sha: String, done: @escaping (String?) -> Void) {
+        guard let (project, _, _) = place(source) else { return done(L("사본을 찾지 못했어요.", "The copy was not found.")) }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try SubWork.revertMerge(project, sha) }
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let revert): self?.reverted(source, merge: sha, revert: revert); done(nil)
+                case .failure(let error): done(error.localizedDescription)
+                }
+            }
+        }
+    }
+    private func reverted(_ source: Source, merge sha: String, revert: String) {
+        switch source {
+        case .order(let coordinator, let id, let run):
+            try? rooms?.store(coordinator: coordinator)?.update { book in
+                guard let i = book.orders.firstIndex(where: { $0.id == id }), let j = book.orders[i].runs.firstIndex(where: { $0.id == run }),
+                      book.orders[i].runs[j].review == .autoMerged(sha) else { return }
+                book.orders[i].runs[j].review = .reverted(revert)
+            }
+            if let root = rooms?.project(coordinator: coordinator)?.root { rooms?.readMain(root) }
+        case .part(let link): SplitStore.shared.changePart(link) { if $0.review == .autoMerged(sha) { $0.review = .reverted(revert) } }
+        }
+    }
+
+    // A source's main project, copy and owned files.
+    private func place(_ source: Source) -> (ProjectBinding, SubWork.Tree, [String])? {
+        guard let host, let rooms else { return nil }
+        switch source {
+        case .order(let coordinator, let id, let runID):
+            guard let project = rooms.project(coordinator: coordinator), let run = rooms.store(coordinator: coordinator)?.book.order(id)?.runs.first(where: { $0.id == runID }),
+                  let seat = run.seat, let tree = host.conversations.first(where: { $0.id == seat })?.seatOf?.tree, tree.path == run.root else { return nil }
+            return (project, tree, [])
+        case .part(let link):
+            guard let split = SplitStore.shared.split(link.room, link.split), let part = split.parts.first(where: { $0.n == link.n }), let tree = part.tree,
+                  let project = host.conversations.first(where: { $0.id == link.room })?.workspace?.project.flatMap({ $0.root == split.repo ? $0 : nil }) ?? (try? ProjectProcess.inspect(split.repo)) else { return nil }
+            return (project, tree, part.owned)
+        }
+    }
+}
+
+// A copy the app left for the user (CopyAutoMerge.held): one inbox row with Merge.
+struct CopyWaiting: Equatable {
+    let source: CopyAutoMerge.Source
+    let room: UUID          // the coordinator chat or the split's main room
+    let name: String, why: String, at: Date
+    var id: UUID {
+        switch source {
+        case .order(let coordinator, let id, let run): return Inbox.uuid("copy.\(coordinator.uuidString).\(id).\(run.uuidString)")
+        case .part(let link): return Inbox.uuid("copy.\(link.room.uuidString).\(link.split).\(link.n)")
+        }
+    }
+}

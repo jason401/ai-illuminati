@@ -135,6 +135,8 @@ func testDelegate() {
     expect(a["result"]?.contains("[reported]") == true && a["result"]?.contains("did part 1") == true && a["result"]?.contains("quick tests pass") == true,
            "delegate_result brings the reports: \(a["result"] ?? "")")
     expect(a["denied"] == "true", "direct calls to the retired merge tool fail even in full auto")
+    expect(spin(20) { SplitStore.shared.splits(autoRoom).first?.parts.allSatisfy { $0.held == SubWork.untestable(auto) && $0.review == nil } == true },
+           "no test command: the app left both reported parts for the user (CopyAutoMerge)")
     if let split = SplitStore.shared.splits(autoRoom).first {
         for part in split.parts {
             let tree = part.tree!, link = SubRoomLink(room: autoRoom, split: split.id, n: part.n)
@@ -192,7 +194,7 @@ func testDelegate() {
     expect(r.contains("refused") && ok.contains("approved by the user"), "refused, then approved: \(r) / \(ok)")
     let cardTurns = chat.conversation(cardRoom).turns
     expect(cardTurns.count == 2 && cardTurns[1].question == L("하위 작업 결과가 도착했어요. 검토해 주세요.", "The sub-rooms' results have arrived. Please review them.")
-           && j.contains("leave the copies for the user"), "the join turn leaves both parts for review")
+           && j.contains("the others wait on their cards for the user") && j.contains("Do not merge into main yourself"), "the join turn leaves parts not merged for review")
     let cardSplit = SplitStore.shared.splits(cardRoom).first
     expect(cardSplit?.joinAdded == true && cardSplit?.auto == false && cardSplit?.closed == false && cardSplit?.parts.allSatisfy { $0.state == .reported } == true, "join turn marked, awaiting user merge")
     cardRoomCheck: do {

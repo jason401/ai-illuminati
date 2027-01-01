@@ -208,6 +208,10 @@ final class AppModel: ObservableObject {
     @Published var opinionDigest: Bool {
         didSet { defaults.set(opinionDigest, forKey: "opinionDigest") }
     }
+    // Finished agent copies merge into main by themselves after the project's test passes (CopyAutoMerge); on by default.
+    @Published var autoMergeCopies: Bool {
+        didSet { defaults.set(autoMergeCopies, forKey: "autoMergeCopies") }
+    }
     // Linked Git projects pull main by themselves when it is safe (GitBranchStore.autoPull); on by default.
     @Published var autoPullMain: Bool {
         didSet { defaults.set(autoPullMain, forKey: "autoPullMain") }
@@ -254,6 +258,7 @@ final class AppModel: ObservableObject {
         collaboration = defaults.string(forKey: "aiCollaboration").flatMap(CollabMode.init(rawValue:)) ?? .notify
         opinionDigest = defaults.object(forKey: "opinionDigest") as? Bool ?? true
         autoPullMain = defaults.object(forKey: "autoPullMain") as? Bool ?? true
+        autoMergeCopies = defaults.object(forKey: "autoMergeCopies") as? Bool ?? true
         localEnabled = persist ? LocalModel.enabled : true
         localKeepAlive = persist ? LocalModel.keepAlive : 5
         localPairKeepAlive = persist ? LocalModel.pairKeepAlive : 30
@@ -1312,6 +1317,14 @@ struct ChatSettingsTab: View {
                 SettingsRow(title: L("자동으로 받기", "Pull by itself")) {
                     Spacer()
                     Toggle(L("main 자동으로 받기", "Pull main by itself"), isOn: $model.autoPullMain).labelsHidden().toggleStyle(.switch)
+                }
+            }
+            SettingsCard(title: L("사본 작업 자동 합치기", "Merge copy work by itself"),
+                         help: L("코디네이터 지시나 하위방이 사본(작업 트리)에서 일을 끝내면, 앱이 최신 main을 사본에 넣고 프로젝트의 test 명령을 사본에서 돌린 뒤 통과하면 main에 합쳐요. 카드에는 \"되돌리기\"가 남아요(취소 커밋을 새로 만들어요). 충돌이 나면 그 AI에게 한 번 돌려보내요. 테스트 실패, 풀리지 않은 충돌, main에 커밋하지 않은 변경이 있거나 main 브랜치가 아니거나 다른 작업이 main을 쓰는 중, 테스트 명령이 없음, 완전 자동이 아님: 이때는 지금처럼 카드가 남아요. push는 하지 않아요.",
+                                 "When a coordinator order or a sub-room finishes its work in a copy (work tree), the app takes the latest main into the copy, runs the project's test command there and merges it into main when it passes. The card keeps Undo (a new revert commit). Conflicts go back to that AI once. A failed test, unresolved conflicts, uncommitted changes in main, main not on branch main or busy, no test command, or not full auto: the card stays as before. It never pushes.")) {
+                SettingsRow(title: L("자동으로 합치기", "Merge by itself")) {
+                    Spacer()
+                    Toggle(L("사본 작업 자동 합치기", "Merge copy work by itself"), isOn: $model.autoMergeCopies).labelsHidden().toggleStyle(.switch)
                 }
             }
             StorageSettingsCard()

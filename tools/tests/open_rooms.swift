@@ -247,6 +247,54 @@ func testOpenRoomParallelAndMerge() {
     try! r.rooms.order(push, room: room, coordinator: r.f.room)
     r.quiet()
     expect(r.f.git(["rev-parse", "refs/heads/main"], at: r.f.origin) == r.f.git(["rev-parse", "HEAD"]), "pushed by order: \(pushed)")
+    // Merged on the cards, then pushed by an order: both copies go after their backup refs, and their seats get no new order.
+    let seats = r.book.order(1)!.runs.compactMap(\.seat), copies = seats.compactMap { r.chat.conversation($0).seatOf?.tree }
+    r.wait { copies.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) } && seats.allSatisfy { r.chat.conversation($0).seatOf?.discarded == true } }
+    expect(copies.count == 2 && copies.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) && r.f.git(["for-each-ref", "refs/heads/" + $0.branch]).isEmpty }
+           && r.f.git(["for-each-ref", "refs/ai-illuminati/tidy/"]).split(separator: "\n").count == 2, "merged copies tidied after the push")
+}
+
+// Finished copies merged by hand (docs/WORKTREES.md "Cleanup"): recorded as already in main, kept until main is pushed, then
+// removed with a backup; a failed copy with real changes left stays, first in the dock's list and marked.
+func testOpenRoomCopyTidy() {
+    let r = RoomsFixture("rooms-tidy")
+    defer { r.done() }
+    r.orders[1] = { _, _, context, root in
+        try! "hand\n".write(to: root.appendingPathComponent("hand.txt"), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": ["hand.txt"], "message": "hand"], context: context))
+    }
+    r.orders[2] = { _, _, _, root in
+        try! "left\n".write(to: root.appendingPathComponent("left.txt"), atomically: true, encoding: .utf8)
+        return "left a file"
+    }
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Copies")
+    for text in ["Commit hand.txt.", "Leave a file."] {
+        var ask = OpenRooms.Ask(); ask.text = text; ask.place = .copy
+        try! r.rooms.order(ask, room: room, coordinator: r.f.room)
+    }
+    r.quiet()
+    let one = r.book.order(1)!.runs[0], two = r.book.order(2)!.runs[0]
+    guard let first = one.root, let second = two.root, let branch = one.branch, first != r.f.root.path, second != r.f.root.path else { return expect(false, "two copies: \(r.book.orders)") }
+    _ = r.f.git(["merge", "-q", "--no-edit", branch])
+    let tip = r.f.git(["rev-parse", branch])
+    let key = r.f.project.groupKey
+    try! r.rooms.store(key).update { b in if let i = b.orders.firstIndex(where: { $0.id == 2 }) { b.orders[i].state = .failed; b.orders[i].runs[0].state = .failed } }
+    r.rooms.tidyCopies(coordinator: r.f.room)
+    r.wait { r.book.order(1)?.runs[0].review == .alreadyInMain && r.rooms.openCopies.contains(second) }
+    expect(r.book.order(1)?.runs[0].review == .alreadyInMain && r.book.order(2)?.runs[0].review == nil, "merged by hand: recorded, the other not: \(r.book.orders.map { $0.runs.map(\.review) })")
+    expect(FileManager.default.fileExists(atPath: first), "in main but not pushed: the copy stays")
+    let lists = OpenRoomDock.copyLists(r.book.orders, open: r.rooms.openCopies)
+    expect(lists.copies.map(\.id) == [2] && OpenRoomDock.failedWithWork(lists.copies[0], open: r.rooms.openCopies) && lists.record.map(\.id) == [1],
+           "the decided one folds into the record, the failed one with work left is marked: \(lists.copies.map(\.id)) / \(lists.record.map(\.id))")
+    r.rooms.tidyCopies(coordinator: r.f.room)   // within tidyGap: skipped
+    _ = r.f.git(["push", "-q", "origin", "main"])
+    NotificationCenter.default.post(name: .projectPushed, object: nil, userInfo: ["project": r.f.project])
+    r.wait { !FileManager.default.fileExists(atPath: first) && r.chat.conversation(one.seat!).seatOf?.discarded == true }
+    expect(!FileManager.default.fileExists(atPath: first) && r.f.git(["for-each-ref", "refs/heads/" + branch]).isEmpty
+           && r.f.git(["for-each-ref", "--format=%(objectname)", "refs/ai-illuminati/tidy/"]) == tip,
+           "pushed: the copy and branch went, the backup ref at its tip")
+    expect(FileManager.default.fileExists(atPath: second + "/left.txt") && r.rooms.openCopies.contains(second), "the failed copy with real changes stays")
+    expect(r.chat.conversation(one.seat!).seatOf?.discarded == true && r.chat.conversation(two.seat!).seatOf?.discarded != true, "only the tidied copy's seat is retired")
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.

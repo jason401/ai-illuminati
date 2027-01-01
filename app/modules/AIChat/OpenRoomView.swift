@@ -134,7 +134,8 @@ private struct OrderDiffMenu: View {
     let order: RoomOrder
 
     var body: some View {
-        let runs = order.runs.filter { $0.base != nil && $0.root != nil && $0.review != .discarded }
+        // A copy tidied away has no folder left to show.
+        let runs = order.runs.filter { $0.base != nil && $0.root.map(FileManager.default.fileExists(atPath:)) == true && $0.review != .discarded }
         if !runs.isEmpty {
             Menu(L("변경 보기", "View diff")) {
                 ForEach(runs) { run in
@@ -183,17 +184,34 @@ private struct OrderReviews: View {
 }
 
 // Above a coordinator chat's message box while blank rooms are on: open orders (OrderDockRows, folded to one line)
-// and finished copy orders that stay reachable for review. For reused copies the latest order owns the buttons.
+// and finished copy orders still to decide. For reused copies the latest order owns the buttons. Decided ones (merged,
+// discarded, already in main: OpenRooms.tidyCopies) fold into 기록; a failed one with work left comes first, marked.
 struct OpenRoomDock: View {
     let discussion: Discussion
     @ObservedObject var rooms: OpenRooms
+    @ObservedObject private var layout = ChatLayout.shared
+    static let rowHeight: CGFloat = 64, recordHeight: CGFloat = 24
+
+    // Its copy is still open (tidy's last look) and its run failed or stopped.
+    static func failedWithWork(_ order: RoomOrder, open: Set<String>) -> Bool {
+        order.runs.contains { run in
+            run.branch != nil && run.review?.finished != true && (run.state == .failed || run.state == .stopped) && run.root.map(open.contains) == true
+        }
+    }
+    // Ended copy orders: those with a run to decide (failed with work left first, then the newest), and the decided ones.
+    static func copyLists(_ orders: [RoomOrder], open: Set<String>) -> (copies: [RoomOrder], record: [RoomOrder]) {
+        let ended = orders.filter { $0.state.ended && $0.runs.contains { $0.branch != nil } }
+        let pending = ended.filter { $0.runs.contains { $0.branch != nil && $0.review?.finished != true } }.reversed()
+        let failed = pending.filter { failedWithWork($0, open: open) }
+        return (failed + pending.filter { !failedWithWork($0, open: open) }, ended.filter { o in !pending.contains { $0.id == o.id } }.reversed())
+    }
 
     var body: some View {
         let chat = discussion.current
         let book = chat.coordinatorOf.flatMap { rooms.books[$0] }
         let orders = book?.orders.filter { $0.coordinator == chat.id } ?? []
         let hasOpen = orders.contains { !$0.state.ended }
-        let copies = orders.filter { $0.state.ended && $0.runs.contains { $0.branch != nil } }
+        let (copies, record) = Self.copyLists(orders, open: rooms.openCopies)
         Group {
             if hasOpen || !copies.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -205,12 +223,15 @@ struct OpenRoomDock: View {
                         }
                     }
                     if !copies.isEmpty {
-                        DisclosureGroup(L("완료된 사본 지시 검토", "Review finished copy orders")) {
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 8) {
-                                    ForEach(copies.reversed()) { order in finishedCopyRow(order) }
-                                }
-                            }.frame(height: 200)
+                        DisclosureGroup(L("완료된 사본 지시 검토", "Review finished copy orders") + " (\(copies.count))") {
+                            // As the orders dock: as tall as its rows, at most ordersMost, then it scrolls.
+                            let list = VStack(alignment: .leading, spacing: 8) {
+                                ForEach(copies) { order in finishedCopyRow(order) }
+                                if !record.isEmpty { records(record) }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                            if CGFloat(copies.count) * (Self.rowHeight + 8) + (record.isEmpty ? 0 : Self.recordHeight) > layout.ordersMost {
+                                ScrollView { list }.frame(height: layout.ordersMost)
+                            } else { list }
                         }
                         .id(chat.id)
                         .font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
@@ -219,12 +240,26 @@ struct OpenRoomDock: View {
                 }
             }
         }
-        .onAppear { rooms.load(coordinator: chat.id) }
-        .onChange(of: chat.id) { rooms.load(coordinator: $0) }
+        .onAppear { rooms.load(coordinator: chat.id); rooms.tidyCopies(coordinator: chat.id) }
+        .onChange(of: chat.id) { rooms.load(coordinator: $0); rooms.tidyCopies(coordinator: $0) }
+    }
+
+    private func records(_ record: [RoomOrder]) -> some View {
+        DisclosureGroup(L("기록", "Record") + " (\(record.count))") {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(record) { order in
+                    let decided = order.runs.compactMap { run in run.branch == nil ? nil : run.review.map { run.name + " · " + $0.label } }
+                    Text("#\(order.id) " + decided.joined(separator: ", ")).foregroundStyle(.secondary).lineLimit(1).help(order.text)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private func finishedCopyRow(_ order: RoomOrder) -> some View {
         VStack(alignment: .leading, spacing: 3) {
+            if Self.failedWithWork(order, open: rooms.openCopies) {
+                Text(L("실패 · 남은 변경 있음", "Failed · changes left")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
+            }
             HStack(spacing: 8) {
                 Button { discussion.open(order.room) } label: {
                     HStack(spacing: 6) {

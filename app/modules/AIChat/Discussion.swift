@@ -593,6 +593,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         goals.resumeAtLaunch()
         // Coordinators' steps left running when the app quit: still answering, ended meanwhile or lost (CoordinatorScheduler).
         coordinators.recoverAtLaunch()
+        // Then finished copies already in the pushed main go (OpenRooms.tidyAll; docs/WORKTREES.md "Cleanup").
         openRooms.recoverAtLaunch()
         // Splits left from before (SplitScheduler.swift): checked against Git and shown as cards, never continued by themselves.
         splitChange = splitBoard.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }

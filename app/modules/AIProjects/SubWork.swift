@@ -127,6 +127,151 @@ public enum SubWork {
         }
     }
 
+    // What an ended copy still holds against main (docs/WORKTREES.md "Cleanup"): `inMain` its branch tip is in main and the
+    // copy is clean (or its folder is gone); `superseded(commit)` the tip is in main and every uncommitted or untracked file
+    // equals main's content or a main commit after the copy's base (`commit`: main's HEAD when all equal it, else the newest
+    // such commit); `open` anything else, also any Git error, so nothing is changed on a doubt.
+    public enum CopyState: Equatable { case inMain, superseded(String), open }
+    public static func state(_ binding: ProjectBinding, _ tree: Tree) -> CopyState {
+        (try? state(binding, tree, against: "HEAD", nil)) ?? .open
+    }
+
+    private static func state(_ binding: ProjectBinding, _ tree: Tree, against target: String, _ token: DebateCancellation?) throws -> CopyState {
+        let root = binding.root, path = standardized(tree.path)
+        let main = try git(["rev-parse", "--verify", target + "^{commit}"], root, token)
+        let tip = try git(["rev-parse", "--verify", "refs/heads/" + tree.branch + "^{commit}"], root, token)
+        guard try isAncestor(tip, main, root, token) else { return .open }
+        guard FileManager.default.fileExists(atPath: path) else { return .inMain }
+        guard try git(["branch", "--show-current"], path, token) == tree.branch, try !merging(path, token) else { return .open }
+        let status = try reply(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=none"], path, token)
+        // Output is capped well below 60,000 characters' worth: a cut list could hide a real change.
+        guard status.status == 0, status.output.count < 50_000 else { return .open }
+        let files = paths(status.output).map { String($0.dropFirst(3)) }
+        if files.isEmpty { return .inMain }
+        // The copy's side as Git would store it, "<mode> <blob>"; nil: deleted. A link, folder or submodule is never matched.
+        var mine: [String: String?] = [:], present: [String] = []
+        for file in files {
+            guard !file.isEmpty, let kind = try? FileManager.default.attributesOfItem(atPath: path + "/" + file)[.type] as? FileAttributeType else { mine[file] = .some(nil); continue }
+            guard kind == .typeRegular else { return .open }
+            present.append(file)
+        }
+        for chunk in stride(from: 0, to: present.count, by: 100).map({ Array(present[$0..<min($0 + 100, present.count)]) }) {
+            let blobs = try git(["hash-object", "--"] + chunk, path, token).split(separator: "\n").map(String.init)
+            guard blobs.count == chunk.count else { return .open }
+            for (file, blob) in zip(chunk, blobs) {
+                mine[file] = .some((FileManager.default.isExecutableFile(atPath: path + "/" + file) ? "100755 " : "100644 ") + blob)
+            }
+        }
+        func theirs(_ commit: String, _ wanted: [String]) throws -> [String: String] {
+            var found: [String: String] = [:]
+            for chunk in stride(from: 0, to: wanted.count, by: 100).map({ Array(wanted[$0..<min($0 + 100, wanted.count)]) }) {
+                for entry in paths(try git(["ls-tree", "-r", "-z", commit, "--"] + chunk, root, token)) {
+                    guard let tab = entry.firstIndex(of: "\t") else { continue }
+                    let head = entry[..<tab].split(separator: " ")
+                    if head.count == 3, head[1] == "blob" { found[String(entry[entry.index(after: tab)...])] = head[0] + " " + head[2] }
+                }
+            }
+            return found
+        }
+        var left = Set(files)
+        let atMain = try theirs(main, files)
+        left = left.filter { mine[$0]! != atMain[$0] }
+        if left.isEmpty { return .superseded(main) }
+        let base = tree.base.isEmpty ? try git(["merge-base", tip, main], root, token) : tree.base
+        var newest: String?
+        for commit in try git(["rev-list", "--max-count=300", base + ".." + main, "--"] + left.sorted(), root, token).split(separator: "\n").map(String.init) {
+            let there = try theirs(commit, left.sorted())
+            let matched = left.filter { mine[$0]! == there[$0] }
+            if !matched.isEmpty { newest = newest ?? commit; left.subtract(matched) }
+            if left.isEmpty { return .superseded(newest!) }
+        }
+        return .open
+    }
+
+    private static func standardized(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
+    // Inside the app's data folder (AccountStore.supportDir: worktrees/, a chat's files folder): the only copies the app cleans up.
+    static func inAppFolder(_ path: String) -> Bool { standardized(path).hasPrefix(standardized(AccountStore.supportDir) + "/") }
+    // `git worktree list`: each work tree's folder and branch (nil: detached), the main work tree first.
+    private static func listed(_ root: String, _ token: DebateCancellation?) throws -> [(path: String, branch: String?, prunable: Bool)] {
+        var found: [(path: String, branch: String?, prunable: Bool)] = []
+        for field in paths(try git(["worktree", "list", "--porcelain", "-z"], root, token)) {
+            if field.hasPrefix("worktree ") { found.append((standardized(String(field.dropFirst(9))), nil, false)) }
+            else if field.hasPrefix("branch refs/heads/"), !found.isEmpty { found[found.count - 1].branch = String(field.dropFirst(18)) }
+            else if field.hasPrefix("prunable"), !found.isEmpty { found[found.count - 1].prunable = true }
+        }
+        return found
+    }
+
+    // Removes a copy whose work is already in main (CopyTidy in AIChat; hand-made work trees through `strays`). Only inside
+    // the app's folder, never the main work tree or its branch, not being written and no job in it, and its state not `open`
+    // against the main HEAD and against the pushed main. `dirty` false: only a clean copy. As Discard: a backup ref first
+    // (refs/ai-illuminati/tidy/…, the tip, or for a dirty copy a commit of its whole folder made through a temporary index,
+    // as WorkspaceBackup's checkpoints), then the folder, then the branch. Returns the backup ref.
+    @discardableResult
+    public static func tidy(_ binding: ProjectBinding, _ tree: Tree, dirty: Bool = true, token: DebateCancellation? = nil) throws -> String {
+        let common = try project(binding), path = standardized(tree.path)
+        let exists = FileManager.default.fileExists(atPath: path)
+        guard inAppFolder(path), path != standardized(binding.root), !tree.branch.isEmpty, !exists || ProjectWork.commonDir(path) == common else {
+            throw ProjectError.make("Not a copy in the app's folder: " + path)
+        }
+        if JobLink.shared.working(in: path) { throw fail("사본에서 작업 중이에요.", "A job is running in the copy.") }
+        return try holding(tree) {
+            try ProjectWork.withRefs(binding.root, token: token) {
+                let current = try git(["branch", "--show-current"], binding.root, token)
+                guard try listed(binding.root, token).first?.path == standardized(binding.root), !current.isEmpty, current != tree.branch,
+                      !["main", "stable"].contains(tree.branch), !binding.remote.isEmpty,
+                      try reply(["rev-parse", "-q", "--verify", "refs/remotes/\(binding.remote)/\(current)"], binding.root, token).status == 0 else {
+                    throw ProjectError.make("Not the main work tree, or its branch has no pushed copy.")
+                }
+                let here = try state(binding, tree, against: "HEAD", token), pushed = try state(binding, tree, against: "refs/remotes/\(binding.remote)/\(current)", token)
+                guard here != .open, pushed != .open, dirty || here == .inMain else {
+                    throw fail("사본의 작업이 아직 main에 없거나 push되지 않아 남겨 뒀어요.", "The copy's work is not in the pushed main yet; it stays.")
+                }
+                let tip = try git(["rev-parse", "--verify", "refs/heads/" + tree.branch + "^{commit}"], binding.root, token)
+                let saved = exists && here != .inMain ? try snapshot(path, token) : tip
+                let backup = "refs/ai-illuminati/tidy/" + UUID().uuidString
+                _ = try git(["update-ref", backup, saved, ""], binding.root, token)
+                if exists { _ = try git(["worktree", "remove"] + (saved == tip ? [] : ["--force"]) + [path], binding.root, token) }
+                else { _ = try git(["worktree", "prune"], binding.root, token) }
+                _ = try git(["update-ref", "-d", "refs/heads/" + tree.branch, tip], binding.root, token)
+                if path.hasPrefix(standardized(AccountStore.supportDir) + "/worktrees/") { _ = rmdir((path as NSString).deletingLastPathComponent) }
+                return backup
+            }
+        }
+    }
+    // A commit of the copy's whole folder (tracked and untracked, .gitignore respected) on its HEAD; its index never changes.
+    private static func snapshot(_ path: String, _ token: DebateCancellation?) throws -> String {
+        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("ai-illuminati-tidy-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let who = "AI Illuminati", mail = "checkpoint@ai-illuminati.invalid"
+        let env = ["GIT_INDEX_FILE": scratch.appendingPathComponent("index").path, "GIT_OPTIONAL_LOCKS": "0", "GIT_AUTHOR_NAME": who,
+                   "GIT_AUTHOR_EMAIL": mail, "GIT_COMMITTER_NAME": who, "GIT_COMMITTER_EMAIL": mail]
+        func run(_ args: [String]) throws -> String {
+            let r = try ProjectProcess.gitReply(["-c", "core.quotePath=false"] + args, root: path, token: token, timeout: 300, extra: env)
+            guard r.status == 0 else { throw ProjectError.make("git failed (\(r.status)): \(r.output)") }
+            return r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        _ = try run(["read-tree", "HEAD"]); _ = try run(["add", "-A"])
+        let tree = try run(["write-tree"])
+        return try run(["commit-tree", "--no-gpg-sign", tree, "-p", "HEAD", "-m", "AI Illuminati: a copy's uncommitted changes before cleanup"])
+    }
+
+    // Work trees Git lists for the repository inside the app's folder that no app record names (`known`: folders), e.g. one
+    // made by hand in a chat's files folder or left by a lost record. Never the main work tree or one outside the app's folder,
+    // only with a branch and a folder, and only older than `olderThan` (a copy being made now has no record yet). Each goes
+    // only through `tidy(dirty: false)`. A Git error: none.
+    public static func strays(_ binding: ProjectBinding, known: Set<String>, olderThan: TimeInterval = 3600) -> [Tree] {
+        guard (try? project(binding)) != nil, let all = try? listed(binding.root, nil), all.first?.path == standardized(binding.root) else { return [] }
+        let known = Set(known.map(standardized))
+        return all.dropFirst().compactMap { found in
+            guard let branch = found.branch, !found.prunable, inAppFolder(found.path), !known.contains(found.path),
+                  let made = (try? FileManager.default.attributesOfItem(atPath: found.path))?[.creationDate] as? Date,
+                  Date().timeIntervalSince(made) >= olderThan else { return nil }
+            return Tree(path: found.path, branch: branch, base: "")
+        }
+    }
+
     // A card is a snapshot. Recheck the selected copy under both locks before acting on it.
     public struct Review: Equatable {
         public let tip: String, commits: String, dirty: Bool

@@ -3410,6 +3410,95 @@ func testSubTrees() {
     print("PASS: sub-room work trees (outside the repo under the test home, clean main, no sub/ push, merge-tree check against the current HEAD, conflicts listed and not merged, outside files warned, SHA after the start, resync markers, removed only when merged and pushed)")
 }
 
+// Finished copies already in main (docs/WORKTREES.md "Cleanup"): the state check, the backup ref before the folder and the
+// branch go, a dirty copy whose files main already has, the pushed main required, hand-made work trees only inside the app's
+// folder, and a Git error that changes nothing.
+func testCopyTidy() {
+    let base = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("copytidy-fixture-" + UUID().uuidString).resolvingSymlinksInPath()
+    let root = base.appendingPathComponent("repo"), origin = base.appendingPathComponent("origin.git")
+    try! FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    func git(_ args: [String], at folder: String) -> String { try! ProjectProcess.git(args, root: folder) }
+    func write(_ text: String, _ name: String, in folder: String) { try! text.write(toFile: folder + "/" + name, atomically: true, encoding: .utf8) }
+    func commit(_ folder: String, _ message: String) { _ = git(["add", "-A"], at: folder); _ = git(["commit", "-q", "-m", message], at: folder) }
+    func gone(_ tree: SubWork.Tree, _ main: String) -> Bool {
+        !FileManager.default.fileExists(atPath: tree.path) && git(["for-each-ref", "refs/heads/" + tree.branch], at: main).isEmpty
+            && !git(["worktree", "list", "--porcelain"], at: main).contains(tree.path)
+    }
+    func kept(_ tree: SubWork.Tree, _ main: String) -> Bool {
+        FileManager.default.fileExists(atPath: tree.path) && !git(["for-each-ref", "refs/heads/" + tree.branch], at: main).isEmpty
+    }
+    func backups(_ main: String) -> [String] { git(["for-each-ref", "--format=%(objectname)", "refs/ai-illuminati/tidy/"], at: main).split(separator: "\n").map(String.init) }
+    _ = git(["init", "--bare", origin.path], at: base.path); _ = git(["init", "-b", "main", root.path], at: base.path)
+    let main = root.path
+    _ = git(["config", "user.name", "Fixture"], at: main); _ = git(["config", "user.email", "fixture@example.invalid"], at: main)
+    _ = git(["remote", "add", "origin", origin.path], at: main)
+    write("a\n", "a.txt", in: main); write("f1\n", "f.txt", in: main); commit(main, "First")
+    _ = git(["push", "-q", "-u", "origin", "main"], at: main)
+    let binding = try! ProjectProcess.inspect(main)
+
+    // Merged by hand with plain git and pushed: in main, tidied with a backup ref at its tip.
+    let merged = try! SubWork.create(binding, split: "T1", n: 1)
+    write("merged\n", "m.txt", in: merged.path); commit(merged.path, "Merged work")
+    let mergedTip = git(["rev-parse", "HEAD"], at: merged.path)
+    // An unmerged copy, and one with uncommitted real changes.
+    let open = try! SubWork.create(binding, split: "T2", n: 1)
+    write("not in main\n", "o.txt", in: open.path); commit(open.path, "Unmerged")
+    let real = try! SubWork.create(binding, split: "T3", n: 1)
+    write("real change\n", "a.txt", in: real.path)
+    // Its work is only in main as files: f.txt as a later main commit had it, g.txt new in that commit.
+    let dirty = try! SubWork.create(binding, split: "T4", n: 1), clean = try! SubWork.create(binding, split: "T5", n: 1)
+    _ = git(["merge", "-q", "--no-ff", "--no-edit", merged.branch], at: main)
+    expect(SubWork.state(binding, merged) == .inMain, "merged into main: inMain")
+    expect((try? SubWork.tidy(binding, merged)) == nil && kept(merged, main), "in main but not pushed: the copy stays")
+    write("f2\n", "f.txt", in: main); write("g\n", "g.txt", in: main); commit(main, "Main has the copy's files")
+    let superseding = git(["rev-parse", "HEAD"], at: main)
+    write("f3\n", "f.txt", in: main); commit(main, "Main moves on")
+    _ = git(["push", "-q", "origin", "main"], at: main)
+    write("f2\n", "f.txt", in: dirty.path); write("g\n", "g.txt", in: dirty.path)
+
+    expect(SubWork.state(binding, open) == .open && SubWork.state(binding, real) == .open, "unmerged or really changed: open")
+    expect(SubWork.state(binding, dirty) == .superseded(superseding), "dirty files equal a main commit after the base: \(SubWork.state(binding, dirty))")
+    write("f3\n", "f.txt", in: clean.path)   // what main's HEAD has now
+    expect(SubWork.state(binding, clean) == .superseded(git(["rev-parse", "HEAD"], at: main)), "dirty files equal main's HEAD")
+
+    let writing = try! ProjectWork.acquire(WorkspaceBinding(roots: [WorkspaceRoot(path: merged.path, directory: true, writable: true)], level: .execute))
+    expect((try? SubWork.tidy(binding, merged)) == nil && kept(merged, main), "a copy still being written stays")
+    ProjectWork.release(writing, notify: false)
+    let ref = try! SubWork.tidy(binding, merged)
+    expect(ref.hasPrefix("refs/ai-illuminati/tidy/") && git(["rev-parse", ref], at: main) == mergedTip && gone(merged, main), "backup ref at the tip, then folder and branch gone")
+    for tree in [open, real] { expect((try? SubWork.tidy(binding, tree)) == nil && kept(tree, main), "\(tree.branch) stays") }
+    expect(git(["status", "--porcelain"], at: real.path).contains("a.txt"), "its uncommitted change is untouched")
+    let saved = try! SubWork.tidy(binding, dirty)
+    expect(gone(dirty, main) && git(["show", saved + ":f.txt"], at: main) == "f2" && git(["show", saved + ":g.txt"], at: main) == "g"
+           && git(["rev-parse", saved + "^"], at: main) == dirty.base, "the backup commit holds the dirty files on the copy's HEAD")
+    expect((try? SubWork.tidy(binding, clean, dirty: false)) == nil && kept(clean, main), "dirty: false keeps a dirty copy")
+
+    // Hand-made work trees: only inside the app's folder, merged, pushed and clean; never one the user made elsewhere.
+    let chats = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("chats/X.work/files").path
+    try! FileManager.default.createDirectory(atPath: chats, withIntermediateDirectories: true)
+    let inside = chats + "/hand", outside = base.appendingPathComponent("outside").path
+    _ = git(["worktree", "add", "-q", "-b", "hand", inside], at: main); _ = git(["worktree", "add", "-q", "-b", "mine", outside], at: main)
+    write("hand\n", "h.txt", in: inside); commit(inside, "Hand"); write("mine\n", "u.txt", in: outside); commit(outside, "Mine")
+    _ = git(["merge", "-q", "--no-edit", "hand", "mine"], at: main); _ = git(["push", "-q", "origin", "main"], at: main)
+    let insidePath = URL(fileURLWithPath: inside).resolvingSymlinksInPath().path
+    expect(SubWork.strays(binding, known: []).isEmpty, "a young work tree is never a stray (a copy being made has no record yet)")
+    let strays = SubWork.strays(binding, known: [open.path, real.path, clean.path], olderThan: 0)
+    expect(strays.map(\.path) == [insidePath] && strays.first?.branch == "hand", "only the unknown one inside the app's folder: \(strays.map(\.path))")
+    let outsideTree = SubWork.Tree(path: outside, branch: "mine", base: "")
+    expect((try? SubWork.tidy(binding, outsideTree, dirty: false)) == nil && FileManager.default.fileExists(atPath: outside + "/u.txt"), "outside the app's folder: untouched")
+    _ = try! SubWork.tidy(binding, strays[0], dirty: false)
+    expect(!FileManager.default.fileExists(atPath: inside) && git(["for-each-ref", "refs/heads/hand"], at: main).isEmpty && backups(main).count == 3, "the hand-made one went after its backup")
+    expect((try? SubWork.tidy(binding, SubWork.Tree(path: main, branch: "main", base: ""))) == nil, "never the main work tree")
+
+    // A Git error changes nothing: an unknown branch is open and its folder stays.
+    let wrong = SubWork.Tree(path: open.path, branch: "sub/none/1", base: open.base)
+    let before = git(["for-each-ref"], at: main)
+    expect(SubWork.state(binding, wrong) == .open && (try? SubWork.tidy(binding, wrong)) == nil && git(["for-each-ref"], at: main) == before && kept(open, main),
+           "a Git error: open, nothing changed")
+    print("PASS: copy tidy (in main, superseded by main's files or a later main commit, backup ref first, pushed main only, hand-made only inside the app's folder, Git errors change nothing)")
+}
+
 // A new agent copy's environment (docs/WORKTREES.md): .worktreeinclude brings in ignored files only, links that leave the
 // project are refused, worktreeSetup runs once in the copy, and a failing setup keeps the copy and says why.
 func testCopySetup() {

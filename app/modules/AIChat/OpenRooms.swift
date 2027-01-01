@@ -34,8 +34,22 @@ final class OpenRooms: ObservableObject {
     private var traces: [UUID: [String]] = [:]
     private var mains: [String: String] = [:]     // the main folder's git state by root, made off the main thread (mainState)
     private var reading: Set<String> = []
+    @Published private(set) var openCopies: Set<String> = []   // copy folders the last tidy found still open (the dock marks failed ones)
+    static var tidyGap: TimeInterval = 10
+    private var tidied: [String: Date] = [:], tidying: Set<String> = []
+    private var pushes: NSObjectProtocol?
 
-    init(host: Discussion) { self.host = host }
+    init(host: Discussion) {
+        self.host = host
+        pushes = NotificationCenter.default.addObserver(forName: .projectPushed, object: nil, queue: .main) { [weak self] note in
+            // Only a project one of its chats has: its main folder's binding, a coordinator's first (where its orders are kept).
+            guard let self, let pushed = note.userInfo?["project"] as? ProjectBinding,
+                  let chats = self.host?.conversations.filter({ $0.workspace?.project?.common == pushed.common }), !chats.isEmpty else { return }
+            let project = (chats.first { $0.coordinatorOf != nil } ?? chats.first { $0.seatOf == nil && $0.workspace?.project?.root == pushed.root })?.workspace?.project
+            if let project { self.tidyCopies(project, now: true) }
+        }
+    }
+    deinit { if let pushes { NotificationCenter.default.removeObserver(pushes) } }
 
     // MARK: Rooms
 
@@ -640,10 +654,110 @@ final class OpenRooms: ObservableObject {
         if !wanted.isEmpty { gather() }
     }
 
+    // MARK: Finished copies (docs/WORKTREES.md "Cleanup")
+
+    // One copy of ended orders: its folder (the runs' root) and tree, the seats that have it, whether an open order or a
+    // running seat may still use it, and whether all its runs are decided.
+    struct CopyCheck { var root: String; var tree: SubWork.Tree; var seats: [UUID] = []; var busy = false; var decided = true }
+    static func copyChecks(_ book: OrderBook, conversations: [Conversation], running: (UUID) -> Bool) -> [CopyCheck] {
+        var checks: [String: CopyCheck] = [:], order: [String] = []
+        for o in book.orders where o.state.ended {
+            for run in o.runs {
+                guard let branch = run.branch, let root = run.root, run.review != .discarded else { continue }
+                let seat = run.seat.flatMap { id in conversations.first { $0.id == id } }
+                let saved = seat?.seatOf?.tree.flatMap { $0.path == root && $0.branch == branch ? $0 : nil }
+                if checks[root] == nil { order.append(root) }
+                var check = checks[root] ?? CopyCheck(root: root, tree: saved ?? SubWork.Tree(path: root, branch: branch, base: run.base ?? ""))
+                if let saved { check.tree = saved }
+                check.decided = check.decided && run.review?.finished == true
+                checks[root] = check
+            }
+        }
+        let open = book.orders.filter { !$0.state.ended }
+        for root in order {
+            let seats = conversations.filter { $0.seatOf?.tree?.path == root }
+            let rooms = Set(seats.compactMap { $0.seatOf?.room })
+            checks[root]!.seats = seats.map(\.id)
+            checks[root]!.busy = seats.contains { running($0.id) } || open.contains { o in
+                if o.runs.contains(where: { $0.root == root }) { return true }
+                switch o.place {
+                case .own: return rooms.contains(o.room)
+                case .of(let other): return book.order(other)?.runs.contains { $0.root == root } == true
+                case .main, .copy: return false
+                }
+            }
+        }
+        return order.map { checks[$0]! }
+    }
+
+    func tidyCopies(coordinator: UUID) { if let project = project(coordinator: coordinator) { tidyCopies(project) } }
+    // After a push from the main folder, at app start and when the dock loads (at most once per tidyGap unless `now`): copies of
+    // ended orders whose work is already in main are recorded (alreadyInMain, superseded); those, the merged ones and done
+    // coordinator steps' copies go once in the pushed main while nothing open uses them (SubWork.tidy backs each up first);
+    // then work trees made by hand in the app's folder that no record names. Git off the main thread, one run per project.
+    func tidyCopies(_ project: ProjectBinding, now: Bool = false) {
+        guard let host, !project.isDocuments, !project.isFolderless else { return }
+        let key = project.groupKey, date = Date()
+        guard !tidying.contains(key), now || tidied[key].map({ date.timeIntervalSince($0) >= Self.tidyGap }) ?? true else { return }
+        tidying.insert(key); tidied[key] = date
+        let book = store(key).book, conversations = host.conversations
+        let checks = Self.copyChecks(book, conversations: conversations) { host.runningRooms.contains($0) || SeatRuns.shared.run(seat: $0) != nil }
+        let ledger = CoordinatorCenter.shared.store(project: key).load()
+        let steps = ledger?.pendingOperation == nil ? (ledger?.steps ?? []).filter { $0.state == .done || $0.state == .dropped }.compactMap(\.tree) : []
+        // Every copy a record names; a copy being made now has none yet (strays skips young folders, and all of them then).
+        var known = Set(conversations.compactMap { $0.seatOf?.tree?.path } + book.orders.flatMap { $0.runs.compactMap(\.root) } + (ledger?.steps ?? []).compactMap { $0.tree?.path })
+        for main in SplitStore.shared.rooms() { for split in SplitStore.shared.splits(main) { known.formUnion(split.parts.compactMap { $0.tree?.path }) } }
+        let strays = preparing.isEmpty
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var states: [String: SubWork.CopyState] = [:], removed: Set<String> = []
+            for check in checks {
+                let state = SubWork.state(project, check.tree)
+                states[check.root] = state
+                if !check.busy, check.decided || state != .open, (try? SubWork.tidy(project, check.tree)) != nil { removed.insert(check.root) }
+            }
+            for tree in steps where FileManager.default.fileExists(atPath: tree.path) { _ = try? SubWork.tidy(project, tree) }
+            if strays { for tree in SubWork.strays(project, known: known) { _ = try? SubWork.tidy(project, tree, dirty: false) } }
+            DispatchQueue.main.async { self?.finishTidy(key, states: states, removed: removed) }
+        }
+    }
+
+    private func finishTidy(_ key: String, states: [String: SubWork.CopyState], removed: Set<String>) {
+        tidying.remove(key)
+        guard let host else { return }
+        try? store(key).update { book in
+            for i in book.orders.indices where book.orders[i].state.ended {
+                for j in book.orders[i].runs.indices {
+                    let run = book.orders[i].runs[j]
+                    guard run.branch != nil, run.review?.finished != true, let root = run.root, let state = states[root] else { continue }
+                    switch state {
+                    case .inMain: book.orders[i].runs[j].review = .alreadyInMain
+                    case .superseded(let sha): book.orders[i].runs[j].review = .superseded(sha)
+                    case .open: continue
+                    }
+                }
+            }
+        }
+        // A seat whose copy went is never given another order (as after Discard): the next one makes a new copy.
+        for seat in host.conversations where seat.seatOf?.tree.map({ removed.contains($0.path) }) == true && seat.seatOf?.discarded != true {
+            host.change(seat.id, save: true) { $0.seatOf?.discarded = true }
+        }
+        var open = openCopies
+        for (root, state) in states { if state == .open && !removed.contains(root) { open.insert(root) } else { open.remove(root) } }
+        if open != openCopies { openCopies = open }
+    }
+
     // MARK: Restart
 
+    // Also the app-start tidy of finished copies, after the orders left running are settled.
     func recoverAtLaunch(after delay: TimeInterval = launchDelay) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.recover() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.recover(); self?.tidyAll() }
+    }
+    func tidyAll() {
+        guard let host else { return }
+        var seen = Set<String>()
+        for chat in host.conversations where chat.coordinatorOf != nil {
+            if let project = chat.workspace?.project, seen.insert(project.groupKey).inserted { tidyCopies(project, now: true) }
+        }
     }
     // Orders left running when the app quit: an answer that was finished is posted, anything else failed with the app. No
     // order is started again by itself; the coordinator reads what happened and decides.

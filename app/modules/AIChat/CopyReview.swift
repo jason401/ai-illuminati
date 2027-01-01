@@ -3,8 +3,10 @@ import AILocalization
 import AIProjects
 import AIWorkspace
 
+// alreadyInMain, superseded: recorded by the app's tidy (OpenRooms.tidyCopies) for a copy merged outside the app, or whose
+// uncommitted files are all in main already (SubWork.CopyState).
 enum CopyDecision: Codable, Equatable {
-    case requested, merged(String), discarded
+    case requested, merged(String), discarded, alreadyInMain, superseded(String)
 
     var finished: Bool { self != .requested }
     var label: String {
@@ -12,6 +14,8 @@ enum CopyDecision: Codable, Equatable {
         case .requested: return L("수정 요청함", "Changes requested")
         case .merged(let sha): return L("합쳐짐", "Merged") + " · " + sha.prefix(10)
         case .discarded: return L("버림", "Discarded")
+        case .alreadyInMain: return L("이미 main에 있음", "Already in main")
+        case .superseded(let sha): return L("main에 이미 반영됨", "Already in main") + " · " + sha.prefix(10)
         }
     }
 }
@@ -53,7 +57,11 @@ struct CopyReviewRecord {
                     }
                 }
             }
-            if decision.finished, let main = openRooms.project(coordinator: ref.coordinator) { openRooms.readMain(main.root) }
+            if decision.finished, let main = openRooms.project(coordinator: ref.coordinator) {
+                openRooms.readMain(main.root)
+                // A merge main already had (or one pushed meanwhile) lets its copy go now; else after the next push.
+                if case .merged = decision { openRooms.tidyCopies(main, now: true) }
+            }
         } else if let link = target.sub {
             SplitStore.shared.change(link.room, link.split) { split in
                 guard let i = split.parts.firstIndex(where: { $0.n == link.n && $0.tree?.path == target.root }),
@@ -70,7 +78,7 @@ struct CopyReviewRecord {
                     split.parts[i].error = nil
                     split.parts[i].conflicts = nil
                     split.closed = split.parts.allSatisfy(\.removed)
-                case .requested: break
+                case .requested, .alreadyInMain, .superseded: break
                 }
             }
         }

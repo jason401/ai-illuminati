@@ -233,6 +233,7 @@ public final class OpenRoomTools: ToolProvider {
                 return host.openRooms.project(coordinator: room.coordinator)
             }) else { throw MaterialReader.error("The room is gone.") }
             let pushed = try GitLink.pushCurrent(project, token: live.attempt)
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .projectPushed, object: nil, userInfo: ["project": project]) }
             return "Pushed \(pushed.branch) at \(pushed.sha)."
         default: throw MaterialReader.error("Unknown tool: " + name)   // merge and discard are the user's card buttons only
         }

@@ -590,9 +590,10 @@ struct ProjectSoloRun {
         // unless the user stopped it. A review that failed, or a fix of it that failed, is not a success.
         var problem: String?
         defer {
-            let stopped = cancellation.isCancelled, why = problem
+            let stopped = cancellation.isCancelled, why = problem, pushed = run.pushed, project = run.binding
             DispatchQueue.main.async {
                 if !stopped && seat == nil { NotificationCenter.default.post(name: .projectWorkEnded, object: nil, userInfo: ["room": id, "index": index, "problem": why as Any]) }
+                if pushed { NotificationCenter.default.post(name: .projectPushed, object: nil, userInfo: ["project": project]) }
             }
         }
         // The turn ends (Stop goes away, the next question or TODO may start) only after the cleanup deferred below has
@@ -1162,6 +1163,9 @@ struct ProjectSoloRun {
 extension Notification.Name {
     // A project turn ended (not stopped by the user): room, index, problem (nil: done). ApprovalAlerts tells the user.
     public static let projectWorkEnded = Notification.Name("AIIlluminatiProjectWorkEnded")
+    // A push from a project's folder went through (a project turn's git_push, a blank room's push): userInfo "project", its
+    // ProjectBinding. OpenRooms then tidies the finished copies (docs/WORKTREES.md "Cleanup").
+    static let projectPushed = Notification.Name("AIIlluminatiProjectPushed")
 }
 
 // Settings → Chat → Approval requests. Read by ApprovalAlerts; missing keys mean the defaults.

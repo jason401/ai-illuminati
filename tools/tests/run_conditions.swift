@@ -93,7 +93,13 @@ func runConditionsCapture() -> String {
         // The environment as a change of the account's own (that one is AIAccounts' promise).
         let base = account.environment
         var out = "exec: " + clean(launch.executable, cli: launch.cli) + "\n"
-        for argument in launch.arguments { out += "arg: " + line(clean(sorted(argument), cli: launch.cli)) + "\n" }
+        for (i, argument) in launch.arguments.enumerated() {
+            // The hour timer's seconds left count down while git and the launch run: a busy Mac loses a second or more.
+            if i > 0, launch.arguments[i - 1] == "--print-timeout", let left = Int(argument.dropLast()), (3560..<3590).contains(left) {
+                out += "arg: \"3589s\"\n"; continue
+            }
+            out += "arg: " + line(clean(sorted(argument), cli: launch.cli)) + "\n"
+        }
         out += "dir: " + clean(launch.directory.path, cli: launch.cli) + "\n"
         out += "group: \(launch.processGroup)\n"
         for key in Set(base.keys).union(launch.environment.keys).sorted() where base[key] != launch.environment[key] {

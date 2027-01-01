@@ -1,6 +1,9 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h}/../.."
+# The app sets some of these for the Claudes it starts; inherited when a Claude in the app runs this test, the launches
+# would no longer add them (or would differ) and claude_cli.golden's env+ lines would fail.
+for V in ${(k)parameters[(I)CLAUDE_CODE_*]}; do unset $V; done
 ARGS=("$@")
 # --affected <changed paths>: only the contract tests, app tests, stage 10 and stage 11 that the paths pick
 # (all of them when it says ALL). Guards, builds, the checks outside runTest and the other stages always run.

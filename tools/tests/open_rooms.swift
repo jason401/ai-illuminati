@@ -5,6 +5,7 @@ import AIAccounts
 import AIChatRecords
 @testable import AIProjects
 @testable import AIRuntime
+import AILocalization
 import AIWorkspace
 
 // Blank rooms (docs/OPEN_ROOM_PLAN.md): the coordinator only orders, agents do exactly their order in rooms they share.
@@ -244,7 +245,7 @@ private func openRoomActivity() {
     var copy = OpenRooms.Ask(); copy.to = ["Lead"]; copy.text = "Work in a copy."; copy.place = .copy
     try! r.rooms.order(copy, room: room, coordinator: r.f.room)
     // A: the copy is being made off the main thread (git worktree add); no chat answers yet.
-    expect(chats() == 0 && activity() == ProjectActivity(folders: 1) && held() == 1, "A: a folder being made holds the update: \(activity())")
+    expect(chats() == 0 && activity().folders == 1 && activity().total == 1 && held() == 1, "A: a folder being made holds the update: \(activity())")
     var next = OpenRooms.Ask(); next.to = ["Reviewer"]; next.text = "Then this."; next.after = [1]
     try! r.rooms.order(next, room: room, coordinator: r.f.room)
     // C: an order waiting on `after`.
@@ -278,9 +279,70 @@ private func openRoomActivity() {
     r.leadError = nil
 }
 
+// What the sidebar and the phone show of blank-room work (OpenRooms.shownActivity, the same counts): a folded project and its
+// coordinator show the agents in hidden seats, and "결과 도착" comes as each order ends, before its batch's wake. The
+// coordinator's brief reads the main folder's git state from a snapshot made off the main thread.
+private func openRoomDisplay() {
+    let r = RoomsFixture("rooms-display")
+    defer { r.done() }
+    let key = r.f.project.groupKey, lead = r.f.room, root = r.f.root.path
+    _ = r.f.openTurn("hello"); r.f.closeTurn()   // listed: a chat with content
+    func mine() -> ProjectActivity { r.rooms.shownActivity.coordinators[lead] ?? ProjectActivity() }
+
+    // The brief: the last snapshot, never git on main; the brief reads it again for the next turn.
+    try! "1\n".write(to: r.f.root.appendingPathComponent("snap-one.txt"), atomically: true, encoding: .utf8)
+    r.rooms.readMain(root)
+    expect(r.wait { r.rooms.mainSnapshot(root)?.contains("snap-one.txt") == true }, "the main folder's state is read off the main thread")
+    try! "2\n".write(to: r.f.root.appendingPathComponent("snap-two.txt"), atomically: true, encoding: .utf8)
+    let first = r.rooms.brief(coordinator: lead, question: "hi")
+    expect(first.contains("snap-one.txt") && !first.contains("snap-two.txt"), "the brief uses the snapshot, not git status run then")
+    expect(r.wait { r.rooms.mainSnapshot(root)?.contains("snap-two.txt") == true } && r.rooms.brief(coordinator: lead, question: "hi").contains("snap-two.txt"),
+           "and has it read again for the next turn")
+    for name in ["snap-one.txt", "snap-two.txt"] { try? FileManager.default.removeItem(at: r.f.root.appendingPathComponent(name)) }
+
+    // Two orders sent together: #1 ends at once, #2 works on.
+    let a = try! r.rooms.openRoom(coordinator: lead, title: "A"), b = try! r.rooms.openRoom(coordinator: lead, title: "B")
+    var hold = true
+    r.orders[2] = { _, _, _, _ in while hold { Thread.sleep(forTimeInterval: 0.02) }; return "two" }
+    let batch = UUID(), prompts = r.leadPrompts.count
+    var quick = OpenRooms.Ask(); quick.to = ["Lead"]; quick.text = "Quick."
+    var slow = OpenRooms.Ask(); slow.to = ["Reviewer"]; slow.text = "Slow."
+    try! r.rooms.order(quick, room: a, coordinator: lead, batch: batch)
+    try! r.rooms.order(slow, room: b, coordinator: lead, batch: batch)
+    let folds = SidebarFold.shared, fold = "project." + key
+    if !folds.isFolded(fold) { folds.toggle(fold) }
+    defer { if folds.isFolded(fold) { folds.toggle(fold) } }
+    r.wait { r.ended(1) && r.prompts(2).count == 1 && mine().arrived == 1 && mine().agents == 1 }
+    let now = mine(), project = r.rooms.shownActivity.projects[key] ?? ProjectActivity()
+    expect(now.orders == 1 && now.agents == 1 && now.arrived == 1 && now.results == 0 && now.wakes == 0,
+           "one order done: its result has arrived while the other works, and no wake is due yet: \(now)")
+    expect(r.leadPrompts.count == prompts && !r.chat.runningRooms.contains(lead), "the batch wake is unchanged and the coordinator is not made to answer")
+    expect(project.agents == 1 && project.headline == L("Agent 1", "Agents 1") && now.line.hasPrefix(L("지시 1개 진행 중", "1 order in progress")),
+           "the project says Agent 1, the coordinator its orders: \(project.summary), \(now.line)")
+    // The phone's list, with the project folded: the same.
+    let sections = RemoteChats.list(r.chat)
+    let rows = sections.first { $0["fold"] as? String == "projects" }?["chats"] as? [[String: Any]] ?? []
+    let folder = rows.first { $0["project"] as? String == key }, row = rows.first { $0["id"] as? String == lead.uuidString }
+    expect(folder?["folded"] as? Bool == true && folder?["activity"] as? String == project.headline, "a folded project shows its agents: \(String(describing: folder))")
+    expect(row?["working"] as? Bool == true && row?["activity"] as? String == now.line && row?["arrived"] as? Int == 1, "the coordinator's row: ring, orders, result in: \(String(describing: row))")
+    let working = sections.first { $0["fold"] as? String == "working" }?["chats"] as? [[String: Any]] ?? []
+    expect(working.contains { $0["id"] as? String == lead.uuidString }, "the coordinator is in Working while its orders go on")
+    // Opening a room shows its results: B has none yet, A's goes.
+    r.rooms.opened(room: b)
+    expect(r.wait(0.3) { mine().arrived == 0 } == false, "opening another room leaves the mark")
+    r.rooms.opened(room: a)
+    expect(r.wait { mine().arrived == 0 }, "opening its room clears it")
+    // #2 ends: the coordinator is woken with both and reads them; nobody opened B.
+    hold = false
+    r.quiet()
+    expect(r.leadPrompts.count == prompts + 1 && r.book.orders.allSatisfy(\.told), "one wake for the batch: \(r.leadPrompts.count - prompts)")
+    expect(r.wait { r.rooms.shownActivity.coordinators[lead] == nil && r.rooms.shownActivity.projects[key] == nil }, "the wake clears the rest: \(mine())")
+}
+
 // After a restart: a finished answer is posted once, a cut one fails, and no order goes out again. Off: as before.
 func testOpenRoomRestart() {
     openRoomActivity()
+    openRoomDisplay()
     let r = RoomsFixture("rooms-restart")
     defer { r.done() }
     let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Restart")

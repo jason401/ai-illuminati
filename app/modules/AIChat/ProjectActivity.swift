@@ -16,6 +16,10 @@ public struct ProjectActivity: Equatable {
     public var wakes = 0
     /// Ended orders the coordinator has not read yet.
     public var results = 0
+    // For the sidebar and the phone only, in neither total nor summary: orders not ended (each is in waiting, folders or
+    // agents as well), and ended ones the coordinator has not read that the user has not opened either ("결과 도착"). These
+    // are one each as soon as the order ends, not once its whole batch has, as results are.
+    var orders = 0, arrived = 0
 
     public init(agents: Int = 0, waiting: Int = 0, folders: Int = 0, wakes: Int = 0, results: Int = 0) {
         self.agents = agents; self.waiting = waiting; self.folders = folders; self.wakes = wakes; self.results = results
@@ -23,7 +27,17 @@ public struct ProjectActivity: Equatable {
     public var total: Int { agents + waiting + folders + wakes + results }
     public var isEmpty: Bool { total == 0 }
     public static func + (a: ProjectActivity, b: ProjectActivity) -> ProjectActivity {
-        ProjectActivity(agents: a.agents + b.agents, waiting: a.waiting + b.waiting, folders: a.folders + b.folders, wakes: a.wakes + b.wakes, results: a.results + b.results)
+        var sum = ProjectActivity(agents: a.agents + b.agents, waiting: a.waiting + b.waiting, folders: a.folders + b.folders, wakes: a.wakes + b.wakes, results: a.results + b.results)
+        sum.orders = a.orders + b.orders; sum.arrived = a.arrived + b.arrived
+        return sum
+    }
+    /// Nothing at all to show, not even an arrived result.
+    var none: Bool { self == ProjectActivity() }
+    /// The first part of the summary, for a narrow row: "Agent 3".
+    var headline: String { summary.components(separatedBy: " · ").first ?? "" }
+    /// A coordinator's line: "지시 2개 진행 중 · Agent 3".
+    var line: String {
+        [orders > 0 ? L("지시 \(orders)개 진행 중", "\(orders) order\(orders == 1 ? "" : "s") in progress") : "", summary].filter { !$0.isEmpty }.joined(separator: " · ")
     }
     /// "Agent 2 · 폴더 준비 1 · 결과 처리 대기 1"; empty when nothing is left.
     public var summary: String {

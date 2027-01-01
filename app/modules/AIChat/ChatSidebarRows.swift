@@ -53,6 +53,9 @@ struct CappedSidebarRows<Rows: View>: View {
     }
 }
 
+// OpenRooms.shownActivity as the sidebar last drew it (an ObservableObject: no @State macro with these tools, see above).
+final class SidebarActivity: ObservableObject { @Published var shown = OpenRooms.Shown() }
+
 // Sidebar row hover state, kept out of Discussion so moving the pointer does not redraw the chat window or sidebar body.
 // Named SidebarRowHover because ChatToolbar.swift already owns the toolbar button's NSView wrapper SidebarHover.
 final class SidebarRowHover: ObservableObject {
@@ -140,6 +143,20 @@ struct ChatChildren {
 
     // No chip on a coordinator: its step chats only pile up, so the count says nothing. A double-click still folds them.
     static func chip(_ chat: Conversation, _ children: ChatChildren) -> Bool { children.total > 0 && chat.coordinatorOf == nil }
+}
+
+// "결과 도착" on a coordinator's row: orders that ended since it last read, each as it ends (the coordinator itself is woken
+// once its whole batch has). Gone when it is woken with them or the user opens their room (OpenRooms.opened).
+struct ArrivedBadge: View {
+    let count: Int
+    var body: some View {
+        let text = L("결과 도착 \(count)", "\(count) result\(count == 1 ? "" : "s") in")
+        Text(text).font(.system(size: 10, weight: .semibold)).foregroundColor(.white)
+            .padding(.horizontal, 5).frame(minHeight: 16).background(Color.green, in: Capsule())
+            .help(L("지시 \(count)개가 끝났어요. 코디네이터는 같이 보낸 지시가 다 끝나면 읽어요. 방을 열면 지금 볼 수 있어요.",
+                    "\(count) order\(count == 1 ? "" : "s") ended. The coordinator reads them once the orders sent with them end; open the room to see them now."))
+            .accessibilityLabel(text)
+    }
 }
 
 // A chat's name in the sidebar and the inbox. A coordinator is named by its project outside the project's folder

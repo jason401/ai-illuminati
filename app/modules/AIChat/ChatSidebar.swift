@@ -32,6 +32,9 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     @ObservedObject private var projectInfo = ProjectInfoStore.shared
     @StateObject private var hoverOwner = SidebarRowHoverOwner()
     @AppStorage(AIColors.revisionKey, store: .app) private var aiColorsRevision = 0   // an AI's color changed: redraw
+    // Blank-room work in hidden seat chats and between them (ProjectActivity): the feed has only chats answering now.
+    @StateObject private var activityOwner = SidebarActivity()
+    private var activity: OpenRooms.Shown { activityOwner.shown }
     private var sidebarHover: SidebarRowHover { hoverOwner.hover }
 
     // Time passing publishes nothing: redraw at midnight (date tooltips) and when a closed split's Done expires.
@@ -42,6 +45,9 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             return SplitBoard.doneEnds(split)
         }
         return TimelineView(SidebarClock(expiries: expiries)) { _ in SidebarCount.timed { sidebar() } }
+            .onReceive(discussion.openRooms.$shownActivity) { if $0 != activityOwner.shown { activityOwner.shown = $0 } }
+            // Opening a blank room shows its results: the coordinator's "결과 도착" mark drops them.
+            .onChange(of: feed.state.currentID) { discussion.openRooms.opened(room: $0) }
     }
 
     // Pinned, Working and Unread stay above the project and recent chat list.
@@ -207,14 +213,18 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     // Opening one selects it in its own list below too (the same currentID).
     @ViewBuilder private var workingChats: some View {
         let state = feed.state
-        let working = WorkingChats.list(conversations: discussion.conversations, running: state.runningRooms,
+        // A coordinator whose orders are still going is listed too, though it does not answer itself (ProjectActivity).
+        let working = WorkingChats.list(conversations: discussion.conversations, running: state.runningRooms.union(activity.coordinators.filter { $0.value.orders > 0 }.keys),
                                         stopping: state.stoppingRooms, todo: todos.snapshot, names: projectInfo.names)
+        let rooms = activity.projects.values.reduce(ProjectActivity(), +)
         if !working.isEmpty {
             VStack(alignment: .leading, spacing: 1) {
                 SidebarHeader(title: L("작업 중", "Working"), fold: "working") {
-                    Text("\(state.runningRooms.filter { SeatRuns.shared.run(seat: $0) == nil }.count)/\(Discussion.maxRunning)").font(.system(size: 10).monospacedDigit())
-                        .foregroundColor(.secondary)
-                        .help(L("동시에 \(Discussion.maxRunning)개 대화까지 답할 수 있어요", "Up to \(Discussion.maxRunning) chats can answer at once"))
+                    // Seats take no place of the chats' (maxRunning): their agents are counted after it.
+                    Text("\(state.runningRooms.filter { SeatRuns.shared.run(seat: $0) == nil }.count)/\(Discussion.maxRunning)" + (rooms.agents > 0 ? " · " + L("Agent \(rooms.agents)", "Agents \(rooms.agents)") : ""))
+                        .font(.system(size: 10).monospacedDigit()).foregroundColor(.secondary)
+                        .help(L("동시에 \(Discussion.maxRunning)개 대화까지 답할 수 있어요", "Up to \(Discussion.maxRunning) chats can answer at once")
+                              + (rooms.summary.isEmpty ? "" : "\n" + L("백지 방: ", "Blank rooms: ") + rooms.summary))
                 }
                 if !folds.isFolded("working") {
                     // At most maxRunning rows (a meeting or attachments can add more); the rest as "+n".
@@ -317,6 +327,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         let selected = feed.state.selected(id)
         let coordinator = chat.conversation.coordinatorOf != nil
         let title = chat.conversation.displayTitle(projectName: chat.project)
+        let rooms = activity.coordinators[id] ?? ProjectActivity()
         return HStack(spacing: 6) {
             if chat.stopping {
                 Image(systemName: "stop.circle").font(.system(size: 10)).foregroundColor(.secondary).frame(width: 14)
@@ -337,6 +348,8 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 if let project = chat.project, !coordinator {
                     Text(project).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail)
                         .frame(maxWidth: 72, alignment: .trailing)
+                } else if !rooms.headline.isEmpty {
+                    Text(rooms.headline).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1).fixedSize()
                 }
             }
         }
@@ -346,7 +359,8 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         .contentShape(Rectangle())
         .onTapGesture { discussion.open(id) }
         .onHover { inside in sidebarHover.set(key, inside) }
-        .help(chat.stopping ? L("멈추는 중 · ", "Stopping · ") + title : L("답하는 중 · ", "Answering · ") + title)
+        .help(chat.stopping ? L("멈추는 중 · ", "Stopping · ") + title
+              : feed.state.runningRooms.contains(id) || rooms.line.isEmpty ? L("답하는 중 · ", "Answering · ") + title : title + " · " + rooms.line)
         .accessibilityAddTraits(.isButton)
     }
 
@@ -511,12 +525,20 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             ProjectFolderIcon(open: open, git: SidebarProjects.isGit(group))
             // A chat of it answering: a ring right after the name (the name shortens first, the ring stays),
             // in the answering AI's color, or a neutral one when AIs of different kinds answer.
+            // Its blank rooms' agents answer in hidden seat chats, which are in no list here: ProjectActivity says so, folded too.
+            let work = activity.projects[group.id] ?? ProjectActivity()
             HStack(spacing: 5) {
                 Text(group.name).lineLimit(1).truncationMode(.tail)
                 if !state.runningRooms.isDisjoint(with: rooms) {
                     let kinds = Set(state.runningRooms.intersection(rooms).map { answering($0) })
                     RunningRing(color: kinds.count == 1 ? kinds.first! : nil)
-                        .help(L("이 프로젝트의 채팅이 답하는 중", "A chat of this project is answering"))
+                        .help(L("이 프로젝트의 채팅이 답하는 중", "A chat of this project is answering") + (work.summary.isEmpty ? "" : "\n" + work.summary))
+                } else if !work.isEmpty {
+                    RunningRing(color: nil).help(L("이 프로젝트의 백지 방: ", "This project's blank rooms: ") + work.summary)
+                }
+                if !work.headline.isEmpty {
+                    Text(work.headline).font(.system(size: 10, weight: .regular)).foregroundColor(.secondary).lineLimit(1).fixedSize()
+                        .help(work.summary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -708,11 +730,15 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             : todo != nil && conversation.title.hasPrefix(todoPrefix) ? String(conversation.title.dropFirst(todoPrefix.count)) : conversation.title
         let piecePrefix = pieceNumber.map { n in ((1...20).contains(n) ? String(UnicodeScalar(0x245F + n)!) : "(\(n))") + " " } ?? ""
         let running = state.runningRooms.contains(conversation.id)
+        // A coordinator's orders: their agents answer elsewhere, so it gets a neutral ring and a line, never runningRooms.
+        let rooms = coordinator ? activity.coordinators[conversation.id] ?? ProjectActivity() : ProjectActivity()
         return HStack(spacing: ChatViewSize.sidebarChatSpacing) {
             // The leading slot: a ring in the answering AI's color while it answers, else the TODO or work chat
             // mark. Kept the same width either way, so the title never moves when an answer starts or ends.
             if running {
                 RunningRing(color: answering(conversation.id)).frame(width: ChatViewSize.sidebarChatIconWidth).help(L("답하는 중", "Answering"))
+            } else if rooms.orders > 0 {
+                RunningRing(color: nil).frame(width: ChatViewSize.sidebarChatIconWidth).help(rooms.line)
             } else if let todo {
                 Image(systemName: "checkmark.square").font(.system(size: 10)).foregroundColor(todo.color).frame(width: ChatViewSize.sidebarChatIconWidth)
                     .help(L("TODO 작업방 · ", "TODO chat · ") + todo.title)
@@ -732,9 +758,17 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 Text(piecePrefix + title)
                     .lineLimit(1).truncationMode(.tail)
                     .foregroundColor(running ? RunningRing.titleColor : nil)
+                if rooms.orders > 0 {
+                    // "Coordinator · 지시 2개 진행 중": the title keeps its place, this shortens first.
+                    Text("· " + L("지시 \(rooms.orders)개 진행 중", "\(rooms.orders) in progress")).font(.system(size: 11)).foregroundColor(.secondary)
+                        .lineLimit(1).truncationMode(.tail).layoutPriority(-1).help(rooms.line)
+                }
                 LockBadge(lock: conversation.enterpriseLock)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            if rooms.arrived > 0 {
+                ArrivedBadge(count: rooms.arrived)
+            }
             if let badge = discussion.splitBadge(conversation.id, requests: approvals.requests) {
                 SplitBadgeView(badge: badge)
             } else if approvals.requests.contains(where: { $0.room == conversation.id }) {

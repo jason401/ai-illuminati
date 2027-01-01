@@ -9,6 +9,47 @@ import AIRuntime
 // one chat's messages and approval cards, and a message sent the way the message box sends it. Values are plain
 // JSON (strings, numbers, arrays), so the page and the server need no chat type.
 public enum RemoteChats {
+    // CoordinatorCenter publishes each save and lazily reads a plan after launch. A retained
+    // plan belongs to its original chat until the Mac explicitly attaches it again.
+    private static func ledger(_ chat: Conversation) -> Ledger? {
+        guard let key = chat.coordinatorOf else { return nil }
+        let center = CoordinatorCenter.shared
+        center.refresh(project: key)
+        guard let ledger = center.ledgers[key], ledger.room == chat.id else { return nil }
+        return ledger
+    }
+
+    private struct PlanItem {
+        let item: WorkItem
+        let steps: [LedgerStep]
+        let failedShip: Bool
+        var done: Int { steps.filter { $0.state == .done }.count }
+        var progress: String { "\(done)/\(steps.count)" }
+
+        static func list(_ ledger: Ledger) -> [PlanItem] {
+            let steps = Dictionary(grouping: ledger.steps.filter { $0.state != .dropped }, by: \.item)
+            return ledger.items.map { item in
+                // A refused ship returns to active. The gate event records which item failed.
+                let refused = ledger.events.last { $0.kind == .gate && ($0.text == "ship started for " + item.id ||
+                    $0.text.hasPrefix("not shipped \(item.id):")) }?.text.hasPrefix("not shipped ") == true
+                return PlanItem(item: item, steps: steps[item.id] ?? [], failedShip: refused)
+            }
+        }
+
+        func json(agents: [UUID: String]) -> [String: Any] {
+            let rows = steps.map { step -> [String: Any] in
+                var row: [String: Any] = ["id": step.id, "title": step.title, "state": step.state.rawValue,
+                                          "label": CoordinatorDock.label(step.state)]
+                if let room = step.room, agents[room] == step.id { row["room"] = room.uuidString }
+                return row
+            }
+            var result: [String: Any] = ["id": item.id, "goal": item.goal, "done": done, "total": steps.count, "steps": rows]
+            if failedShip { result["warning"] = L("검사·푸시 실패", "Ship failed") }
+            else if item.state == .shipping { result["warning"] = L("검사·푸시 중", "Shipping") }
+            return result
+        }
+    }
+
     // Working, Unread, Pinned, Projects (each folder with its newest chats), Recents, like ChatView's sidebar.
     // Long lists start at the sidebar's firstPage; `limits` (the phone's "Show more") lengthens one by its key, never
     // below firstPage. A shortened list carries "more": its key, page (firstPage), step (morePage, what the phone's
@@ -24,14 +65,55 @@ public enum RemoteChats {
         }
         let todo = TodoStore.shared.snapshot, names = ProjectInfoStore.shared.names
         let waiting = Dictionary(grouping: ProjectCenter.shared.requests, by: { d.approvalHome($0.room) }).mapValues(\.count)
+        var children: [UUID: [Conversation]] = [:]
+        var working = d.runningRooms
+        for chat in d.conversations where chat.seatOf == nil && chat.openRoom == nil {
+            guard let parent = chat.meetingOf?.room else { continue }
+            children[parent, default: []].append(chat)
+            if chat.coordinatorAgent != nil && d.runningRooms.contains(chat.id) { working.insert(parent) }
+        }
         func row(_ chat: Conversation, depth: Int = 0, detail: String? = nil) -> [String: Any] {
-            var row: [String: Any] = ["id": chat.id.uuidString, "title": chat.title, "depth": depth,
+            var row: [String: Any] = ["id": chat.id.uuidString, "title": chat.displayTitle(projectName: detail), "depth": depth,
                                       "working": d.runningRooms.contains(chat.id), "unread": d.unreadRooms[chat.id] != nil]
-            if let detail { row["detail"] = detail }
+            if chat.coordinatorOf != nil { row["coordinator"] = true }
+            else if let detail { row["detail"] = detail }
             if let count = waiting[chat.id] { row["approvals"] = count }
             if chat.pinned == true { row["pinned"] = true }
             if d.runningRooms.contains(chat.id), let by = chat.turns.last?.partialBy ?? chat.turns.last?.finalBy, let c = colors(by) { row["color"] = c }
             return row
+        }
+        func childRow(_ chat: Conversation, ledger: Ledger?, depth: Int) -> [String: Any] {
+            var result = row(chat, depth: depth)
+            result["child"] = true
+            result["working"] = d.childWorking(chat)
+            if let link = chat.coordinatorAgent {
+                let state: StepState? = ledger?.anyStep(link.step) ?? (d.runningRooms.contains(chat.id) ? .running : nil)
+                result["step"] = link.step
+                result["state"] = state?.rawValue
+                result["label"] = state.map(CoordinatorDock.label)
+                if let step = ledger?.step(link.step) { result["title"] = "\(step.id) \(step.title)" }
+            }
+            return result
+        }
+        func projectRow(_ chat: Conversation) -> [String: Any] {
+            var result = row(chat, depth: 1)
+            guard chat.coordinatorOf != nil else { return result }
+            let plan = ledger(chat)
+            if let plan {
+                let items = PlanItem.list(plan)
+                if items.count > 1 { result["progress"] = L("\(items.count)개 일", "\(items.count) tasks") }
+                else if let only = items.first { result["progress"] = "\(only.item.id) \(only.progress)" }
+            }
+            guard let family = children[chat.id] else { return result }
+            let ordered = family.sorted { a, b in
+                if (a.coordinatorAgent == nil) != (b.coordinatorAgent == nil) { return a.coordinatorAgent != nil }
+                return a.createdAt != b.createdAt ? a.createdAt > b.createdAt : a.id.uuidString < b.id.uuidString
+            }
+            let key = "children." + chat.id.uuidString, listed = ordered.prefix(limit(key))
+            result["childCount"] = family.count
+            result["children"] = listed.map { childRow($0, ledger: plan, depth: 2) }
+            result["more"] = more(key, total: family.count, listed: listed.count)
+            return result
         }
         var sections: [[String: Any]] = []
         func add(_ title: String, _ rows: [[String: Any]], more: [String: Any]? = nil, fold: String? = nil) {
@@ -41,8 +123,15 @@ public enum RemoteChats {
             if let fold { section["fold"] = fold; section["folded"] = folds.isFolded(fold) }
             sections.append(section)
         }
-        add(L("작업 중", "Working"), WorkingChats.list(conversations: d.conversations, running: d.runningRooms, stopping: d.stoppingRooms,
-                                                     todo: todo, names: names).map { row($0.conversation, detail: $0.project) }, fold: "working")
+        let active = WorkingChats.list(conversations: d.conversations, running: working, stopping: d.stoppingRooms, todo: todo, names: names)
+        add(L("작업 중", "Working"), active.flatMap { entry -> [[String: Any]] in
+            let chat = entry.conversation
+            let parent = row(chat, detail: entry.project)
+            guard chat.coordinatorOf != nil else { return [parent] }
+            let plan = ledger(chat)
+            return [parent] + (children[chat.id] ?? []).filter { $0.coordinatorAgent != nil && d.runningRooms.contains($0.id) }
+                .map { childRow($0, ledger: plan, depth: 1) }
+        }, fold: "working")
         let unread = UnreadChats.list(conversations: d.conversations, unread: d.unreadRooms, running: d.runningRooms, todo: todo, names: names)
         let unreadListed = unread.prefix(limit("unread"))
         add(L("안 읽음", "Unread"), unreadListed.map {
@@ -55,15 +144,18 @@ public enum RemoteChats {
         let projectOf = Dictionary(grouped.projects.flatMap { g in g.chats.map { ($0.id, g.name) } }, uniquingKeysWith: { a, _ in a })
         add(L("고정됨", "Pinned"), SidebarProjects.pinned(grouped).map { row($0, detail: projectOf[$0.id]) }, fold: "pinned")
         add(L("프로젝트", "Projects"), grouped.projects.flatMap { group -> [[String: Any]] in
-            let rooms = SidebarProjects.runningFirst(group, todo: todo, running: d.runningRooms)
+            var rest = group
+            let coordinators = group.chats.filter { $0.coordinatorOf != nil }
+            rest.chats.removeAll { $0.coordinatorOf != nil }
+            let rooms = SidebarProjects.runningFirst(rest, todo: todo, running: d.runningRooms)
             let key = "project." + group.id
             let listed = SidebarFold.listedChats(rooms.chats, limit: limit(key), open: nil)
-            let chats = rooms.running + rooms.going + listed.rows
+            let chats = coordinators + rooms.running + rooms.going + listed.rows
             var folder: [String: Any] = ["folder": group.name, "id": key, "project": group.id, "fold": key, "folded": folds.isFolded(key)]
             if let more = more(key, total: listed.total, listed: listed.listed) { folder["more"] = more }
             let count = group.chats.reduce(0) { $0 + (waiting[$1.id] ?? 0) }
             if count > 0 { folder["approvals"] = count }
-            return [folder] + chats.map { row($0, depth: 1) }
+            return [folder] + chats.map(projectRow)
         }, fold: "projects")
         let recents = grouped.loose, recentsListed = recents.prefix(limit("recents"))
         add(L("최근", "Recents"), recentsListed.map { row($0) },
@@ -74,7 +166,10 @@ public enum RemoteChats {
     // A chat row's swipe on the phone (the Mac's right-click menu): rename, pin or unpin, delete. nil when done, otherwise
     // why not. Delete has asked on the phone already, so no window opens on this Mac.
     public static func rename(_ d: Discussion, room: UUID, title: String) -> String? {
-        d.rename(room, to: title) ? nil : L("이름을 바꾸지 못했어요.", "Could not rename the chat.")
+        guard let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        guard chat.meetingOf == nil else { return L("읽기 전용 대화예요.", "This chat is read only.") }
+        if chat.coordinatorOf != nil { return L("코디네이터 이름은 고정돼요.", "The coordinator name is fixed.") }
+        return d.rename(room, to: title) ? nil : L("이름을 바꾸지 못했어요.", "Could not rename the chat.")
     }
     public static func pin(_ d: Discussion, room: UUID, pinned: Bool) -> String? {
         d.setPinned(room, pinned) ? nil : L("고정하지 못했어요.", "Could not pin the chat.")
@@ -162,7 +257,7 @@ public enum RemoteChats {
                 row["actions"] = [action("dismiss", L("닫기", "Dismiss")), action("again", L("다시 요청", "Ask again"), primary: true)]
                 return row
             case .split(let split):
-                var row = entry(Inbox.splitID(split), "yellow", "split", name: d.conversation(split.room).title,
+                var row = entry(Inbox.splitID(split), "yellow", "split", name: d.conversation(split.room).displayTitle(),
                                 line: L("하위 작업 멈춤 · 작업 폴더는 남아 있어요", "Sub-rooms stopped · work trees kept"), time: nil, room: chat(split.room))
                 row["actions"] = [action("discard", L("버리기", "Discard"), confirm: L("하위 작업을 버릴까요? 합치지 않은 커밋도 같이 지워져요.", "Discard the sub-rooms' work? Commits not merged go with them.")),
                                   action("resume", L("이어하기", "Continue"), primary: true)]
@@ -460,10 +555,52 @@ public enum RemoteChats {
         let approvals = ProjectCenter.shared.requests.filter { $0.room == room || d.subLink($0.room)?.room == room }.map { r -> [String: Any] in
             card(d, r).merging(["id": r.id.uuidString, "title": r.title]) { $1 }
         }
-        var result: [String: Any] = ["id": room.uuidString, "title": chat.title, "working": working, "turns": turns, "approvals": approvals,
+        var result: [String: Any] = ["id": room.uuidString, "title": chat.displayTitle(), "working": working, "turns": turns, "approvals": approvals,
                                      "readOnly": chat.meetingOf != nil || room == Discussion.legacyHistoryRoom, "stopping": d.stoppingRooms.contains(room),
                                      "queued": chat.queued?.count ?? 0]
         if let project = WorkingChats.projectName(chat, todo: TodoStore.shared.snapshot, names: ProjectInfoStore.shared.names) { result["project"] = project }
+        if let link = chat.coordinatorAgent {
+            let parent = d.conversations.first { $0.id == link.room }
+            let plan = parent.flatMap(ledger)
+            let step = plan?.steps.first { $0.id == link.step && $0.room == room }
+            result["readOnly"] = true
+            result["approvals"] = []
+            result["step"] = link.step
+            result["parent"] = link.room.uuidString
+            result["parentTitle"] = parent?.displayTitle() ?? Conversation.coordinatorTitle
+            result["canStop"] = working && step?.state == .running
+            result["stopping"] = step?.stopping == true || d.stoppingRooms.contains(room)
+            if !working, step?.state != .running {
+                // Shipped steps leave the live ledger. Their last answer keeps the report.
+                let report = step?.report ?? chat.turns.last?.final.map(AgentReport.parse)
+                if let report, report.status != .unknown || report.commit != nil || !report.tests.isEmpty {
+                    let status: String
+                    switch report.status {
+                    case .done: status = L("완료", "Done")
+                    case .failed: status = L("실패", "Failed")
+                    case .blocked: status = L("진행 불가", "Blocked")
+                    case .unknown: status = L("상태 미상", "Unknown")
+                    }
+                    var summary = [status]
+                    if let commit = report.commit { summary.append(String(commit.prefix(9))) }
+                    if !report.changed.isEmpty { summary.append(L("파일 \(report.changed.count)개", "\(report.changed.count) files")) }
+                    for test in report.tests {
+                        summary.append(test.command + (test.passed.map { $0 ? " ✓" : " ✗" } ?? ""))
+                    }
+                    if let unsure = report.unsure { summary.append(unsure) }
+                    if let outside = report.outside { summary.append(outside) }
+                    result["report"] = String(summary.joined(separator: " · ").prefix(600))
+                }
+            }
+            return result
+        }
+        if let plan = ledger(chat) {
+            var agents: [UUID: String] = [:]
+            for child in d.conversations where child.coordinatorAgent?.room == room {
+                agents[child.id] = child.coordinatorAgent?.step
+            }
+            result["plan"] = PlanItem.list(plan).map { $0.json(agents: agents) }
+        }
         result["notes"] = notes(room)
         result["goal"] = GoalDock.remote(d, room)
         let config = d.configuration(of: room)
@@ -611,8 +748,8 @@ public enum RemoteChats {
         let own = Set(group.bindings.map(\.root)).union(info.folders.map(\.path))
         for chat in group.chats + group.todoRooms {
             for root in chat.workspace?.roots ?? [] where !own.contains(root.path) {
-                if let i = chatOnly.firstIndex(where: { $0.path == root.path }) { chatOnly[i].chats.append(chat.title) }
-                else { chatOnly.append((root.path, root.directory, [chat.title])) }
+                if let i = chatOnly.firstIndex(where: { $0.path == root.path }) { chatOnly[i].chats.append(chat.displayTitle()) }
+                else { chatOnly.append((root.path, root.directory, [chat.displayTitle()])) }
             }
         }
         result["chatOnly"] = chatOnly.map { ["name": ($0.path as NSString).lastPathComponent, "path": path($0.path), "exists": fm.fileExists(atPath: $0.path),
@@ -641,6 +778,7 @@ public enum RemoteChats {
     // the file. Only the user writes them (the AIs only read). Returns why they were not saved.
     public static func saveNotes(_ d: Discussion, room: UUID, text: String) -> String? {
         guard d.isHost, d.conversations.contains(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
+        if d.conversation(room).coordinatorAgent != nil { return L("읽기 전용 대화예요.", "This chat is read only.") }
         if ChatNotes.shared.room == room { ChatNotes.shared.text = text; ChatNotes.shared.flush() } else { ChatNotes.save(text, room: room) }
         return nil
     }
@@ -738,7 +876,8 @@ public enum RemoteChats {
     public static func search(_ d: Discussion, _ query: String) -> [[String: Any]] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
-        let chats = d.listedConversations.filter(\.hasContent)
+        var chats = d.listedConversations.filter(\.hasContent)
+        for i in chats.indices where chats[i].coordinatorOf != nil { chats[i].title = chats[i].displayTitle() }
         return ChatSearch.search(query, in: chats, limit: 40).map { r in
             var row: [String: Any] = ["id": r.id.uuidString, "title": r.title, "snippet": r.snippet, "words": r.words,
                                       "date": ChatTime.stamp(r.updatedAt)]
@@ -797,6 +936,29 @@ public enum RemoteChats {
     // The Mac's Stop and "Send now" for one chat. A chat that already finished (or the Mac stopped) is no failure, so taps
     // from both devices at once never show an error. Returns why it did not work.
     public static func stop(_ d: Discussion, room: UUID) -> String? {
+        if d.isHost, let link = d.conversations.first(where: { $0.id == room })?.coordinatorAgent {
+            let center = CoordinatorCenter.shared
+            guard let key = d.conversations.first(where: { $0.id == link.room })?.coordinatorOf,
+                  let live = center.registered(room: room), live.project == key, live.step == link.step,
+                  let token = d.runToken(room) else {
+                return L("실행 중인 단계를 찾지 못했어요.", "Running step not found.")
+            }
+            // Like agent_stop, record the request first. Only settlement can move it back to planned.
+            do {
+                try center.store(project: key).update { plan in
+                    guard plan.room == link.room, let i = plan.steps.firstIndex(where: { $0.id == link.step }),
+                          plan.steps[i].room == room, plan.steps[i].run == live.run, plan.steps[i].state == .running else {
+                        throw NSError(domain: "RemoteChats", code: 1, userInfo: [NSLocalizedDescriptionKey: L("단계 실행이 바뀌었어요.", "The step's run changed.")])
+                    }
+                    guard !plan.steps[i].stopping else { return }
+                    plan.steps[i].stopping = true
+                    plan.events.append(LedgerEvent(kind: .stop, step: link.step, run: live.run, text: "stop asked: iPhone", seen: true))
+                }
+            } catch { return error.localizedDescription }
+            token.cancel()
+            center.noteActed(room: link.room)
+            return nil
+        }
         if let reason = stoppable(d, room) { return reason }
         return d.stoppingRooms.contains(room) ? nil : d.stop(room: room)
     }

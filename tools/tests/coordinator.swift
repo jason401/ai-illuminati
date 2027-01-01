@@ -538,6 +538,21 @@ private func testCoordinatorTitles() {
         if case .failed(_, let name, _, _) = check { return name } else { return nil }
     }
     expect(Set(failed) == ["Coordinator · Lab", "Notes"], "the inbox names a coordinator with its project")
+
+    // Sidebar search: a coordinator's row shows its fixed name and is found by it and by its saved title.
+    // One short turn each, so only the titles can match (a help answer's letters would match loosely).
+    var bareLead = lead, bareNote = note
+    bareLead.turns = [ChatTurn(question: "x")]; bareNote.turns = [ChatTurn(question: "x")]
+    let both = [bareLead, bareNote]
+    func found(_ query: String) -> Set<UUID> { Set(ChatSearch.newest(query, in: both, limit: 10, todo: TodoData(), names: names).results.map(\.id)) }
+    expect(ChatSearch.name(lead, todo: TodoData(), names: names) == "Coordinator · Lab"
+           && ChatSearch.name(note, todo: TodoData(), names: names) == "Notes",
+           "a search result names a coordinator with its project; an ordinary chat keeps its title")
+    expect(found("Coordinator") == [room] && found("Coordinator Lab") == [room] && found(prefix) == [room],
+           "search finds a coordinator by its fixed name and by its saved title")
+    AppLanguage.current = .korean
+    expect(ChatSearch.name(lead, todo: TodoData(), names: names) == "코디네이터 · Lab" && found("코디네이터") == [room],
+           "in Korean the result reads and is found as 코디네이터")
 }
 
 // The coordinator's tools enforce the plan's rules: why, the goal only from the user's turn, one step at a time, two

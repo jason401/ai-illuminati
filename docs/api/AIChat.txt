@@ -618,6 +618,18 @@ PictureLink.tools(context:) | func tools(context: ToolContext) -> [[String : Any
 PlainHitButtonStyle | @MainActor struct PlainHitButtonStyle
 PlainHitButtonStyle.init() | @MainActor init()
 PlainHitButtonStyle.makeBody(configuration:) | @MainActor func makeBody(configuration: PlainHitButtonStyle.Configuration) -> some View
+ProjectActivity | struct ProjectActivity
+ProjectActivity.+(_:_:) | static func + (a: ProjectActivity, b: ProjectActivity) -> ProjectActivity
+ProjectActivity.agents | var agents: Int
+ProjectActivity.all(in:) | static func all(in chats: Discussion) -> [String : ProjectActivity]
+ProjectActivity.folders | var folders: Int
+ProjectActivity.init(agents:waiting:folders:wakes:results:) | init(agents: Int = 0, waiting: Int = 0, folders: Int = 0, wakes: Int = 0, results: Int = 0)
+ProjectActivity.isEmpty | var isEmpty: Bool { get }
+ProjectActivity.results | var results: Int
+ProjectActivity.summary | var summary: String { get }
+ProjectActivity.total | var total: Int { get }
+ProjectActivity.waiting | var waiting: Int
+ProjectActivity.wakes | var wakes: Int
 ProjectGroup | struct ProjectGroup
 ProjectGroup.==(_:_:) | static func == (a: ProjectGroup, b: ProjectGroup) -> Bool
 ProjectGroup.bindings | var bindings: [ProjectBinding]

@@ -18,14 +18,22 @@ final class OpenRooms: ObservableObject {
     static var launchDelay: TimeInterval = 30
     @Published private(set) var books: [String: OrderBook] = [:]   // by project, for the screens
     @Published private(set) var posted = 0                         // posts so far: an open room redraws
+    // activity() as the sidebar shows it, published only when it changed (the sidebar redraws for nothing else of ours).
+    struct Shown: Equatable { var projects: [String: ProjectActivity] = [:], coordinators: [UUID: ProjectActivity] = [:] }
+    @Published private(set) var shownActivity = Shown()
     private var stores: [String: OrderStore] = [:]
-    private var wanted: Set<UUID> = []            // coordinator chats to wake once they are free
+    private var wanted: Set<UUID> = [] { didSet { changed() } }     // coordinator chats to wake once they are free
     private var gathering = false
-    private var shown: [UUID: [Int]] = [:]        // results in the coordinator's open turn
+    private var shown: [UUID: [Int]] = [:] { didSet { changed() } } // results in the coordinator's open turn
     private var failures: [UUID: Int] = [:]       // its woken turns that failed in a row
-    private var timers: [UUID: UUID] = [:]
-    private var preparing: Set<UUID> = []         // runs whose folder is being made
+    private var timers: [UUID: UUID] = [:] { didSet { changed() } }
+    private var parked: Set<UUID> = [] { didSet { changed() } }     // waits for a usage reset or the user: holds no update (activity)
+    private var preparing: Set<UUID> = [] { didSet { changed() } }  // runs whose folder is being made
+    private var opened: Set<String> = [] { didSet { changed() } }   // "project#order": results the user saw in their room
+    private var refreshing = false
     private var traces: [UUID: [String]] = [:]
+    private var mains: [String: String] = [:]     // the main folder's git state by root, made off the main thread (mainState)
+    private var reading: Set<String> = []
 
     init(host: Discussion) { self.host = host }
 
@@ -38,7 +46,7 @@ final class OpenRooms: ObservableObject {
     func store(_ project: String) -> OrderStore {
         if let store = stores[project] { return store }
         let store = OrderStore(project: project, folder: CoordinatorCenter.shared.store(project: project).folder)
-        store.onChange = { [weak self] in self?.books[project] = $0 }
+        store.onChange = { [weak self] in self?.books[project] = $0; self?.changed() }
         stores[project] = store
         return store
     }
@@ -47,6 +55,7 @@ final class OpenRooms: ObservableObject {
     func load(coordinator: UUID) {
         guard let store = store(coordinator: coordinator), books[store.project] == nil else { return }
         books[store.project] = store.book
+        if let root = project(coordinator: coordinator)?.root { readMain(root) }
     }
     static func log(_ room: UUID) -> RoomLog { RoomLog.at(ChatFolders.folder(room).deletingLastPathComponent()) }
 
@@ -74,6 +83,62 @@ final class OpenRooms: ObservableObject {
     }
     // A post an agent wrote with its tool, from any thread.
     func noted(_ room: UUID) { posted += 1; host?.change(room, save: true) { $0.updatedAt = Date() } }
+
+    // Each project's orders from start to the coordinator reading them (ProjectActivity). A coordinator that waits for a usage
+    // reset or the user holds nothing back: its results are saved and recover() wakes it after a restart.
+    func activity() -> [String: ProjectActivity] { activities().projects }
+    func activity(coordinator: UUID) -> ProjectActivity { store(coordinator: coordinator).map { activity($0, coordinator) } ?? ProjectActivity() }
+    private func activities() -> Shown {
+        var all = Shown()
+        for (project, store) in stores {
+            var a = ProjectActivity()
+            for coordinator in Set(store.book.orders.map(\.coordinator)) {
+                let one = activity(store, coordinator)
+                if !one.none { all.coordinators[coordinator] = one; a = a + one }
+            }
+            if !a.none { all.projects[project] = a }
+        }
+        return all
+    }
+    private func activity(_ store: OrderStore, _ coordinator: UUID) -> ProjectActivity {
+        var a = ProjectActivity()
+        guard let host else { return a }
+        let mine = store.book.orders.filter { $0.coordinator == coordinator }
+        for order in mine where !order.state.ended {
+            a.orders += 1
+            if order.state == .waiting { a.waiting += 1; continue }
+            for run in order.runs where run.state == .running {
+                if preparing.contains(run.id) { a.folders += 1 }
+                else if let seat = run.seat, SeatRuns.shared.run(seat: seat)?.id == run.id || host.runningRooms.contains(seat) { a.agents += 1 }
+            }
+        }
+        // Each order as it ends, not once its batch has (news): until the coordinator's turn has it or the user opened its room.
+        let reading = Set(shown[coordinator] ?? [])
+        a.arrived = mine.filter { $0.state.ended && !$0.told && !reading.contains($0.id) && !opened.contains("\(store.project)#\($0.id)") }.count
+        if !parked.contains(coordinator) {
+            if wanted.contains(coordinator) || timers[coordinator] != nil { a.wakes += 1 }
+            a.results += news(store, coordinator).count
+        }
+        return a
+    }
+    // Once after a burst of changes, on main. Seats starting and ending change an order or `preparing` too, so runningRooms
+    // needs no watching of its own.
+    private func changed() {
+        guard !refreshing else { return }
+        refreshing = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshing = false
+            let next = self.activities()
+            if next != self.shownActivity { self.shownActivity = next }
+        }
+    }
+    // The user opened a blank room: its ended orders' results are seen there, the coordinator's row drops their marks.
+    func opened(room: UUID) {
+        guard let coordinator = host?.conversations.first(where: { $0.id == room })?.openRoom?.coordinator, let store = store(coordinator: coordinator) else { return }
+        let keys = store.book.orders.filter { $0.room == room && $0.state.ended && !$0.told }.map { "\(store.project)#\($0.id)" }
+        if !Set(keys).isSubset(of: opened) { opened.formUnion(keys) }
+    }
 
     func working(_ room: UUID) -> Bool { books.values.contains { $0.orders.contains { $0.room == room && $0.state == .running } } }
     func busy(coordinator: UUID) -> Bool { store(coordinator: coordinator)?.book.orders.contains { $0.coordinator == coordinator && !$0.state.ended } == true }
@@ -372,6 +437,8 @@ final class OpenRooms: ObservableObject {
 
     private func finish(_ store: OrderStore, _ id: Int, _ state: RoomOrder.State) {
         change(store, id) { $0.state = state; $0.ended = Date() }
+        if let order = store.book.order(id), host?.currentID == order.room { opened(room: order.room) }
+        if let root = project(coordinator: store.book.order(id)?.coordinator ?? UUID())?.root { readMain(root) }   // an agent may have changed it
         startReady(store)
         if let coordinator = store.book.order(id)?.coordinator, !news(store, coordinator).isEmpty { wake(coordinator) }
     }
@@ -411,7 +478,7 @@ final class OpenRooms: ObservableObject {
     // The Stop button of a coordinator chat (RunScheduler.stop, the panel): everything it ordered.
     func stopAll(coordinator: UUID) {
         guard let store = store(coordinator: coordinator) else { return }
-        wanted.remove(coordinator); timers[coordinator] = nil
+        wanted.remove(coordinator); timers[coordinator] = nil; parked.remove(coordinator)
         // The waiting ones first, so none starts when the one before it stops.
         let open = store.book.orders.filter { $0.coordinator == coordinator && !$0.state.ended }
         for order in open.filter({ $0.state == .waiting }) + open.filter({ $0.state == .running }) { try? stop(order.id, coordinator: coordinator, byUser: true) }
@@ -444,7 +511,7 @@ final class OpenRooms: ObservableObject {
         }
     }
 
-    func wake(_ coordinator: UUID) { wanted.insert(coordinator); gather() }
+    func wake(_ coordinator: UUID) { parked.remove(coordinator); wanted.insert(coordinator); gather() }
     private func gather() {
         guard !gathering else { return }
         gathering = true
@@ -486,7 +553,8 @@ final class OpenRooms: ObservableObject {
         facts.rooms = rooms(coordinator).suffix(30).map(roomLine)
         facts.recent = orders.filter { $0.state.ended && !ended.contains($0) }.suffix(8).map { "#\($0.id) \($0.state.rawValue)\($0.byUser ? " (given by the user)" : ""), \(roomTag($0.room)): \(OpenRoomBrief.line($0.text, 160))" }
         facts.plan = store.book.plan
-        facts.main = Self.mainState(project.root)
+        facts.main = mains[project.root]
+        readMain(project.root)   // for the next turn
         facts.mistakes = Array(store.mistakes.suffix(20))
         facts.folder = store.folder.path
         return OpenRoomBrief.coordinator(facts)
@@ -517,6 +585,20 @@ final class OpenRooms: ObservableObject {
         }
         return text
     }
+    // The main folder's state for the coordinator's brief, read off the main thread: git status can take seconds in a big
+    // folder, and the brief is made on main as the turn starts. The brief uses the last one read (nil before the first).
+    func readMain(_ root: String) {
+        guard !reading.contains(root) else { return }
+        reading.insert(root)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let state = Self.mainState(root)
+            DispatchQueue.main.async {
+                self?.reading.remove(root)
+                if let state { self?.mains[root] = state }
+            }
+        }
+    }
+    func mainSnapshot(_ root: String) -> String? { mains[root] }
     static func mainState(_ root: String) -> String? {
         guard let status = try? ProjectProcess.git(["status", "--porcelain", "--untracked-files=normal"], root: root),
               let head = try? ProjectProcess.git(["log", "-1", "--format=%h %s"], root: root) else { return nil }
@@ -533,6 +615,7 @@ final class OpenRooms: ObservableObject {
         guard let host else { return }
         if CoordinatorCenter.openRooms, let store = store(coordinator: room), let index = host.conversation(room).turns.indices.last {
             let turn = host.conversation(room).turns[index], read = shown.removeValue(forKey: room) ?? []
+            parked.remove(room)
             if let lines = traces.removeValue(forKey: room) { host.changeTurn(room, index, save: true) { $0.projectLog = ($0.projectLog ?? []) + lines } }
             if turn.error == nil && turn.final != nil {
                 failures[room] = 0
@@ -544,9 +627,9 @@ final class OpenRooms: ObservableObject {
                 failures[room] = count
                 if let error = turn.error, ModelFailures.isOutOfUsage(.failed(error)) {
                     let soon = Discussion.usableAgain(host.model.accounts.filter(\.isCloud), usage: host.model.latestUsage) ?? Date().addingTimeInterval(900)
-                    later(room, max(Self.retryDelay, soon.timeIntervalSinceNow + 5))
-                } else if count < 2 { later(room, Self.retryDelay) }
-            }
+                    later(room, max(Self.retryDelay, soon.timeIntervalSinceNow + 5)); parked.insert(room)
+                } else if count < 2 { later(room, Self.retryDelay) } else { parked.insert(room) }
+            } else if !news(store, room).isEmpty { parked.insert(room) }   // the user stopped it: it waits for them
         }
         if !wanted.isEmpty { gather() }
     }
@@ -562,6 +645,7 @@ final class OpenRooms: ObservableObject {
         guard let host, CoordinatorCenter.openRooms else { return }
         for chat in host.conversations where chat.coordinatorOf != nil {
             guard let store = store(coordinator: chat.id) else { continue }
+            if let root = chat.workspace?.project?.root { readMain(root) }
             for order in store.book.orders where order.coordinator == chat.id && order.state == .running {
                 for run in order.runs where run.state == .running {
                     if preparing.contains(run.id) { continue }

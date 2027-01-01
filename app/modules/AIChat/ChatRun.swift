@@ -96,6 +96,26 @@ protocol AnswerHost: SoloHost {
 }
 
 struct AnswerRun {
+    // A main-folder agent's lock: it waits for the TODO or chat writing the folder and starts when it lets go; nil: stopped.
+    static func seatLock(_ turn: TurnContext, _ id: UUID, _ index: Int, cancellation: DebateCancellation, host: any AnswerHost) throws -> (locks: [String], waited: Bool)? {
+        var waited = false
+        while !cancellation.isCancelled {
+            do { return (try ProjectWork.acquire(turn.workspace), waited) }
+            catch where ProjectWork.isBusy(error.localizedDescription) {
+                if !waited {
+                    waited = true
+                    host.changeTurn(id, index) {
+                        $0.status = L("다른 작업(TODO·채팅)이 메인 폴더를 쓰는 중이라 기다리는 중이에요. 끝나면 자동으로 시작해요.",
+                                      "Another job (a TODO or chat) is writing the main folder, so this waits. It starts by itself when that ends.")
+                        $0.lastActivityAt = Date()
+                    }
+                }
+                Thread.sleep(forTimeInterval: RunScheduler.lockWaitStep)
+            }
+        }
+        return nil
+    }
+
     let plan: TurnPlan
     let id: UUID
     let index: Int
@@ -107,7 +127,7 @@ struct AnswerRun {
     let meetingID: UUID
     let perAI: Int
     let extra: String
-    var seat = false          // a blank room's agent: it takes no project lock (the coordinator decides who works where)
+    var seat = false          // a blank room's agent: in its own copy it takes no lock; in the main folder it waits for it (seatLock)
     var coordinator = false   // the project's coordinator chat: its read-only turn gets its brief (extra) instead of the opinion note
 
     func run(_ context: TurnContext, question: String, history: [ChatTurn], rules: String,
@@ -162,8 +182,17 @@ struct AnswerRun {
                 return MeetingRun(team: plan.meetingTeam, room: room, id: id, index: index, by: by)
                     .run(context, question: question, history: history, rules: rules, host: worker)
             }
+            // A blank room's agent in the main folder takes the lock TODOs and chats take, so a TODO never starts there while it
+            // works; it waits (never fails) while one holds it. In its own copy nothing else writes, so it takes none.
+            if sorted == .work && seat {
+                if SeatRuns.shared.run(seat: id)?.copy == false {
+                    do {
+                        guard let got = try Self.seatLock(context, id, index, cancellation: cancellation, host: worker) else { return SoloRun.end(context, id, index, stopped: true, host: worker) }
+                        projectLocks = got.locks; waited = got.waited
+                    } catch { return worker.finish(context, id, index, error: error.localizedDescription) }
+                }
             // Work while another writer holds the project: no waiting (only a goal waits), the plan and the card instead.
-            if sorted == .work && !seat {
+            } else if sorted == .work {
                 do {
                     guard let got = try RunScheduler.acquireWaiting(context, id, index, wait: waitBusy, holder: holder, cancellation: cancellation, host: worker) else { return SoloRun.end(context, id, index, stopped: true, host: worker) }
                     projectLocks = got.locks; waited = got.waited

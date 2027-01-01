@@ -277,6 +277,7 @@ body.instant .view, body.instant #shade, body.dragging .view, body.dragging #sha
 .dot { width:8px; height:8px; border-radius:50%; background:var(--accent); } .unread-warning { color:var(--warn); font-size:13px; }
 .ring { width:11px; height:11px; border-radius:50%; border:2px solid var(--c, var(--dim)); border-right-color:transparent; animation:spin 1s linear infinite; }
 .ring, .aidot { --c:var(--cl, var(--dim)); }
+.name .ring { display:inline-block; vertical-align:-1px; margin-left:5px; }
 @media (prefers-color-scheme: dark) { .ring, .aidot { --c:var(--cd, var(--dim)); } }
 @media (prefers-reduced-motion: reduce) { .ring, .spin { animation:none; } }
 @keyframes spin { to { transform:rotate(360deg); } }
@@ -320,6 +321,7 @@ body.sheet #sheetShade { opacity:var(--shade); pointer-events:auto; }
 .sheetmenu button + button { border-top:1px solid var(--line); } .sheetmenu button:disabled { opacity:.4; }
 #sheet h3.mtitle { text-align:center; font-size:14px; font-weight:500; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .badge { background:var(--warn); color:#fff; font-size:12px; font-weight:600; border-radius:9px; padding:1px 7px; flex:none; }
+.badge.arrived { background:#34c759; }
 .result .snippet { color:var(--dim); font-size:13px; white-space:normal !important; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
 mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; padding:0 1px; }
 .note { color:var(--dim); text-align:center; margin:44px 24px; line-height:1.5; }
@@ -1031,8 +1033,9 @@ function chatRow(c, child) {
     : c.failed ? '<span class="unread-warning" role="img" aria-label="' + esc(S.unreadFailed) + '">⚠︎</span>'
     : c.unread ? '<span class="dot"></span>' : '';
   const row = '<a class="row' + (c.depth === 2 ? ' nested' : child || c.depth ? ' child' : '') + '" href="#c=' + encodeURIComponent(c.id) + '" data-id="' + esc(c.id) + '"><span class="mark">' + mark + '</span>' +
-    '<span class="name"><div>' + esc(c.title) + '</div>' + (c.detail ? '<div class="sub">' + esc(c.detail) + '</div>' : '') + '</span>' +
+    '<span class="name"><div>' + esc(c.title) + '</div>' + (c.detail || c.activity ? '<div class="sub">' + esc(c.detail || c.activity) + '</div>' : '') + '</span>' +
     (c.progress ? '<span class="progressChip">' + esc(c.progress) + '</span>' : '') +
+    (c.arrived ? '<span class="badge arrived" aria-label="' + esc(c.arrivedLabel || '') + '">' + esc(c.arrivedLabel || c.arrived) + '</span>' : '') +
     (c.approvals ? '<span class="badge">' + c.approvals + '</span>' : '') + '</a>';
   if (c.child) return row;
   // Swiped to the left: Rename, Pin, Delete, as the Mac's right-click menu (Delete waits while the chat answers, as there).
@@ -1245,7 +1248,8 @@ function renderList(data) {
         projects[c.project] = c.folder;
         const f = isFolded(c.fold, c.folded) ? ' folded' : '';
         out += '<div class="row folder' + f + '" data-fold="' + esc(c.fold) + '"><span class="mark">' + ICON_CHEV + '</span><span class="ficon">' + ICON_FOLDER + '</span>' +
-          '<span class="name"><div>' + esc(c.folder) + '</div></span>' + (c.approvals ? '<span class="badge">' + c.approvals + '</span>' : '') +
+          '<span class="name"><div>' + esc(c.folder) + (c.activity ? ' <span class="ring" role="img" aria-label="' + esc(c.activityAll || c.activity) + '"></span>' : '') + '</div>' +
+          (c.activity ? '<div class="sub">' + esc(c.activityAll || c.activity) + '</div>' : '') + '</span>' + (c.approvals ? '<span class="badge">' + c.approvals + '</span>' : '') +
           '<button class="tool" data-info="' + esc(c.project) + '" aria-label="' + esc(S.projectInfo) + '">' + ICON_INFO + '</button>' +
           '<button class="tool" data-new="' + esc(c.project) + '" aria-label="' + esc(S.newIn) + '">' + ICON_NEW + '</button></div><div class="children' + f + '">';
         open = true; folderMore = c.more || null;

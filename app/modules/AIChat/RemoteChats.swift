@@ -67,6 +67,9 @@ public enum RemoteChats {
         let waiting = Dictionary(grouping: ProjectCenter.shared.requests, by: { d.approvalHome($0.room) }).mapValues(\.count)
         var children: [UUID: [Conversation]] = [:]
         var working = d.runningRooms
+        // Blank-room work as the Mac's sidebar shows it (ProjectActivity): the coordinator does not answer, its agents do, in seats.
+        let blank = d.openRooms.shownActivity
+        working.formUnion(blank.coordinators.filter { $0.value.orders > 0 }.keys)
         for chat in d.conversations where chat.seatOf == nil && chat.openRoom == nil {
             guard let parent = chat.meetingOf?.room else { continue }
             children[parent, default: []].append(chat)
@@ -75,8 +78,14 @@ public enum RemoteChats {
         func row(_ chat: Conversation, depth: Int = 0, detail: String? = nil) -> [String: Any] {
             var row: [String: Any] = ["id": chat.id.uuidString, "title": chat.displayTitle(projectName: detail), "depth": depth,
                                       "working": d.runningRooms.contains(chat.id), "unread": d.unreadRooms[chat.id] != nil]
-            if chat.coordinatorOf != nil { row["coordinator"] = true }
-            else if let detail { row["detail"] = detail }
+            if chat.coordinatorOf != nil {
+                row["coordinator"] = true
+                // "지시 2개 진행 중 · Agent 3" under its name with a ring, and "결과 도착" as each order ends.
+                if let a = blank.coordinators[chat.id] {
+                    if a.orders > 0 { row["working"] = true; row["activity"] = a.line }
+                    if a.arrived > 0 { row["arrived"] = a.arrived; row["arrivedLabel"] = L("결과 도착 \(a.arrived)", "\(a.arrived) result\(a.arrived == 1 ? "" : "s") in") }
+                }
+            } else if let detail { row["detail"] = detail }
             if let count = waiting[chat.id] { row["approvals"] = count }
             if chat.pinned == true { row["pinned"] = true }
             if d.runningRooms.contains(chat.id), let by = chat.turns.last?.partialBy ?? chat.turns.last?.finalBy, let c = colors(by) { row["color"] = c }
@@ -153,6 +162,7 @@ public enum RemoteChats {
             let chats = coordinators + rooms.running + rooms.going + listed.rows
             var folder: [String: Any] = ["folder": group.name, "id": key, "project": group.id, "fold": key, "folded": folds.isFolded(key)]
             if let more = more(key, total: listed.total, listed: listed.listed) { folder["more"] = more }
+            if let a = blank.projects[group.id], !a.isEmpty { folder["activity"] = a.headline; folder["activityAll"] = a.summary }
             let count = group.chats.reduce(0) { $0 + (waiting[$1.id] ?? 0) }
             if count > 0 { folder["approvals"] = count }
             return [folder] + chats.map(projectRow)

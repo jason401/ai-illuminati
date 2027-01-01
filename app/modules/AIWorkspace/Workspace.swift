@@ -114,6 +114,8 @@ public struct WorkspaceBinding: Codable {
     public var fullAccessActive: Bool { (isFullAuto && projectRunID != nil) || fullAccess == true }
     public var face: Bool? = nil   // plain chat: the bridge offers the app's tools (the name is from when that was AI Face's)
     public var origin: ToolOrigin? = nil   // runtime only: whose tool session this is; nil = member
+    // Only the chat runner and the app gateway share this per-call restriction. Never set on a saved workspace.
+    @_spi(Coordinator) public var coordinatorOnly: Bool? = nil
     public var allowsSkillEdits: Bool? = nil   // runtime only: a supplemental project reviewer has read-only skill access
     public var offersChatTools: Bool { face == true || projectRunID != nil || origin == .side }
     public init(roots: [WorkspaceRoot], level: WorkspaceLevel = .view, project: ProjectBinding? = nil, projectRunID: UUID? = nil, projectGeneration: Int? = nil, fullAuto: Bool? = nil, fullAccess: Bool? = nil, face: Bool? = nil, origin: ToolOrigin? = nil) {
@@ -206,6 +208,14 @@ public struct WorkspaceInvocation {
         return Bundle.main.resourceURL ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Resources")
     }
     func prepare(in directory: URL, tools: WorkspaceTools, screenTools: WorkspaceTools = { _ in nil }) throws -> (String, [String]) {
+        if binding.coordinatorOnly == true {
+            var manifest: [String: Any] = ["roots": [], "cache": "", "appToolsOnly": true]
+            if let link = tools(self) {
+                manifest["tools"] = link.socket
+                manifest["toolSession"] = link.session
+            }
+            return try Self.bridge(in: directory, manifest: manifest)
+        }
         if level != .view {
             guard let backupPath, let backup = try? WorkspaceBackup.load(backupPath), backup.roots == (binding.projectRunID == nil ? binding.roots : binding.roots.filter { $0.writable == true }), !backup.restored else { throw WorkspaceError.make("자동 백업 완료 전에는 쓰기를 시작할 수 없습니다.") }
         }
@@ -234,6 +244,7 @@ public struct WorkspaceInvocation {
         return ("/usr/bin/python3", [Self.resources.appendingPathComponent("workspace_mcp.py").path, manifest.path])
     }
     public func readRequests(_ requests: [[String: Any]], directory: URL, token: DebateCancellation?, tools: WorkspaceTools) throws -> (String, [URL]) {
+        if binding.coordinatorOnly == true { return ("File access is disabled for this turn. Give an agent an order.", []) }
         let (command, arguments) = try prepare(in: directory, tools: tools)
         let input = directory.appendingPathComponent("read-request-\(UUID().uuidString).json")
         try JSONSerialization.data(withJSONObject: requests).write(to: input)
@@ -285,7 +296,7 @@ public struct WorkspaceInvocation {
         account?.provider.traits.toolRules == .config && !codexPolicy.allows("sandbox_modes", "danger-full-access")
     }
     public var codexApprovalPolicyForRequests: String? {
-        account?.provider.traits.toolRules == .config ? codexPolicy.approvalForRequests() : nil
+        binding.coordinatorOnly != true && account?.provider.traits.toolRules == .config ? codexPolicy.approvalForRequests() : nil
     }
     private var codexPolicy: CodexPolicy {
         if let codexPolicyAtSetup { return codexPolicyAtSetup }
@@ -351,8 +362,9 @@ public struct WorkspaceInvocation {
                           tools: WorkspaceTools, screenTools: WorkspaceTools = { _ in nil }) throws -> [String] {
         let (command, args) = try prepare(in: directory, tools: tools, screenTools: screenTools)
         let json = Self.jsonArgument
-        let terminalAllowed = account.map { AICapabilities.rule($0, .terminal) != .off } ?? true
-        let webAllowed = account.map { AICapabilities.rule($0, .web) != .off } ?? true
+        let coordinator = binding.coordinatorOnly == true
+        let terminalAllowed = !coordinator && (account.map { AICapabilities.rule($0, .terminal) != .off } ?? true)
+        let webAllowed = !coordinator && (account.map { AICapabilities.rule($0, .web) != .off } ?? true)
         let web = web && webAllowed
         let shell = level == .execute && terminalAllowed
         let knowledge = protectsKnowledgeWrites ? knowledgePathVariants(knowledgeWritePaths) : []
@@ -365,7 +377,7 @@ public struct WorkspaceInvocation {
             result.removeAll { $0 == "--safe-mode" }
             // Only for the AI's own answers: one that was asked or called to a meeting promises to change nothing, and the
             // user's hooks and MCP servers could.
-            let useUserSettings = (binding.origin ?? .member) == .member && (account.map { !$0.isSchool && AICapabilities.rule($0, .userSettings) == .on } ?? false)
+            let useUserSettings = !coordinator && (binding.origin ?? .member) == .member && (account.map { !$0.isSchool && AICapabilities.rule($0, .userSettings) == .on } ?? false)
             let userSettings = useUserSettings ? ClaudeUserSettings.load() : nil
             var server: [String: Any] = ["command": command, "args": args]
             server["timeout"] = 3_610_000   // approval cards and ask_ai may take a while; each tool has its own limit in the bridge
@@ -384,6 +396,15 @@ public struct WorkspaceInvocation {
                 } else {
                     result[i + 1] = String(decoding: data, as: UTF8.self)
                 }
+            }
+            if coordinator {
+                // Empty --tools removes all built-ins. Only the strict, app-only bridge remains.
+                if let i = result.firstIndex(of: "--tools") { result[i + 1] = "" } else { result += ["--tools", ""] }
+                if let i = result.firstIndex(of: "--allowedTools") { result.removeSubrange(i...i + 1) }
+                result.removeAll { $0 == "--chrome" || $0 == "--no-chrome" }
+                result += ["--no-chrome", "--restricted", "--setting-sources", "", "--disable-slash-commands",
+                           "--permission-mode", "dontAsk", "--allowedTools", "mcp__illuminati__*"]
+                break
             }
             if binding.fullAccessActive && terminalAllowed {
                 // Full auto: every tool, no prompts, no sandbox; the file tools still never write knowledge.
@@ -465,6 +486,18 @@ public struct WorkspaceInvocation {
             }
             let own = level == .view || binding.projectRunID != nil ? ownFolders : []
             let policy = codexPolicy, approval = json(policy.approval())
+            if coordinator {
+                // As for assistant exec, keep user-configured MCP servers and rules out of this turn.
+                if let exec = base.firstIndex(of: "exec") {
+                    base.insert(contentsOf: ["--ignore-user-config", "--ignore-rules"], at: exec + 1)
+                }
+                result = ["-c", "sandbox_mode=\"read-only\"", "-c", "approval_policy=" + approval,
+                          "-c", "features.shell_tool=false", "-c", "features.unified_exec=false", "-c", "features.multi_agent=false",
+                          "-c", "features.apps=false", "-c", "features.view_image=false", "-c", "web_search=\"disabled\"",
+                          "-c", "mcp_servers.illuminati.command=" + json(command), "-c", "mcp_servers.illuminati.args=" + json(args),
+                          "-c", "mcp_servers.illuminati.required=true", "-c", "mcp_servers.illuminati.default_tools_approval_mode=\"approve\""] + base
+                break
+            }
             if binding.fullAccessActive, terminalAllowed, policy.allows("sandbox_modes", "danger-full-access") {
                 // Sub-agents like Claude's Agent tool; they run in this process with the same guarded environment.
                 result = ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "approval_policy=" + approval, "-c", "features.shell_tool=true",
@@ -513,6 +546,10 @@ public struct WorkspaceInvocation {
             // The app's tools (git_*, project_run, ask_ai, …) like Claude's and Codex's, without touching the user's agy
             // settings: a plugin in this launch's own folder, allowed for this session only.
             var allow = [try Self.geminiPlugin(in: directory, command: command, args: args)]
+            if coordinator {
+                try Self.geminiCoordinator(in: directory, allow: allow, arguments: &result)
+                break
+            }
             let full = binding.fullAccessActive && terminalAllowed
             var protected = knowledge
             if full {
@@ -547,6 +584,26 @@ public struct WorkspaceInvocation {
             for root in binding.roots where root.directory { result += ["--add-dir", root.path] }
         }
         return result
+    }
+
+    // agy has no permission rule for search_web. Check every tool before use, including lazy and eager
+    // MCP calls. Only the app's own plugin can call tools, and ToolHub checks the active turn again.
+    private static func geminiCoordinator(in directory: URL, allow: [String], arguments: inout [String]) throws {
+        let command = #"""
+        /usr/bin/python3 -I -c 'import json, sys
+        call = json.load(sys.stdin)["toolCall"]
+        name = call["name"]
+        if not (name.startswith("mcp_illuminati_illuminati_") or
+                name in ("call_mcp_tool", "list_mcp_tools") and call["args"].get("ServerName") == "illuminati_illuminati"):
+            sys.exit(1)
+        print("{}")' || /usr/bin/printf '%s\n' '{"decision":"deny","reason":"Only coordinator tools are available. Delegate other work."}'
+        """#
+        let hook: [String: Any] = ["matcher": ".*", "hooks": [["type": "command", "command": command]]]
+        let data = try JSONSerialization.data(withJSONObject: ["illuminati-coordinator": ["PreToolUse": [hook]]])
+        try data.write(to: directory.appendingPathComponent(".agents/hooks.json"), options: .atomic)
+        while let i = arguments.firstIndex(of: "--add-dir"), i + 1 < arguments.count { arguments.removeSubrange(i...i + 1) }
+        arguments += ["--add-dir", directory.path, "--mode", "plan"]
+        try geminiAllow(allow, deny: ["command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)"], in: &arguments)
     }
 
     // agy reads MCP servers only from its global settings or from plugins (agy 1.5.16): the bridge as the "illuminati"
@@ -731,6 +788,7 @@ extension WorkspaceBinding {
     // cannot ask on.
     public var consulted: WorkspaceBinding {
         var view = WorkspaceBinding(roots: roots.map { WorkspaceRoot(path: $0.path, directory: $0.directory) })
+        view.coordinatorOnly = coordinatorOnly
         view.face = false
         view.origin = .consulted
         return view

@@ -182,43 +182,32 @@ private struct OrderReviews: View {
     }
 }
 
-// Finished orders stay reachable. For reused copies the latest order owns the buttons in this dock.
+// Above a coordinator chat's message box while blank rooms are on: open orders (OrderDockRows, folded to one line)
+// and finished copy orders that stay reachable for review. For reused copies the latest order owns the buttons.
 struct OpenRoomDock: View {
     let discussion: Discussion
     @ObservedObject var rooms: OpenRooms
 
     var body: some View {
         let chat = discussion.current
-        let orders = chat.coordinatorOf.flatMap { rooms.books[$0]?.orders.filter { $0.coordinator == chat.id } } ?? []
-        let open = orders.filter { !$0.state.ended }
+        let book = chat.coordinatorOf.flatMap { rooms.books[$0] }
+        let orders = book?.orders.filter { $0.coordinator == chat.id } ?? []
         let copies = orders.filter { $0.state.ended && $0.runs.contains { $0.branch != nil } }
-        Group {
-            if !open.isEmpty || !copies.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        if !open.isEmpty {
-                            Text(L("진행 중인 지시 \(open.count)", "Orders at work: \(open.count)")).bold()
-                            Spacer()
-                            Button(L("모두 멈추기", "Stop all")) { rooms.stopAll(coordinator: chat.id) }.controlSize(.small)
+        VStack(alignment: .leading, spacing: 4) {
+            // Each minute, for the minutes a row shows; everything else redraws it when it changes.
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                let rows = OrderDockRows.rows(coordinator: chat.id, book: book, conversations: discussion.conversations, now: context.date)
+                if !rows.isEmpty { OrderDockCard(discussion: discussion, coordinator: chat.id, rows: rows, orders: orders) }
+            }
+            if !copies.isEmpty {
+                DisclosureGroup(L("완료된 사본 지시 검토", "Review finished copy orders")) {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(copies.reversed()) { order in finishedCopyRow(order) }
                         }
-                    }
-                    if !open.isEmpty {
-                        ScrollView {
-                            LazyVStack(alignment: .leading) {
-                                ForEach(open) { order in row(order) }
-                            }
-                        }.frame(maxHeight: 148)
-                    }
-                    if !copies.isEmpty {
-                        DisclosureGroup(L("완료된 사본 지시 검토", "Review finished copy orders")) {
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 8) {
-                                    ForEach(copies.reversed()) { order in row(order) }
-                                }
-                            }.frame(height: 200)
-                        }.id(chat.id)
-                    }
+                    }.frame(height: 200)
                 }
+                .id(chat.id)
                 .font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
                 .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10)).padding(.bottom, 2)
             }
@@ -227,7 +216,7 @@ struct OpenRoomDock: View {
         .onChange(of: chat.id) { rooms.load(coordinator: $0) }
     }
 
-    private func row(_ order: RoomOrder) -> some View {
+    private func finishedCopyRow(_ order: RoomOrder) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 8) {
                 Button { discussion.open(order.room) } label: {
@@ -242,6 +231,93 @@ struct OpenRoomDock: View {
                 OrderDiffMenu(discussion: discussion, order: order)
             }
             OrderReviews(discussion: discussion, order: order)
+        }
+    }
+}
+
+// Which coordinator chats show their orders unfolded, and the Stop all that waits for a yes (no @State, as above). Kept
+// while the app runs.
+final class OrderDockFold: ObservableObject {
+    static let shared = OrderDockFold()
+    @Published private(set) var open: Set<UUID> = []
+    @Published var stopping: UUID?
+    func toggle(_ chat: UUID) { if open.contains(chat) { open.remove(chat) } else { open.insert(chat) } }
+}
+
+struct OrderDockCard: View {
+    let discussion: Discussion
+    let coordinator: UUID
+    let rows: [OrderDockRow]
+    let orders: [RoomOrder]     // for each row's diff menu and live copy review
+    @ObservedObject private var fold = OrderDockFold.shared
+    @ObservedObject private var layout = ChatLayout.shared
+    // About how tall a row is unfolded: a line, a second one while waiting, and two lines of the order.
+    static func height(_ row: OrderDockRow) -> CGFloat { row.state == .waiting ? 64 : 50 }
+
+    var body: some View {
+        let open = fold.open.contains(coordinator)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Button { withAnimation(.easeInOut(duration: 0.15)) { fold.toggle(coordinator) } } label: {
+                    HStack(spacing: 6) {
+                        Text(OrderDockRows.summary(rows)).font(.system(size: 12, weight: .semibold))
+                        Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(open ? L("접기", "Fold") : L("지시 모두 보기", "Show all orders"))
+                Button(L("모두 멈추기", "Stop all")) { fold.stopping = coordinator }.controlSize(.small)
+                    .confirmationDialog(L("지시 \(rows.count)개를 모두 멈출까요?", "Stop all \(rows.count) orders?"),
+                                        isPresented: Binding(get: { fold.stopping == coordinator }, set: { if !$0 { fold.stopping = nil } })) {
+                        Button(L("모두 멈추기", "Stop all"), role: .destructive) { discussion.openRooms.stopAll(coordinator: coordinator) }
+                    } message: {
+                        Text(L("하다 만 수정은 폴더에 그대로 남아요.", "Half-done edits stay in their folders."))
+                    }
+            }
+            if open {
+                let list = VStack(alignment: .leading, spacing: 6) { ForEach(rows) { row($0) } }.frame(maxWidth: .infinity, alignment: .leading)
+                if rows.map(Self.height).reduce(0, +) + CGFloat(rows.count) * 6 > layout.ordersMost {
+                    ScrollView { list }.frame(height: layout.ordersMost)
+                } else { list }
+            }
+        }
+        .font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10)).padding(.bottom, 2)
+    }
+
+    private func row(_ row: OrderDockRow) -> some View {
+        let waiting = row.state == .waiting
+        let room = discussion.openRooms.room(row.room, coordinator: coordinator), detail = OrderDockRows.detail(row)
+        let order = orders.first { $0.id == row.id }
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Button { if let room { discussion.open(room.id) } } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Circle().fill(waiting ? Color.gray : Color.blue).frame(width: 7, height: 7)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 0) {
+                                Text(OrderDockRows.head(row)).lineLimit(1)
+                                if !waiting && !detail.isEmpty {
+                                    Text(" · " + detail).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
+                                }
+                            }
+                            if waiting { Text(detail).foregroundStyle(.secondary).lineLimit(1) }
+                            Text(OpenRoomBrief.line(row.prompt, 300)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(row.prompt)
+                if let order { OrderDiffMenu(discussion: discussion, order: order) }
+                Menu {
+                    Button(L("이 지시 멈추기", "Stop this order")) { try? discussion.openRooms.stop(row.id, coordinator: coordinator, byUser: true) }
+                    Button(L("방 열기", "Open room")) { if let room { discussion.open(room.id) } }.disabled(room == nil)
+                } label: { Text("⋯") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L("이 지시", "This order"))
+            }
+            if let order { OrderReviews(discussion: discussion, order: order) }
         }
     }
 }

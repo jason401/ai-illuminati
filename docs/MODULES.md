@@ -1600,6 +1600,7 @@ everything else, Discussion's state above all, stays internal):
   main thread. It returns whether a hidden meeting started. Manual requests bypass the automatic due condition and
   still require an idle app and two available accounts. The cleanup date marks the start of the evidence window for
   the next meeting, so work completed during a cleanup can be considered next time.
+- `RemoteChats.openRoom(_:coordinator:room:last:)` (2027-01-01: `GET /api/chat/<id>/room/<room>[?last=N]`): read-only view of a coordinator blank room's title, active workers, and last N posts (long posts cut with a "more" marker), for the iPhone room sheet.
 
 | Promise | Users | Test |
 |---|---|---|

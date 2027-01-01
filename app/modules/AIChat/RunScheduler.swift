@@ -104,7 +104,7 @@ final class RunScheduler {
         if let expected, active[room]?.worker !== expected { return nil }
         guard let token = runToken(room) else { return L("이 답은 멈출 수 없어요.", "This answer cannot be stopped.") }
         if !sendNext, CoordinatorCenter.enabled { host.coordinators.stop(room); host.openRooms.stopAll(coordinator: room) }
-        if sendNext { active[room]?.sendNext = true }
+        active[room]?.sendNext = sendNext
         host.stoppingRooms.insert(room)
         token.cancel()
         return nil
@@ -118,7 +118,15 @@ final class RunScheduler {
         // Who stopped it, kept with the turn (an unexplained stop was a guess before): the user, or the app (a TODO's stop).
         if stopped || cancelled {
             host.change(room, save: true) { c in
-                if let i = c.turns.indices.last, c.turns[i].stoppedBy == nil { c.turns[i].stoppedBy = stopped ? "user" : "app" }
+                guard let i = c.turns.indices.last else { return }
+                if c.turns[i].stoppedBy == nil { c.turns[i].stoppedBy = stopped ? "user" : "app" }
+                // Solo preserves streamed text as a final on cancellation. Keep the draft, but a final would
+                // tell OpenRooms that the interrupted summary delivered its results.
+                if run.sendNext, c.coordinatorOf != nil, let text = c.turns[i].final {
+                    let speaker = c.turns[i].finalBy ?? c.displayTitle()
+                    c.turns[i].entries.append(ChatTurn.Entry(round: 1, speaker: speaker, text: text, failed: false))
+                    c.turns[i].final = nil
+                }
             }
         }
         // Send now interrupts the answer but keeps the queue and the goal moving.
@@ -134,9 +142,11 @@ final class RunScheduler {
         // a coordinator's agent turn ended. CoordinatorCenter passes it on only for the run it registered, once.
         if let coordinated = run.coordinatorRun { CoordinatorCenter.shared.finished(room: room, run: coordinated) }
         host.coordinators.afterRun(room)
-        // A blank room's agent: what it did not read goes back to its queue, and OpenRooms gives it that as the same order's next turn.
+        // Retire the old brief before flushQueue starts a new turn and replaces its shown results.
+        if run.seatRun == nil { host.openRooms.chatEnded(room) }
+        // A seat's unread messages go back to its queue before seatEnded continues the same order.
         restoreQueue(room, run: run, paused: pause || run.seatRun != nil)
-        if let seat = run.seatRun { host.openRooms.seatEnded(room, run: seat) } else { host.openRooms.chatEnded(room) }
+        if let seat = run.seatRun { host.openRooms.seatEnded(room, run: seat) }
         host.splits.splitTurnEnded(room, stopped: stopped || cancelled)
         host.drainJobWakes(after: room, paused: pause)
     }
@@ -163,6 +173,13 @@ final class RunScheduler {
     // else at the end of the queue.
     func enqueue(_ message: QueuedMessage, room: UUID) {
         guard let host else { return }
+        // Every CLI gets a fresh brief. Queue first so cancellation cannot lose the message. An explicit
+        // Stop already in progress must still hold the queue and stop the orders.
+        if CoordinatorCenter.openRooms, host.conversation(room).coordinatorOf != nil {
+            host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [message] }
+            if !host.stoppingRooms.contains(room) { _ = stop(room, sendNext: true) }
+            return
+        }
         let ready = host.prepare(message, room: room, forced: false)
         if (host.conversation(room).queued ?? []).isEmpty, !ready.ownWay, ready.images.isEmpty, let channel = steeringChannel(for: room) {
             let text = PendingInputs.steerText(ready.question)

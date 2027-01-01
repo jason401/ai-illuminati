@@ -3,7 +3,7 @@ import AIAccounts
 import AIChatRecords
 import AILocalization
 @testable import AIRuntime
-import AIWorkspace
+@_spi(Coordinator) @testable import AIWorkspace
 @testable import AIProjects
 @testable import AIChat
 
@@ -573,9 +573,139 @@ private func testCoordinatorTitles() {
            "in Korean the result reads and is found as 코디네이터")
 }
 
+private final class CoordinatorProbe: ToolProvider {
+    let active = true
+    let names = ["Bash", "WebSearch", "WebFetch", "read_document", "search_files", "job_start"]
+    func tools() -> [[String: Any]] { names.map { ["name": $0] } }
+    func call(_ name: String, _ arguments: [String: Any], context: ToolContext) -> [String: Any] { ["ran": name] }
+}
+
+private func testCoordinatorProfile(_ f: CoordinatorFixture, lead: WorkspaceBinding, seat: WorkspaceBinding) throws {
+    let probe = CoordinatorProbe(), hub = ToolHub(providers: { [probe, OpenRoomTools.shared] }, listenOnRegister: false)
+    let normal = WorkspaceBinding(roots: [WorkspaceRoot(path: f.root.path, directory: true)], level: .execute, face: true)
+    let dir = coordinatorFolder("profile")
+    let claude = ["-p", "question", "--tools", "WebSearch,WebFetch", "--allowedTools", "WebSearch", "--chrome",
+                  "--strict-mcp-config", "--mcp-config", "{}"]
+    func value(_ flag: String, _ args: [String]) -> String? { args.firstIndex(of: flag).map { args[$0 + 1] } }
+    for (binding, limited) in [(lead, true), (seat, false), (normal, false)] {
+        expect((binding.coordinatorOnly == true) == limited, "only the coordinator carries the profile")
+        let session = hub.register(room: limited ? f.room : UUID(), roots: binding.roots, asker: f.model.accounts[0],
+                                   coordinatorOnly: binding.coordinatorOnly == true)
+        let list = hub.handle(["session": session, "op": "tools"])["tools"] as? [[String: Any]] ?? []
+        let offered = Set(list.compactMap { $0["name"] as? String })
+        expect(offered == (limited ? OpenRoomTools.lead : Set(probe.names)), "gateway tools in the right scope: \(offered)")
+        for name in probe.names {
+            let reply = hub.handle(["session": session, "op": "call", "name": name])
+            expect(limited ? coordinatorFailed(reply) : reply["ran"] as? String == name, "direct \(name) call, coordinator=\(limited)")
+        }
+        let invocation = WorkspaceInvocation(binding: binding, room: f.room)
+        let args = try invocation.arguments(provider: .claude, original: claude, directory: dir, web: true, tools: { _ in nil })
+        let native = value("--tools", args) ?? "missing"
+        if limited {
+            expect(native.isEmpty && !args.contains("--chrome") && value("--allowedTools", args) == "mcp__illuminati__*",
+                   "Claude coordinator has no built-in tools or browser")
+        } else {
+            expect(native == "default" || (native.contains("Bash") && native.contains("WebSearch")), "ordinary Claude tools: \(native)")
+        }
+    }
+    let invocation = WorkspaceInvocation(binding: lead, room: f.room)
+    let (_, bridge) = try invocation.prepare(in: dir, tools: { _ in nil })
+    let manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: bridge.last!))) as? [String: Any]
+    expect(manifest?["appToolsOnly"] as? Bool == true && (manifest?["roots"] as? [Any])?.isEmpty == true, "no workspace file tools")
+    let read = try invocation.readRequests([["path": f.root.appendingPathComponent("README.md").path]], directory: dir, token: nil, tools: { _ in nil })
+    expect(read.0.contains("disabled") && !read.0.contains("First"), "host fallback cannot read the project")
+    for suffix in [["exec", "--sandbox", "read-only", "prompt"], ["exec", "resume", "thread", "prompt"]] {
+        let args = try invocation.arguments(provider: .codex, original: ["--search", "-c", "features.shell_tool=true", "-c", "web_search=\"live\""] + suffix,
+                                            directory: dir, web: true, tools: { _ in nil })
+        expect(["features.shell_tool=false", "features.unified_exec=false", "features.apps=false", "features.multi_agent=false", "features.view_image=false",
+                "web_search=\"disabled\"", "sandbox_mode=\"read-only\"", "--ignore-user-config", "mcp_servers.illuminati.required=true"].allSatisfy(args.contains)
+               && !args.contains("--search") && !args.contains("features.shell_tool=true") && !args.contains("web_search=\"live\""),
+               "Codex coordinator disables shell and search on fresh and resumed turns")
+    }
+    let agy = try invocation.arguments(provider: .gemini, original: ["-p", "question", "--sandbox"], directory: dir, web: true, tools: { _ in nil })
+    let settings = try JSONSerialization.jsonObject(with: Data((value("--settings", agy) ?? "{}").utf8)) as? [String: Any]
+    let rules = settings?["permissions"] as? [String: [String]]
+    expect(agy.contains("--sandbox") && rules?["allow"]?.contains("mcp(illuminati_illuminati/*)") == true
+           && ["command(*)", "read_url(*)", "read_file(*)"].allSatisfy { rules?["deny"]?.contains($0) == true }, "agy session permissions")
+    let data = try Data(contentsOf: dir.appendingPathComponent(".agents/hooks.json"))
+    let hooks = try JSONSerialization.jsonObject(with: data) as? [String: [String: [[String: Any]]]]
+    let hook = hooks?["illuminati-coordinator"]?["PreToolUse"]?.first
+    let command = (hook?["hooks"] as? [[String: String]])?.first?["command"] ?? ""
+    expect(hook?["matcher"] as? String == ".*" && !command.isEmpty, "agy checks every tool")
+    let blocked = ["run_command", "read_file", "grep_search", "search_web", "read_url_content", "mcp_external_search"]
+    for name in blocked + ["call_mcp_tool", "mcp_illuminati_illuminati_order"] {
+        let task = Process(), input = Pipe(), output = Pipe()
+        task.executableURL = URL(fileURLWithPath: "/bin/sh"); task.arguments = ["-c", command]
+        task.standardInput = input; task.standardOutput = output
+        try task.run()
+        let event: [String: Any] = ["toolCall": ["name": name, "args": ["ServerName": "illuminati_illuminati"]]]
+        input.fileHandleForWriting.write(try JSONSerialization.data(withJSONObject: event))
+        input.fileHandleForWriting.closeFile(); task.waitUntilExit()
+        let reply = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        expect(task.terminationStatus == 0 && (blocked.contains(name) ? reply.contains("deny") : reply == "{}\n"), "agy hook checks \(name)")
+    }
+}
+
+private func testCoordinatorPriority() {
+    let brief = OpenRoomBrief.coordinator(.init())
+    expect(brief + "\n" == (try? String(contentsOfFile: "tools/tests/coordinator_prompt.golden", encoding: .utf8)), "coordinator prompt golden")
+    expect(brief.contains("only from the chat state, room posts and order results") && brief.contains("Always delegate code reading, web research and root-cause analysis")
+           && !brief.contains("read and answer it yourself"), "quick replies and mandatory delegation")
+
+    let f = CoordinatorFixture("priority"), rooms = f.chat.openRooms
+    let store = rooms.store(f.project.groupKey), release = DispatchSemaphore(value: 0)
+    let room = try! rooms.openRoom(coordinator: f.room, title: "Priority")
+    var prompts: [String] = [], lead: WorkspaceBinding?, seat: WorkspaceBinding?
+    f.chat.fakeModels.onWorkspace = { _, prompt, binding, token, progress in
+        if prompt.contains("[Blank room]") {
+            if prompt.contains("[Order #1 ") {
+                DispatchQueue.main.sync { seat = binding }
+                token.onCancel { release.signal() }
+                _ = release.wait(timeout: .now() + 40)
+                return .success("Long order ended")
+            }
+            return .success("Pending finding 742")
+        }
+        let first = DispatchQueue.main.sync { () -> Bool in
+            prompts.append(prompt); lead = binding
+            return prompts.count == 1
+        }
+        if first {
+            let interrupted = DispatchSemaphore(value: 0)
+            token.onCancel { interrupted.signal() }
+            progress?(.text("Partial summary"))
+            _ = interrupted.wait(timeout: .now() + 30)
+        }
+        return .success(first ? "Old summary" : "New reply")
+    }
+    defer {
+        release.signal()
+        coordinatorSpin(10) { f.chat.runningRooms.isEmpty }
+        f.chat.fakeModels.onWorkspace = nil
+    }
+    try! rooms.order(.init(to: ["Reviewer"], text: "Long task"), room: room, coordinator: f.room)
+    try! rooms.order(.init(to: ["Lead"], text: "Short task"), room: room, coordinator: f.room)
+    guard coordinatorSpin(15, until: { seat != nil && f.chat.conversation(f.room).turns.last?.partial == "Partial summary" }),
+          let lead, let seat, let agent = store.book.order(1)?.runs.first?.seat, let running = f.chat.runToken(agent), let old = f.chat.runToken(f.room)
+    else { expect(false, "the first result wakes the coordinator while another agent runs"); return }
+    do { try testCoordinatorProfile(f, lead: lead, seat: seat) } catch { expect(false, "coordinator tools: \(error)") }
+    f.chat.enqueue(QueuedMessage(text: "Change direction now"), room: f.room)
+    expect(old.isCancelled && !running.isCancelled, "the user interrupts only the coordinator")
+    expect(coordinatorSpin(10) { prompts.count >= 2 && !f.chat.runningRooms.contains(f.room) }, "the queued turn starts without waiting for agents")
+    let chat = f.chat.conversation(f.room)
+    expect(prompts.count == 2 && prompts[0].contains("Pending finding 742") && prompts[1].contains("Change direction now")
+           && prompts[1].contains("New results") && prompts[1].contains("Pending finding 742") && !prompts[1].contains("You can search the web.")
+           && chat.turns.last?.final == "New reply" && chat.queued == nil && store.book.order(2)?.told == true, "the new turn receives and acknowledges the pending result")
+    expect(f.chat.runToken(agent) === running && !running.isCancelled && store.book.order(1)?.state == .running, "the original order is still alive")
+    expect(f.chat.startTurn(room: f.room, question: "Stop check") == nil, "start an explicit Stop check")
+    _ = f.chat.stop(room: f.room)
+    expect(running.isCancelled && coordinatorSpin(10) { store.book.order(1)?.state == .stopped }, "explicit Stop still stops orders")
+}
+
 // The coordinator's tools enforce the plan's rules: why, the goal only from the user's turn, one step at a time, two
 // failures, done only with a commit inside the scope; off, there are none and the chat answers as any project chat.
 func testCoordinatorGuards() {
+    testCoordinatorPriority()
     coordinatorLedger(true); defer { coordinatorLedger(false) }
     testCoordinatorTitles()
     let f = CoordinatorFixture("guards")

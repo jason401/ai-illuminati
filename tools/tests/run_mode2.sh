@@ -391,6 +391,10 @@ late_stages() {
   limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -o "$TEST_DIR/usage-panel-check" \
       app/macos/UsagePanelRules.swift tools/tests/usage_panel_rules.swift
   limit 60 "$TEST_DIR/usage-panel-check"
+  # The photo viewer's marks and crop: AIChat's PhotoMarkup.swift needs only CoreGraphics, so it compiles alone with its check.
+  limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -o "$TEST_DIR/photo-markup-check" \
+      app/modules/AIChat/PhotoMarkup.swift tools/tests/photo_markup.swift
+  limit 60 "$TEST_DIR/photo-markup-check"
   # Web Push internals (RFC 8291 vectors, VAPID, endpoint rules): AIRemote's own files with the check, so it sees them
   # (top-level glob only; switch to **/*.swift(N) if AIRemote ever adds subfolders).
   limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -I "$MODULES" -D WEB_PUSH_INTERNAL -parse-as-library \

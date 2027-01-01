@@ -1950,5 +1950,6 @@ steps): `docs/modules-history.md`, section "Moved from docs/MODULES.md (2026-11-
 - AIProjects exposes `Ledger.pendingOperation` so the chat can flag interrupted merges or pushes. `CoordinatorCenter.saveFailures` and `retry(project:)` surface a failed ledger write and allow an explicit recovery check from the plan panel.
 - `CoordinatorShip.busy` and `cancel(_:)` give the app and chat controls visibility and cancellation for pending pushes across answer boundaries.
 - AIChat exposes `Discussion.pendingSaveCount(retry:)` for the app's update and quit checks. It reports outstanding writes without exporting conversation contents.
+- AIChat exposes `ProjectActivity` (`all(in:)` by project, counts, `total`, `isEmpty`, `+`, `summary`) for the app's update check: blank-room orders between chats (folder being made, waiting on `after`, coordinator wake, unread results) hold the app swap back and name themselves on the wait line. Counts only, no order contents.
 - CoordinatorChats.attach now takes an inspected ProjectBinding. AIProjects checks the work tree and branch before crossing to AIChat on the main queue. The agent always needs a separate writable checkout.
 - The synchronous CoordinatorShip.ship entry is internal for module tests. App callers use the live chat checks in the asynchronous gate.

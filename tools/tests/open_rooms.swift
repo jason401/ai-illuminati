@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import AIAccounts
 @testable import AIChat
 import AIChatRecords
@@ -33,6 +34,7 @@ private final class RoomsFixture {
     var orders: [Int: (Account, String, ToolContext, URL) -> String] = [:]
     var lead: ((String) -> String)?
     var leadPrompts: [String] = [], tools: [String: Set<String>] = [:], reviews = 0, leadReadOnly = true
+    var leadError: String?   // the coordinator's turns fail with it
     private let saved = (OpenRooms.gatherDelay, OpenRooms.retryDelay)
     var chat: Discussion { f.chat }
     var rooms: OpenRooms { f.chat.openRooms }
@@ -52,7 +54,8 @@ private final class RoomsFixture {
             }
             guard prompt.contains("[Project coordinator]") else { return .success("ok") }
             if binding.project != nil || binding.projectRunID != nil || binding.level != .view { self.leadReadOnly = false }
-            self.lock.lock(); self.leadPrompts.append(prompt); self.lock.unlock()
+            self.lock.lock(); self.leadPrompts.append(prompt); let error = self.leadError; self.lock.unlock()
+            if let error { return .failure(.failed(error)) }
             return .success(self.lead?(prompt) ?? "ok")
         }
     }
@@ -221,8 +224,63 @@ func testOpenRoomSteering() {
     expect(r.book.order(7)?.state == .stopped && r.chat.conversation(r.f.room).turns.count == turns, "Stop ends the work and wakes nobody")
 }
 
+// What holds an update back over an order's whole life (ProjectActivity, Updater.held), seen each time the orders changed and
+// the main queue is free again. In the gaps no chat answers, so the old rule (answering chats) let the app restart there.
+private func openRoomActivity() {
+    let r = RoomsFixture("rooms-activity")
+    defer { r.done() }
+    let key = r.f.project.groupKey
+    func activity() -> ProjectActivity { ProjectActivity.all(in: r.chat)[key] ?? ProjectActivity() }
+    func chats() -> Int { Updater.blockingWork(r.chat.runningRooms) { r.chat.conversation($0).meetingOf?.room } }
+    func held() -> Int { Updater.held(chats: chats(), activity: activity()).count }
+    var gaps: [(activity: ProjectActivity, round: Int)] = []   // seen while no chat answered
+    let watch = r.rooms.$books.receive(on: DispatchQueue.main).sink { _ in
+        if chats() == 0, !activity().isEmpty { gaps.append((activity(), r.book.order(3)?.round ?? 0)) }
+    }
+    defer { watch.cancel() }
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Activity")
+    var hold = true
+    r.orders[1] = { _, _, _, _ in while hold { Thread.sleep(forTimeInterval: 0.02) }; return "one" }
+    var copy = OpenRooms.Ask(); copy.to = ["Lead"]; copy.text = "Work in a copy."; copy.place = .copy
+    try! r.rooms.order(copy, room: room, coordinator: r.f.room)
+    // A: the copy is being made off the main thread (git worktree add); no chat answers yet.
+    expect(chats() == 0 && activity() == ProjectActivity(folders: 1) && held() == 1, "A: a folder being made holds the update: \(activity())")
+    var next = OpenRooms.Ask(); next.to = ["Reviewer"]; next.text = "Then this."; next.after = [1]
+    try! r.rooms.order(next, room: room, coordinator: r.f.room)
+    // C: an order waiting on `after`.
+    expect(activity().waiting == 1 && held() == 2, "C: an order waiting on after holds the update: \(activity())")
+    r.wait { r.prompts(1).count == 1 }
+    expect(activity().agents == 1 && activity().waiting == 1 && activity().folders == 0, "the agent works in its seat: \(activity())")
+    expect(!r.chat.runningRooms.contains(r.f.room) && held() == chats() + 1, "the coordinator is not made to look busy; the agent counts once: \(held())")
+    hold = false
+    r.quiet()
+    // A between orders (#2's folder after #1 ended), B (the wake being gathered) and D (results not read yet), all with no chat answering.
+    expect(gaps.contains { $0.activity.folders > 0 && $0.activity.agents == 0 }, "A: the next order's folder, between chats: \(gaps.map(\.activity))")
+    expect(gaps.contains { $0.activity.wakes > 0 && $0.activity.results > 0 }, "B and D: the ended orders wait for the coordinator's wake: \(gaps.map(\.activity))")
+    expect(activity().isEmpty && held() == 0 && r.book.orders.allSatisfy(\.told) && !r.leadPrompts.isEmpty, "the coordinator woke and read them: nothing holds the update: \(activity())")
+
+    // C: the next round's preparation, after every agent of round 1 ended.
+    r.orders[3] = { _, prompt, _, _ in prompt.contains("[Round 2") ? OpenRoomBrief.nothing : "a view" }
+    var talk = OpenRooms.Ask(); talk.to = ["Lead", "Reviewer"]; talk.text = "Discuss."; talk.rounds = 2
+    try! r.rooms.order(talk, room: room, coordinator: r.f.room)
+    r.quiet()
+    expect(r.book.order(3)?.round == 2 && gaps.contains { $0.round == 2 && $0.activity.folders == 2 }, "C: the next round's folders hold the update: \(gaps.map(\.activity))")
+    expect(activity().isEmpty && held() == 0, "unblocked after the wake")
+
+    // A coordinator whose wake fails twice waits for the user: its results are saved (recover wakes it after a restart) and
+    // hold no update, so the app is not kept from updating for ever.
+    let before = r.leadPrompts.count
+    r.leadError = "boom"
+    var one = OpenRooms.Ask(); one.to = ["Lead"]; one.text = "Once more."
+    try! r.rooms.order(one, room: room, coordinator: r.f.room)
+    r.wait { r.leadPrompts.count >= before + 2 && r.chat.runningRooms.isEmpty && activity().isEmpty }
+    expect(r.book.order(4)?.told == false && activity().isEmpty && held() == 0, "a wake that gave up holds nothing back: \(activity()), \(r.leadPrompts.count - before) tries")
+    r.leadError = nil
+}
+
 // After a restart: a finished answer is posted once, a cut one fails, and no order goes out again. Off: as before.
 func testOpenRoomRestart() {
+    openRoomActivity()
     let r = RoomsFixture("rooms-restart")
     defer { r.done() }
     let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Restart")

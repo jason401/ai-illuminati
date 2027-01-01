@@ -2,6 +2,7 @@ import Cocoa
 import Darwin
 import ServiceManagement
 import AIAccounts
+import AIChat
 import AILocalization
 import AIRuntime
 
@@ -22,6 +23,8 @@ final class Updater: ObservableObject {
     var isBusy: () -> Bool = { false }
     /// How many chats and imports are running, for the phone page's "replaced after n tasks" (isBusy is whether any is).
     var activeWork: () -> Int = { 0 }
+    /// What that work is, for the wait line: "Agent 2 · 폴더 준비 1 · 결과 처리 대기 1" (held).
+    var busyReason: () -> String = { "" }
     /// After an update started from the phone page: calls back true once that page answers again here
     /// (PhoneServer.reachable). Until then the new app does not acknowledge, so the installer brings the old one back.
     var phoneReady: (@escaping (Bool) -> Void) -> Void = { $0(false) }
@@ -33,6 +36,14 @@ final class Updater: ObservableObject {
     /// to themselves, start by themselves every few minutes, show nowhere and are tried again later, so they do not.
     static func blockingWork(_ running: Set<UUID>, meetingOf: (UUID) -> UUID?) -> Int {
         running.filter { meetingOf($0) != $0 }.count
+    }
+    /// Everything that holds the swap back and what it is. `chats` is blockingWork; blank-room orders count over their whole
+    /// life (ProjectActivity), also between chats: a folder being made, orders waiting, the coordinator's wake and unread results.
+    /// Agents are seat chats, so they are in `chats` too and count once. `other`: imports, pushes, saves.
+    static func held(chats: Int, activity: ProjectActivity, other: Int = 0) -> (count: Int, reason: String) {
+        let answering = max(0, chats - activity.agents)
+        let parts = [answering > 0 ? L("채팅 \(answering)", "Chats \(answering)") : "", activity.summary, other > 0 ? L("기타 작업 \(other)", "Other work \(other)") : ""]
+        return (answering + activity.total + other, parts.filter { !$0.isEmpty }.joined(separator: " · "))
     }
     static let repository = "https://github.com/jason401/ai-illuminati.git"
     let root = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("source")
@@ -409,11 +420,11 @@ final class Updater: ObservableObject {
     private func waitForIdle(_ branch: String) {
         cancelWaiting()
         waitingChannel = branch
-        let now = Date()
+        let now = Date(), reason = busyReason()
         update {
-            $0.waitForWork(at: now, retry: Self.retry)
+            $0.waitForWork(at: now, retry: Self.retry, reason: reason)
         }
-        report(["status": "waiting", "current": revision])
+        report(["status": "waiting", "current": revision, "reason": reason])
         let task = DispatchWorkItem { [weak self] in self?.resumeWhenIdle() }
         waitTask = task
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.retry, execute: task)
@@ -620,6 +631,7 @@ final class Updater: ObservableObject {
         case "building": return L("새 버전(\(short(s["next"]))) 준비 중…", "Preparing new version \(short(s["next"]))…")
         case "available": return L("새 버전(\(short(s["next"])))이 있어요. '지금 업데이트'를 눌러 설치해요", "New version \(short(s["next"])) is available. Click Update Now to install") + when
         case "waiting": return L("업데이트 준비 완료 · 작업 중이라 교체 대기 · 끝나면 자동 적용해요", "Update prepared · waiting for active work to finish before replacing the app")
+            + (s["reason"].map { $0.isEmpty ? "" : " (\($0))" } ?? "")
         case "resuming": return L("작업 완료 확인 · 준비된 업데이트를 적용해요", "Work finished · applying prepared update")
         case "current": return L("최신 버전이에요 (\(short(s["current"])))", "Up to date (\(short(s["current"])))") + when
         case "updated":
@@ -764,6 +776,8 @@ struct UpdateProgress: Equatable {
     var line = "", lineAt = Date()
     var waiting = false, failed = false
     var waitCheckedAt: Date?, waitNextAt: Date?
+    /// What the swap waits for (Updater.held), shown after the countdown.
+    var waitReason = ""
     /// Steps not run this time (a build made earlier was reused).
     var skipped: Set<Int> = []
     /// How long each finished step took this time.
@@ -785,8 +799,9 @@ struct UpdateProgress: Equatable {
         waiting = false
     }
 
-    mutating func waitForWork(at now: Date = Date(), retry: TimeInterval) {
+    mutating func waitForWork(at now: Date = Date(), retry: TimeInterval, reason: String = "") {
         waiting = true
+        waitReason = reason
         waitCheckedAt = now
         waitNextAt = now.addingTimeInterval(retry)
     }
@@ -824,6 +839,7 @@ struct UpdateProgress: Equatable {
             let seconds = max(0, Int(ceil((waitNextAt ?? now).timeIntervalSince(now))))
             let ago = max(0, Int(now.timeIntervalSince(waitCheckedAt ?? now)))
             return L("준비 완료 · 교체 대기 · \(ago)초 전 확인 · \(seconds)초 후 재확인", "Ready · waiting to replace app · checked \(ago)s ago · checking again in \(seconds)s")
+                + (waitReason.isEmpty ? "" : " · " + waitReason)
         }
         var text = step + Self.doing[stage] + " · " + L("\(Self.duration(now.timeIntervalSince(started))) 지남", "\(Self.duration(now.timeIntervalSince(started))) elapsed")
         if let left = remaining(at: now), stage < Self.count - 1 {

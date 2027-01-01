@@ -16,6 +16,16 @@ func testUpdateChannels() {
     let links = [cleanup: cleanup, userMeeting: chat]
     expect(Updater.blockingWork([chat, cleanup, userMeeting, unknown]) { links[$0] } == 3 && Updater.blockingWork([cleanup]) { links[$0] } == 0,
            "the app's own hidden meetings do not hold the update back; chats and meetings the user called do")
+    // Blank-room orders between chats (ProjectActivity): each gap alone holds the swap and names itself on the wait line.
+    let gaps: [(String, ProjectActivity)] = [("A folder", ProjectActivity(folders: 1)), ("B wake", ProjectActivity(wakes: 1)),
+                                             ("C after", ProjectActivity(waiting: 1)), ("D results", ProjectActivity(results: 1))]
+    for (gap, activity) in gaps {
+        let held = Updater.held(chats: 0, activity: activity)
+        expect(held.count == 1 && !held.reason.isEmpty && held.reason == activity.summary, "\(gap): an order in no chat holds the update: \(held)")
+    }
+    expect(Updater.held(chats: 0, activity: ProjectActivity()) == (0, ""), "nothing left: the update goes on")
+    let mixed = Updater.held(chats: 3, activity: ProjectActivity(agents: 2, folders: 1, results: 1), other: 1)
+    expect(mixed.count == 6 && mixed.reason.split(separator: "·").count == 5, "agents are seat chats and count once; the reason lists each kind: \(mixed)")
     let base = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("illuminati-channels-" + UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: base) }
     let origin = base.appendingPathComponent("origin"), checkout = base.appendingPathComponent("source")
@@ -99,5 +109,8 @@ func testUpdateChannels() {
     expect(progress.summary(at: now.addingTimeInterval(2)).contains("8"), "prepared update shows a live countdown")
     progress.waitForWork(at: now.addingTimeInterval(10), retry: Updater.retry)
     expect(progress.waitCheckedAt == now.addingTimeInterval(10) && progress.stage == 3, "rechecking preserves prepared progress")
+    progress.waitForWork(at: now, retry: Updater.retry, reason: mixed.reason)
+    expect(progress.summary(at: now).hasSuffix(" · " + mixed.reason), "the wait line says what it waits for: \(progress.summary(at: now))")
+    expect(Updater.describe(["status": "waiting", "reason": mixed.reason]).contains(mixed.reason), "so does the status line")
     print("PASS: update channels (Stable and Beta from a single-branch checkout, switching, restore after failure, never downgrading, unpushed local builds wait, a changed channel stops the install)")
 }

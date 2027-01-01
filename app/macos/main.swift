@@ -100,11 +100,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         // Old workspace backups go by age and count: now, after each answer and once a day.
         WorkspaceBackup.startAutomaticCleanUp()
         model.updater.onAvailableChange = { [weak self] in self?.updatePanel() }
-        model.updater.activeWork = { [weak self] in
-            guard let self else { return 0 }
-            let d = self.discussion
-            return Updater.blockingWork(d.runningRooms) { d.conversation($0).meetingOf?.room } + (d.importingMaterials ? 1 : 0) + (CoordinatorShip.busy || d.pendingSaveCount(retry: false) > 0 ? 1 : 0)
-        }
+        model.updater.activeWork = { [weak self] in self?.heldWork().count ?? 0 }
+        model.updater.busyReason = { [weak self] in self?.heldWork().reason ?? "" }
         model.updater.isBusy = { [weak self] in (self?.model.updater.activeWork() ?? 0) > 0 }
         // Published values arrive before assignment; deliver on the main queue to read the new state.
         updateIdleObservation = Publishers.CombineLatest(discussion.$runningRooms, discussion.$importingMaterials)
@@ -479,6 +476,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         }
         title.append(baseTitle)
         item.button?.attributedTitle = title
+    }
+
+    /// What holds an update back (Updater.held): chats answering, blank-room orders over their whole life, imports, pushes, saves.
+    private func heldWork() -> (count: Int, reason: String) {
+        let d = discussion
+        let chats = Updater.blockingWork(d.runningRooms) { d.conversation($0).meetingOf?.room }
+        let other = (d.importingMaterials ? 1 : 0) + (CoordinatorShip.busy || d.pendingSaveCount(retry: false) > 0 ? 1 : 0)
+        return Updater.held(chats: chats, activity: ProjectActivity.all(in: d).values.reduce(ProjectActivity(), +), other: other)
     }
 
     private func updatePanel() {

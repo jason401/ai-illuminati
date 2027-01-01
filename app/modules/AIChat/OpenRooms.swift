@@ -24,6 +24,7 @@ final class OpenRooms: ObservableObject {
     private var shown: [UUID: [Int]] = [:]        // results in the coordinator's open turn
     private var failures: [UUID: Int] = [:]       // its woken turns that failed in a row
     private var timers: [UUID: UUID] = [:]
+    private var parked: Set<UUID> = []            // waits for a usage reset or the user: holds no update (activity)
     private var preparing: Set<UUID> = []         // runs whose folder is being made
     private var traces: [UUID: [String]] = [:]
 
@@ -74,6 +75,29 @@ final class OpenRooms: ObservableObject {
     }
     // A post an agent wrote with its tool, from any thread.
     func noted(_ room: UUID) { posted += 1; host?.change(room, save: true) { $0.updatedAt = Date() } }
+
+    // Each project's orders from start to the coordinator reading them (ProjectActivity). A coordinator that waits for a usage
+    // reset or the user holds nothing back: its results are saved and recover() wakes it after a restart.
+    func activity() -> [String: ProjectActivity] {
+        guard let host else { return [:] }
+        var all: [String: ProjectActivity] = [:]
+        for (project, store) in stores {
+            var a = ProjectActivity()
+            for order in store.book.orders where !order.state.ended {
+                if order.state == .waiting { a.waiting += 1; continue }
+                for run in order.runs where run.state == .running {
+                    if preparing.contains(run.id) { a.folders += 1 }
+                    else if let seat = run.seat, SeatRuns.shared.run(seat: seat)?.id == run.id || host.runningRooms.contains(seat) { a.agents += 1 }
+                }
+            }
+            for coordinator in Set(store.book.orders.map(\.coordinator)).subtracting(parked) {
+                if wanted.contains(coordinator) || timers[coordinator] != nil { a.wakes += 1 }
+                a.results += news(store, coordinator).count
+            }
+            if !a.isEmpty { all[project] = a }
+        }
+        return all
+    }
 
     func working(_ room: UUID) -> Bool { books.values.contains { $0.orders.contains { $0.room == room && $0.state == .running } } }
     func busy(coordinator: UUID) -> Bool { store(coordinator: coordinator)?.book.orders.contains { $0.coordinator == coordinator && !$0.state.ended } == true }
@@ -411,7 +435,7 @@ final class OpenRooms: ObservableObject {
     // The Stop button of a coordinator chat (RunScheduler.stop, the panel): everything it ordered.
     func stopAll(coordinator: UUID) {
         guard let store = store(coordinator: coordinator) else { return }
-        wanted.remove(coordinator); timers[coordinator] = nil
+        wanted.remove(coordinator); timers[coordinator] = nil; parked.remove(coordinator)
         // The waiting ones first, so none starts when the one before it stops.
         let open = store.book.orders.filter { $0.coordinator == coordinator && !$0.state.ended }
         for order in open.filter({ $0.state == .waiting }) + open.filter({ $0.state == .running }) { try? stop(order.id, coordinator: coordinator, byUser: true) }
@@ -444,7 +468,7 @@ final class OpenRooms: ObservableObject {
         }
     }
 
-    func wake(_ coordinator: UUID) { wanted.insert(coordinator); gather() }
+    func wake(_ coordinator: UUID) { parked.remove(coordinator); wanted.insert(coordinator); gather() }
     private func gather() {
         guard !gathering else { return }
         gathering = true
@@ -533,6 +557,7 @@ final class OpenRooms: ObservableObject {
         guard let host else { return }
         if CoordinatorCenter.openRooms, let store = store(coordinator: room), let index = host.conversation(room).turns.indices.last {
             let turn = host.conversation(room).turns[index], read = shown.removeValue(forKey: room) ?? []
+            parked.remove(room)
             if let lines = traces.removeValue(forKey: room) { host.changeTurn(room, index, save: true) { $0.projectLog = ($0.projectLog ?? []) + lines } }
             if turn.error == nil && turn.final != nil {
                 failures[room] = 0
@@ -544,9 +569,9 @@ final class OpenRooms: ObservableObject {
                 failures[room] = count
                 if let error = turn.error, ModelFailures.isOutOfUsage(.failed(error)) {
                     let soon = Discussion.usableAgain(host.model.accounts.filter(\.isCloud), usage: host.model.latestUsage) ?? Date().addingTimeInterval(900)
-                    later(room, max(Self.retryDelay, soon.timeIntervalSinceNow + 5))
-                } else if count < 2 { later(room, Self.retryDelay) }
-            }
+                    later(room, max(Self.retryDelay, soon.timeIntervalSinceNow + 5)); parked.insert(room)
+                } else if count < 2 { later(room, Self.retryDelay) } else { parked.insert(room) }
+            } else if !news(store, room).isEmpty { parked.insert(room) }   // the user stopped it: it waits for them
         }
         if !wanted.isEmpty { gather() }
     }

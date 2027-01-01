@@ -370,8 +370,10 @@ final class OpenRooms: ObservableObject {
         host.change(seat, save: true) { c in c.configuration = config; c.workspace?.fullAuto = fullAuto; c.seatOf?.seen = posts.last?.id ?? 0 }
         let brief = OpenRoomBrief.agent(order, room: Self.name(host.conversation(order.room)), posts: posts, seen: link?.seen ?? 0, seat: seat, run: run)
             + (setup.map { "\n\n" + $0 } ?? "")
-        SeatRuns.shared.begin(.init(id: runID, order: id, room: order.room, allowed: allowed, copy: tree != nil, see: order.see, upTo: posts.last?.id ?? 0), seat: seat)
-        if let why = host.startTurn(room: seat, question: brief, forced: .work, extra: OpenRoomBrief.agentNote) {
+        let live = SeatRuns.Run(id: runID, order: id, room: order.room, coordinator: order.coordinator,
+                                allowed: allowed, copy: tree != nil, see: order.see, upTo: posts.last?.id ?? 0)
+        SeatRuns.shared.begin(live, seat: seat)
+        if let why = host.startTurn(room: seat, question: brief, forced: .work, extra: OpenRoomBrief.agentNote(files: live.files.path)) {
             SeatRuns.shared.end(seat: seat, run: runID)
             runEnded(store, id, runID, .failed, error: why)
         }
@@ -389,7 +391,7 @@ final class OpenRooms: ObservableObject {
         // Said while it worked but not read by then (order_tell): the same order goes on with it.
         if case .text(let text) = end, !more.isEmpty, store.book.order(live.order)?.state == .running {
             answer(live, seat: seat, turn: turn, text: text)
-            if host.startTurn(room: seat, question: more.joined(separator: "\n\n"), forced: .work, extra: OpenRoomBrief.agentNote) == nil { return }
+            if host.startTurn(room: seat, question: more.joined(separator: "\n\n"), forced: .work, extra: OpenRoomBrief.agentNote(files: live.files.path)) == nil { return }
         }
         SeatRuns.shared.end(seat: seat, run: runID)
         settleSeat(store, live.order, runID, live, seat: seat, turn: turn, end: end)
@@ -577,7 +579,7 @@ final class OpenRooms: ObservableObject {
         readMain(project.root)   // for the next turn
         facts.mistakes = Array(store.mistakes.suffix(20))
         facts.folder = store.folder.path
-        return OpenRoomBrief.coordinator(facts)
+        return OpenRoomBrief.coordinator(facts, files: ChatFolders.folder(coordinator).path)
     }
 
     private func roomTag(_ room: UUID) -> String { host?.conversations.first { $0.id == room }.map { "R\($0.openRoom?.number ?? 0)" } ?? "(deleted room)" }
@@ -773,7 +775,8 @@ final class OpenRooms: ObservableObject {
                     if let seat = run.seat, let saved = host.conversations.first(where: { $0.id == seat }), let turn = saved.turns.last, turn.coordinatorRunID == run.id,
                        turn.answeredAt != nil, case .text(let text) = CoordinatorChatsApp(host: host).ended(room: seat) {
                         if saved.queued != nil { host.change(seat, save: true) { $0.queued = nil } }
-                        let live = SeatRuns.Run(id: run.id, order: order.id, room: order.room, allowed: [], copy: run.branch != nil, see: order.see, upTo: 0)
+                        let live = SeatRuns.Run(id: run.id, order: order.id, room: order.room, coordinator: order.coordinator,
+                                                allowed: [], copy: run.branch != nil, see: order.see, upTo: 0)
                         // Posted already when the app quit between the post and the save.
                         let had = Self.log(order.room).posts.last { $0.seat == seat && $0.order == order.id && $0.text == text }
                         runEnded(store, order.id, run.id, .done, post: (had ?? answer(live, seat: seat, turn: turn, text: text))?.id)

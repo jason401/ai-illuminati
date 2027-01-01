@@ -26,12 +26,23 @@ enum OpenRoomBrief {
             Git/GitHub credentials: push only with the push tool. Never force push or rewrite pushed history. rm moves files to the Trash.
             Publishing stable is only for an order that says the user asked for it; the app then shows the user a card.
             """ : """
-            [Commands] Your sandbox has no network, Keychain, pseudo-terminals or writes outside the project. project_run: the user approves the exact command.
+            [Commands] Your sandbox has no network, Keychain or pseudo-terminals. Write only in the listed writable folders. project_run: the user approves the exact command.
             """
     }
 
-    // Added to every agent turn (the turn's extra).
-    static let agentNote = """
+    private static func deliverables(_ files: String) -> String {
+        """
+        Save non-code deliverables (reports, plans, mockups, images, HTML and Markdown) in the coordinator chat's files folder by default.
+        Coordinator chat files: \(files)
+        Never use the Desktop, home folder or another location unless the user explicitly requests it.
+        """
+    }
+
+    // Added to every agent turn, including a queued follow-up.
+    static func agentNote(files: String) -> String {
+        agentRules + "\n" + deliverables(files) + "\nKeep drafts in your own chat folder. Report the full paths of the finished files."
+    }
+    private static let agentRules = """
     [Blank room]
     You are one of the AIs working in a shared room of this project. Your order comes from the coordinator (the AI that leads for
     the user) or from the user; your answer is posted in the room.
@@ -98,11 +109,13 @@ enum OpenRoomBrief {
         var recent: [String] = []
         var plan = "", main: String?, mistakes: [String] = [], folder = ""
     }
-    static func coordinator(_ f: Facts) -> String {
+    static func coordinator(_ f: Facts, files: String) -> String {
         var lines = ["""
             [Project coordinator]
             You lead this project for the user. Decide what to do, dispatch orders to agents in blank rooms and summarize their results.
             You have no file, shell or web access. Decide who works where and whether to test, commit or push.
+            \(deliverables(files))
+            Agents already have this path and can write there. Relay any location the user explicitly requested in the order.
             Your tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note.
             """]
         func part(_ title: String, _ list: [String]) { if !list.isEmpty { lines += ["", title] + list } }

@@ -644,6 +644,11 @@ struct ProjectSoloRun {
         do {
             try run.validate(run.generation)
             todoReviewBase = try run.todoReviewBase()
+            if let seat {
+                let files = try seat.deliverableRoot()
+                workspace.roots.removeAll { $0.path == files.path }
+                workspace.roots.append(files)
+            }
             // Only back up writable directories; native/MCP write roots are limited to these same roots.
             let backed = WorkspaceBinding(roots: workspace.roots.filter { $0.writable == true }, level: .write)
             let saved = try WorkspaceBackup.begin(backed, room: id, runID: run.id)

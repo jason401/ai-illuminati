@@ -36,13 +36,15 @@ struct DiffTarget: Codable, Equatable {
     }
 }
 
-// The backup's recorded Git object is HEAD for a clean legacy turn and the saved commit otherwise.
-// Decode just that field off the UI thread, within this chat's backup directory.
+// A turn's endpoints are its backup's checkpoint refs (WorkspaceBackup.checkpointRuns: refs/ai-illuminati/<run>/start
+// and /end; an older single stash ref is the start with no end). A legacy backup without a ref falls back to its recorded
+// Git object (HEAD for a clean folder). Read off the UI thread, within this chat's backup directory only.
 struct TurnDiff: Equatable, Sendable {
     let id: UUID
     let number: Int
     let root: String
     let start: String
+    var end: String? = nil   // nil: compare the start with the working tree
     let summary: String
 
     struct Input: Equatable, Sendable {
@@ -72,13 +74,18 @@ struct TurnDiff: Equatable, Sendable {
             struct Metadata: Decodable { let gitStates: [String] }
             guard !roots.isEmpty else { return [] }
             let base = WorkspaceBackup.base.appendingPathComponent(room.uuidString).resolvingSymlinksInPath()
+            let checkpoints = Dictionary(WorkspaceBackup.checkpointRuns(room: room).map { ($0.runID, $0.checkpoints) }, uniquingKeysWith: { a, _ in a })
             var turns: [TurnDiff] = []
             for backup in backups {
                 let folder = URL(fileURLWithPath: backup.path).resolvingSymlinksInPath()
-                guard UUID(uuidString: folder.lastPathComponent) != nil, folder.deletingLastPathComponent().path == base.path,
+                guard let run = UUID(uuidString: folder.lastPathComponent), folder.deletingLastPathComponent().path == base.path,
                       let data = try? Data(contentsOf: folder.appendingPathComponent("complete.json"), options: .mappedIfSafe),
                       let saved = try? JSONDecoder().decode(Metadata.self, from: data) else { continue }
                 for root in roots.sorted() {
+                    if let point = checkpoints[run]?.first(where: { $0.root == root }) {
+                        turns.append(TurnDiff(id: backup.id, number: backup.number, root: root, start: point.start, end: point.end, summary: backup.summary))
+                        continue
+                    }
                     let prefix = root + ": "
                     guard let state = saved.gitStates.first(where: { $0.hasPrefix(prefix) }) else { continue }
                     let sha = String(state.dropFirst(prefix.count))
@@ -108,7 +115,7 @@ struct TurnDiffMenu: View {
                         Menu(L("두 답변 비교", "Compare two turns") + (points.count > 1 ? " · " + point.root : "")) {
                             ForEach(turns.filter { $0.root == point.root && $0.id != turn }, id: \.id) { other in
                                 Button("#\(other.number) · " + other.summary) {
-                                    navigation.showDiff(DiffTarget(root: point.root, source: .twoTurns(point.start, other.start),
+                                    navigation.showDiff(DiffTarget(root: point.root, source: Self.compare(point, other),
                                                                    label: "#\(point.number) → #\(other.number)", turns: [point.id, other.id]))
                                 }
                             }
@@ -127,7 +134,12 @@ struct TurnDiffMenu: View {
     }
 
     private func open(_ point: TurnDiff) {
-        navigation.showDiff(DiffTarget(root: point.root, source: .turn(start: point.start), label: "#\(point.number)", turns: [point.id]))
+        navigation.showDiff(DiffTarget(root: point.root, source: .turn(start: point.start, end: point.end), label: "#\(point.number)", turns: [point.id]))
+    }
+    // The states after the two turns when both have an end checkpoint; otherwise (older backups) their starts, as before.
+    static func compare(_ a: TurnDiff, _ b: TurnDiff) -> DiffSource {
+        if let x = a.end, let y = b.end { return .twoTurns(x, y) }
+        return .twoTurns(a.start, b.start)
     }
 }
 

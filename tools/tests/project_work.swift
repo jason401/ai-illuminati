@@ -1445,6 +1445,21 @@ private func checkReviewDiff() {
     expect(points.count == 1 && points.first?.start == base && points.first?.id == turn.id, "turn menu reads the linked project's saved object")
     chat.id = UUID()
     expect(TurnDiff.Input(chat).read().isEmpty, "another chat's backup cannot supply a turn diff")
+    // A backup with start/end checkpoints (R10): the turn menu compares those refs, not the recorded object.
+    chat.id = room
+    let runID = UUID(), checkpointed = directory.appendingPathComponent(runID.uuidString), refs = "refs/ai-illuminati/" + runID.uuidString
+    try! FileManager.default.createDirectory(at: checkpointed, withIntermediateDirectories: true)
+    try! Data(#"{"directory":"\#(checkpointed.path)","roots":[{"path":"\#(root.path)","directory":true}],"before":{},"changes":[],"gitStates":["\#(root.path): \#(base)"],"restored":false}"#.utf8)
+        .write(to: checkpointed.appendingPathComponent("complete.json"))
+    git(["update-ref", refs + "/start", base]); git(["update-ref", refs + "/end", "HEAD"])
+    chat.turns.append(ChatTurn(question: "Second turn", backupPath: checkpointed.path))
+    let both = TurnDiff.Input(chat).read()
+    let second = both.first { $0.id == chat.turns[1].id }, first = both.first { $0.id == turn.id }
+    expect(second?.start == refs + "/start" && second?.end == refs + "/end" && first?.start == base && first?.end == nil,
+           "turn diffs use the checkpoint start/end refs and fall back to the recorded object: \(both)")
+    expect(TurnDiffMenu.compare(second!, second!) == .twoTurns(refs + "/end", refs + "/end") && TurnDiffMenu.compare(first!, second!) == .twoTurns(base, refs + "/start"),
+           "two turns compare their end states, older ones their starts")
+    expect(load(.turn(start: second!.start, end: second!.end)).files.first?.hunks.first?.lines.map(\.text) == ["base", "committed"], "a checkpointed turn shows what it changed")
     print("PASS: review diff fixtures and private Git index")
 }
 

@@ -356,6 +356,15 @@ public struct Conversation: Identifiable, Codable {
     // What the user asked this project chat to finish (ChatGoal.swift): the work goes on until every item is done or blocked.
     public var goal: ChatGoal?
 
+    static var coordinatorTitle: String { L("코디네이터", "Coordinator") }
+
+    // Older coordinators may have the first question saved as their title.
+    func displayTitle(projectName: String? = nil) -> String {
+        guard coordinatorOf != nil else { return title }
+        guard let projectName, !projectName.isEmpty else { return Self.coordinatorTitle }
+        return Self.coordinatorTitle + " · " + projectName
+    }
+
     // Something worth keeping: messages, materials or a linked folder. A chat with only settings is
     // "blank": it is not kept in the list once you leave it.
     public var hasContent: Bool { !turns.isEmpty || !(documents ?? []).isEmpty || workspace != nil }

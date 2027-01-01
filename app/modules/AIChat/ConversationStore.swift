@@ -104,12 +104,12 @@ final class ConversationStore: ObservableObject {
         if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
-    // A new name (80 characters at most): false for an empty name or a chat that is gone. The chat keeps its time and
-    // place, renaming is not new activity.
+    // Only editable chats take a new name. Renaming keeps the chat's time and place.
     func rename(_ id: UUID, to text: String) -> Bool {
         if forwardsEdits { return forward?.rename(id, to: text) ?? false }
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let i = conversations.firstIndex(where: { $0.id == id }) else { return false }
+        guard !name.isEmpty, let i = conversations.firstIndex(where: { $0.id == id }),
+              conversations[i].coordinatorOf == nil else { return false }
         conversations[i].title = String(name.prefix(80))
         persist(conversations[i])
         return true

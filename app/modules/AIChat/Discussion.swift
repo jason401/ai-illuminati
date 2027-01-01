@@ -268,6 +268,16 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         return .success(picture)
     }
 
+    private func appendUserTurn(_ turn: ChatTurn, to id: UUID) {
+        // One more turn shown, so the oldest shown one does not drop off the top while the
+        // view scrolls to the new one (that left the transcript blank until the next scroll).
+        if id == currentID { navigation.shownTurns += 1 }
+        change(id, save: true) { c in
+            if c.coordinatorOf == nil, c.turns.isEmpty { c.title = String(turn.question.prefix(40)) }
+            c.turns.append(turn)
+        }
+    }
+
     // "/draw …" (Pictures.direct): this Mac's picture model draws the user's own words, no AI answers or rewrites them.
     // Whoever answers the chat; the Stop button ends it between steps. Returns why nothing started.
     // One attached photo, or "--from 3" / "--from last", is the starting picture (img2img); options that do not fit say
@@ -281,11 +291,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
             let standard = ModelHub.pictureModel(.imageDraw)
             turn.final = PictureOptions.help(standard?.defaults ?? .init(), model: standard?.title)
             turn.finalBy = L("이 Mac", "This Mac")
-            if id == currentID { navigation.shownTurns += 1 }
-            change(id, save: true) { c in
-                if c.turns.isEmpty { c.title = String(question.prefix(40)) }
-                c.turns.append(turn)
-            }
+            appendUserTurn(turn, to: id)
             return nil
         }
         var parsed = PictureOptions.typed(typed)
@@ -308,11 +314,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         if !images.isEmpty { turn.images = images }      // the starting photo shows in the message, and counts as an Image
         turn.mode = configuration(of: id).mode; turn.modeVersion = 2
         turn.status = L("이 Mac이 그림 그리는 중…", "This Mac is drawing…")
-        if id == currentID { navigation.shownTurns += 1 }
-        change(id, save: true) { c in
-            if c.turns.isEmpty { c.title = String(question.prefix(40)) }
-            c.turns.append(turn)
-        }
+        appendUserTurn(turn, to: id)
         let index = conversation(id).turns.count - 1
         let number = Pictures.nextNumber(conversation(id).turns)
         let cancellation = DebateCancellation()
@@ -775,7 +777,12 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         conversations.removeAll { chat in drop.contains { $0.id == chat.id } }
     }
 
-    public var current: Conversation { conversation(currentID) }
+    // The toolbar reads current.title. Keep the stored record untouched.
+    public var current: Conversation {
+        var chat = conversation(currentID)
+        chat.title = chat.displayTitle()
+        return chat
+    }
     public func conversation(_ room: UUID) -> Conversation { conversations.first { $0.id == room } ?? Conversation() }
 
     // Chats went (deleted, moved to another Mac): the notes panels kept closed for them and the open notes of one go too.
@@ -843,8 +850,13 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     func rename(_ id: UUID) {
         guard let i = conversations.firstIndex(where: { $0.id == id }) else { return }
         let alert = NSAlert()
+        if conversations[i].coordinatorOf != nil {
+            alert.messageText = L("프로젝트마다 하나 있는 채팅이라 이름이 고정돼요", "This chat is one per project, so its name is fixed")
+            alert.runModal()
+            return
+        }
         alert.messageText = L("대화 이름 바꾸기", "Rename chat")
-        let field = NSTextField(string: conversations[i].title)
+        let field = NSTextField(string: conversations[i].displayTitle())
         field.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
         alert.accessoryView = field
         alert.addButton(withTitle: L("바꾸기", "Rename"))
@@ -1162,7 +1174,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
               let conversation = conversations.first(where: { $0.id == id }) else { return }
         let alert = NSAlert()
         alert.messageText = L("이 대화를 영구 삭제할까요?", "Permanently delete this chat?")
-        alert.informativeText = L("‘\(conversation.title)’의 질문, 답변, 대화 요약을 저장된 파일과 함께 삭제합니다. 되돌릴 수 없어요.", "This deletes all messages, answers, and the summary in “\(conversation.title)”, including its saved file. This cannot be undone.")
+        alert.informativeText = L("‘\(conversation.displayTitle())’의 질문, 답변, 대화 요약을 저장된 파일과 함께 삭제합니다. 되돌릴 수 없어요.", "This deletes all messages, answers, and the summary in “\(conversation.displayTitle())”, including its saved file. This cannot be undone.")
         alert.informativeText += L("\n이 방이 만든 세션 기록, 자료·첨부 사본, 작업 결과, 파일 백업도 함께 지워져요. 연결한 원본 폴더와 Gemini 자체 기록은 그대로예요.",
                                    "\nThe sessions, material and attachment copies, results and file backups this chat created are deleted too. Linked original folders and Gemini's own history stay.")
         if conversation.coordinatorOf != nil {
@@ -1351,13 +1363,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         }.joined(separator: "\n")
         pictures.next = Pictures.nextNumber(history)
         pictures.lock.unlock()
-        // One more turn shown, so the oldest shown one does not drop off the top while the
-        // view scrolls to the new one (that left the transcript blank until the next scroll).
-        if id == currentID { navigation.shownTurns += 1 }
-        change(id, save: true) { c in
-            if c.turns.isEmpty { c.title = String(question.prefix(40)) }
-            c.turns.append(turn)
-        }
+        appendUserTurn(turn, to: id)
         let index = conversation(id).turns.count - 1
         let meetingID = meeting ? openMeeting(for: id, turn: turn, history: history) : UUID()
         let cancellation = DebateCancellation()

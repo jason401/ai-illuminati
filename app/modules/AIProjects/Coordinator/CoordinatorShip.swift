@@ -1,4 +1,5 @@
 import Foundation
+import AILocalization
 import AIRuntime
 import AIWorkspace
 
@@ -132,6 +133,78 @@ public enum CoordinatorShip {
         }
     }
 
+    // Reply.output only holds the first 60,000 characters. Both pipes call onLine concurrently.
+    private final class TestLog {
+        private let lock = NSLock()
+        private let temporary: URL
+        private var file: FileHandle?
+        private var failures: [String] = []
+        private var tail = ""
+        private let limit = 1500
+
+        init(folder: URL) {
+            temporary = folder.appendingPathComponent(".ship-\(UUID().uuidString).tmp")
+            if FileManager.default.createFile(atPath: temporary.path, contents: nil, attributes: [.posixPermissions: 0o600]) {
+                file = try? FileHandle(forWritingTo: temporary)
+            }
+        }
+
+        deinit {
+            try? file?.close()
+            try? FileManager.default.removeItem(at: temporary)
+        }
+
+        func append(_ line: String) {
+            lock.lock(); defer { lock.unlock() }
+            do { try file?.write(contentsOf: Data((line + "\n").utf8)) }
+            catch { try? file?.close(); file = nil }
+
+            if let marker = line.range(of: "FAIL") ?? line.range(of: "error:") {
+                guard failures.count < 20 else { return }
+                // Keep the diagnostic even after a long shard or compiler prefix.
+                let start = line.count <= 200 ? line.startIndex : line.index(marker.lowerBound, offsetBy: -80, limitedBy: line.startIndex) ?? line.startIndex
+                failures.append(String(line[start...].prefix(200)))
+            } else {
+                tail += line + "\n"
+                if tail.utf8.count > 4 * limit { tail = String(tail.suffix(limit)) }
+            }
+        }
+
+        func failure(item: String, status: Int32) -> String {
+            let summary = failures.map { $0 + "\n" }.joined().prefix(limit)
+            let excerpt = summary + tail.suffix(limit - summary.count)
+            let location: String
+            do {
+                guard let file else { throw CocoaError(.fileWriteUnknown) }
+                try file.close()
+                self.file = nil
+                let folder = temporary.deletingLastPathComponent()
+                let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+                let name = item.replacingOccurrences(of: "/", with: "_")
+                let log = folder.appendingPathComponent("ship-\(name)-\(stamp).log")
+                try FileManager.default.moveItem(at: temporary, to: log)
+                location = L("전체 로그", "Full log") + ": " + log.path
+                prune(in: folder)
+            } catch {
+                location = L("전체 로그 저장 실패", "Could not save the full log") + ": " + error.localizedDescription
+            }
+            return "The full test failed (exit \(status))\n\(location)\n\(excerpt)"
+        }
+
+        // Keep the five newest logs across work items, using the time in each filename.
+        private func prune(in folder: URL) {
+            guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey]) else { return }
+            let logs = files.compactMap { url -> (URL, Int64)? in
+                let parts = url.deletingPathExtension().lastPathComponent.split(separator: "-", omittingEmptySubsequences: false)
+                guard url.pathExtension == "log", parts.count == 3, parts[0] == "ship", parts[1].first == "W",
+                      Int(parts[1].dropFirst()) != nil, let time = Int64(parts[2]),
+                      (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+                return (url, time)
+            }
+            for (old, _) in logs.sorted(by: { $0.1 > $1.1 }).dropFirst(5) { try? FileManager.default.removeItem(at: old) }
+        }
+    }
+
     private static func gate(item: String, project: ProjectBinding, store: LedgerStore, room: UUID, fullAuto: Bool, token: DebateCancellation, authorized: () -> Bool) throws -> (sha: String, reused: Bool) {
         func check() throws {
             guard !token.isCancelled, authorized(), let ledger = store.load(), ledger.room == room, ledger.paused == nil else {
@@ -171,8 +244,10 @@ public enum CoordinatorShip {
         }
         try check()
         if !reused {
-            let reply = try ProjectCommands.run(prepared, token: token, deadline: Date().addingTimeInterval(testDeadline), guarded: fullAuto)
-            guard reply.status == 0 else { throw ProjectError.make("The full test failed (exit \(reply.status)): " + String(reply.output.suffix(1500))) }
+            let log = TestLog(folder: store.folder)
+            let reply = try ProjectCommands.run(prepared, token: token, deadline: Date().addingTimeInterval(testDeadline),
+                                                guarded: fullAuto, onLine: log.append)
+            guard reply.status == 0 else { throw ProjectError.make(log.failure(item: item, status: reply.status)) }
         }
         guard try git(["rev-parse", "HEAD"]) == sha else { throw ProjectError.make("HEAD moved while the test ran; the tested \(sha.prefix(9)) is no longer HEAD.") }
         guard try git(["status", "--porcelain"]).isEmpty else { throw ProjectError.make("The test left uncommitted changes.") }

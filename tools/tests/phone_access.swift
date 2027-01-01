@@ -25,13 +25,155 @@ private func exerciseRemotePage(_ html: String, _ exercise: String) -> [Bool]? {
     let probe = RemotePageProbe()
     config.userContentController.add(probe, name: "testPage")
     config.userContentController.addUserScript(WKUserScript(source: """
-        Object.defineProperty(window, 'localStorage', {value: {getItem: () => null, removeItem: () => {}}});
+        Object.defineProperty(window, 'localStorage', {value: {getItem: () => null, setItem: () => {}, removeItem: () => {}}});
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 820), configuration: config)
     view.loadHTMLString(html.replacingOccurrences(of: "route();\n</script>", with: exercise + "\n</script>"), baseURL: nil)
     let deadline = Date().addingTimeInterval(8)
     while probe.results == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
     return probe.results
+}
+
+// Exercise the phone's actual JSON, including a stale stored coordinator title and a worker
+// with a real cancellation token. No model, project command or live network request runs.
+private func testRemoteCoordinator(_ chat: Discussion, _ project: ProjectBinding, _ html: String,
+                                   call: (String, String, [String: Any]?) -> (Int, [String: Any])) {
+    typealias Row = [String: Any]
+    let saved = chat.conversations, running = chat.runningRooms
+    let folds = SidebarFold.shared, first = folds.firstPage, more = folds.morePage
+    defer { chat.conversations = saved; chat.runningRooms = running; folds.firstPage = first; folds.morePage = more }
+    folds.firstPage = 2; folds.morePage = 1
+    let key = project.groupKey, center = CoordinatorCenter.shared, run = UUID()
+    let workspace = WorkspaceBinding(roots: [], project: project)
+    var parent = Conversation(title: "old question", updatedAt: .distantPast, workspace: workspace)
+    parent.coordinatorOf = key
+    let link = MeetingLink(room: parent.id, turn: UUID())
+    var done = Conversation(title: "S12 Done", meetingOf: link), agent = Conversation(title: "S13 Test", meetingOf: link)
+    done.coordinatorAgent = CoordinatorAgentLink(room: parent.id, step: "S12")
+    agent.coordinatorAgent = CoordinatorAgentLink(room: parent.id, step: "S13")
+    let meeting = Conversation(title: "Meeting", meetingOf: link)
+    var sub = Conversation(title: "Sub-room", meetingOf: link)
+    sub.subOf = SubRoomLink(room: parent.id, split: "split", n: 1)
+    let others = (0..<4).map { Conversation(title: "Newer \($0)", workspace: workspace) }
+    chat.conversations += others + [meeting, sub, parent, done, agent]
+    let store = center.store(project: key)
+    let report = "[report]\nstatus: done\ncommit: abc1234\nchanged: a.swift\ntests: quick pass\n[/report]"
+    try! store.update(new: Ledger(project: key, room: parent.id)) { plan in
+        plan.addItem(goal: "Old"); plan.archive(item: "W1", sha: "abcdef")
+        plan.addItem(goal: "Ship <phone>")
+        plan.steps = [LedgerStep(id: "S12", item: "W2", title: "Done", brief: "", scope: []),
+                      LedgerStep(id: "S13", item: "W2", title: "Test", brief: "", scope: []),
+                      LedgerStep(id: "S14", item: "W2", title: "Skip", brief: "", scope: [])]
+        try plan.move("S12", to: .running); try plan.move("S12", to: .review); try plan.move("S12", to: .done)
+        try plan.move("S13", to: .running); try plan.move("S14", to: .dropped)
+        plan.steps[0].room = done.id; plan.steps[0].report = AgentReport.parse(report)
+        plan.steps[1].room = agent.id; plan.steps[1].run = run
+    }
+    let worker = chat.scheduler.makeWorker(room: agent.id), token = DebateCancellation()
+    worker.turn = TurnContext(room: agent.id, cancellation: token, models: worker.models)
+    chat.scheduler.register(worker, room: agent.id)
+    center.register(run: run, room: agent.id, step: "S13", project: key)
+    defer {
+        center.cancel(room: agent.id, run: run)
+        _ = center.takeActed(room: parent.id)
+        chat.scheduler.runFinished(agent.id, worker: worker)
+    }
+    func rows(_ data: Row, _ fold: String) -> [Row] {
+        let sections = data["sections"] as? [Row] ?? []
+        return sections.first { $0["fold"] as? String == fold }?["chats"] as? [Row] ?? []
+    }
+    func folder(_ data: Row) -> [Row] {
+        let all = rows(data, "projects")
+        return Array(all.drop { $0["project"] as? String != key }.dropFirst().prefix { $0["depth"] as? Int == 1 })
+    }
+    chat.runningRooms.insert(others[0].id)
+    let short = call("GET", "/api/chats", nil).1
+    for answering in [false, true] {
+        if answering { chat.runningRooms.insert(parent.id) }
+        let data = call("GET", "/api/chats", nil).1, listed = folder(data), work = rows(data, "working")
+        let p = listed.first ?? [:], children = p["children"] as? [Row] ?? [], page = p["more"] as? Row
+        expect(listed.count == 4 && p["id"] as? String == parent.id.uuidString && p["title"] as? String == Conversation.coordinatorTitle
+               && p["working"] as? Bool == answering && p["progress"] as? String == "W2 1/2",
+               "phone coordinator: first outside the page, answering=\(answering)")
+        expect(Set(children.compactMap { $0["step"] as? String }) == ["S12", "S13"] && page?["hidden"] as? Int == 2 && page?["step"] as? Int == 1,
+               "phone coordinator: two steps before newer meeting, separate child page")
+        let pair = work.drop { $0["id"] as? String != parent.id.uuidString }
+        expect((pair.first?["title"] as? String)?.hasPrefix(Conversation.coordinatorTitle + " · ") == true
+               && pair.dropFirst().first?["id"] as? String == agent.id.uuidString, "phone coordinator: Working keeps the active child under its parent")
+    }
+    chat.runningRooms.remove(parent.id)
+    let long = call("GET", "/api/chats?n.children.\(parent.id)=4", nil).1
+    let expanded = folder(long).first?["children"] as? [Row] ?? []
+    expect(Set(expanded.dropFirst(2).compactMap { $0["id"] as? String }) == [meeting.id.uuidString, sub.id.uuidString],
+           "phone coordinator: show more reaches the meeting and sub-room")
+    let path = "/api/chat/\(parent.id)", agentPath = "/api/chat/\(agent.id)"
+    let coordinator = call("GET", path, nil).1, step = call("GET", agentPath, nil).1, finished = call("GET", "/api/chat/\(done.id)", nil).1
+    let plan = (coordinator["plan"] as? [Row])?.first, steps = plan?["steps"] as? [Row]
+    expect(plan?["goal"] as? String == "Ship <phone>" && steps?.count == 2 && steps?.last?["room"] as? String == agent.id.uuidString,
+           "phone coordinator: active plan links to its agents")
+    expect(call("POST", path + "/rename", ["title": "overwrite"]).0 == 409 && chat.conversation(parent.id).title == parent.title,
+           "phone coordinator: cannot rename")
+    expect(step["readOnly"] as? Bool == true && step["canStop"] as? Bool == true && step["config"] == nil
+           && call("POST", agentPath + "/send", ["text": "x"]).0 == 409 && call("POST", agentPath + "/flush", [:]).0 == 409
+           && call("POST", "/api/chat/\(meeting.id)/stop", [:]).0 == 409, "phone step: read and stop only, meetings stay read only")
+    expect(call("POST", agentPath + "/stop", [:]).0 == 200 && token.isCancelled && store.load()?.step("S13")?.stopping == true
+           && call("POST", agentPath + "/stop", [:]).0 == 200 && store.load()?.events.filter { $0.kind == .stop }.count == 1,
+           "phone step: cancel the registered run once, leave running until settlement")
+    try! store.update { plan in
+        plan.addItem(goal: "Next")
+        plan.events.append(LedgerEvent(kind: .gate, text: "not shipped W2: tests"))
+    }
+    let multi = call("GET", path, nil).1
+    expect(folder(call("GET", "/api/chats", nil).1).first?["progress"] as? String == L("2개 일", "2 tasks"),
+           "phone coordinator: multiple work items")
+    let json = String(decoding: try! JSONSerialization.data(withJSONObject: [short, coordinator, step, finished, multi, long]), as: UTF8.self)
+    let results = exerciseRemotePage(html, """
+        (() => {
+        const [listData, parent, agent, done, multi, expanded] = \(json);
+        renderList(listData);
+        const branch = $('list').querySelector('.branch'), toggle = branch.querySelector('[data-children]');
+        const locked = !branch.querySelector('.ren') && branch.querySelector('.progressChip').textContent === 'W2 1/2';
+        chatMenu(branch.querySelector('.swipe'));
+        const menu = !$('sheetBody').querySelector('[data-menu="rename"]');
+        sheetShow(false);
+        toggle.click();
+        const shown = !branch.querySelector('.family').classList.contains('hidden') && branch.querySelectorAll('.stepDot').length === 2
+          && !!branch.querySelector('.more [data-more]');
+        loadList = () => {};
+        branch.querySelector('[data-more]').click();
+        const page = listPath().includes('n.children.' + parent.id + '=3');
+        renderList(expanded);
+        const less = $('list').querySelector('.family:not(.hidden) [data-less]');
+        if (less) less.click();
+        const paged = page && !!less && !listPath().includes('n.children.');
+        const draw = d => { current = chatId = d.id; cache[d.id] = d; renderChat(d, true); };
+        draw(parent);
+        const panel = $('plan'), card = panel.querySelector('details');
+        const plan = card.open && card.querySelector('.goalLine').textContent === 'Ship <phone>' && card.querySelector('progress').value === 1
+          && card.querySelector('a.running').hash === '#c=' + agent.id && panel.offsetHeight > 0 && panel.scrollWidth <= panel.clientWidth;
+        card.querySelector('summary').click();
+        const folded = !card.open && card.querySelector('summary').textContent.includes('W2 · 1/2 · S13');
+        draw(multi);
+        const several = panel.querySelectorAll('details').length === 2 && !!panel.querySelector('.warning');
+        draw(agent);
+        const onlyStop = !$('text').getClientRects().length && !!$('stepStop').getClientRects().length &&
+          !$('stop').getClientRects().length && !$('sendNow').getClientRects().length && $('stepStop').textContent === S.stop;
+        let target = '';
+        switchChat = hash => { target = hash; };
+        $('back').click();
+        const header = $('backText').textContent === parent.title + ' · S13' && target === '#c=' + parent.id;
+        let prompts = 0, stopped = 0;
+        window.confirm = () => { prompts++; return true; };
+        stopAction = what => { if (what === 'stop') stopped++; };
+        $('stepStop').click();
+        draw(done);
+        const report = panel.textContent.includes('abc1234') && panel.textContent.includes('quick ✓') && !$('stepStop').getClientRects().length;
+        draw(parent);
+        const restored = !!$('text').getClientRects().length && $('backText').textContent === S.list;
+        window.webkit.messageHandlers.testPage.postMessage([locked, menu, shown, paged, plan, folded, several, onlyStop, header, prompts === 1 && stopped === 1, report, restored]);
+        })();
+        """)
+    expect(results == Array(repeating: true, count: 12), "phone coordinator: child fold, plan, step, stop, report, return: \(String(describing: results))")
 }
 
 private func testRemoteComposerKeys(_ html: String) {
@@ -583,6 +725,7 @@ func testPhoneServer() {
                && listed.hidden == projectIDs.count - count && listed.oldPinInPinned,
                "phone server: \(path) returns \(count) rows in recency order, the page, step and hidden count, with the older pin still in Pinned")
     }
+    testRemoteCoordinator(chat, projectChats[0].workspace!.project!, markdown, call: call)
     expectProject("/api/chats", count: 3, page: 3)
     expectProject("/api/chats?n.\(folderKey)=8", count: 8, page: 3)
     folds.firstPage = 1; folds.morePage = 2

@@ -9,6 +9,9 @@ import AILocalization
 public enum RemotePage {
     public static func html() -> Data {
         let strings: [String: String] = [
+            "stopStep": L("이 단계의 에이전트를 멈출까요?", "Stop this step’s agent?"),
+            "stepRunning": L("진행 중", "running"), "childChats": L("하위 채팅", "Child chats"),
+            "stepReport": L("결과 보고", "Report"), "stepReadOnly": L("단계 채팅 · 읽기 전용", "Step chat · read only"),
             "list": L("목록", "Chats"), "empty": L("채팅이 없어요.", "No chats."),
             "noKey": L("Mac의 'iPhone 연결' 창에서 QR을 다시 찍어 주세요.", "Scan the QR again in 'Connect iPhone' on the Mac."),
             "offline": L("Mac에 연결할 수 없어요.", "Cannot reach the Mac."), "working": L("답변 중", "Answering"), "answering": L("답변 중…", "Responding…"),
@@ -235,6 +238,38 @@ body.instant .view, body.instant #shade, body.dragging .view, body.dragging #sha
 .row.child { padding-left:34px; } .folder { font-weight:600; font-size:15px; } .folder .chev { color:var(--dim); transition:transform .2s; flex:none; }
 .folder.folded .chev { transform:rotate(-90deg); } .folder .ficon { color:var(--dim); flex:none; }
 .folder .tool { width:36px; height:36px; margin:-6px -8px -6px 0; color:var(--dim); } .children.folded, .sbody.folded { display:none; }
+/* Coordinator children share the folder's page controls, with their own count and limit. */
+.branch { position:relative; }
+.branch > .swipe > .row { padding-left:72px; }
+.branch > button { position:absolute; left:23px; top:0; width:46px; height:44px; padding:0; border:0; background:none; color:var(--accent); font-size:14px; }
+.branch > .moving + button { visibility:hidden; }
+.branch > button b { display:inline-block; font-size:19px; margin-right:3px; }
+.branch > button[aria-expanded=true] b { transform:rotate(90deg); }
+.row.nested { padding-left:56px; }
+.progressChip { background:var(--fill); color:var(--accent); padding:4px 8px; border-radius:12px; font-size:13px; font-weight:600; white-space:nowrap; }
+.stepDot { display:inline-block; flex:none; width:9px; height:9px; border-radius:50%; background:var(--dim); }
+.stepDot.running { background:var(--accent); }
+.stepDot.done { background:#34b759; }
+.stepDot.review { background:var(--warn); }
+.stepDot.failed { background:var(--red); }
+#plan { flex:none; margin:calc(env(safe-area-inset-top) + 48px) 12px 0; max-height:32vh; overflow:auto; }
+#plan:not(.hidden) + #chatScroll::before { height:0; }
+#plan details, #plan .report { margin:4px 0; border-radius:12px; background:var(--fill); padding:0 12px; font-size:14px; }
+#plan summary, #plan .planStep { display:flex; align-items:center; min-height:40px; gap:8px; text-decoration:none; color:inherit; }
+#plan summary { cursor:pointer; font-weight:600; list-style:none; }
+#plan summary::-webkit-details-marker { display:none; }
+#plan summary::before { content:'›'; font-size:19px; color:var(--dim); }
+#plan details[open] summary::before { transform:rotate(90deg); }
+#plan .line { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#plan .goalLine { display:block; padding:0 0 6px; }
+#plan progress { display:block; width:100%; height:6px; accent-color:var(--accent); }
+#plan small { color:var(--dim); }
+#plan .warning, #plan .failed small { color:var(--red); }
+#plan .report { padding:10px 12px; overflow-wrap:anywhere; white-space:pre-wrap; }
+#stepStop { width:100%; border:0; color:var(--red); background:var(--fill); height:44px; border-radius:20px; font-weight:600; }
+#stepStop:disabled { color:var(--dim); }
+#chatBar.step .mid { display:none; }
+#chatBar.step .back { max-width:100%; white-space:nowrap; }
 /* A section the Mac's sidebar folds: tap its title (the chevron after it, as on the Mac). */
 .section.fold { display:flex; align-items:center; gap:5px; margin-top:10px; padding:8px 0 4px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
 .section.fold .chev { transition:transform .2s; } .section.fold.folded .chev { transform:rotate(-90deg); } .more { display:flex; gap:18px; padding:6px 12px 8px 34px; }
@@ -655,9 +690,11 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
   </div>
   <div id="boardPanel" class="hidden"><div id="boardTabs" role="tablist" hidden><button role="tab" data-tab="routines" id="boardTabR" aria-controls="boardRoutines"></button><button role="tab" data-tab="engines" id="boardTabE" aria-controls="boardEngines"></button><button role="tab" data-tab="board" id="boardTabB" aria-controls="boardText"></button></div>
     <b id="boardTitle"></b><section id="boardRoutines" role="tabpanel" aria-labelledby="boardTabR"></section><section id="boardEngines" role="tabpanel" aria-labelledby="boardTabE"></section><div id="boardText" role="tabpanel" aria-labelledby="boardTabB"></div></div>
+  <div id="plan" class="hidden"></div>
   <div class="scroll" id="chatScroll"><div id="turns"></div><div id="approvals"></div></div>
   <footer id="footer">
     <button id="toBottom" class="gone" aria-label="bottom"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M5 13l7 7 7-7"/></svg></button>
+    <button id="stepStop" class="hidden" type="button"></button>
     <div class="readonly hidden" id="readOnly"></div>
     <div class="picker hidden" id="picker" role="listbox"></div>
     <div class="picker hidden" id="chipMenu" role="listbox"></div>
@@ -907,11 +944,17 @@ function setOpen(open, animate) {
 }
 function go(hash) { navAnimate = true; pushed = true; location.hash = hash; }
 function back() {
+  const step = chatId && cache[chatId];
+  if (step && step.step && step.parent) { switchChat('#c=' + encodeURIComponent(step.parent)); return; }
   if (current === 'perm' && permAI !== null) { permDetail(null); return; }
   setOpen(false, true);
   navAnimate = true;
   if (pushed) { pushed = false; history.back(); }
   else { history.replaceState(null, '', location.pathname + location.search); route(); }
+}
+function showComposer() {
+    $('box').classList.remove('hidden');
+    grow();   // Measure only when visible, including after leaving the update screen.
 }
 function route() {
   // A notification's #inbox: the list, whose top is the inbox.
@@ -935,7 +978,7 @@ function route() {
     permRequest++; permBusy = false; permAI = null; permRecent = false;
     perm = null; permOffline = ''; permNotice = '';
   }
-  if (key !== current) { notesLeave(); if (opinion) sheetShow(false); goalFrom(null); }
+  if (key !== current) { notesLeave(); if (opinion) sheetShow(false); goalFrom(null); planFrom(null); }
   if (key && key !== current) {
     chatId = id; newProject = project; opened = false; lastChat = ''; photos = []; renderThumbs();
     $('text').value = drafts[key] || ''; picked = draftPicked[key] || []; drawReset(); menuClose(); setPicks(null); setConfig(null, false); toastHide();
@@ -943,8 +986,8 @@ function route() {
     const known = id ? titles[id] : null;
     $('chatTitle').textContent = id ? (known ? known.title : '') : S.newChat;
     $('chatSub').textContent = chatSub(id ? (known && known.detail || '') : (project && projects[project] || ''));
-    $('footer').classList.remove('hidden'); $('readOnly').classList.add('hidden'); $('box').classList.remove('hidden');
-    grow();   // after the box shows again: measured while hidden (the update screen), it would shrink to nothing
+    $('footer').classList.remove('hidden'); $('readOnly').classList.add('hidden');
+    if (id) $('box').classList.add('hidden'); else showComposer();   // Wait for readOnly before offering input.
     $('hint').textContent = ''; $('stop').classList.add('hidden'); $('queueBar').classList.add('hidden');
     if (id && cache[id]) renderChat(cache[id], true);
     else if (!id) $('turns').innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>';
@@ -978,19 +1021,30 @@ function poll() {
 }
 
 // The list, in the Mac sidebar's sections; a project's chats fold under its row (remembered on this phone).
+const openChildren = new Set();
+function stepDot(s) {
+  return '<span class="stepDot ' + esc(s.state || '') + '" role="img" aria-label="' + esc(s.label || s.step || '') + '"></span>';
+}
 function chatRow(c, child) {
   titles[c.id] = { title: c.title, detail: c.detail || '' };
-  const mark = c.working ? '<span class="ring"' + colorStyle(c.color) + '></span>'
+  const mark = c.step ? stepDot(c) : c.working ? '<span class="ring"' + colorStyle(c.color) + '></span>'
     : c.failed ? '<span class="unread-warning" role="img" aria-label="' + esc(S.unreadFailed) + '">⚠︎</span>'
     : c.unread ? '<span class="dot"></span>' : '';
-  const row = '<a class="row' + (child ? ' child' : '') + '" href="#c=' + encodeURIComponent(c.id) + '" data-id="' + esc(c.id) + '"><span class="mark">' + mark + '</span>' +
+  const row = '<a class="row' + (c.depth === 2 ? ' nested' : child || c.depth ? ' child' : '') + '" href="#c=' + encodeURIComponent(c.id) + '" data-id="' + esc(c.id) + '"><span class="mark">' + mark + '</span>' +
     '<span class="name"><div>' + esc(c.title) + '</div>' + (c.detail ? '<div class="sub">' + esc(c.detail) + '</div>' : '') + '</span>' +
+    (c.progress ? '<span class="progressChip">' + esc(c.progress) + '</span>' : '') +
     (c.approvals ? '<span class="badge">' + c.approvals + '</span>' : '') + '</a>';
+  if (c.child) return row;
   // Swiped to the left: Rename, Pin, Delete, as the Mac's right-click menu (Delete waits while the chat answers, as there).
-  return '<div class="swipe chat" data-chat="' + esc(c.id) + '"' + (c.pinned ? ' data-pinned="1"' : '') + (c.working ? ' data-working="1"' : '') + '><div class="act">' +
-    '<button class="actbtn ren" type="button" data-do="rename">' + esc(S.rename) + '</button>' +
+  const swipe = '<div class="swipe chat" data-chat="' + esc(c.id) + '"' + (c.pinned ? ' data-pinned="1"' : '') + (c.working ? ' data-working="1"' : '') + '><div class="act">' +
+    (c.coordinator ? '' : '<button class="actbtn ren" type="button" data-do="rename">' + esc(S.rename) + '</button>') +
     '<button class="actbtn pin" type="button" data-do="pin">' + esc(c.pinned ? S.unpin : S.pin) + '</button>' +
     '<button class="actbtn del" type="button" data-do="delete"' + (c.working ? ' disabled' : '') + '>' + esc(S.delete) + '</button></div>' + row + '</div>';
+  if (!c.childCount) return swipe;
+  const expanded = openChildren.has(c.id);
+  return '<div class="branch">' + swipe + '<button data-children="' + esc(c.id) + '" aria-expanded="' + expanded +
+    '" aria-label="' + esc(S.childChats + ' ' + c.childCount) + '"><b>›</b>' + c.childCount + '</button><div class="family' + (expanded ? '' : ' hidden') + '">' +
+    c.children.map(r => chatRow(r, true)).join('') + moreRow(c.more) + '</div></div>';
 }
 // The inbox's 🔴/🟡 (GET /api/chats "inbox"): a row opens its chat (the AI's request or TODO is answered there);
 // A card's Allow buttons that also remember the answer ("For this chat", "Always in this project"), in their own row.
@@ -1254,6 +1308,14 @@ $('list').addEventListener('click', async e => {
     else if (i && inboxHasCard(i)) inboxSheet(i);
     return;
   }
+  const branch = e.target.closest('[data-children]');
+  if (branch) {
+    const id = branch.dataset.children, expand = !openChildren.has(id);
+    if (expand) openChildren.add(id); else openChildren.delete(id);
+    branch.setAttribute('aria-expanded', String(expand));
+    branch.nextElementSibling.classList.toggle('hidden', !expand);
+    return;
+  }
   const more = e.target.closest('.more button');
   if (more) {
     e.preventDefault();
@@ -1356,7 +1418,7 @@ function chatMenu(box) {
   const id = box.dataset.chat;
   sheetItem = null; sheetMenu = { id, box };
   $('sheetBody').innerHTML = '<h3 class="mtitle">' + esc((titles[id] || {}).title || '') + '</h3><div class="sheetmenu">' +
-    '<button type="button" data-menu="rename">' + esc(S.renameFull) + '</button>' +
+    (box.querySelector('.ren') ? '<button type="button" data-menu="rename">' + esc(S.renameFull) + '</button>' : '') +
     '<button type="button" data-menu="pin">' + esc(box.dataset.pinned ? S.unpin : S.pin) + '</button>' +
     '<button type="button" data-menu="delete" class="danger"' + (box.dataset.working ? ' disabled' : '') + '>' + esc(S.delete) + '</button></div>' +
     '<div class="sheetmenu"><button type="button" data-menu="">' + esc(S.cancel) + '</button></div>';
@@ -2026,21 +2088,66 @@ function tick() {
   });
 }
 setInterval(tick, 15000);
+// Plan and step report stay above the scrolling transcript. Keep each item's fold across polls and visits.
+const foldedPlans = new Set();
+function planFrom(data) {
+  const panel = $('plan'), step = data && data.step;
+  $('chatBar').classList.toggle('step', !!step);
+  $('backText').textContent = step ? data.parentTitle + ' · ' + step : S.list;
+  $('stepStop').classList.add('hidden');
+  const sig = data ? stable([data.id, data.plan, data.report]) : '';
+  if (sig === panel._sig) return;
+  panel._sig = sig;
+  const items = data && data.plan || [];
+  panel.classList.toggle('hidden', !items.length && !(data && data.report));
+  panel.innerHTML = data && data.report ? '<div class="report"><b>' + esc(S.stepReport) + '</b> · ' + esc(data.report) + '</div>' :
+    items.map(item => {
+      const key = data.id + '/' + item.id, failed = item.steps.find(s => s.state === 'failed');
+      const running = item.steps.filter(s => s.state === 'running').map(s => s.id);
+      const warning = item.warning || (failed ? failed.id + ' ' + failed.label : '');
+      const status = warning || (running.length ? running.join(', ') + ' ' + S.stepRunning : '');
+      const summary = [item.id, item.done + '/' + item.total, status].filter(Boolean).join(' · ');
+      return '<details data-plan="' + esc(key) + '"' + (foldedPlans.has(key) ? '' : ' open') + '><summary><span class="line' +
+        (warning ? ' warning' : '') + '">' + esc(summary) + '</span></summary><span class="line goalLine">' + esc(item.goal) + '</span>' +
+        '<progress value="' + item.done + '" max="' + Math.max(1, item.total) + '" aria-label="' + esc(item.id) + '"></progress>' +
+        item.steps.map(s => {
+          const line = stepDot(s) + '<span class="line">' + esc(s.id + ' ' + s.title) + '</span><small>' + esc(s.label) + '</small>';
+          const cls = ' class="planStep ' + esc(s.state) + '"';
+          return s.room ? '<a' + cls + ' href="#c=' + encodeURIComponent(s.room) + '">' + line + ' ›</a>' : '<div' + cls + '>' + line + '</div>';
+        }).join('') + '</details>';
+    }).join('');
+}
+$('plan').addEventListener('toggle', e => {
+  const el = e.target;
+  if (!el.dataset.plan) return;
+  if (el.open) foldedPlans.delete(el.dataset.plan); else foldedPlans.add(el.dataset.plan);
+  holdEnd();
+}, true);
+function switchChat(hash) {
+  jump = null;
+  history.replaceState(null, '', hash);
+  route();
+}
+$('plan').addEventListener('click', e => {
+  const a = e.target.closest('a.planStep');
+  if (a) { e.preventDefault(); switchChat(a.hash); }
+});
 function renderChat(data, first) {
   const box = $('chatScroll'), atEnd = first || box.scrollHeight - box.scrollTop - box.clientHeight < 90, height = box.scrollHeight;
   showMac(data.device);
   setPicks(data);
   setConfig(data.config, data.working);
-  notesFrom(data); goalFrom(data);
+  notesFrom(data); goalFrom(data); planFrom(data);
   $('chatTitle').textContent = data.title;
   $('chatSub').textContent = chatSub(data.project || '');
-  $('box').classList.toggle('hidden', !!data.readOnly);
-  $('readOnly').classList.toggle('hidden', !data.readOnly);
-  $('readOnly').textContent = S.readOnly;
+  if (data.readOnly) $('box').classList.add('hidden');
+  else if ($('box').classList.contains('hidden')) showComposer();
+  $('readOnly').classList.toggle('hidden', !data.readOnly || !!data.canStop);
+  $('readOnly').textContent = data.step ? S.stepReadOnly : S.readOnly;
   $('hint').textContent = data.working ? (data.stopping ? S.stopping : S.answering) : '';
   setStop(data);
   const list = $('turns');
-  if (!data.turns.length) { list.innerHTML = '<div class="note">' + esc(S.askAnything) + '</div>'; }
+  if (!data.turns.length) { list.innerHTML = data.readOnly ? '' : '<div class="note">' + esc(S.askAnything) + '</div>'; }
   else {
     const old = new Map([...list.children].filter(e => e.dataset.key).map(e => [e.dataset.key, e]));
     [...list.children].forEach(e => { if (!e.dataset.key) e.remove(); });
@@ -3117,6 +3224,9 @@ $('turns').addEventListener('click', async e => {
 // Mac: the button only shows while the chat answers. Assistant chats stop on their own lane chip.
 let stopBusy = false;
 function setStop(data) {
+  $('stepStop').classList.toggle('hidden', !data.canStop || chatId !== data.id);
+  $('stepStop').disabled = stopBusy || !!data.stopping;
+  $('stepStop').textContent = data.stopping ? S.stopping : S.stop;
   const live = !data.readOnly && chatId === data.id, queued = live ? data.queued || 0 : 0;
   $('stop').classList.toggle('hidden', !live || !data.working);
   $('stop').disabled = stopBusy || !!data.stopping;
@@ -3128,7 +3238,7 @@ function setStop(data) {
 async function stopAction(what) {
   const id = chatId;
   if (!id || stopBusy) return;
-  stopBusy = true; $('stop').disabled = true; $('sendNow').disabled = true;
+  stopBusy = true; $('stepStop').disabled = true; $('stop').disabled = true; $('sendNow').disabled = true;
   if (what === 'stop') $('hint').textContent = S.stopping;
   try { await api('/api/chat/' + encodeURIComponent(id) + '/' + what, {}); }
   catch (e) { alert(S.failed + ': ' + e.message); }
@@ -3136,6 +3246,9 @@ async function stopAction(what) {
   if (id === chatId && cache[id]) { const d = cache[id]; $('hint').textContent = d.working ? (d.stopping ? S.stopping : S.answering) : ''; setStop(d); }
   poll();
 }
+$('stepStop').addEventListener('click', () => {
+  if (confirm(S.stopStep)) stopAction('stop');
+});
 $('stop').addEventListener('click', () => stopAction('stop'));
 $('sendNow').addEventListener('click', () => stopAction('flush'));
 
@@ -3204,7 +3317,7 @@ $('chatView').addEventListener('touchmove', e => {
     if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.4) {
       drag.on = true; document.body.classList.add('dragging');
       if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-    } else if (dx < 0 && -dx > Math.abs(dy) * 1.4 && chatId && !drag.edge) {
+    } else if (dx < 0 && -dx > Math.abs(dy) * 1.4 && notesChat && !drag.edge) {
       drag.on = true; drag.notes = true; document.body.classList.add('ndrag');
       if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     } else { drag = null; return; }
@@ -3241,7 +3354,8 @@ function notesShow(on) {
   if (!on) { if (document.activeElement === $('notesText')) $('notesText').blur(); notesSave(); }
 }
 function notesFrom(data) {
-  $('notesTool').classList.toggle('hidden', !data.id);
+  $('notesTool').classList.toggle('hidden', !data.id || !!data.step);
+  if (data.step) { notesChat = null; return; }
   if (data.id !== notesChat) { notesChat = data.id; notesDirty = false; $('notesState').textContent = ''; }
   else if (notesDirty || notesBusy || document.activeElement === $('notesText') || Date.now() - notesAt < 3000) return;
   if ($('notesText').value !== (data.notes || '')) $('notesText').value = data.notes || '';
@@ -3326,7 +3440,7 @@ $('chatView').addEventListener('wheel', e => {
   clearTimeout(wheelTimer);
   wheelTimer = setTimeout(() => { wheel = 0; }, 250);
   if (wheel < -140) { wheel = 0; back(); }
-  else if (wheel > 140) { wheel = 0; if (chatId && !notesOpen) notesShow(true); }
+  else if (wheel > 140) { wheel = 0; if (notesChat && !notesOpen) notesShow(true); }
 }, { passive: true });
 
 //__PUSH__

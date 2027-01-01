@@ -256,13 +256,12 @@ struct PhotoMarkupCanvas: View {
             let marks = editor.shownMarks
             let frame = editor.tool == .crop ? PhotoFit.view(editor.cropRect, shown: shown) : nil
             let base = ZStack(alignment: .topLeading) {
+                PhotoBackdrop(picture: picture, shown: shown, whole: whole).equatable()
                 Canvas { context, _ in
-                    var shadow = context
-                    shadow.addFilter(.shadow(color: .black.opacity(0.4), radius: 16))
-                    shadow.fill(Path(roundedRect: shown, cornerRadius: 8), with: .color(.black))
-                    context.clip(to: Path(roundedRect: shown, cornerRadius: 8))
-                    context.draw(Image(nsImage: picture), in: whole)
-                    context.withCGContext { PhotoMarkupRenderer.draw(marks, in: $0, imageRect: whole) }
+                    var inside = context
+                    inside.clip(to: Path(roundedRect: shown, cornerRadius: 8))
+                    inside.withCGContext { PhotoMarkupRenderer.draw(marks, in: $0, imageRect: whole) }
+                    // Unclipped, so the corner handles are not cut off by the rounded corners.
                     if let frame {
                         var outside = Path(shown)
                         outside.addRect(frame)
@@ -325,6 +324,26 @@ struct PhotoMarkupCanvas: View {
             .onChange(of: label.key) { _ in DispatchQueue.main.async { typing = true } }
             .accessibilityLabel(L("그림에 넣을 글자", "Text on the picture"))
     }
+}
+
+// The picture and its shadow, drawn again only when its place changes (.equatable()), not on every mouse move of a drag:
+// the shadow's blur and the whole picture cost far more than the marks.
+private struct PhotoBackdrop: View, Equatable {
+    let picture: NSImage
+    let shown: CGRect
+    let whole: CGRect
+
+    var body: some View {
+        Canvas { context, _ in
+            var shadow = context
+            shadow.addFilter(.shadow(color: .black.opacity(0.4), radius: 16))
+            shadow.fill(Path(roundedRect: shown, cornerRadius: 8), with: .color(.black))
+            context.clip(to: Path(roundedRect: shown, cornerRadius: 8))
+            context.draw(Image(nsImage: picture), in: whole)
+        }
+    }
+
+    static func == (a: Self, b: Self) -> Bool { a.picture === b.picture && a.shown == b.shown && a.whole == b.whole }
 }
 
 // The floating bar under the picture: the tools, then (while editing) ink, width, Undo, Redo and Reset.

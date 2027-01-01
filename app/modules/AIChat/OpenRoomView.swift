@@ -165,7 +165,7 @@ private struct OrderReviews: View {
     var body: some View {
         if let project = discussion.openRooms.project(coordinator: order.coordinator) {
             ForEach(order.runs) { run in
-                if let seat = run.seat, let base = run.base,
+                if let seat = run.seat, run.base != nil,
                    let tree = discussion.conversations.first(where: { $0.id == seat })?.seatOf?.tree,
                    tree.path == run.root, tree.branch == run.branch,
                    run.review?.finished == true || discussion.openRooms.books[project.groupKey]?.orders.last(where: {
@@ -173,7 +173,7 @@ private struct OrderReviews: View {
                    })?.id == order.id {
                     let ref = DiffTarget.Order(coordinator: order.coordinator, id: order.id, run: run.id)
                     let label = "#\(order.id) · " + run.name
-                    let target = DiffTarget(root: tree.path, source: .orderRun(base: base), label: label, order: ref)
+                    let target = DiffTarget(root: tree.path, source: .orderRun(base: tree.base), label: label, order: ref)
                     CopyReview(discussion: discussion, project: project, tree: tree, target: target,
                                decision: run.review, running: !order.state.ended, name: label)
                 }
@@ -192,24 +192,31 @@ struct OpenRoomDock: View {
         let chat = discussion.current
         let book = chat.coordinatorOf.flatMap { rooms.books[$0] }
         let orders = book?.orders.filter { $0.coordinator == chat.id } ?? []
+        let hasOpen = orders.contains { !$0.state.ended }
         let copies = orders.filter { $0.state.ended && $0.runs.contains { $0.branch != nil } }
-        VStack(alignment: .leading, spacing: 4) {
-            // Each minute, for the minutes a row shows; everything else redraws it when it changes.
-            TimelineView(.periodic(from: .now, by: 60)) { context in
-                let rows = OrderDockRows.rows(coordinator: chat.id, book: book, conversations: discussion.conversations, now: context.date)
-                if !rows.isEmpty { OrderDockCard(discussion: discussion, coordinator: chat.id, rows: rows, orders: orders) }
-            }
-            if !copies.isEmpty {
-                DisclosureGroup(L("완료된 사본 지시 검토", "Review finished copy orders")) {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 8) {
-                            ForEach(copies.reversed()) { order in finishedCopyRow(order) }
+        Group {
+            if hasOpen || !copies.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    if hasOpen {
+                        // Each minute, for the minutes a row shows; everything else redraws it when it changes.
+                        TimelineView(.periodic(from: .now, by: 60)) { context in
+                            let rows = OrderDockRows.rows(coordinator: chat.id, book: book, conversations: discussion.conversations, now: context.date)
+                            if !rows.isEmpty { OrderDockCard(discussion: discussion, coordinator: chat.id, rows: rows, orders: orders) }
                         }
-                    }.frame(height: 200)
+                    }
+                    if !copies.isEmpty {
+                        DisclosureGroup(L("완료된 사본 지시 검토", "Review finished copy orders")) {
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 8) {
+                                    ForEach(copies.reversed()) { order in finishedCopyRow(order) }
+                                }
+                            }.frame(height: 200)
+                        }
+                        .id(chat.id)
+                        .font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10)).padding(.bottom, 2)
+                    }
                 }
-                .id(chat.id)
-                .font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10)).padding(.bottom, 2)
             }
         }
         .onAppear { rooms.load(coordinator: chat.id) }

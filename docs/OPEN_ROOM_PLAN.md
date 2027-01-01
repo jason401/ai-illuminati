@@ -27,7 +27,7 @@
 | 의견은 읽기 전용, 작업은 쓰기로 앱이 나눈다 | 길마다 권한이 정해져 coordinator가 정할 수 없다 | `ChatRun.swift`, `Workspace.swift` |
 | 쓰는 답은 프로젝트 잠금을 잡는다 | 모두에게 쓰기를 주면 한 명씩만 일하게 된다 | `ProjectWork.acquire` |
 
-최근 변경(`26ca47ea`): 본 폴더에서 직접 일하는 main 단계, 계획 없이 답하면 한 번 알림, 도구 기록, 통과한 전체 테스트 재사용. 백지 방 스위치가 꺼져 있을 때는 그대로 남는다. 켜면 도구 기록만 이어 쓴다.
+최근 변경(`26ca47ea`): 본 폴더에서 직접 일하는 main 단계, 계획 없이 답하면 한 번 알림, 도구 기록, 통과한 전체 테스트 재사용. 백지 방이 기본이라 이 길은 테스트 전용 키(`openRoomsLedgerForTests`)로만 쓰인다. 도구 기록은 백지 방에서도 이어 쓴다.
 
 ## 3. 새 구조
 
@@ -146,7 +146,7 @@ agent의 도구: 고치기, 실행, 테스트, commit, `merge`, `push`, `room_re
 
 ## 5. 단계별 계획
 
-각 단계는 따로 commit하고, 설정의 "coordinator (실험)"과 별도 스위치 **"백지 방 (실험)"** 뒤에 둔다. 끄면 지금과 똑같다.
+각 단계는 따로 commit한다. 처음에는 실험 스위치 "백지 방 (실험)" 뒤에 두었고, 2026-12-31 사용자 결정으로 **기본 켜짐, 스위치 없음**이 되었다(저장된 `openRoomsEnabled` false도 무시). 옛 ledger 방식은 테스트만 켠다.
 
 **0. 기준 재기.** 같은 일 6개(간단 질문, 의견 비교, 조사, 작은 수정, 두 군데 동시 수정, 원인 모를 버그)를 지금 방식으로 실행해 결과, 시간, 토큰을 적는다.
 - 끝: 비교표가 있다. agent마다 폴더를 만드는 데 드는 시간과 용량도 쟀다.
@@ -181,8 +181,7 @@ agent의 도구: 고치기, 실행, 테스트, commit, `merge`, `push`, `room_re
 |---|---|
 | `RoomPost`, `RoomLog` | AIChatRecords |
 | 지시와 지시 장부 (`OpenRoomOrders`), 실행 (`OpenRooms`), 도구 (`OpenRoomTools`), 안내문 (`OpenRoomBrief`), 화면 (`OpenRoomView`) | AIChat |
-| 스위치 값, 복사본·합치기·push의 바탕 | AIProjects |
-| 스위치 | App (Settings) |
+| 켜짐 값(`CoordinatorCenter.openRooms`, 항상 켜짐), 복사본·합치기·push의 바탕 | AIProjects |
 
 AIProjects는 방 기록(AIChatRecords)을 볼 수 없어서 지시와 도구는 AIChat에 둔다. 새 모듈도, 모듈 의존 관계 변경도 없다. 방 기록은 iPhone 화면, 기기 동기화, 검색에도 연결해야 한다. 1단계에서는 "지원 안 함"으로 표시하고 6단계 전에 붙인다.
 
@@ -195,6 +194,8 @@ AIProjects는 방 기록(AIChatRecords)을 볼 수 없어서 지시와 도구는
 5. 지시가 끝나면 앱이 깨운다. 함께 보낸 지시는 모두 끝난 뒤 한 번만.
 6. 결과를 읽고 다음을 정한다: 다시 시키기, 다른 모델에게 검토, 테스트, 합치기, push, 사용자에게 답하기.
 7. 목표가 끝나면 사용자에게 결과를 한 번 말한다.
+
+**권장 작업 순서(강제 아님, coordinator 안내문에 있음).** 코드 수정은 보통: agent가 자기 복사본에서 고치고 관련 테스트 후 commit → 다른 AI가 `room_diff`로 검사 → 한 agent가 main에 합치고 전체 테스트(AGENTS.md의 test 명령)가 통과하면 push. agent는 AGENTS.md보다 지시를 먼저 따르므로 지시마다 어디까지(테스트·commit·push) 할지 적고, 동시에 고치는 agent들은 폴더가 아니라 파일 이름으로 나눈다(새 파일도). 복사본은 main의 마지막 commit에서 만들어져 main 폴더의 commit 안 된 변경이 안 보인다: 그런 게 있으면 먼저 main 폴더에서 commit시키거나 main 폴더에서 일하게 한다.
 
 ## 8. 상황별 예시
 
@@ -251,7 +252,7 @@ coordinator가 변경 내용을 보고 받아들이거나, 빼라고 다시 지�
 
 ## 11. 진행 상황 (2026-12-31)
 
-- 1~5단계의 코드와 자동 테스트(`tools/tests/open_rooms.swift`, 가짜 AI)를 만들었다. 스위치는 기본 꺼짐.
+- 1~5단계의 코드와 자동 테스트(`tools/tests/open_rooms.swift`, 가짜 AI)를 만들었다. 백지 방은 기본 켜짐이고 스위치는 없다(S24). ledger 테스트는 테스트 전용 키로 옛 길을 켠다.
 - 아직 안 한 것: 실제 AI로 써 보기, 0단계와 6단계 비교, 7단계 정리, iPhone 화면·기기 동기화·검색 연결, coordinator 없는 백지 방, 방에서 `@`로 부르기(지금은 받는 AI를 메뉴로 고른다).
 - agent가 일하는 중에 전한 말은 Claude만 바로 읽는다. 다른 AI는 하던 답이 끝난 뒤 같은 지시를 이어서 하며 읽는다.
 - stable 배포는 앱 전체에 원래 있던 승인 카드를 그대로 쓴다.

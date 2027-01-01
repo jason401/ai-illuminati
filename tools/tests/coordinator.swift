@@ -61,10 +61,19 @@ func testRunPolicyCoordinatorAgent() {
     UserDefaults.app.set(false, forKey: CoordinatorCenter.enabledKey)
     expect(CoordinatorCenter.enabled, "the coordinator is on even with the old switch saved off")
     UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey)
+    // Blank rooms are the default with no switch: a saved openRoomsEnabled=false is ignored; only the tests-only key turns them off.
+    expect(CoordinatorCenter.openRooms, "blank rooms are on by default")
+    UserDefaults.app.set(false, forKey: CoordinatorCenter.openRoomsKey)
+    expect(CoordinatorCenter.openRooms, "blank rooms stay on with the old switch saved off")
+    UserDefaults.app.removeObject(forKey: CoordinatorCenter.openRoomsKey)
+    coordinatorLedger(true)
+    expect(!CoordinatorCenter.openRooms, "the tests-only key brings back the ledger's steps")
+    coordinatorLedger(false)
 }
 
 // A coordinator's agent commits only: the remote Git tools are left out of its list and refused when called by name.
 func testCoordinatorAgentGitTools() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let base = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("coordinator-git-" + UUID().uuidString.prefix(8)).resolvingSymlinksInPath()
     let root = base.appendingPathComponent("repo"), origin = base.appendingPathComponent("origin.git")
     try! FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
@@ -108,6 +117,7 @@ func coordinatorFolder(_ name: String) -> URL {
 }
 
 func testLedgerStore() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let base = coordinatorFolder("ledger")
     let store = LedgerStore(project: "project-key", base: base)
     expect(store.folder.deletingLastPathComponent().standardizedFileURL.path == base.standardizedFileURL.path && store.folder.lastPathComponent.count == 16, "one folder per project, named by its key's hash")
@@ -260,6 +270,7 @@ func testLedgerStore() {
 }
 
 func testAgentReport() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let normal = AgentReport.parse("""
     I changed the parser.
     [report]
@@ -294,6 +305,7 @@ func testAgentReport() {
 }
 
 func testAgentCheckAndScope() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     // The scope rule is the sub-rooms' owned-file rule (SubWork.owns), checked on the same table.
     let table: [(String, String, Bool)] = [
         ("app/Bib/", "app/Bib/Parser.swift", true), ("app/Bib/", "app/Bib/deep/x.swift", true), ("app/Bib/", "app/Bibx/y.swift", false),
@@ -336,6 +348,7 @@ func testAgentCheckAndScope() {
 // The chat side: an agent chat folded under the coordinator, its turn started as the coordinator's run (commit only,
 // no push tool, no goal), the end told once after its place is free, a refused start leaving nothing registered.
 func testCoordinatorChatsApp() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let base = coordinatorFolder("chats")
     let root = base.appendingPathComponent("repo"), origin = base.appendingPathComponent("origin.git")
     func git(_ args: [String], at folder: URL? = nil) -> String { try! ProjectProcess.git(args, root: (folder ?? root).path) }
@@ -446,7 +459,13 @@ func coordinatorFailed(_ reply: [String: Any]) -> Bool { reply["isError"] as? Bo
     return done()
 }
 
-// A repository with a remote, two signed-in accounts, the chats, the switch on and a coordinator chat with an empty plan.
+// Blank rooms are always on (CoordinatorCenter.openRooms); these tests bring back the ledger's steps with the tests-only key.
+// Only the top-level tests set it, so a nested one does not turn it off in the middle.
+func coordinatorLedger(_ on: Bool) {
+    if on { UserDefaults.app.set(true, forKey: "openRoomsLedgerForTests") } else { UserDefaults.app.removeObject(forKey: "openRoomsLedgerForTests") }
+}
+
+// A repository with a remote, two signed-in accounts, the chats and a coordinator chat with an empty plan.
 struct CoordinatorFixture {
     let root: URL, origin: URL, project: ProjectBinding, model: AppModel, chat: Discussion, room: UUID
     var store: LedgerStore { CoordinatorCenter.shared.store(project: project.groupKey) }
@@ -557,6 +576,7 @@ private func testCoordinatorTitles() {
 // The coordinator's tools enforce the plan's rules: why, the goal only from the user's turn, one step at a time, two
 // failures, done only with a commit inside the scope; off, there are none and the chat answers as any project chat.
 func testCoordinatorGuards() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     testCoordinatorTitles()
     let f = CoordinatorFixture("guards")
     expect(f.chat.conversation(f.room).coordinatorOf == f.project.groupKey && f.chat.conversation(f.room).workspace?.fullAuto == true, "the coordinator chat is made in full auto for its project")
@@ -628,6 +648,7 @@ func testCoordinatorGuards() {
 // One round with fake AIs: plan, dispatch, the agent commits and reports, the coordinator wakes, marks it done, hands out
 // the next step, which fails twice: no third dispatch, and a needs-you line. The coordinator's turns read only.
 func testCoordinatorRound() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let f = CoordinatorFixture("round")
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
@@ -721,6 +742,7 @@ func testCoordinatorRound() {
 
 // While the coordinator answers, two agents' ends become one woken turn after it.
 func testCoordinatorWakeMerge() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let f = CoordinatorFixture("merge")
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
@@ -754,6 +776,7 @@ func testCoordinatorWakeMerge() {
 // After a restart: a step still answering is registered again, one that ended meanwhile is read from its answer, one with
 // no trace is lost (failed, not counted).
 func testCoordinatorRestart() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let f = CoordinatorFixture("restart")
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
@@ -794,6 +817,7 @@ func testCoordinatorRestart() {
 
 // Three woken turns that change nothing pause the coordinator and ask the user; the user's message lets it go on.
 func testCoordinatorStall() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let f = CoordinatorFixture("stall")
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
@@ -822,6 +846,7 @@ func testCoordinatorStall() {
 
 // Stage 4: the push gate pushes only a SHA that passed the full test, from a clean tree, with every step done or dropped.
 func testCoordinatorShip() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let base = coordinatorFolder("ship")
     let root = base.appendingPathComponent("repo"), origin = base.appendingPathComponent("origin.git"), mode = base.appendingPathComponent("mode.sh")
     func git(_ args: [String], at folder: URL? = nil) -> String { try! ProjectProcess.git(args, root: (folder ?? root).path) }
@@ -983,6 +1008,7 @@ func testCoordinatorShip() {
 // SubWork.merge(strict:) refuses a step that changed files outside its scope before merging anything; without strict (the
 // sub-rooms) the same merge goes through with the files reported. The scope overlap rule errs on the side of overlap.
 func testCoordinatorStrictMerge() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let overlaps: [(String, String, Bool)] = [
         ("app/A/", "app/A/x.swift", true), ("app/A", "app/A/x.swift", true), ("app/A/", "app/AB/x.swift", false), ("./README.md", "README.md", true),
         ("app/A/", "app/B/", false), ("docs/", "app/", false), ("app/*.swift", "app/A/", true), ("app/*.swift", "docs/a.md", false),
@@ -1069,6 +1095,7 @@ func testCoordinatorStrictMerge() {
 // Ledger.mostRunning run at once. A merge that conflicts with main records the files, and handing it out again puts main
 // into its work tree for the agent to resolve.
 func testCoordinatorScopeOverlap() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     var crowded = Ledger(project: "p", room: UUID())
     crowded.steps = (1...(Ledger.mostRunning + 1)).map { LedgerStep(id: "S\($0)", title: "t", brief: "b", scope: ["m\($0)/"]) }
     for n in 1...Ledger.mostRunning { try! crowded.move("S\(n)", to: .running) }
@@ -1297,6 +1324,7 @@ func testCoordinatorSharedFiles() {
 // Three steps in separate modules with fake AIs: the agents run at the same time in their own work trees, the coordinator
 // merges each one in turn, ships the tested SHA and the merged work trees go.
 func testCoordinatorParallel() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     if ProcessInfo.processInfo.environment["AI_ILLUMINATI_COORDINATOR_SAMPLES"] == "1" { coordinatorSamples() }
     let f = CoordinatorFixture("parallel")
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
@@ -1375,6 +1403,7 @@ func testCoordinatorParallel() {
 // it to a main step (no work tree of its own; nothing else runs beside it), whose agent finishes and commits it on main and runs
 // the full test; merge marks it done and ship pushes that SHA without running the same test again. A later commit is tested.
 func testCoordinatorMainStep() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let f = CoordinatorFixture("main-step")
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
@@ -1458,6 +1487,7 @@ func testCoordinatorMainStep() {
 
 // Keep the registered test name. Questions used to trigger a reminder, then a needs-you line.
 func testCoordinatorNudge() {
+    coordinatorLedger(true); defer { coordinatorLedger(false) }
     let f = CoordinatorFixture("nudge")
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }

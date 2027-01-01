@@ -107,6 +107,10 @@ Updates fetch, test and build in a separate checkout while the app remains usabl
 
 ## Project work in plain chat
 
+**Coordinator.** A project folder's menu → **Open Coordinator** opens a chat that reads the project, answers and gives orders to
+other AIs in blank rooms (always on, no switch). The coordinator decides whether to go on in a room or open a new one, and
+whether to test, merge and push; the app asks no confirmation, so work can reach the remote directly. See `docs/OPEN_ROOM_PLAN.md`.
+
 In plain chat, open `+` → **Link folder (full access)**. A top-level Git folder with a remote becomes project work
 (Git tools below); any other folder gets the same full access, backed up before each answer with Undo.
 Claude or Codex can edit it and use app-hosted Git tools for status/diff/log, fast-forward pull,

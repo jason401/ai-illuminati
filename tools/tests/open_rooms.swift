@@ -25,7 +25,7 @@ func testRoomLog() {
     expect(next.id == 102 && cut.posts.last?.text == "go on", "the next post has its own line and number: \(next.id)")
 }
 
-// The switch on, short waits, and the fake AIs: what each agent does by its order's number, what the coordinator does by its turn.
+// Short waits and the fake AIs (blank rooms are always on): what each agent does by its order's number, what the coordinator does by its turn.
 private final class RoomsFixture {
     let f: CoordinatorFixture
     private let lock = NSLock()
@@ -40,7 +40,6 @@ private final class RoomsFixture {
 
     init(_ name: String) {
         f = CoordinatorFixture(name)
-        UserDefaults.app.set(true, forKey: CoordinatorCenter.openRoomsKey)
         OpenRooms.gatherDelay = 0.05; OpenRooms.retryDelay = 0.2
         f.chat.fakeModels.onWorkspace = { [unowned self] account, prompt, binding, _, _ in
             if prompt.hasPrefix("[REVIEW]") { self.lock.lock(); self.reviews += 1; self.lock.unlock(); return .success("No issues") }
@@ -66,7 +65,6 @@ private final class RoomsFixture {
     func done() {
         chat.fakeModels.onWorkspace = nil
         (OpenRooms.gatherDelay, OpenRooms.retryDelay) = saved
-        UserDefaults.app.removeObject(forKey: CoordinatorCenter.openRoomsKey)
     }
 }
 
@@ -97,6 +95,9 @@ func testOpenRoomRound() {
     expect(r.leadReadOnly, "the coordinator only reads")
     expect(turn == 3 && r.ended(1, 2), "one wake for each batch, none more: \(turn) turns, \(replies)")
     expect(r.leadPrompts.count == 3 && r.leadPrompts[1].contains("Edited a.txt.") && r.leadPrompts[2].contains("Looks right."), "it reads the answers in its next turn")
+    let brief = r.leadPrompts.first ?? ""
+    expect(["room_diff; one agent merges", "full test (the test command in AGENTS.md)", "before AGENTS.md", "split by file name", "main's last commit"].allSatisfy(brief.contains),
+           "the coordinator's brief suggests the usual order: copy, test, commit, room_diff, merge, full test, push")
     expect(r.prompts(1).count == 1 && r.prompts(2).count == 1 && r.reviews == 0, "each agent ran once and the app added no review")
     expect(r.prompts(1).first?.account == "co-lead" && r.prompts(2).first?.account == "co-reviewer", "named, then anyone but Lead")
     expect(r.prompts(1).first?.prompt.contains("Edit a.txt only.") == true && r.prompts(1).first?.prompt.contains("Run relevant tests") == false, "only the order, not the app's work rules")
@@ -244,11 +245,15 @@ func testOpenRoomRestart() {
     expect(read == store.book, "the orders read back from disk")
 
     UserDefaults.app.set(false, forKey: CoordinatorCenter.openRoomsKey)
-    _ = r.f.openTurn("old way")
+    _ = r.f.openTurn("old switch")
+    expect(Set(OpenRoomTools.shared.tools(context: r.f.context()).compactMap { $0["name"] as? String }) == OpenRoomTools.lead && CoordinatorLink.shared.tools(context: r.f.context()).isEmpty,
+           "the old switch saved off is ignored: still rooms, no ledger tools")
+    coordinatorLedger(true)
     expect(OpenRoomTools.shared.tools(context: r.f.context()).isEmpty && Set(CoordinatorLink.shared.tools(context: r.f.context()).compactMap { $0["name"] as? String }) == CoordinatorLink.names,
-           "off: the coordinator has its old tools and no rooms")
+           "the tests-only ledger key: the coordinator has its old tools and no rooms")
+    coordinatorLedger(false)
     r.f.closeTurn()
-    UserDefaults.app.set(true, forKey: CoordinatorCenter.openRoomsKey)
+    UserDefaults.app.removeObject(forKey: CoordinatorCenter.openRoomsKey)
     // Only this coordinator's: other tests in the shard leave their own rooms in the shared home.
     let gone = r.chat.conversations.filter { $0.meetingOf?.room == r.f.room && ($0.openRoom != nil || $0.seatOf != nil) }.map(\.id)
     expect(gone.count == 3 && r.chat.removeChats([r.chat.conversation(r.f.room)]) == 0 && !r.chat.conversations.contains { gone.contains($0.id) },

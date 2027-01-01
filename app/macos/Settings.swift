@@ -1507,7 +1507,6 @@ private struct SandboxDomainsCard: View {
 
 private struct CollabSettingsCard: View {
     @ObservedObject var model: AppModel
-    @AppStorage(CoordinatorCenter.openRoomsKey, store: .app) private var openRooms = false   // off by default (docs/OPEN_ROOM_PLAN.md)
 
     var body: some View {
         SettingsCard(title: L("AI끼리 협업", "AIs working together"),
@@ -1517,12 +1516,6 @@ private struct CollabSettingsCard: View {
                 SettingsMenu(options: CollabMode.allCases.map { ($0.title, $0) }, selection: $model.collaboration)
             }
             .help(model.collaboration.summary)
-            Divider()
-            SettingsRow(title: L("백지 방 (실험)", "Blank rooms (experimental)")) {
-                Toggle(L("백지 방", "Blank rooms"), isOn: $openRooms).labelsHidden().toggleStyle(.switch)
-            }
-            .help(L("Coordinator는 읽고 지시만 해요. 여러 AI가 백지 방에서 지시받은 일만, 지시받은 순서대로 해요. 테스트·합치기·push도 Coordinator가 시킬 때만 하고, 앱은 따로 확인을 묻지 않아요. 원격 저장소에 바로 올라갈 수 있어요.",
-                    "The coordinator only reads and gives orders. Other AIs do just what they are told, in that order, in blank rooms. They test, merge and push only when the coordinator says so, and the app asks for no confirmation, so work can reach the remote directly."))
             Divider()
             Text(model.collaboration.summary)
                 .font(.system(size: 11)).foregroundStyle(.secondary)

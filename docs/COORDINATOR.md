@@ -3,6 +3,9 @@
 A project's coordinator is one continuing chat that tracks independent work items in a project ledger, hands steps to agent chats (each in its own work tree),
 reads what the agent did (checked again with Git) and changes the plan from it. Always on (2026-12-31): the Settings switch
 is gone and a saved `coordinatorEnabled` false is ignored. Built in stages; this file grows with them.
+Blank rooms (docs/OPEN_ROOM_PLAN.md) are the default, with no switch (2026-12-31): the coordinator gives orders in rooms
+instead of the ledger's steps below, and a saved `openRoomsEnabled` false is ignored. The ledger's path stays in the code and
+runs only in tests, which set the tests-only `openRoomsLedgerForTests` key (no UI).
 
 ## Stage 1: one place for a turn's run rules
 `app/modules/AIChat/RunPolicy.swift`. A turn's kind (`TurnOrigin`: user, goal going on, TODO, sub-room, coordinator's agent,

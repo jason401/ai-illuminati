@@ -12,10 +12,11 @@ public final class CoordinatorCenter: ObservableObject {
     public static let enabledKey = "coordinatorEnabled"
     public static var enabled: Bool { true }
 
-    // Settings ▸ Collaboration ▸ "Blank rooms (experimental)" (docs/OPEN_ROOM_PLAN.md): the coordinator gives orders in blank
-    // rooms (AIChat OpenRooms) instead of handing out the ledger's steps. Off by default.
+    // Blank rooms (docs/OPEN_ROOM_PLAN.md): the coordinator gives orders in blank rooms (AIChat OpenRooms) instead of handing
+    // out the ledger's steps. Always on: the Settings switch is gone and a saved openRoomsEnabled=false is ignored; the key
+    // stays for the public API. Only tests set "openRoomsLedgerForTests" (no UI), so the ledger's path keeps its tests.
     public static let openRoomsKey = "openRoomsEnabled"
-    public static var openRooms: Bool { enabled && UserDefaults.app.bool(forKey: openRoomsKey) }
+    public static var openRooms: Bool { enabled && !UserDefaults.app.bool(forKey: "openRoomsLedgerForTests") }
 
     public struct Running: Equatable {
         public var run: UUID

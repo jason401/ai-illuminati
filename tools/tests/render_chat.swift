@@ -891,6 +891,8 @@ private func coordinatorScene(chat: Discussion) throws {
     }
     var other = Conversation(title: "사이드바 정렬 고치기"); other.workspace = WorkspaceBinding(roots: [], project: repo)
     other.turns = [ChatTurn(question: "사이드바 정렬이 깨져")]; other.updatedAt = Date()
+    // CHAT_COORDINATOR_PINNED=1: pinned too, so Pinned shows "코디네이터 · <project>" above the folder's "코디네이터".
+    if env["CHAT_COORDINATOR_PINNED"] == "1" { coordinator.pinned = true }
     chat.conversations = [other, coordinator] + linked; chat.currentID = coordinator.id
     if CommandLine.arguments.contains("--sidebar-pages") {
         // Same brief on every step, with older active steps and enough pins and folders to page.

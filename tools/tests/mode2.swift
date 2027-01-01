@@ -3964,6 +3964,90 @@ func testImageEngine() {
 
 // Each chat keeps its unsent message box (text, @ names, waiting pictures) while another chat is open and across a
 // restart (a drafts file in the test home), and loses it only when sent or deleted. Fake answers, nothing real.
+// The photo viewer's Send / Attach (ChatView.photoActions → Discussion): a picture waiting in the message box is
+// replaced in place by its edit, the 4-picture limit says why and keeps the edits, Send puts the words in the message,
+// records get no actions, and another picture or a closed viewer drops the edits.
+func testPhotoEdit() {
+    let model = AppModel()
+    model.accounts = [Account(id: "photo-claude", provider: .claude, name: "Photo Claude")]
+    let chat = Discussion(model: model)
+    chat.configure { $0.mode = 0; $0.soloAccountID = "photo-claude" }
+    var asked: [String] = []
+    chat.fakeModels.onAnswer = { _, prompt, _, _, _ in asked.append(prompt); return .success("ok") }
+    chat.fakeModels.onWorkspace = { _, prompt, _, _, _ in asked.append(prompt); return .success("ok") }
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 20, bitsPerSample: 8, samplesPerPixel: 4,
+                                  hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let png = bitmap.representation(using: .png, properties: [:])!
+    chat.change(chat.currentID, save: true) { $0.turns = [ChatTurn(question: "first")] }
+    guard let first = try? chat.addImage(png, name: "a.jpg"), let second = try? chat.addImage(png, name: "b.png") else {
+        expect(false, "pictures attach"); return
+    }
+    let originalBytes = try? Data(contentsOf: first.url)
+    expect(chat.composerOpen, "a plain chat offers Send and Attach")
+
+    // A waiting picture: the edit takes its place, the old copy goes, a second try says it is gone.
+    let editor = PhotoEditor()
+    editor.open(first)
+    expect(editor.picture != nil && !editor.hasEdits, "the viewer reads the picture once, unedited")
+    let untouched = editor.output()
+    expect(untouched?.name == "a.jpg" && untouched?.data == originalBytes, "nothing edited: the file as it is, under its own name")
+    editor.state.add(PhotoMark(shape: .rectangle(CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5))))
+    expect(editor.finish { data, name in chat.replacePendingImage(first, with: data, name: name) }, "the edit replaces the attachment")
+    expect(chat.pendingImages.count == 2 && chat.pendingImages[0].name == "edited-a.png" && chat.pendingImages[0].id != first.id
+           && chat.pendingImages[1] == second, "replaced in place, the other one kept: \(chat.pendingImages.map(\.name))")
+    expect(!FileManager.default.fileExists(atPath: first.url.path) && FileManager.default.fileExists(atPath: chat.pendingImages[0].url.path),
+           "the old copy is removed, the new one stored")
+    expect(chat.replacePendingImage(first, with: png, name: "x.png") != nil && chat.pendingImages.count == 2, "a gone attachment is not replaced")
+    expect(PhotoEditor.editedName("edited-a.png") == "edited-a.png", "an edit of an edit keeps one prefix")
+
+    // Full (4): Attach says why, nothing is added, the viewer keeps its edits and shows the reason.
+    _ = try? chat.addImage(png, name: "c.png")
+    _ = try? chat.addImage(png, name: "d.png")
+    let full = PhotoEditor()
+    full.open(second)
+    full.state.add(PhotoMark(shape: .arrow(from: CGPoint(x: 0.1, y: 0.1), to: CGPoint(x: 0.9, y: 0.9))))
+    full.tool = .arrow
+    expect(!full.finish(chat.attachEdited), "Attach fails at 4 pictures")
+    expect(chat.pendingImages.count == 4 && full.error != nil && full.error == chat.attachmentError, "the limit is shown: \(full.error ?? "none")")
+    expect(full.state.isEdited && full.state.marks.count == 1 && full.tool == .arrow, "the edits stay open after a failed Attach")
+    expect(!full.finish { data, name in chat.sendEdited(data, name: name, instruction: "look") } && chat.draft.isEmpty,
+           "Send fails the same way and types nothing")
+
+    // Send: the edit joins the message with the words after what was typed, through the box's own send.
+    chat.discardPendingImages()
+    chat.draft = "before"
+    let focus = chat.navigation.focusRequest
+    expect(full.finish { data, name in chat.sendEdited(data, name: name, instruction: "  circle this  ") }, "Send goes")
+    waitFor(chat)
+    let sent = chat.current.turns.last
+    expect(sent?.question == "before\ncircle this" && sent?.images?.map(\.name) == ["edited-b.png"] && chat.pendingImages.isEmpty && chat.draft.isEmpty,
+           "the picture and the words are one message: \(sent?.question ?? "none")")
+    expect(chat.navigation.focusRequest > focus, "the message box takes the typing")
+
+    // Attach (not a waiting picture): added, the box focused.
+    expect(chat.attachEdited(png, name: "edited-e.png") == nil && chat.pendingImages.map(\.name) == ["edited-e.png"], "Attach adds it")
+    chat.discardPendingImages()
+
+    // Records: no Send or Attach (only Save).
+    chat.change(chat.currentID, save: false) { $0.meetingOf = MeetingLink(room: UUID(), turn: UUID()) }
+    expect(!chat.composerOpen, "a meeting record offers no Send or Attach")
+    chat.change(chat.currentID, save: false) { $0.meetingOf = nil }
+    chat.viewingBoard = true
+    expect(!chat.composerOpen, "nor behind the board")
+    chat.viewingBoard = false
+
+    // Another picture or none (chat switch): the edits are dropped.
+    let viewer = PhotoViewer.shared
+    viewer.image = chat.current.turns.last?.images?.first
+    viewer.editor.state.add(PhotoMark(shape: .pen([CGPoint(x: 0.2, y: 0.2)])))
+    viewer.editor.instruction = "words"
+    viewer.image = viewer.image
+    expect(viewer.editor.state.isEdited, "the same picture keeps its edits")
+    viewer.image = nil
+    expect(!viewer.editor.state.isEdited && viewer.editor.instruction.isEmpty && viewer.editor.picture == nil, "closing drops the edits")
+    print("PASS: photo viewer edits (replace a waiting picture in place, the 4-picture limit keeps the edits, Send with words, records without actions, reset on close)")
+}
+
 func testRoomDrafts() {
     let file = URL(fileURLWithPath: AccountStore.supportDir + "/drafts-test-\(UUID().uuidString).json")
     Discussion.draftsFile = file
@@ -5210,6 +5294,7 @@ runTest("testRunChoice", testRunChoice)
 runTest("testSortedPlan", testSortedPlan)
 runTest("testQueuedMessages", testQueuedMessages)
 runTest("testPartialSaves", testPartialSaves)
+runTest("testPhotoEdit", testPhotoEdit)
 runTest("testRoomDrafts", testRoomDrafts)
 runTest("testBlankNewChatsNotSaved", testBlankNewChatsNotSaved)
 runTest("testUnreadChats", testUnreadChats)

@@ -71,7 +71,10 @@ struct ChatComposer<Model: ChatSettings>: View {
                         HStack(spacing: 8) {
                             ForEach(discussion.pendingImages) { item in
                                 ZStack(alignment: .topTrailing) {
-                                    AttachmentThumbnail(item: item, size: 56)
+                                    // Opens in the photo viewer, whose edit can replace it here (ChatView.photoActions).
+                                    Button(action: { PhotoViewer.shared.show(item) }) { AttachmentThumbnail(item: item, size: 56) }
+                                        .buttonStyle(.plainHit)
+                                        .accessibilityLabel(L("첨부 열기: ", "Open attachment: ") + item.name)
                                     Button(action: { discussion.removePendingImage(item) }) {
                                         Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
                                             .foregroundStyle(.white, .black.opacity(0.7))
@@ -80,7 +83,7 @@ struct ChatComposer<Model: ChatSettings>: View {
                                     .accessibilityLabel(L("첨부 제거: ", "Remove attachment: ") + item.name)
                                     .disabled(discussion.importingMaterials)
                                 }
-                                .help(item.name)
+                                .help(item.name + "\n" + L("클릭하면 크게 보고 표시·자르기를 할 수 있어요", "Click to view large, mark up or crop"))
                             }
                         }
                     }

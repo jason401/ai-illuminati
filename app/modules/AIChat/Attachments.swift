@@ -36,17 +36,66 @@ extension Discussion {
         return false
     }
 
-    func addImage(_ data: Data, name: String) throws {
+    // nil: over the limit (attachmentError says so), nothing added.
+    @discardableResult func addImage(_ data: Data, name: String) throws -> ChatImage? {
         // The AIs get only this message's photos, or the latest few without any (Discussion.recentImages), so a chat can hold many.
         guard pendingImages.count < 4, current.turns.flatMap({ $0.images ?? [] }).count + pendingImages.count < 200 else {
             attachmentError = L("한 메시지에 4장, 한 대화에 200장까지 첨부할 수 있습니다.", "Attach up to 4 images per message and 200 per chat.")
-            return
+            return nil
         }
         let item = try ImageStore.importImage(data, name: name, conversationID: currentID)
         pendingImages.append(item)
         attachmentError = nil
         // While answering configure() waits; flushQueue switches the leader when the queued message starts.
         selectImageLeader(room: currentID)
+        return item
+    }
+
+    // Where the photo viewer may offer Send and Attach: where the message box works (not a meeting, agent or older
+    // record, a blank room, another Mac's chat, the board, a Space or the assistant).
+    var composerOpen: Bool {
+        currentID != Self.legacyHistoryRoom && current.meetingOf == nil && current.openRoom == nil
+            && viewingRemote == nil && !viewingBoard && !viewingAssistant && navigation.viewingSpace == nil
+    }
+
+    // The photo viewer's picture into the message box, which then takes the typing. Returns why not (the 4-picture
+    // limit, an unreadable picture), so the viewer keeps its edits open; nil when added.
+    func attachEdited(_ data: Data, name: String) -> String? {
+        do {
+            guard try addImage(data, name: name) != nil else { return attachmentError }
+        } catch {
+            attachmentError = L("이미지를 첨부할 수 없습니다.", "Could not attach image.")
+            return attachmentError
+        }
+        navigation.focusRequest += 1
+        return nil
+    }
+
+    // Attach, the viewer's words after what is already typed, then the message box's own send (which may queue it, or
+    // leave both in the box with the reason when the chat cannot send now).
+    func sendEdited(_ data: Data, name: String, instruction: String) -> String? {
+        if let reason = attachEdited(data, name: name) { return reason }
+        let words = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !words.isEmpty { draft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? words : draft + "\n" + words }
+        send()
+        return nil
+    }
+
+    // A picture still waiting in the message box, edited in the viewer: the edit takes its place and the old copy goes.
+    func replacePendingImage(_ old: ChatImage, with data: Data, name: String) -> String? {
+        guard let index = pendingImages.firstIndex(where: { $0.id == old.id }) else {
+            return L("이 첨부는 이미 보냈거나 지웠어요.", "This attachment was already sent or removed.")
+        }
+        do {
+            pendingImages[index] = try ImageStore.importImage(data, name: name, conversationID: old.conversationID)
+        } catch {
+            attachmentError = L("이미지를 첨부할 수 없습니다.", "Could not attach image.")
+            return attachmentError
+        }
+        try? ImageStore.remove(old)
+        attachmentError = nil
+        navigation.focusRequest += 1
+        return nil
     }
 
     // File-based image input needs an inline leader. Keep the existing Claude-first fallback.

@@ -363,27 +363,31 @@ struct PictureList: View {
 // The photo clicked in the chat, shown large over the window (no @State, see ChatLayout in ChatWindow.swift). Clicking it again closes it.
 final class PhotoViewer: ObservableObject {
     static let shared = PhotoViewer()
-    @Published var image: ChatImage?
+    // Another picture, or none (closed, another chat): its edits start over.
+    @Published var image: ChatImage? { didSet { if image?.id != oldValue?.id { editor.open(image) } } }
+    let editor = PhotoEditor()
     // The chat a picture belongs to, for its saved file name (set by the chat window).
     var chatTitle: (UUID) -> String? = { _ in nil }
 
     func show(_ item: ChatImage) { image = image?.id == item.id ? nil : item }
 
     // Preview, Finder and Save stay one right-click away.
-    @ViewBuilder static func menu(_ item: ChatImage) -> some View {
+    // The viewer passes its own Save, which saves the edit.
+    @ViewBuilder static func menu(_ item: ChatImage, save: (() -> Void)? = nil) -> some View {
         Button(L("미리보기에서 열기", "Open in Preview")) { NSWorkspace.shared.open(item.url) }
         Button(L("Finder에서 보기", "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
-        Button(L("저장…", "Save…")) { save(item) }
+        Button(L("저장…", "Save…")) { if let save { save() } else { Self.save(item) } }
     }
 
-    private static func fileName(_ item: ChatImage) -> String {
-        Pictures.saveName(chat: shared.chatTitle(item.conversationID), picture: item.name)
+    private static func fileName(_ item: ChatImage, name: String? = nil) -> String {
+        Pictures.saveName(chat: shared.chatTitle(item.conversationID), picture: name ?? item.name)
     }
 
-    // One picture, where the user picks (the panel asks before replacing a file).
-    static func save(_ item: ChatImage) {
+    // One picture, where the user picks (the panel asks before replacing a file). `edited`: the viewer's edit (PNG and
+    // its name) written instead of the picture's file, which is never written to.
+    static func save(_ item: ChatImage, edited: (data: Data, name: String)? = nil) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = fileName(item)
+        panel.nameFieldStringValue = fileName(item, name: edited?.name)
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url,
@@ -391,7 +395,7 @@ final class PhotoViewer: ObservableObject {
         // Copied next to the target first, then swapped in: a failed copy leaves the old file as it was.
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).png")
         do {
-            try FileManager.default.copyItem(at: item.url, to: temporary)
+            if let edited { try edited.data.write(to: temporary) } else { try FileManager.default.copyItem(at: item.url, to: temporary) }
             if FileManager.default.fileExists(atPath: url.path) {
                 _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
             } else {
@@ -429,15 +433,22 @@ final class PhotoViewer: ObservableObject {
     }
 }
 
-// One photo as large as the window allows, over a dimmed chat. A click beside it or Esc closes it;
-// double-click opens it in Preview.
+// One photo as large as the window allows, over a dimmed chat. A click beside it or Esc closes it; double-click opens it
+// in Preview. A tool in the bar below marks it up or crops it (PhotoEditor.swift); then Send or Attach puts the edit into
+// the chat (`actions`, nil where the message box is not usable) and Save saves it. Edits are never closed away unasked.
 struct PhotoOverlay: View {
     let item: ChatImage
+    @ObservedObject var editor: PhotoEditor
+    let actions: PhotoActions?
     let close: () -> Void
+    @FocusState private var instructionFocused: Bool
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.72).contentShape(Rectangle()).onTapGesture(perform: close)
+            Color.black.opacity(0.72).contentShape(Rectangle()).onTapGesture { if !editor.hasEdits { close() } }
+            // Esc: the typing, then the tool, then closing (asking first when edited).
+            Button("") { if !editor.escape() { requestClose() } }
+                .keyboardShortcut(.cancelAction).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     // Only over the chat area now, so no room for the traffic lights; the bar still moves the window.
@@ -450,37 +461,82 @@ struct PhotoOverlay: View {
                     }
                     .buttonStyle(.plainHit).foregroundColor(.white.opacity(0.85))
                     .help(L("미리보기에서 열기", "Open in Preview"))
-                    Button(action: { PhotoViewer.save(item) }) {
+                    Button(action: save) {
                         Image(systemName: "square.and.arrow.down").font(.system(size: 14)).frame(width: 28, height: 28)
                     }
                     .buttonStyle(.plainHit).foregroundColor(.white.opacity(0.85))
-                    .help(L("저장…", "Save…"))
-                    Button(action: close) { Image(systemName: "xmark").font(.system(size: 13)).frame(width: 28, height: 28) }
+                    .help(editor.state.isEdited ? L("편집한 그림 저장…", "Save the edited picture…") : L("저장…", "Save…"))
+                    Button(action: requestClose) { Image(systemName: "xmark").font(.system(size: 13)).frame(width: 28, height: 28) }
                         .buttonStyle(.plainHit).foregroundColor(.white.opacity(0.85))
-                        .keyboardShortcut(.cancelAction)
                         .help(L("사진 닫기 (Esc)", "Close photo (Esc)"))
                 }
                 .padding(.horizontal, 12).frame(height: 44)
                 Group {
-                    // Chat pictures are stored at most 1600 px on a side (ImageStore), so reading the whole file is fine.
-                    if let image = NSImage(contentsOf: item.url) {
-                        Image(nsImage: image).resizable().scaledToFit()
-                            // Never blown up past the picture's own size: a small icon stays sharp.
-                            .frame(maxWidth: image.size.width, maxHeight: image.size.height)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .shadow(color: .black.opacity(0.4), radius: 16)
-                            .onTapGesture(count: 2) { NSWorkspace.shared.open(item.url) }
-                            .contextMenu { PhotoViewer.menu(item) }
+                    // Chat pictures are stored at most 1600 px on a side (ImageStore); PhotoEditor reads the file once.
+                    if let picture = editor.picture {
+                        PhotoMarkupCanvas(editor: editor, picture: picture) { NSWorkspace.shared.open(item.url) }
+                            .contextMenu { PhotoViewer.menu(item, save: save) }
                             .accessibilityLabel(item.name)
                     } else {
                         Text(L("사진을 열 수 없어요", "Could not open the photo")).font(.callout).foregroundColor(.white.opacity(0.8))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 20).padding(.bottom, 20)
+                .padding(.horizontal, 20).padding(.bottom, 12)
+                if editor.picture != nil {
+                    PhotoEditBar(editor: editor, shortcuts: !instructionFocused).padding(.bottom, 10)
+                    if let actions, editor.tool != nil || editor.state.isEdited { actionRow(actions) }
+                }
+            }
+            .padding(.bottom, 10)
+        }
+        .environment(\.colorScheme, .dark)
+        .transition(.opacity)
+    }
+
+    // Send (with what to tell the AI) and Attach; for a picture still waiting in the message box, Attach alone.
+    private func actionRow(_ actions: PhotoActions) -> some View {
+        VStack(spacing: 6) {
+            if let error = editor.error {
+                Text(error).font(.system(size: 12)).foregroundColor(Color(red: 1, green: 0.45, blue: 0.4))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if let send = actions.send {
+                    TextField(L("AI에게 할 말 (선택)", "Tell the AI (optional)"), text: $editor.instruction)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($instructionFocused)
+                        .onSubmit { finish { send($0, $1, editor.instruction) } }
+                        .frame(maxWidth: 420)
+                    Button(L("보내기", "Send")) { finish { send($0, $1, editor.instruction) } }
+                        .buttonStyle(.borderedProminent)
+                        .help(L("편집한 그림과 적은 말을 이 채팅으로 보내요", "Sends the edited picture and your words to this chat"))
+                }
+                Button(actions.replaces ? L("첨부 바꾸기", "Replace attachment") : L("채팅에 첨부", "Attach to chat")) { finish(actions.attach) }
+                    .disabled(actions.replaces && !editor.hasEdits)
+                    .help(actions.replaces ? L("메시지 상자의 이 첨부를 편집한 그림으로 바꿔요", "Puts the edited picture in place of this attachment in the message box")
+                          : L("편집한 그림을 메시지 상자에 붙여요. 보내기 전에 더 적을 수 있어요", "Adds the edited picture to the message box, to send with more words"))
             }
         }
-        .transition(.opacity)
+        .padding(.horizontal, 20)
+    }
+
+    private func finish(_ action: (Data, String) -> String?) { if editor.finish(action) { close() } }
+
+    private func save() {
+        guard editor.hasEdits else { PhotoViewer.save(item); return }
+        guard let output = editor.output() else { editor.error = L("편집한 그림을 만들지 못했어요.", "Could not make the edited picture."); return }
+        PhotoViewer.save(item, edited: output)
+    }
+
+    private func requestClose() {
+        guard editor.hasEdits else { close(); return }
+        let alert = NSAlert()
+        alert.messageText = L("편집한 내용을 버릴까요?", "Discard your edits?")
+        alert.informativeText = L("그린 표시와 자르기가 사라져요. 원본 그림은 그대로예요.", "Your marks and crop will be lost. The original picture stays as it was.")
+        alert.addButton(withTitle: L("버리기", "Discard"))
+        alert.addButton(withTitle: L("취소", "Cancel"))
+        if alert.runModal() == .alertFirstButtonReturn { close() }
     }
 }
 

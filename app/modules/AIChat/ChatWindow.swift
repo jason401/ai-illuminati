@@ -160,7 +160,7 @@ struct ChatView<Model: ChatSettings>: View {
                         .frame(minWidth: 0, maxWidth: .infinity)
                         .overlay {
                             if photoShown, let image = photo.image {
-                                PhotoOverlay(item: image) { photo.image = nil }
+                                PhotoOverlay(item: image, editor: photo.editor, actions: photoActions(image)) { photo.image = nil }
                             }
                         }
                         .clipped()
@@ -363,6 +363,17 @@ struct ChatView<Model: ChatSettings>: View {
                     .frame(maxWidth: .infinity)
             }
         }
+    }
+
+    // The photo viewer's Send and Attach, only where the message box works and for this chat's picture. A picture still
+    // waiting in the message box is replaced in place by its edit (no Send: the box's own send takes it from there).
+    private func photoActions(_ item: ChatImage) -> PhotoActions? {
+        guard discussion.composerOpen, item.conversationID == discussion.currentID else { return nil }
+        if discussion.pendingImages.contains(where: { $0.id == item.id }) {
+            return PhotoActions(send: nil, attach: { [discussion] data, name in discussion.replacePendingImage(item, with: data, name: name) }, replaces: true)
+        }
+        return PhotoActions(send: { [discussion] data, name, words in discussion.sendEdited(data, name: name, instruction: words) },
+                            attach: { [discussion] data, name in discussion.attachEdited(data, name: name) })
     }
 
     // A coordinator chat shows its plan where a chat's goal card goes (CoordinatorDock).

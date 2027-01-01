@@ -123,17 +123,18 @@ struct Inbox {
     static func make(requests: [ProjectApproval], todos: TodoData, conversations: [Conversation], running: Set<UUID>,
                      knowledge: [KnowledgeApproval] = [], expired: [ProjectApproval] = [], splits: [Split] = [],
                      unread: [UUID: Date] = [:], logins: [InboxLogin] = [], kinds: [ProjectMemoryKindChange] = [],
-                     papers: [PaperInbox.Paper] = []) -> Inbox {
+                     papers: [PaperInbox.Paper] = [], names: [String: String] = [:]) -> Inbox {
         let todoRooms = Set(todos.items.compactMap(\.room))
         var chatChecks: [InboxCheck] = []
         for chat in conversations where !running.contains(chat.id) && !todoRooms.contains(chat.id) {
+            let name = SidebarChatName.of(chat, inFolder: false, todo: todos, names: names)
             if let pending = ChatInputRequest.pending(in: chat) {
-                chatChecks.append(.request(room: chat.id, name: chat.title, text: pending.text, at: pending.at))
+                chatChecks.append(.request(room: chat.id, name: name, text: pending.text, at: pending.at))
             } else if let failure = failure(chat, unread: unread) {
-                chatChecks.append(.failed(room: chat.id, name: chat.title, text: failure.text, at: failure.at))
+                chatChecks.append(.failed(room: chat.id, name: name, text: failure.text, at: failure.at))
             }
             if chat.meetingOf == nil, let turn = chat.turns.last, let lines = turn.jobFailures, !lines.isEmpty {
-                chatChecks.append(.job(room: chat.id, turn: turn.id, name: chat.title, text: lines.joined(separator: "\n"), at: turn.answeredAt ?? chat.updatedAt))
+                chatChecks.append(.job(room: chat.id, turn: turn.id, name: name, text: lines.joined(separator: "\n"), at: turn.answeredAt ?? chat.updatedAt))
             }
         }
         // A deleted chat leaves its splits on disk (recoverSplits skips them too): only a chat still here is shown.
@@ -150,7 +151,8 @@ struct Inbox {
         let center = ProjectCenter.shared
         return make(requests: center.requests, todos: TodoStore.shared.snapshot, conversations: d.conversations, running: d.runningRooms,
                     knowledge: KnowledgeInbox.shared.items, expired: center.expired, splits: d.splitRecords.values.flatMap { $0 },
-                    unread: d.unreadRooms, logins: InboxOutside.shared.all, kinds: KnowledgeInbox.shared.kinds, papers: PaperInbox.shared.papers)
+                    unread: d.unreadRooms, logins: InboxOutside.shared.all, kinds: KnowledgeInbox.shared.kinds, papers: PaperInbox.shared.papers,
+                    names: ProjectInfoStore.shared.names)
     }
 
     // A chat whose last answer failed (an error, or every reply failed) and that was not read since: here instead of
@@ -287,7 +289,7 @@ struct InboxPanel: View {
         case .approval(let request):
             let home = discussion.approvalHome(request.room)
             VStack(alignment: .leading, spacing: 0) {
-                row(request.id, .red, name: discussion.approvalChatName(home), line: L("허가 · ", "Approval · ") + request.title,
+                row(request.id, .red, name: chatName(home), line: L("허가 · ", "Approval · ") + request.title,
                     time: request.deadline == nil ? nil : ApprovalBanner.approvalLeft(request, now: now),
                     help: L("허가를 기다리는 방 열기", "Open the chat waiting for approval")) { discussion.open(home) }
                 approvalBox(request)
@@ -379,7 +381,7 @@ struct InboxPanel: View {
         case .expired(let request):
             let home = discussion.approvalHome(request.room)
             VStack(alignment: .leading, spacing: 0) {
-                row(request.id, .yellow, name: discussion.approvalChatName(home), line: L("허가 기한 지남 · ", "Approval timed out · ") + request.title, time: nil,
+                row(request.id, .yellow, name: chatName(home), line: L("허가 기한 지남 · ", "Approval timed out · ") + request.title, time: nil,
                     help: L("답이 없어서 거절로 처리했어요. 다시 요청하면 AI가 이어서 해요.", "Unanswered, so it counted as denied. Ask again and the AI goes on."),
                     dismiss: { center.dismiss(request.id) }) { discussion.open(home) }
                 actions(request.id) {
@@ -549,6 +551,12 @@ struct InboxPanel: View {
             details.notice = L("\(title): 회의 뒤에 바뀌어서 적용하지 않고 닫았어요.", "\(title) changed after the review, so it was closed without applying.")
         case .failed(let why): details.failed[id] = why
         }
+    }
+
+    // The approval's chat as the sidebar names it outside its folder ("코디네이터 · <project>" for a coordinator).
+    private func chatName(_ room: UUID) -> String {
+        guard let chat = discussion.conversations.first(where: { $0.id == room }), chat.coordinatorOf != nil else { return discussion.approvalChatName(room) }
+        return SidebarChatName.of(chat, inFolder: false, todo: todos.snapshot, names: projectInfo.names)
     }
 
     // Name (chat or project) over one line of what it is, the time left on the right; the whole row opens it. A row that

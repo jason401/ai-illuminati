@@ -520,6 +520,24 @@ private func testCoordinatorTitles() {
     expect(!reopened.rename(room, to: "Other") && reopened.conversation(room).title == prefix
            && ChatStore.loadAll().first(where: { $0.id == room })?.title == prefix,
            "opening and trying to rename a coordinator leave its legacy title untouched")
+
+    // The sidebar: "Coordinator" in its folder, "Coordinator · <project>" in Pinned, Working, Unread and the inbox;
+    // no count chip on it (its step chats only pile up), while an ordinary chat keeps its name and chip.
+    var lead = reopened.conversation(room), note = reopened.conversation(plain)
+    let names = [SidebarProjects.key(f.project): "Lab"]
+    expect(SidebarChatName.of(lead, inFolder: true, todo: TodoData(), names: names) == "Coordinator"
+           && SidebarChatName.of(lead, inFolder: false, todo: TodoData(), names: names) == "Coordinator · Lab"
+           && SidebarChatName.of(note, inFolder: false, todo: TodoData(), names: names) == "Notes",
+           "a coordinator names its project only outside the project's folder")
+    let steps = ChatChildren(working: 1, steps: 14)
+    expect(!ChatChildren.chip(lead, steps) && ChatChildren.chip(note, steps) && !ChatChildren.chip(note, ChatChildren()),
+           "the coordinator row has no count chip; other chats keep theirs")
+    lead.turns[lead.turns.count - 1].error = "boom"; note.turns[note.turns.count - 1].error = "boom"
+    let failed = Inbox.make(requests: [], todos: TodoData(), conversations: [lead, note], running: [],
+                            unread: [room: Date(), plain: Date()], names: names).check.compactMap { check -> String? in
+        if case .failed(_, let name, _, _) = check { return name } else { return nil }
+    }
+    expect(Set(failed) == ["Coordinator · Lab", "Notes"], "the inbox names a coordinator with its project")
 }
 
 // The coordinator's tools enforce the plan's rules: why, the goal only from the user's turn, one step at a time, two

@@ -253,7 +253,8 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
 
     private func unreadRow(_ chat: UnreadChat) -> some View {
         let key = "unread." + chat.id.uuidString
-        let title = chat.conversation.title
+        let coordinator = chat.conversation.coordinatorOf != nil
+        let title = chat.conversation.displayTitle(projectName: chat.project)
         return Button(action: { discussion.open(chat.id) }) {
             HStack(spacing: ChatViewSize.sidebarChatSpacing) {
                 Group {
@@ -265,7 +266,8 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 }
                 .frame(width: ChatViewSize.sidebarChatIconWidth)
                 Text(title).lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-                if let project = chat.project {
+                // A coordinator's name already ends with its project.
+                if let project = chat.project, !coordinator {
                     Text(project).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
                         .frame(maxWidth: 72, alignment: .trailing)
                 }
@@ -313,7 +315,8 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         let id = chat.conversation.id
         let key = "working." + id.uuidString
         let selected = feed.state.selected(id)
-        let title = chat.conversation.title
+        let coordinator = chat.conversation.coordinatorOf != nil
+        let title = chat.conversation.displayTitle(projectName: chat.project)
         return HStack(spacing: 6) {
             if chat.stopping {
                 Image(systemName: "stop.circle").font(.system(size: 10)).foregroundColor(.secondary).frame(width: 14)
@@ -331,7 +334,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 if chat.todo {
                     Image(systemName: "checkmark.square").font(.system(size: 9)).foregroundColor(.secondary).help(L("TODO 작업방", "TODO chat"))
                 }
-                if let project = chat.project {
+                if let project = chat.project, !coordinator {
                     Text(project).font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail)
                         .frame(maxWidth: 72, alignment: .trailing)
                 }
@@ -365,7 +368,10 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
 
     // The same items in the ⋯ menu and on right-click.
     @ViewBuilder private func chatMenu(_ conversation: Conversation, projects: [ProjectGroup]) -> some View {
+        // One coordinator per project: its name is fixed (ConversationStore.rename refuses it too).
         Button(L("이름 바꾸기…", "Rename…")) { discussion.rename(conversation.id) }
+            .disabled(conversation.coordinatorOf != nil)
+            .help(conversation.coordinatorOf != nil ? L("프로젝트마다 하나 있는 채팅이라 이름이 고정돼요", "This chat is one per project, so its name is fixed") : "")
         // A project chat too: pinned, it shows in Pinned at the top and stays in its folder.
         Button(conversation.pinned == true ? L("고정 해제", "Unpin") : L("맨 위에 고정", "Pin to top")) { discussion.togglePin(conversation.id) }
         moveMenu(conversation, projects: projects)
@@ -695,7 +701,10 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         let selected = state.selected(conversation.id)
         let key = conversation.id.uuidString
         let todoPrefix = "TODO · "
-        let title = conversation.turns.isEmpty && todo == nil ? L("새 대화", "New chat")
+        let coordinator = conversation.coordinatorOf != nil
+        // Inside a project folder (depth 1 or more) a coordinator is just "코디네이터"; in Pinned it names its project.
+        let title = coordinator ? SidebarChatName.of(conversation, inFolder: depth > 0, todo: todos.snapshot, names: projectInfo.names)
+            : conversation.turns.isEmpty && todo == nil ? L("새 대화", "New chat")
             : todo != nil && conversation.title.hasPrefix(todoPrefix) ? String(conversation.title.dropFirst(todoPrefix.count)) : conversation.title
         let piecePrefix = pieceNumber.map { n in ((1...20).contains(n) ? String(UnicodeScalar(0x245F + n)!) : "(\(n))") + " " } ?? ""
         let running = state.runningRooms.contains(conversation.id)
@@ -707,7 +716,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             } else if let todo {
                 Image(systemName: "checkmark.square").font(.system(size: 10)).foregroundColor(todo.color).frame(width: ChatViewSize.sidebarChatIconWidth)
                     .help(L("TODO 작업방 · ", "TODO chat · ") + todo.title)
-            } else if conversation.coordinatorOf != nil {
+            } else if coordinator {
                 Image(systemName: "list.bullet.rectangle")
                     .font(.system(size: 10, weight: .semibold)).foregroundColor(.accentColor).frame(width: ChatViewSize.sidebarChatIconWidth)
                     .help(L("Coordinator: 이 프로젝트의 계획을 세우고 작업 대화에 일을 나눠 줘요", "Coordinator: plans this project and hands work to agent chats"))
@@ -733,7 +742,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                     .help(L("허가를 기다려요", "Waiting for approval"))
             }
             // One chip for everything under the chat: how many, blue while one of them works, each kind in the tooltip.
-            if children.total > 0 {
+            if ChatChildren.chip(conversation, children) {
                 Button(action: { discussion.toggleChildren(conversation.id) }) {
                     HStack(spacing: 2) {
                         Image(systemName: shown ? "chevron.down" : "chevron.right").font(.system(size: 8, weight: .semibold))
@@ -750,7 +759,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 SidebarHoverOnly(hover: sidebarHover, key: key, always: selected) {
                     Menu { chatMenu(conversation, projects: projects) } label: { Image(systemName: "ellipsis").frame(width: 18, height: 18) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel(L("대화 메뉴: ", "Chat options: ") + conversation.title)
+                    .accessibilityLabel(L("대화 메뉴: ", "Chat options: ") + title)
                 }
             }
         }
@@ -762,7 +771,8 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         .onTapGesture(count: 2) { if children.total > 0 { discussion.toggleChildren(conversation.id) } }
         .simultaneousGesture(TapGesture().onEnded { discussion.open(conversation.id) })
         .onHover { inside in sidebarHover.set(key, inside) }
-        .help(dateText(conversation.updatedAt))
+        .help(coordinator ? dateText(conversation.updatedAt) + "\n" + L("두 번 눌러 step 채팅 펼치기/접기", "Double-click to show or hide step chats")
+                          : dateText(conversation.updatedAt))
         .contextMenu {
             if conversation.hasContent { chatMenu(conversation, projects: projects) }
         }

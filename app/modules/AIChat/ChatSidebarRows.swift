@@ -1,6 +1,7 @@
 import Cocoa
 import SwiftUI
 import AILocalization
+import AIProjects
 
 extension SidebarFold {
     // "Show more (n)" under a shortened list, and "Show less" once it was lengthened.
@@ -135,6 +136,18 @@ struct ChatChildren {
         let kinds = [(rooms, L("백지 방", "Rooms")), (steps, L("작업 대화", "Agent chats")), (subs, L("하위방", "Sub-rooms")), (meetings, L("회의", "Meetings")), (agents, L("에이전트", "Agents"))]
             .filter { $0.0 > 0 }.map { "\($0.1) \($0.0)" }.joined(separator: " · ")
         return kinds + (working > 0 ? L(" (\(working)개 작업 중)", " (\(working) working)") : "")
+    }
+
+    // No chip on a coordinator: its step chats only pile up, so the count says nothing. A double-click still folds them.
+    static func chip(_ chat: Conversation, _ children: ChatChildren) -> Bool { children.total > 0 && chat.coordinatorOf == nil }
+}
+
+// A chat's name in the sidebar and the inbox. A coordinator is named by its project outside the project's folder
+// (Pinned, Working, Unread, Inbox); inside it, the folder already says which project.
+enum SidebarChatName {
+    static func of(_ chat: Conversation, inFolder: Bool, todo: TodoData, names: [String: String]) -> String {
+        guard chat.coordinatorOf != nil else { return chat.title }
+        return chat.displayTitle(projectName: inFolder ? nil : WorkingChats.projectName(chat, todo: todo, names: names))
     }
 }
 

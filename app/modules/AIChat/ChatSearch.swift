@@ -1,5 +1,6 @@
 import SwiftUI
 import AILocalization
+import AIProjects
 
 // Search across chats: titles, messages and final answers. Words are compared two letters at a time
 // (bigrams), so "청룡영화제" finds "청룡영화제는" and "청룡영화제에서" and a word with a different ending
@@ -63,15 +64,27 @@ enum ChatSearch {
         }
     }
 
+    // The name a result row shows: a coordinator's fixed one ("코디네이터 · <project>"), else the saved title.
+    static func name(_ conversation: Conversation, todo: TodoData, names: [String: String]) -> String {
+        SidebarChatName.of(conversation, inFolder: false, todo: todo, names: names)
+    }
+
+    // What a title match is looked for in: a coordinator's fixed name and its saved title (an old one may hold
+    // its first question), so "코디네이터" finds it and so does the first question.
+    static func titleText(_ conversation: Conversation, todo: TodoData, names: [String: String]) -> String {
+        guard conversation.coordinatorOf != nil else { return conversation.title }
+        return name(conversation, todo: todo, names: names) + "\n" + conversation.title
+    }
+
     // Each chat's bigrams, made again only after it changes.
     private static var cache: [UUID: (stamp: String, title: Set<String>, body: Set<String>)] = [:]
     private static let lock = NSLock()
-    private static func grams(_ conversation: Conversation) -> (title: Set<String>, body: Set<String>) {
-        let stamp = "\(conversation.title)|\(conversation.turns.count)|\(conversation.updatedAt.timeIntervalSince1970)|\(conversation.turns.last?.final?.count ?? -1)"
+    private static func grams(_ conversation: Conversation, titled titleText: String) -> (title: Set<String>, body: Set<String>) {
+        let stamp = "\(titleText)|\(conversation.turns.count)|\(conversation.updatedAt.timeIntervalSince1970)|\(conversation.turns.last?.final?.count ?? -1)"
         lock.lock()
         if let hit = cache[conversation.id], hit.stamp == stamp { lock.unlock(); return (hit.title, hit.body) }
         lock.unlock()
-        let title = bigrams(conversation.title, letters: true)
+        let title = bigrams(titleText, letters: true)
         var body = Set<String>()
         for turn in conversation.turns { for text in texts(turn) { body.formUnion(bigrams(text, letters: true)) } }
         lock.lock(); cache[conversation.id] = (stamp, title, body); lock.unlock()
@@ -81,26 +94,32 @@ enum ChatSearch {
     // Chats that match at least half of the words, best first (newer first when equal). The AIs' search_chats uses it.
     // The list redraws often (hover, typing elsewhere): the same search over unchanged chats is kept.
     private static var last: (key: String, found: (results: [Result], total: Int))?
-    static func search(_ query: String, in conversations: [Conversation], limit: Int = 50) -> [Result] {
-        kept(query, conversations, limit: limit, newest: false).results
+    static func search(_ query: String, in conversations: [Conversation], limit: Int = 50,
+                       todo: TodoData = TodoStore.shared.snapshot, names: [String: String] = ProjectInfoStore.shared.names) -> [Result] {
+        kept(query, conversations, limit: limit, newest: false, todo: todo, names: names).results
     }
 
     // The sidebar: the newest `limit` chats that have every word (newest first, not best first, so a loose match
     // must not push out an exact one), and how many there are. A blank query lists the newest chats.
-    static func newest(_ query: String, in conversations: [Conversation], limit: Int) -> (results: [Result], total: Int) {
-        kept(query, conversations, limit: limit, newest: true)
+    static func newest(_ query: String, in conversations: [Conversation], limit: Int,
+                       todo: TodoData = TodoStore.shared.snapshot, names: [String: String] = ProjectInfoStore.shared.names) -> (results: [Result], total: Int) {
+        kept(query, conversations, limit: limit, newest: true, todo: todo, names: names)
     }
 
-    private static func kept(_ query: String, _ conversations: [Conversation], limit: Int, newest: Bool) -> (results: [Result], total: Int) {
-        let key = query + "|\(limit)|\(newest)|" + conversations.map { "\($0.id)\($0.updatedAt.timeIntervalSince1970)\($0.turns.count)\($0.title)" }.joined(separator: ",")
+    // The key holds each title as matched, so a coordinator's project renamed or the app language changed searches again.
+    private static func kept(_ query: String, _ conversations: [Conversation], limit: Int, newest: Bool,
+                             todo: TodoData, names: [String: String]) -> (results: [Result], total: Int) {
+        let titles = Dictionary(conversations.map { ($0.id, titleText($0, todo: todo, names: names)) }, uniquingKeysWith: { first, _ in first })
+        let key = query + "|\(limit)|\(newest)|" + conversations.map { "\($0.id)\($0.updatedAt.timeIntervalSince1970)\($0.turns.count)\(titles[$0.id] ?? "")" }.joined(separator: ",")
         lock.lock(); let hit = last; lock.unlock()
         if let hit, hit.key == key { return hit.found }
-        let found = find(query, in: conversations, limit: limit, newest: newest)
+        let found = find(query, in: conversations, limit: limit, newest: newest, titles: titles)
         lock.lock(); last = (key, found); lock.unlock()
         return found
     }
 
-    private static func find(_ query: String, in conversations: [Conversation], limit: Int, newest: Bool) -> (results: [Result], total: Int) {
+    private static func find(_ query: String, in conversations: [Conversation], limit: Int, newest: Bool,
+                             titles: [UUID: String]) -> (results: [Result], total: Int) {
         let list = words(query)
         let chats = conversations.filter { !$0.turns.isEmpty }
         if list.isEmpty {
@@ -113,7 +132,8 @@ enum ChatSearch {
         let phrase = normalized(query)
         var results: [Result] = []
         for conversation in chats {
-            let (title, body) = grams(conversation)
+            let titleText = titles[conversation.id] ?? conversation.title
+            let (title, body) = grams(conversation, titled: titleText)
             let inTitle = coverage(wordGrams, in: title)
             let inBody = coverage(wordGrams, in: body)
             let found = zip(inTitle, inBody).map { max($0, $1) }
@@ -121,7 +141,7 @@ enum ChatSearch {
             let share = found.reduce(0, +) / Double(list.count)
             guard share >= 0.5 else { continue }
             var score = share + inTitle.reduce(0, +) / Double(list.count) * 0.75
-            if String(normalized(conversation.title)).contains(String(phrase)) { score += 0.5 }
+            if String(normalized(titleText)).contains(String(phrase)) { score += 0.5 }
             results.append(Result(id: conversation.id, title: conversation.title, score: score, turn: nil, snippet: "", words: "", updatedAt: conversation.updatedAt))
         }
         results.sort { newest || $0.score == $1.score ? $0.updatedAt > $1.updatedAt : $0.score > $1.score }
@@ -222,20 +242,22 @@ struct ChatSearchFilters: View {
     }
 }
 
-// One search result: the title and how long ago, then the matching line.
+// One search result: the title (a coordinator's fixed name) and how long ago, then the matching line.
 struct ChatSearchRow: View {
     let result: ChatSearch.Result
     let conversation: Conversation?
     let selected: Bool
     let hover: SidebarRowHover
     let key: String
+    @ObservedObject private var todos = TodoStore.shared
+    @ObservedObject private var projectInfo = ProjectInfoStore.shared
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 if conversation?.isProjectChat == true {
                     Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 9, weight: .semibold)).foregroundColor(.secondary)
                 }
-                Text(result.title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+                Text(conversation.map { ChatSearch.name($0, todo: todos.snapshot, names: projectInfo.names) } ?? result.title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
                 LockBadge(lock: conversation?.enterpriseLock)
                 Spacer(minLength: 4)
                 // Counted again every minute, so "now" does not stay while the list sits still.

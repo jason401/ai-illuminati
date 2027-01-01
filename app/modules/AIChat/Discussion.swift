@@ -837,6 +837,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         case .todos: showTodoPanel(false)
         case .mac: MacConnect.shared.shown = nil
         case .activity: activityShown = false
+        case .files: navigation.filesRooms.remove(currentID); navigation.dropTab(.files)
+        case .file(let file): navigation.fileTabs.removeAll { $0 == file }; navigation.dropTab(tab)
         }
     }
 
@@ -846,7 +848,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         case .inbox: navigation.inboxShown = true; navigation.showTab(.inbox)
         case .todos: showTodoPanel(true)
         case .activity: activityShown = true
-        case .answers, .diff, .mac: if RightPanel.shows(tab, self) { navigation.showTab(tab) }
+        case .answers, .diff, .mac, .file: if RightPanel.shows(tab, self) { navigation.showTab(tab) }
+        case .files: if showingChat { navigation.filesRooms.insert(currentID); navigation.showTab(.files) }
         }
         widenForPanel()
     }
@@ -891,7 +894,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
 
     // Asked for where the window is too narrow for the panel beside the chat: widen it when the screen has room (the
     // chat stays put), else the tab waits on the rail until the window is wide enough.
-    private func widenForPanel() {
+    func widenForPanel() {
         guard !ChatLayout.shared.panel, let w = NSApp.windows.first(where: { $0 is ChatDragWindow && $0.isVisible }),
               !w.styleMask.contains(.fullScreen), let screen = w.screen else { return }
         let need = ChatViewSize.chatMin + 1 + ChatViewSize.panelMin

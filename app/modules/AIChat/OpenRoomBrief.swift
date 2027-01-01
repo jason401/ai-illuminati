@@ -40,7 +40,7 @@ enum OpenRoomBrief {
 
     // Added to every agent turn, including a queued follow-up.
     static func agentNote(files: String) -> String {
-        agentRules + "\n" + deliverables(files) + "\nKeep drafts in your own chat folder. Report the full paths of the finished files."
+        agentRules + "\n" + deliverables(files) + "\nKeep drafts in your own chat folder. " + FileLinks.reportRule
     }
     private static let agentRules = """
     [Blank room]
@@ -118,6 +118,7 @@ enum OpenRoomBrief {
             You have no file, shell or web access. Decide who works where and whether to test, commit or push.
             \(deliverables(files))
             Agents already have this path and can write there. Relay any location the user explicitly requested in the order.
+            In your summaries, link each finished file the agents reported as [short title](</full/path>): the user opens it beside the chat.
             Your tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note, reply_to.
             When results mix questions, call reply_to(question_ids) with only the supplied IDs you answer. For follow-up orders use origin_questions to identify their source.
             """]

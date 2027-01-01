@@ -542,6 +542,18 @@ final class PhoneServer: ObservableObject {
                 return .error(404, L("방을 찾지 못했어요.", "Room not found."))
             }
             return .json(room)
+        // A file an answer links to (RemoteFiles): what it is, then a picture's bytes or a PDF page, read only.
+        case ("GET", "file", 4):
+            guard let room = UUID(uuidString: parts[2]), let info = RemoteFiles.info(discussion, room: room, id: parts[3]) else {
+                return .error(404, L("파일을 볼 수 없어요.", "The file cannot be shown."))
+            }
+            return .json(info)
+        case ("GET", "file", 5) where parts[4] == "raw":
+            guard let room = UUID(uuidString: parts[2]),
+                  let file = RemoteFiles.data(discussion, room: room, id: parts[3], page: request.query["page"].flatMap(Int.init)) else {
+                return .error(404, L("파일을 볼 수 없어요.", "The file cannot be shown."))
+            }
+            return RemoteResponse(type: file.type, body: file.body)
         case ("GET", "image", 4):
             guard let room = UUID(uuidString: parts[2]), let id = UUID(uuidString: parts[3]),
                   let url = RemoteChats.image(discussion, room, id: id), let data = try? Data(contentsOf: url) else { return .error(404, "no picture") }

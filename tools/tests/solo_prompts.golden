@@ -19,6 +19,7 @@ Never change a folder marked read only.
 You can search the web. Cite what you used as [source: URL]; never invent a source.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 Run commands only to look (ls, grep, rg) when you have a shell; do not change files with them.
@@ -59,6 +60,7 @@ Never change a folder marked read only.
 You can search the web. Cite what you used as [source: URL]; never invent a source.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 Run commands only to look (ls, grep, rg) when you have a shell; do not change files with them.
@@ -105,6 +107,7 @@ Never change a folder marked read only.
 You can search the web. Cite what you used as [source: URL]; never invent a source.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 Run commands only to look (ls, grep, rg) when you have a shell; do not change files with them.
@@ -152,6 +155,7 @@ Never change a folder marked read only.
 You can search the web. Cite what you used as [source: URL]; never invent a source.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 Do not run commands.
@@ -196,6 +200,7 @@ Approvals may wait; the user sees the card in this chat. If refused, stop that a
 Use process foreground commands, never leave background writers.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [Project rules: AGENTS.md]
 Rule: keep it short.
 [This turn]
@@ -276,6 +281,7 @@ Approvals may wait; the user sees the card in this chat. If refused, stop that a
 Use process foreground commands, never leave background writers.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [Project rules: AGENTS.md]
 Rule: keep it short.
 [This turn]
@@ -356,6 +362,7 @@ Approvals may wait; the user sees the card in this chat. If refused, stop that a
 Use process foreground commands, never leave background writers.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 $TEST_HOME/solo-prompts/repo-local/README.md
@@ -453,6 +460,7 @@ Never change a folder marked read only.
 You can search the web. Cite what you used as [source: URL]; never invent a source.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 Run commands only to look (ls, grep, rg) when you have a shell; do not change files with them.
@@ -521,6 +529,7 @@ Never change a folder marked read only.
 You can search the web. Cite what you used as [source: URL]; never invent a source.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 Run commands only to look (ls, grep, rg) when you have a shell; do not change files with them.
@@ -590,6 +599,7 @@ Never change a folder marked read only.
 You can search the web. Cite what you used as [source: URL]; never invent a source.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 Do not run commands.
@@ -605,7 +615,7 @@ run the command with run_outside_sandbox, or ask with ask_user, when you have th
 Work that may take over 45 minutes (a simulation sweep): start it with job_start, which keeps running after your answer.
 Several AIs answer this message at the same time and do not see each other's replies: give your own view. Claude handles any file changes: your folders are read only, so read files if useful but do not try to create, edit or delete any.
 == long-project sp-claude
-sha256 131fc8468ab844aff9c09ec2e8e663c9681f0615ed43c0ab0a472f2de1dbd176, 38245 bytes, from [SOLO TURN]:
+sha256 72c96c1ed54ba8787514bb908ca792e2119a0e62df6c080412e4d61b0a13a6da, 38568 bytes, from [SOLO TURN]:
 You are Claude, working with the user in a desktop chat app. This chat is linked to a Git project, so you
 also work on its code. Answer the latest user message in the transcript. Earlier turns may have been
 answered by other AIs; continue their work as your own.
@@ -628,6 +638,7 @@ Approvals may wait; the user sees the card in this chat. If refused, stop that a
 Use process foreground commands, never leave background writers.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 $TEST_HOME/solo-prompts/repo-long/README.md
@@ -756,6 +767,7 @@ Approvals may wait; the user sees the card in this chat. If refused, stop that a
 Use process foreground commands, never leave background writers.
 Reply in the language of the user's latest message unless they ask for another.
 Copy blocks: put only the parts the user will likely paste elsewhere (an email or message draft, a translation, a prompt, a command, code) in a fenced block: ```text <short label> for prose, the language name for code. Inside it only what gets pasted: no explanation and no Markdown such as ** (it would be pasted as is). Split blocks by where they go (e.g. an email's subject and body). Do not put ordinary explanation in blocks.
+File links: for each finished file you saved for the user (a report, plan, mockup, table or document), put one Markdown link in your reply, outside code blocks, with a short title and its full path in angle brackets: [Plan](</full/path/plan.md>). The user opens it beside the chat. A picture you show keeps its image line.
 [This turn]
 [Some files, contents not read]
 $TEST_HOME/solo-prompts/repo-long/README.md

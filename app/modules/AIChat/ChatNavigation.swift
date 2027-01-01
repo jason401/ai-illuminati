@@ -62,6 +62,10 @@ final class ChatNavigation: ObservableObject {
     @Published var notesClosed = false   // Notes' ×: closed until another chat opens
     @Published var chatTodos = false     // the open chat's project TODOs, opened from "+"
     @Published var activityShown = false // the assistant's activity (Discussion.activityShown)
+    // Files opened from links (FileLinks.swift), each its chat's tab (hidden in other chats, back when it opens again),
+    // and the chats whose Files list is open.
+    @Published var fileTabs: [FileTab] = []
+    @Published var filesRooms: Set<UUID> = []
     private var macShown: AnyCancellable?
 
     @Published var viewingSpace: String?           // a Space in place of the chat (SpaceView.swift)

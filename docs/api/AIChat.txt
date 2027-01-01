@@ -689,6 +689,9 @@ RemoteDevice | struct RemoteDevice
 RemoteDevice.assistantConnection | var assistantConnection: URL? { get }
 RemoteDevice.assistantName | var assistantName: String { get }
 RemoteDevice.id | var id: String
+RemoteFiles | enum RemoteFiles
+RemoteFiles.data(_:room:id:page:) | static func data(_ d: Discussion, room: UUID, id: String, page: Int?) -> (type: String, body: Data)?
+RemoteFiles.info(_:room:id:) | static func info(_ d: Discussion, room: UUID, id: String) -> [String : Any]?
 RemoteViewing | struct RemoteViewing
 RouteJudging | enum RouteJudging
 RouteJudging.rulesOnlyKey | static let rulesOnlyKey: String

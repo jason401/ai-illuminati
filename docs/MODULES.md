@@ -1628,9 +1628,15 @@ everything else, Discussion's state above all, stays internal):
   still require an idle app and two available accounts. The cleanup date marks the start of the evidence window for
   the next meeting, so work completed during a cleanup can be considered next time.
 - `RemoteChats.openRoom(_:coordinator:room:last:)` (2027-01-01: `GET /api/chat/<id>/room/<room>[?last=N]`): read-only view of a coordinator blank room's title, active workers, and last N posts (long posts cut with a "more" marker), for the iPhone room sheet.
+- `RemoteFiles` with `info(_:room:id:)` and `data(_:room:id:page:)` (2027-01-01, R23 file links: `GET /api/file/<chat>/<id>`
+  and `/raw[?page=N]`): the phone's read-only viewer for files an answer links to. The page gets an id made on this Mac
+  for one chat and file (`RemoteFiles.phoneText` rewrites the answer text sent to it; never the Mac path) and the App's
+  PhoneAccess only routes the request; which files a chat may show (`FileAccess`, the same as the Mac's file tabs) and the
+  id table stay internal.
 
 | Promise | Users | Test |
 |---|---|---|
+| File links (R23, FileLinks/FileViewer/RemoteFiles): a Markdown link to a local path, a file:// URL or a bare absolute path in an answer is a file link with its kind; a click opens the file as the chat's own right-panel tab (one per real path, hidden in other chats), only inside the chat's folder (a blank room's: its coordinator chat's), its linked folders and its project's folders, on the real path (.. and symbolic links resolved); others ask first. The Files tab lists the chat folder only. The phone reads the same files by an id for that chat, checked again at each request | ChatWindow, ChatTurnView, OpenRoomView, RemoteChats, PhoneAccess | testFileLinks, testPhoneServer |
 | Regular project chats start at three. Display saves a count from one to twenty on this Mac. Changing it resets the Mac's regular project chat expansions. The iPhone page uses the same count for its base and increment, even when it requests fewer rows from an earlier expansion. | Display, ChatWindow, RemoteChats | testSidebarProjects, testPhoneServer |
 | Idle finished TODO chats appear in Mac sidebar search and while their local chat, meeting or sub-room is open. The project TODO board opens their saved chats and offers confirmed cleanup with the 30-day or all cutoff, keeping pinned chats, protected chats, ongoing work and TODO records. Chat tools still search and read saved chats under the existing access rules. | ChatWindow, TodoBoard, ChatLink | testSidebarProjects, testFinishedTodoCleanup, testChatTools, screens |
 | ask_ai from an answering CLI reaches another kind of AI through the app's tool socket (ToolHub → PeerLink → Peer → Answerer), read only and unable to ask on; the reply goes back into the answer and shows as a card | ToolHub, the CLIs | `chat_cli.swift` `testChatThroughCLI` (fake claude/codex CLI, no answer hooks), testAskAI (whom: "a different kind first, even when…" added in C1) |

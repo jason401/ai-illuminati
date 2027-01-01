@@ -80,6 +80,8 @@ public enum RemotePage {
             "search": L("대화 검색", "Search chats"), "cancel": L("취소", "Cancel"), "results": L("검색 결과", "Results"), "noResults": L("찾은 대화가 없어요", "No chats found"),
             "copy": L("복사", "Copy"), "copied": L("복사됨", "Copied"), "copyFailed": L("복사 안 됨", "Not copied"), "share": L("공유", "Share"),
             "expand": L("펼치기 · {n}줄", "Show all · {n} lines"), "fold": L("접기", "Fold"), "textBlock": L("텍스트", "Text"), "codeBlock": L("코드", "Code"),
+            "fileReadOnly": L("읽기 전용", "Read only"), "fileClose": L("닫기", "Close"), "fileOnMac": L("이 파일은 Mac에서 확인해 주세요.", "Please check this file on the Mac."),
+            "fileGone": L("파일을 볼 수 없어요.", "The file cannot be shown."), "filePage": L("{n}쪽", "Page {n}"), "fileCut": L("파일이 커서 앞부분만 보여요.", "A large file: only its beginning is shown."),
             "noPicture": L("그림을 못 띄웠어요: ", "Could not show the picture: "), "reloadPicture": L("그림 다시 불러오기", "Load picture again"),
             "reloading": L("불러오는 중…", "Loading…"), "savePicture": L("저장", "Save"), "tapRetry": L("탭해서 다시 받기", "Tap to load again"),
             "readOnly": L("회의 기록 · 읽기 전용", "Meeting record · read only"), "queued": L("대기 중", "Waiting"), "stop": L("멈추기", "Stop"),
@@ -403,7 +405,13 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .md { width:100%; font-size:16px; line-height:1.6; overflow-wrap:anywhere; } .md p { margin:0 0 10px; } .md > :last-child { margin-bottom:0; }
 .md h1, .md h2, .md h3, .md h4 { line-height:1.3; margin:16px 0 8px; }
 .md h1 { font-size:21px; } .md h2 { font-size:19px; } .md h3 { font-size:17px; } .md h4 { font-size:16px; } .md > :first-child { margin-top:0; }
-.md a { color:var(--accent); text-decoration:none; } .md code { font:14px ui-monospace, Menlo, monospace; background:var(--fill); padding:1px 5px; border-radius:5px; }
+.md a { color:var(--accent); text-decoration:none; }
+/* A file an answer links to (RemoteFiles): its kind after the name; tapped, the read-only viewer in the sheet. */
+.md a.flink .fbadge { font:600 10px ui-monospace, Menlo, monospace; color:var(--dim); margin-left:4px; }
+#sheet .fhead { display:flex; align-items:flex-start; gap:10px; } #sheet .fhead > div { flex:1; min-width:0; }
+#sheet .fclose { border:0; background:none; color:var(--accent); font-size:16px; min-height:44px; padding:0 4px; }
+#sheet .fview { font-size:16px; line-height:1.6; overflow-wrap:anywhere; } #sheet .fview img { display:block; max-width:100%; height:auto; margin:0 auto 8px; border-radius:6px; touch-action:pinch-zoom; }
+#sheet .fview .fpage { color:var(--dim); font-size:12px; text-align:center; margin:2px 0 14px; } #sheet .fview pre { white-space:pre-wrap; font:13px ui-monospace, Menlo, monospace; } .md code { font:14px ui-monospace, Menlo, monospace; background:var(--fill); padding:1px 5px; border-radius:5px; }
 /* Fenced blocks as cards (the Mac's CodeCard): label and buttons on a head that stays under the bar while the card is on screen.
    Prose (```text) wraps in the normal font; code keeps its lines and scrolls sideways. */
 .md .code { margin:0 0 10px; border:0.5px solid var(--line); border-radius:10px; background:var(--fill); }
@@ -857,7 +865,9 @@ async function api(path, body, timeout) {
 function inline(s) {
   const codes = [];
   let out = esc(s).replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
-  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+  out = out.replace(/\[([^\]\n]*)\]\(#file:([0-9a-f]{24})(?::([A-Z0-9]{1,5}))?\)/g,
+      (_, t, id, k) => '<a href="#" class="flink" data-file="' + id + '">' + t + (k ? '<span class="fbadge">' + k + '</span>' : '') + '</a>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[\s(])(https?:\/\/[^\s<]*[^\s<.,;:!?)'"])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/__([^_\n]+)__/g, '<b>$1</b>')
     .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\*)/g, '$1<i>$2</i>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
@@ -1385,6 +1395,38 @@ $('sheet').addEventListener('toggle', e => {
   d.open ? inboxOpen.add(d.dataset.open) : inboxOpen.delete(d.dataset.open);
 }, true);
 $('sheetShade').addEventListener('click', () => sheetShow(false));
+// A file link in an answer: the Mac reads it for this chat (RemoteFiles) and the sheet shows it read only: Markdown as
+// text, a picture, a PDF's pages as pictures; other kinds are for the Mac. The chat stays where it was under the sheet.
+let fileShown = null;
+async function fileOpen(id) {
+  const room = chatId; if (!room) return;
+  const base = '/api/file/' + encodeURIComponent(room) + '/' + encodeURIComponent(id);
+  fileShown = id;
+  const head = name => '<div class="fhead"><div><h3>' + esc(name) + '</h3><div class="ssub">' + esc(S.fileReadOnly) + '</div></div>' +
+    '<button class="fclose" type="button">' + esc(S.fileClose) + '</button></div>';
+  $('sheetBody').innerHTML = head('…') + '<div class="fview"><p class="ssub">' + esc(S.reloading) + '</p></div>';
+  $('sheet').scrollTop = 0; sheetShow(true);
+  let body = '';
+  try {
+    const f = await api(base);
+    if (fileShown !== id) return;
+    if (f.kind === 'md') body = (f.cut ? '<p class="ssub">' + esc(S.fileCut) + '</p>' : '') + '<div class="md">' + markdown(f.text || '') + '</div>';
+    else if (f.kind === 'text') body = '<pre>' + esc(f.text || '') + '</pre>';
+    else if (f.kind === 'image') body = '<img src="' + esc(withKey(base + '/raw')) + '" alt="' + esc(f.name) + '">';
+    else if (f.kind === 'pdf') for (let n = 1; n <= Math.min(f.pages || 0, 60); n++) {
+      body += '<img loading="lazy" src="' + esc(withKey(base + '/raw?page=' + n)) + '" alt="' + esc(S.filePage.replace('{n}', n)) + '"><div class="fpage">' + esc(S.filePage.replace('{n}', n) + ' / ' + f.pages) + '</div>';
+    }
+    else body = '<p class="ssub">' + esc(S.fileOnMac) + '</p>';
+    $('sheetBody').innerHTML = head(f.name) + '<div class="fview">' + body + '</div>';
+  } catch (e) {
+    if (fileShown === id) $('sheetBody').innerHTML = head('') + '<div class="fview"><p class="ssub">' + esc(S.fileGone) + '</p></div>';
+  }
+}
+document.addEventListener('click', e => {
+  const link = e.target.closest('a.flink');
+  if (link) { e.preventDefault(); e.stopPropagation(); fileOpen(link.dataset.file); return; }
+  if (e.target.closest('#sheet .fclose')) { fileShown = null; sheetShow(false); }
+}, true);
 $('sheet').addEventListener('click', async e => {
   const open = e.target.closest('[data-open-chat]');
   if (open) { e.preventDefault(); sheetShow(false); jump = null; go('#c=' + encodeURIComponent(open.dataset.openChat)); return; }

@@ -20,6 +20,8 @@ enum ChatMarkdown {
         // A fenced block, drawn as a card with a Copy button. `kind`: the info string's first word, lowercased;
         // `label`: the rest (```text Email body). `closed` false: the reply ends inside it (still being written).
         case code(kind: String, label: String, body: String, closed: Bool)
+        // In a document shown in the right panel (FileViewer): a line of only local image links, drawn there.
+        case images([String])
     }
 
     // Kinds drawn as prose (normal font, wrapped) rather than code: what the user pastes into a mail or a message.
@@ -54,12 +56,23 @@ enum ChatMarkdown {
         return links.map { MissingPicture(name: (Pictures.localPath($0.path)! as NSString).lastPathComponent, why: $0.title) }
     }
 
+    // The local image links a document's line is made of (as written, maybe relative), when it holds nothing else.
+    static func localImages(_ line: String) -> [String]? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("!["), trimmed.hasSuffix(")") else { return nil }
+        let links = Pictures.fileImages(in: trimmed)
+        guard !links.isEmpty, links.allSatisfy({ Pictures.localPath($0.path) != nil }) else { return nil }
+        var rest = trimmed
+        for link in links.reversed() { rest.removeSubrange(link.range) }
+        return rest.trimmingCharacters(in: .whitespaces).isEmpty ? links.map(\.path) : nil
+    }
+
     // Whether a text has a missing-picture card (outside code fences).
     static func hasMissingPictures(_ text: String) -> Bool {
         text.contains("![") && cachedBlocks(text).contains { if case .missingPictures = $0 { return true } else { return false } }
     }
 
-    static func blocks(_ source: String) -> [Block] {
+    static func blocks(_ source: String, files: Bool = false) -> [Block] {
         let lines = source.components(separatedBy: "\n")
         var blocks: [Block] = []
         var text: [String] = []
@@ -93,6 +106,9 @@ enum ChatMarkdown {
             }
             if let found = pictureMarkers(line) {
                 flush(); blocks.append(.pictures(found.map(\.0), markers: found.map(\.1))); i += 1; continue
+            }
+            if files, let paths = localImages(line) {
+                flush(); blocks.append(.images(paths)); i += 1; continue
             }
             if let missing = missingPictures(line) {
                 flush(); blocks.append(.missingPictures(missing)); i += 1; continue
@@ -272,21 +288,25 @@ enum ChatMarkdown {
         return nil
     }
 
-    // Bold, italics, code and links; line breaks are kept.
-    static func inline(_ text: String) -> AttributedString {
-        if let cached = inlineCache.object(forKey: text as NSString) { return cached.value }
+    // Bold, italics, code and links; line breaks are kept. Links to local files (and bare paths) become file links with
+    // their kind (FileLinks.decorate); `base`: the folder of the document shown, for its relative links.
+    static func inline(_ text: String, base: URL? = nil) -> AttributedString {
+        let key = (base.map { $0.path + "\u{0}" } ?? "") + text
+        if let cached = inlineCache.object(forKey: key as NSString) { return cached.value }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let parsed = (try? AttributedString(markdown: escapingSingleTildes(text), options: options)) ?? AttributedString(text)
-        inlineCache.setObject(Parsed(parsed), forKey: text as NSString)
-        return parsed
+        let parsed = (try? AttributedString(markdown: escapingSingleTildes(FileLinks.angled(text)), options: options)) ?? AttributedString(text)
+        let decorated = FileLinks.decorate(parsed, base: base)
+        inlineCache.setObject(Parsed(decorated), forKey: key as NSString)
+        return decorated
     }
 
     // Parsed replies are kept, so redrawing or resizing a long chat does not parse every reply again.
     // Keyed by the text itself: a reply that changes (while it streams) is simply a new entry.
-    static func cachedBlocks(_ text: String) -> [Block] {
-        if let cached = blockCache.object(forKey: text as NSString) { return cached.value }
-        let parsed = blocks(text)
-        blockCache.setObject(Parsed(parsed), forKey: text as NSString)
+    static func cachedBlocks(_ text: String, files: Bool = false) -> [Block] {
+        let key = (files ? "\u{1}" : "") + text
+        if let cached = blockCache.object(forKey: key as NSString) { return cached.value }
+        let parsed = blocks(text, files: files)
+        blockCache.setObject(Parsed(parsed), forKey: key as NSString)
         return parsed
     }
 
@@ -315,25 +335,27 @@ public struct MarkdownText: View {
     var pictures: [ChatImage] = []    // the reply's pictures, drawn where their markers are
     var reload: ChatMarkdown.Reload?  // "Load again" on missing pictures (nil: no button)
     var writing = false               // still being written: an unclosed code card cannot be copied yet
+    var document: FileViewer.Place?   // a document in the right panel: its folder (relative links) and what it may show
 
     public var body: some View {
-        let blocks = ChatMarkdown.cachedBlocks(text)
+        let blocks = ChatMarkdown.cachedBlocks(text, files: document != nil)
+        let base = document?.folder
         VStack(alignment: .leading, spacing: 8) {
             ForEach(blocks.indices.map { ChatMarkdown.BlockID(offset: $0) }, id: \.self) { id in
                 switch blocks[id.offset] {
                 case .text(let body):
                     if let replyAction {
-                        SelectableAnswer(value: highlight.apply(ChatMarkdown.inline(body)), size: size, action: replyAction)
+                        SelectableAnswer(value: highlight.apply(ChatMarkdown.inline(body, base: base)), size: size, action: replyAction)
                     } else {
-                        Text(highlight.apply(ChatMarkdown.inline(body))).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(highlight.apply(ChatMarkdown.inline(body, base: base))).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 case .heading(let level, let body):
                     let points = size + CGFloat(max(0, 4 - level) * 2)
                     Group {
                         if let replyAction {
-                            SelectableAnswer(value: highlight.apply(ChatMarkdown.inline(body)), size: points, action: replyAction, heading: true)
+                            SelectableAnswer(value: highlight.apply(ChatMarkdown.inline(body, base: base)), size: points, action: replyAction, heading: true)
                         } else {
-                            Text(highlight.apply(ChatMarkdown.inline(body))).font(.system(size: points, weight: level <= 2 ? .bold : .semibold))
+                            Text(highlight.apply(ChatMarkdown.inline(body, base: base))).font(.system(size: points, weight: level <= 2 ? .bold : .semibold))
                         }
                     }
                         .padding(.top, level <= 2 ? 6 : 2)
@@ -348,6 +370,8 @@ public struct MarkdownText: View {
                     MissingPictures(missing: missing, reload: reload)
                 case .code(let kind, let label, let body, let closed):
                     CodeCard(kind: kind, label: label, code: body, ready: closed || !writing, size: size, highlight: highlight)
+                case .images(let paths):
+                    if let document { DocumentImages(paths: paths, place: document) }
                 }
             }
         }
@@ -374,14 +398,14 @@ public struct MarkdownText: View {
         Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 6) {
             GridRow {
                 ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
-                    Text(ChatMarkdown.inline(cell)).fontWeight(.semibold)
+                    Text(ChatMarkdown.inline(cell, base: document?.folder)).fontWeight(.semibold)
                 }
             }
             Divider()
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 GridRow {
                     ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                        Text(highlight.apply(ChatMarkdown.inline(cell)))
+                        Text(highlight.apply(ChatMarkdown.inline(cell, base: document?.folder)))
                     }
                 }
             }

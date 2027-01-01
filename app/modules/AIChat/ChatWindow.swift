@@ -176,7 +176,14 @@ struct ChatView<Model: ChatSettings>: View {
         .onAppear {
             let chats = discussion
             PhotoViewer.shared.chatTitle = { [weak chats] id in chats?.conversations.first { $0.id == id }?.title }
+            PhotoViewer.shared.inPanel = { [weak chats] item in if let chats { FileTabs.openPicture(item, in: chats) } }
         }
+        // A link to a local file (in an answer, a note or a document on the right) opens it on the right; web links as before.
+        .environment(\.openURL, OpenURLAction { [discussion] url in
+            guard url.isFileURL else { return .systemAction }
+            FileTabs.open(url.path, in: discussion)
+            return .handled
+        })
         .environment(\.answersAvailable, answersAvailable)
         .onChange(of: answersAvailable) { available in
             if !available { discussion.navigation.answersPanel = nil; discussion.navigation.diffPanel = nil }
@@ -242,6 +249,8 @@ struct ChatView<Model: ChatSettings>: View {
         case .todos: if let project = ChatPanelVisibility.todoProject(discussion) { ChatApp.screens.todoPanel(discussion, project) }
         case .mac: if let device = ChatPanelVisibility.shownMac { MacPanel(device: device, sync: sync) }
         case .activity: ChatApp.screens.activityPanel?(discussion)
+        case .files: ChatFilesPanel(discussion: discussion, folder: FileAccess.folder(discussion.current))
+        case .file(let file): FileViewer(discussion: discussion, tab: file).id(file)
         }
     }
 

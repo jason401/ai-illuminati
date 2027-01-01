@@ -181,8 +181,19 @@ struct SelectableAnswer: NSViewRepresentable {
     let action: ReplyAction
     var heading = false
     var code = false
+    func makeCoordinator() -> Links { Links() }
+    // A click on a link goes where SwiftUI's Text sends it (the chat window's openURL: files to the right panel).
+    final class Links: NSObject, NSTextViewDelegate {
+        var open: OpenURLAction?
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard let open, let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
+            open(url); return true
+        }
+    }
     func makeNSView(context: Context) -> QuoteTextView {
         let view = QuoteTextView()
+        view.delegate = context.coordinator
+        view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
         view.isEditable = false; view.isSelectable = true; view.drawsBackground = false
         view.textContainerInset = .zero; view.textContainer?.lineFragmentPadding = 0
         view.isHorizontallyResizable = false; view.isVerticallyResizable = true
@@ -191,6 +202,7 @@ struct SelectableAnswer: NSViewRepresentable {
     }
     func updateNSView(_ view: QuoteTextView, context: Context) {
         view.reply = action
+        context.coordinator.open = context.environment.openURL
         let text = NSMutableAttributedString(attributedString: NSAttributedString(value))
         let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = code ? 2 : 5
         let range = NSRange(location: 0, length: text.length)
@@ -200,6 +212,11 @@ struct SelectableAnswer: NSViewRepresentable {
             var font = code || flags.contains(.code) ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular) : NSFont.systemFont(ofSize: size)
             if heading || flags.contains(.stronglyEmphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
             if flags.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+            // A file link's kind tag (FileLinks.decorate): small, after the name.
+            if flags.contains(.code), (text.attribute(.link, at: run.location, effectiveRange: nil) as? URL)?.isFileURL == true,
+               text.attributedSubstring(from: run).string.hasPrefix("\u{00A0}") {
+                font = NSFont.monospacedSystemFont(ofSize: max(8, size * 0.68), weight: .semibold)
+            }
             text.addAttribute(.font, value: font, range: run)
         }
         if view.attributedString() != text { view.textStorage?.setAttributedString(text) }

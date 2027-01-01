@@ -348,12 +348,15 @@ final class PhotoViewer: ObservableObject {
     let editor = PhotoEditor()
     // The chat a picture belongs to, for its saved file name (set by the chat window).
     var chatTitle: (UUID) -> String? = { _ in nil }
+    // "패널에서 보기": the picture as a tab of the chat's right panel (set by the chat window).
+    var inPanel: ((ChatImage) -> Void)?
 
     func show(_ item: ChatImage) { image = image?.id == item.id ? nil : item }
 
     // Preview, Finder and Save stay one right-click away.
     // The viewer passes its own Save, which saves the edit.
     @ViewBuilder static func menu(_ item: ChatImage, save: (() -> Void)? = nil) -> some View {
+        if let inPanel = shared.inPanel { Button(L("패널에서 보기", "View in panel")) { inPanel(item) } }
         Button(L("미리보기에서 열기", "Open in Preview")) { NSWorkspace.shared.open(item.url) }
         Button(L("Finder에서 보기", "Show in Finder")) { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
         Button(L("저장…", "Save…")) { if let save { save() } else { Self.save(item) } }

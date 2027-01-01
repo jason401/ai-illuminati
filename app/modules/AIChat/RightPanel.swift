@@ -8,8 +8,12 @@ import AIProjects
 // rail with one icon per tab. Its tabs and their order live in ChatNavigation (kept while the window is open); what each
 // tab shows stays where it was (the chat's notes, its answer, its diff, the inbox, a project's TODOs, another Mac, the
 // assistant's activity). The panel never covers the chat: PanelLayout decides what sits beside it.
-enum PanelTab: Hashable, CaseIterable {
+enum PanelTab: Hashable {
     case notes, inbox, answers, diff, todos, mac, activity
+    // The chat's folder (its Files list) and each file opened from a link (FileLinks.swift), one tab per file.
+    case files, file(FileTab)
+
+    static let fixed: [PanelTab] = [.notes, .inbox, .answers, .diff, .todos, .mac, .activity, .files]
 
     var title: String {
         switch self {
@@ -20,6 +24,8 @@ enum PanelTab: Hashable, CaseIterable {
         case .todos: return L("할 일", "TODOs")
         case .mac: return L("다른 Mac", "Other Mac")
         case .activity: return L("활동", "Activity")
+        case .files: return L("파일", "Files")
+        case .file(let tab): return tab.name
         }
     }
     var icon: String {
@@ -31,6 +37,8 @@ enum PanelTab: Hashable, CaseIterable {
         case .todos: return "checklist"
         case .mac: return "desktopcomputer"
         case .activity: return "clock"
+        case .files: return "folder"
+        case .file(let tab): return FileLinks.Kind(tab.path).icon
         }
     }
 }
@@ -95,7 +103,7 @@ enum RightPanel {
     // project TODOs), Project info's TODOs, the assistant's activity, and the window's (inbox, another Mac) everywhere.
     static func tabs(_ d: Discussion) -> [PanelTab] {
         let nav = d.navigation
-        let here = PanelTab.allCases.filter { shows($0, d) }
+        let here = (PanelTab.fixed + nav.fileTabs.map(PanelTab.file)).filter { shows($0, d) }
         return nav.panelOrder.filter(here.contains) + here.filter { !nav.panelOrder.contains($0) }
     }
 
@@ -109,6 +117,8 @@ enum RightPanel {
         case .todos: return ChatPanelVisibility.todoProject(d) != nil
         case .mac: return ChatPanelVisibility.shownMac != nil
         case .activity: return d.viewingAssistant && nav.activityShown && ChatApp.screens.activityPanel != nil
+        case .files: return d.showingChat && nav.filesRooms.contains(d.currentID)
+        case .file(let tab): return d.showingChat && tab.room == d.currentID && nav.fileTabs.contains(tab)
         }
     }
 
@@ -130,6 +140,9 @@ enum RightPanel {
         var list = tabs(d)
         if d.showingChat && !list.contains(.notes) { list.insert(.notes, at: 0) }
         if !list.contains(.inbox) { list.insert(.inbox, at: min(1, list.count)) }
+        // Many files: the latest six have an icon; the strip (and the Files list) has the rest.
+        let files = list.filter { if case .file = $0 { return true } else { return false } }
+        if files.count > 6 { list.removeAll { files.dropLast(6).contains($0) } }
         return list
     }
 }
@@ -211,12 +224,15 @@ struct PanelTabStrip: View {
         return HStack(spacing: 4) {
             Button(action: { discussion.openTab(tab) }) {
                 HStack(spacing: 5) {
+                    if case .file = tab { Image(systemName: tab.icon).font(.system(size: 10)) }
                     Text(PanelTabs.title(tab, discussion)).font(.system(size: 12, weight: selected ? .semibold : .regular)).lineLimit(1)
+                        .truncationMode(.middle)
                     PanelBadge(tab: tab, discussion: discussion)
                 }
                 .frame(maxWidth: 160).padding(.vertical, 8).contentShape(Rectangle())
             }
             .buttonStyle(.plainHit).foregroundColor(selected ? .primary : .secondary)
+            .help({ if case .file(let file) = tab { return file.path } else { return "" } }())
             .accessibilityAddTraits(selected ? .isSelected : [])
             Button(action: { discussion.closeTab(tab) }) { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).frame(width: 16, height: 16) }
                 .buttonStyle(.plainHit).foregroundColor(.secondary)
@@ -259,6 +275,7 @@ struct PanelAddMenu: View {
     var body: some View {
         Menu {
             if discussion.showingChat { Button(PanelTab.notes.title) { discussion.openTab(.notes) } }
+            if discussion.showingChat { Button(PanelTab.files.title) { discussion.openTab(.files) } }
             Button(PanelTab.inbox.title) { discussion.openTab(.inbox) }
             if PanelAddMenu.todoProject(discussion) != nil { Button(PanelTab.todos.title) { discussion.openTab(.todos) } }
             if discussion.viewingAssistant && ChatApp.screens.activityPanel != nil { Button(PanelTab.activity.title) { discussion.openTab(.activity) } }

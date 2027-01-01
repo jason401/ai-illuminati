@@ -115,8 +115,9 @@ struct TurnView: View, Equatable {
         return text
     }
 
-    // A collaboration result, the final deliverable or a changed file, in its own app (screen work, not the run's).
-    private func openArtifact(_ path: String) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+    // A collaboration result, the final deliverable or a changed file: on the right as a tab (FileLinks), or asked
+    // first when it is outside the chat's folders (screen work, not the run's).
+    private func openArtifact(_ path: String) { FileTabs.open(path, in: discussion) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -474,6 +475,8 @@ struct TurnView: View, Equatable {
                 .font(.callout)
             }
             if turn.mode == 0, let changes = turn.workspaceChanges {
+                let saved = FilesChip.saved(changes, folder: chatFolder)
+                if !saved.isEmpty { FilesChip(count: saved.count) { discussion.openTab(.files) } }
                 changesView(changes, title: L("이 대화 폴더의 파일 \(changes.count)개", "\(changes.count) files in this chat's folder"))
                     .font(.callout)
             }

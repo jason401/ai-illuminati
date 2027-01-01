@@ -1,5 +1,7 @@
 import Cocoa
+import PDFKit
 import SwiftUI
+import WebKit
 import AIChatRecords
 import AIRemote
 import AILocalization
@@ -412,6 +414,7 @@ import AIWorkspace
         if CommandLine.arguments.contains("--toolbar") { return try toolbar(chat: chat, model: model, output: output) }
         if CommandLine.arguments.contains("--fullscreen") { return try fullScreen(chat: chat, model: model, output: output) }
         if CommandLine.arguments.contains("--right-panel") { return try rightPanel(chat: chat, model: model, output: output) }
+        if CommandLine.arguments.contains("--file-links") { return try fileLinks(chat: chat, model: model, output: output) }
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             let host = NSHostingController(rootView: ChatView(discussion: chat, model: model).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
             host.sizingOptions = []
@@ -890,6 +893,196 @@ import AIWorkspace
         window.orderOut(nil)
         precondition(shown, "full screen keeps the toolbar and the sidebar button shown")
         print("PASS: full screen keeps the toolbar and its sidebar button")
+    }
+
+    // File links (render_chat.sh --file-links): an answer naming a project Markdown file, a PDF, a picture and a table saved
+    // in the chat's folder; each opens as its own tab of the right panel, the chat's Files list, the rail, and the phone's
+    // read-only sheet. Fixture files in the test home only.
+    private static func fileLinks(chat: Discussion, model: AppModel, output: URL) throws {
+        setvbuf(stdout, nil, _IONBF, 0)
+        NSApp.setActivationPolicy(.accessory)
+        let fm = FileManager.default
+        var room = Conversation()
+        room.title = L("유지보수 로드맵 정리", "Maintenance roadmap")
+        let project = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("Projects/AI Illuminati")
+        try fm.createDirectory(at: project.appendingPathComponent("docs/images"), withIntermediateDirectories: true)
+        let repo = ProjectBinding(root: project.path, common: project.path + "/.git", remote: "origin", remoteURL: "")
+        room.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: project.path, directory: true, writable: true)], project: repo)
+        let files = ChatFolders.folder(room.id)
+        try fm.createDirectory(at: files.appendingPathComponent("data"), withIntermediateDirectories: true)
+        let chart = Pictures.render(svg: """
+            <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 640 360'><rect width='640' height='360' fill='#1f2530'/>
+            <g fill='#4f8df7'><rect x='70' y='180' width='60' height='140'/><rect x='170' y='120' width='60' height='200'/><rect x='270' y='150' width='60' height='170'/>
+            <rect x='370' y='80' width='60' height='240'/><rect x='470' y='60' width='60' height='260'/></g>
+            <line x1='50' y1='320' x2='590' y2='320' stroke='#8a93a6' stroke-width='2'/>
+            <text x='320' y='40' fill='#e6e9ef' font-size='24' text-anchor='middle' font-family='Helvetica'>Weekly tests (min)</text></svg>
+            """)!
+        let roadmap = project.appendingPathComponent("docs/MAINTENANCE_ROADMAP.md")
+        try L("""
+            # 유지보수 로드맵
+
+            AIChat 정리 다음 단계와 확인할 일을 모아 둔 문서야. 자세한 구조는 [내부 구조 계획](AICHAT_INTERNAL_PLAN.md)을 봐.
+
+            ## 이번 분기
+            - [x] 오른쪽 패널을 탭 하나로 통합
+            - [ ] 채팅 속 파일 링크를 패널에서 열기
+            - [ ] 테스트 시간 줄이기
+
+            | 단계 | 담당 | 상태 |
+            |---|---|---|
+            | 1. 링크 인식 | Claude | 완료 |
+            | 2. 파일 뷰어 | Claude | 진행 중 |
+            | 3. iPhone 시트 | ChatGPT | 대기 |
+
+            ![주간 테스트 시간](images/tests.png)
+
+            ```zsh
+            zsh tools/tests/run_mode2.sh --affected app/modules/AIChat/FileLinks.swift
+            ```
+            """, """
+            # Maintenance roadmap
+
+            Next steps after the AIChat cleanup. See [the internal plan](AICHAT_INTERNAL_PLAN.md) for the structure.
+
+            ## This quarter
+            - [x] One right panel with tabs
+            - [ ] Open file links from the chat in the panel
+            - [ ] Shorter test runs
+
+            | Step | Owner | State |
+            |---|---|---|
+            | 1. Links | Claude | done |
+            | 2. Viewer | Claude | working |
+            | 3. iPhone sheet | ChatGPT | waiting |
+
+            ![Weekly test time](images/tests.png)
+
+            ```zsh
+            zsh tools/tests/run_mode2.sh --affected app/modules/AIChat/FileLinks.swift
+            ```
+            """).write(to: roadmap, atomically: true, encoding: .utf8)
+        try chart.write(to: project.appendingPathComponent("docs/images/tests.png"))
+        try "# Internal plan\n".write(to: project.appendingPathComponent("docs/AICHAT_INTERNAL_PLAN.md"), atomically: true, encoding: .utf8)
+        // A two-page PDF drawn from text.
+        let report = files.appendingPathComponent(L("주간 보고서.pdf", "Weekly report.pdf"))
+        let page = NSTextView(frame: NSRect(x: 0, y: 0, width: 612, height: 792))
+        page.textContainerInset = NSSize(width: 54, height: 60)
+        page.string = L("주간 보고서\n\n1. 파일 링크\n답변 속 링크를 누르면 오른쪽 패널에 탭으로 열린다.\n\n2. 파일 뷰어\nMarkdown, 이미지, PDF, HTML, 코드, CSV.\n\n3. 안전\n채팅 폴더와 프로젝트 폴더 안의 파일만 앱 안에서 연다.",
+                        "Weekly report\n\n1. File links\nA link in an answer opens as a tab of the right panel.\n\n2. Viewer\nMarkdown, pictures, PDF, HTML, code, CSV.\n\n3. Safety\nOnly files in the chat's and project's folders open in the app.")
+        page.font = .systemFont(ofSize: 18); page.backgroundColor = .white; page.textColor = .black
+        let pdf = PDFDocument(data: page.dataWithPDF(inside: page.bounds))!
+        pdf.insert(PDFPage(image: NSImage(data: chart)!)!, at: 1)
+        pdf.write(to: report)
+        let picture = files.appendingPathComponent("schedule.png")
+        try chart.write(to: picture)
+        let table = files.appendingPathComponent("data/tests.csv")
+        try "run,stage,minutes,note\n1,modules,2.1,\"cached, warm\"\n2,app tests,11.4,\n3,screens,3.2,\"offscreen\"\n4,total,16.7,=SUM(C2:C4)\n"
+            .write(to: table, atomically: true, encoding: .utf8)
+        try "# meeting\n".write(to: files.appendingPathComponent(L("회의록.md", "minutes.md")), atomically: true, encoding: .utf8)
+        var turn = ChatTurn(question: L("유지보수 로드맵하고 이번 주 보고서 정리해 줘", "Sum up the maintenance roadmap and this week's report"))
+        turn.mode = 0
+        turn.finalBy = "Claude"
+        turn.final = L("""
+            정리했어. 로드맵은 프로젝트 문서에 있고, 보고서와 그림은 이 채팅 폴더에 저장했어.
+
+            - [유지보수 로드맵](<\(roadmap.path)>): 이번 분기 할 일과 담당
+            - [주간 보고서](<\(report.path)>): 2쪽, 테스트 시간 그래프 포함
+            - 일정 그림: \(picture.path)
+            - [테스트 시간 표](<\(table.path)>)
+            """, """
+            Done. The roadmap is in the project's docs; the report and the chart are saved in this chat's folder.
+
+            - [Maintenance roadmap](<\(roadmap.path)>): this quarter's work and owners
+            - [Weekly report](<\(report.path)>): 2 pages, with the test time chart
+            - Schedule chart: \(picture.path)
+            - [Test time table](<\(table.path)>)
+            """)
+        turn.workspaceChanges = [report, picture, table].map { WorkspaceChange(path: $0.path, kind: "created") }
+        turn.answeredAt = Date()
+        room.turns = [turn]
+        chat.conversations = [room]; chat.currentID = room.id
+        ChatNotes.shared.open(room.id); ChatNotes.shared.text = L("- 로드맵 검토", "- Review the roadmap")
+        SidebarPin.shared.pinned = false
+        PanelWidth.shared.drag(to: 620, widest: 760)
+        let window = chatWindow(chat, model, .darkAqua)
+        window.setContentSize(NSSize(width: 1360, height: 820))
+        settle(window, 0.6)
+        // Drawn afresh at this width, as opening the chat does: a one-turn fixture shown first at another width kept its
+        // answer's rows where they were (also without any file link; not from this scene's code).
+        chat.navigation.showLatestTurns()
+        func shot(_ name: String, _ tab: PanelTab?) throws {
+            settle(window, 1.2)
+            if let tab { precondition(RightPanel.shown(chat) && RightPanel.front(chat, in: RightPanel.tabs(chat)) == tab, "\(name): \(String(describing: RightPanel.front(chat, in: RightPanel.tabs(chat))))") }
+            // Through the layers: cacheDisplay drew the transcript's text views at their old places after the width changed.
+            let root = window.contentView!.superview!
+            root.wantsLayer = true
+            let scale = window.backingScaleFactor
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(root.bounds.width * scale), pixelsHigh: Int(root.bounds.height * scale),
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let context = NSGraphicsContext(bitmapImageRep: rep)!.cgContext
+            context.scaleBy(x: scale, y: scale)
+            root.layer!.render(in: context)
+            try rep.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("file-link-impl-\(name).png"))
+            print("file-link-impl-\(name).png")
+        }
+        func tab(_ url: URL) -> PanelTab { .file(FileTab(room: room.id, path: FileAccess.realPath(url.path)!)) }
+        // The answer's links, as the transcript parses them: four files with their kinds.
+        let found = FileLinks.paths(in: turn.final!)
+        precondition(found.count == 4 && found.allSatisfy { fm.fileExists(atPath: $0) }, "the answer links four files: \(found)")
+        FileTabs.open(roadmap.path, in: chat); try shot("01-markdown", tab(roadmap))
+        FileTabs.open(report.path, in: chat); try shot("02-pdf", tab(report))
+        FileTabs.open(picture.path, in: chat); try shot("03-image", tab(picture))
+        FileTabs.open(table.path, in: chat); try shot("04-csv", tab(table))
+        chat.openTab(.files); try shot("05-files", .files)
+        precondition(RightPanel.tabs(chat).filter { if case .file = $0 { return true } else { return false } }.count == 4, "one tab per file")
+        chat.navigation.panelExpanded = false; try shot("06-rail", nil)
+        precondition(!RightPanel.shown(chat) && RightPanel.railTabs(chat).count >= 6, "folded, the tabs stay as rail icons")
+        window.orderOut(nil); window.contentView = nil
+        try phoneFileSheet(chat, room: room, roadmap: roadmap, output: output)
+        print("PASS: file links open as right-panel tabs (Markdown, PDF, picture, CSV), the Files list, the rail and the phone sheet")
+    }
+
+    // The phone page's file sheet over the chat list, in dark mode, with the Mac's answer for the roadmap's id.
+    private static func phoneFileSheet(_ chat: Discussion, room: Conversation, roadmap: URL, output: URL) throws {
+        let text = RemoteFiles.phoneText("[r](<\(roadmap.path)>)", room: room.id, access: room)
+        guard let id = text.range(of: #"[0-9a-f]{24}"#, options: .regularExpression).map({ String(text[$0]) }),
+              let info = RemoteFiles.info(chat, room: room.id, id: id) else { throw NSError(domain: "render", code: 2) }
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: info), as: UTF8.self)
+        let html = String(decoding: RemotePage.html(), as: UTF8.self).replacingOccurrences(of: "route();\n</script>", with: """
+            // The snapshot's window is hidden, so the sheet's slide would not finish: shown without it.
+            document.head.insertAdjacentHTML('beforeend', '<style>#sheet, #sheetShade { transition: none !important; }</style>');
+            try {
+              api = async () => (\(json));
+              chatId = '\(room.id.uuidString)';
+              fileOpen('\(id)');
+            } catch (e) { document.title = 'ERR ' + e; }
+            </script>
+            """)
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.addUserScript(WKUserScript(source: "Object.defineProperty(window, 'localStorage', {value: {getItem: () => null, setItem: () => {}, removeItem: () => {}}});",
+                                                                injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        view.appearance = NSAppearance(named: .darkAqua)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = view; window.alphaValue = 0; window.orderFront(nil)
+        view.loadHTMLString(html, baseURL: nil)
+        var image: NSImage?
+        let end = Date().addingTimeInterval(3)
+        while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        var shown: Any?
+        view.evaluateJavaScript("document.body.classList.contains('sheet') && !!document.querySelector('#sheet .fview .md h1')") { result, _ in shown = result }
+        while shown == nil && Date() < end.addingTimeInterval(3) { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        precondition(shown as? Bool == true, "the phone sheet shows the Markdown file: \(String(describing: shown))")
+        view.takeSnapshot(with: nil) { got, _ in image = got }
+        let deadline = Date().addingTimeInterval(5)
+        while image == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        guard let image, let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "render", code: 3, userInfo: [NSLocalizedDescriptionKey: "no phone snapshot"])
+        }
+        try png.write(to: output.appendingPathComponent("file-link-impl-07-iphone.png"))
+        window.orderOut(nil)
+        print("file-link-impl-07-iphone.png")
     }
 
     private static func chatWindow(_ chat: Discussion, _ model: AppModel, _ appearance: NSAppearance.Name) -> ChatDragWindow {

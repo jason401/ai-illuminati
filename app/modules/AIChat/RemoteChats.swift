@@ -518,8 +518,13 @@ public enum RemoteChats {
             if answers.isEmpty, last, working {
                 answers.append(["name": turn.partialBy ?? (turn.status.isEmpty ? "AI" : turn.status), "text": "", "waiting": true])
             }
+            // Local file links: an id the page asks /api/file with, never the Mac's path (RemoteFiles).
+            answers = answers.map { answer in
+                guard let text = answer["text"] as? String else { return answer }
+                return answer.merging(["text": RemoteFiles.phoneText(text, room: room, access: chat)]) { $1 }
+            }
             let order = turn.answerOrder ?? []
-            let summary = turn.mode == 0 && order.count > 1 ? turn.digest : nil
+            let summary = (turn.mode == 0 && order.count > 1 ? turn.digest : nil).map { RemoteFiles.phoneText($0, room: room, access: chat) }
             if summary == nil, let error = turn.error {
                 if answers.isEmpty { answers.append(["name": "AI", "text": ""]) }
                 answers[answers.count - 1]["error"] = error
@@ -680,7 +685,7 @@ public enum RemoteChats {
         let moreMarker = "\n… (" + L("더 있음", "more") + ")"
         let posts: [[String: Any]] = slice.map { post in
             let cut = postID == nil && post.text.count > Self.openRoomPostLimit
-            let text = cut ? String(post.text.prefix(Self.openRoomPostLimit)) + moreMarker : post.text
+            let text = RemoteFiles.phoneText(cut ? String(post.text.prefix(Self.openRoomPostLimit)) + moreMarker : post.text, room: coordinator, access: target)
             var row: [String: Any] = ["id": post.id, "kind": post.kind.rawValue, "by": post.by, "text": text,
                                       "time": ChatTime.stamp(post.at)]
             row["answer"] = AnswerSource.post(post, in: target.id)?.remote

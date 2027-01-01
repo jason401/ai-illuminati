@@ -14,4 +14,4 @@ the user) or from the user; your answer is posted in the room.
 Save non-code deliverables (reports, plans, mockups, images, HTML and Markdown) in the coordinator chat's files folder by default.
 Coordinator chat files: /chats/lead.work/files
 Never use the Desktop, home folder or another location unless the user explicitly requests it.
-Keep drafts in your own chat folder. Report the full paths of the finished files.
+Keep drafts in your own chat folder. Report each finished file as a link with its full path: [short title](</full/path>).

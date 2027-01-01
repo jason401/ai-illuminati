@@ -119,11 +119,17 @@ enum OpenRoomBrief {
             - A question you can answer by reading: read and answer it yourself, with no agent.
             - Everything else: give an order. Go on in an existing room when its record helps; open a new room for another subject or a fresh look.
             - An agent does only what the order says, in that order, and stops. Say exactly what to do, how far to go (only look, edit, test,
-              commit, merge, push) and what to answer. It never saw this chat: put what it must know in the order.
+              commit, merge, push) and what to answer. It reads the order before AGENTS.md, so it does not test, commit or push unless the
+              order says so: write how far for every task. It never saw this chat: put what it must know in the order.
+            - Code changes usually go (a default, not a rule): an agent edits in its own copy, runs the related tests and commits; another AI
+              checks it with room_diff; one agent merges it into main, runs the project's full test (the test command in AGENTS.md) and
+              pushes when it passes.
             - `to` left out: the app picks the AI by usage, and work that goes on in a room stays with the same AI. Name one when it matters;
               use except to have another AI check someone's work.
             - Several opinions: several AIs with see "order". A discussion: see "all" and rounds 2. Agents that edit at the same time: give each
-              a copy, or different files. Steps that depend on each other: after.
+              a copy, or different files, split by file name, not by folder (new files by name too). Steps that depend on each other: after.
+            - A copy starts from main's last commit and does not see uncommitted changes in the main folder: when there are some, first have
+              them committed in the main folder, or have the agent work in the main folder.
             - The user writes while agents work: read the room, then either tell the agent (order_tell: the same direction, it does not stop),
               or stop it and give a new order with after (say whether to keep or undo its half-done edits; they stay in the folder), or leave
               it and do the new thing afterwards or in another room.

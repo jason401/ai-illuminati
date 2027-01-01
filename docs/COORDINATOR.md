@@ -1,8 +1,8 @@
 # Project coordinator
 
 A project's coordinator is one continuing chat that tracks independent work items in a project ledger, hands steps to agent chats (each in its own work tree),
-reads what the agent did (checked again with Git) and changes the plan from it. Settings ▸ Collaboration ▸ Coordinator
-(`coordinatorEnabled`, off by default); off, the app works as before. Built in stages; this file grows with them.
+reads what the agent did (checked again with Git) and changes the plan from it. Always on (2026-12-31): the Settings switch
+is gone and a saved `coordinatorEnabled` false is ignored. Built in stages; this file grows with them.
 
 ## Stage 1: one place for a turn's run rules
 `app/modules/AIChat/RunPolicy.swift`. A turn's kind (`TurnOrigin`: user, goal going on, TODO, sub-room, coordinator's agent,
@@ -48,10 +48,9 @@ run, then starts a work turn with the brief and `agentNote`; a refused start lea
 keeps two answering places for the user's chats. The turn's end is passed on by `RunScheduler.runFinished` after the
 place is free and before the queue starts the next message (`ActiveRun.coordinatorRun`, set right after launch).
 
-## Stage 3: the coordinator chat and one round (behind the switch)
+## Stage 3: the coordinator chat and one round
 - `Conversation.coordinatorOf` (the project's groupKey) marks the project's one coordinator chat; `Discussion.openCoordinator`
   opens it or makes it in full auto with an empty ledger (a ledger left from a deleted coordinator chat moves to the new one).
-  Off, it answers like any project chat (`RunFacts.coordinatorChat` needs the switch).
 - Its every turn reads only: `startTurn` answers it as one AI's view (`forced: .one` → the opinion view: no project run, lock,
   backup or Git writes) and gives it `CoordinatorBrief.prompt` (role, each item’s goal, completion criteria and steps, the last 10 decisions,
   the events it has not seen, the rules) instead of the opinion note. The app marks displayed events seen.
@@ -62,7 +61,7 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   apply across items. The agent receives only its item's goal. To cancel an item in a user turn, provide item,
   drop_item=true and why. Resolve running and review steps first. The cancelled item moves to history without a
   test or push. Existing commits and work trees stay intact.
-- `CoordinatorLink` (AIProjects, listed by ToolHub) gives that chat, on its open turn, as a member, with the switch on:
+- `CoordinatorLink` (AIProjects, listed by ToolHub) gives that chat, on its open turn, as a member:
   `ledger_read`, `plan_update` (why required; goal and done-when only in a turn the user's message began, decided `by: user`;
   title/brief/scope/review only for planned or failed steps; `state: done|planned` only from review, done only with a commit
   after the base and nothing outside the scope), `dispatch` (planned or failed, fewer than 2 attempts, no overlap with running or unmerged review steps,
@@ -82,7 +81,7 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   running step is registered again (still answering), settled from its last answer (ended meanwhile) or lost (failed, not
   counted), then the coordinator is woken once.
 
-## Stage 4: the push gate, the plan panel and the switch (v1)
+## Stage 4: the push gate and the plan panel (v1)
 - `ProjectCommands` (AIProjects): `prepare` reads a registered command and the bytes of `.ai-illuminati.json` and stamps the
   work tree, the caller approves, `run` checks both again and runs it one at a time per repository. project_run uses it
   unchanged in behavior.
@@ -105,10 +104,10 @@ place is free and before the queue starts the next message (`ActiveRun.coordinat
   look up the final state in active steps and then retained history. CoordinatorBrief.eventLabel gives the
   scheduler and prompt the same item and step labels.
   Preview with CHAT_COORDINATOR_OPEN=1 and tools/tests/render_chat.sh <out> --coordinator.
-- Settings ▸ AIs working together ▸ "Coordinator (experimental)". On, the project folder's menu has "Open Coordinator"
+- Always on (no Settings switch since 2026-12-31): the project folder's menu has "Open Coordinator"
   (`Discussion.openCoordinator`). The coordinator chat is first in its project with its own icon; its agent chats are attached
   like sub-rooms (`meetingOf` with `coordinatorAgent`): listed under it with their step's state, read only for the user,
-  deleted with it. Off: no panel, no tools, no wakes; agent turns already running finish; the ledger files stay.
+  deleted with it.
 
 ## Stage 5: steps in their own work trees, at the same time
 - `dispatch` makes the step its own work tree (`SubWork.create`, split `co-<coordinator chat>-<step>`, branch
@@ -196,9 +195,8 @@ for the same project adopts the retained plan in a paused state. Check the retai
   rechecks interrupted work. It cannot reconstruct an arbitrary edit that never reached disk. Preserve the
   ledger folder before manually restoring a corrupt file. A ledger with an unknown version or project is rejected.
   A malformed one is quarantined under ledger.broken-*.json. The Markdown rendering is only a convenience copy.
-- Stop project work pauses the plan, cancels current agent runs and signals a pending ship. Turning the feature off
-  leaves running agents to finish and cancels pending ships. If the active project, permission or destination changes,
-  the gate refuses to push. A separate Git push URL requires manual reconciliation. Cancellation cannot recall a
+- Stop project work pauses the plan, cancels current agent runs and signals a pending ship. If the active project,
+  permission or destination changes, the gate refuses to push. A separate Git push URL requires manual reconciliation. Cancellation cannot recall a
   push already accepted by a server.
 - A merge or ship in progress is written to pendingOperation. After an interruption, inspect git status,
   git log, git worktree list and the remote branch before acknowledging the operation. If a merge is unfinished,

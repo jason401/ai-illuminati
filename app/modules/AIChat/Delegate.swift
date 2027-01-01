@@ -218,10 +218,9 @@ extension SubRoomLink {
 // the main room's tools (one level only).
 public final class DelegateLink: ToolProvider {
     public static let shared = DelegateLink()
-    // Settings ▸ Chat ▸ "Split into sub-rooms" (experimental, off by default): off, a main room gets no delegate tools
-    // or note. Sub-rooms of a split already made keep theirs, so it can finish.
+    // Always on: the old Settings switch is gone and a saved false is ignored. The key stays for the public API.
     public static let enabledKey = "subRoomsEnabled"
-    public static var enabled: Bool { UserDefaults.app.bool(forKey: enabledKey) }
+    public static var enabled: Bool { true }
     static let maxWait = 300
     weak var host: Discussion?
     private let lock = NSLock()

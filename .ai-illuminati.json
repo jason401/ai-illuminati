@@ -1,6 +1,8 @@
 {
   "version": 1,
   "commands": {
+    "test-only-run-conditions-golden": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testRunConditions", "AI_ILLUMINATI_WRITE_GOLDEN=tools/tests/run_conditions.golden", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "test-only-solo-prompts-golden": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testSoloPrompts", "AI_ILLUMINATI_WRITE_SOLO_GOLDEN=tools/tests/solo_prompts.golden", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-quick": {"executable": "/usr/bin/python3", "args": ["-B", "tools/tests/pre_review.py"]},
     "test": {"executable": "/bin/zsh", "args": ["tools/tests/run_mode2.sh"]},
     "test-mlx-pair": {"executable": "/usr/bin/python3", "args": ["-B", "tools/tests/test_mlx_cluster.py", "-v", "ClusterTests.test_channel_refuses_what_is_not_signed_allowed_and_fresh", "ClusterTests.test_pair_and_run_two_macs_over_the_cable"]},

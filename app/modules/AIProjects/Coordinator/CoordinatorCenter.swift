@@ -2,18 +2,18 @@ import Foundation
 import Combine
 
 // A project's coordinator (docs/COORDINATOR.md): one chat that keeps the project's plan (the ledger), hands one step at a
-// time to an agent chat and re-plans from its report. Off by default; off, the app works as before.
+// time to an agent chat and re-plans from its report. Always on.
 // This keeps which agent turn belongs to which coordinator run (so AIChat's RunPolicy knows an agent's turn), the
 // ledgers by project, and tells the scheduler (stage 3) when an agent's turn ended.
 public final class CoordinatorCenter: ObservableObject {
     public static let shared = CoordinatorCenter()
 
-    // Settings ▸ Collaboration ▸ "Coordinator (experimental)" (Settings.swift writes the key).
+    // Always on: the old Settings switch is gone and a saved false is ignored. The key stays for the public API.
     public static let enabledKey = "coordinatorEnabled"
-    public static var enabled: Bool { UserDefaults.app.bool(forKey: enabledKey) }
+    public static var enabled: Bool { true }
 
     // Settings ▸ Collaboration ▸ "Blank rooms (experimental)" (docs/OPEN_ROOM_PLAN.md): the coordinator gives orders in blank
-    // rooms (AIChat OpenRooms) instead of handing out the ledger's steps. Off by default; needs the coordinator on.
+    // rooms (AIChat OpenRooms) instead of handing out the ledger's steps. Off by default.
     public static let openRoomsKey = "openRoomsEnabled"
     public static var openRooms: Bool { enabled && UserDefaults.app.bool(forKey: openRoomsKey) }
 

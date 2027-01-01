@@ -1249,7 +1249,7 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   has, pushing the main folder's branch, and copies while main has uncommitted changes. AIChatRecords `RoomLog`/`RoomPost`: a blank room's
   record, written and shown by AIChat. AIChat `OpenRoomTools`: ToolHub (App) lists it.
 - `ProjectRun.coordinatorRun` and `CoordinatorCenter` (`shared`, `enabledKey`, `enabled`) (2026-12-30, docs/COORDINATOR.md stage 1): AIChat's
-  RunPolicy marks a coordinator's agent run so GitLink leaves out its remote tools; Settings (App) writes the off-by-default switch.
+  RunPolicy marks a coordinator's agent run so GitLink leaves out its remote tools; `enabled` is always true since 2026-12-31 (the Settings switch is gone, the key stays).
   Stage 2: `CoordinatorCenter` `Running`, `register`/`run(room:)`/`registered`/`cancel`/`finished(room:run:)` (AIChat registers an agent's
   turn, RunPolicy reads it, RunScheduler tells its end), `onFinished`, `chats`, `ledgers` (published for the plan panel), `store(project:)`;
   `CoordinatorChats`/`CoordinatorTurnEnd` (the chat side plugs in, as `TodoChats`); the saved ledger values `Ledger`, `LedgerStep`,
@@ -1402,8 +1402,8 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   argument supplies the chat's approval mode to the TODO split decision.
   `ProjectRun.usedSubRooms` is set by `Delegate.swift` when delegate_plan opens sub-rooms, so `task_split` refuses a TODO that already
   uses sub-rooms (a TODO uses one of the two, docs/TODO_SPLIT_PLAN.md 1.5).
-- TODO split screens (App, docs/TODO_SPLIT_PLAN.md 1.5 step 4): `TaskLink.splitEnabledKey`, the key Settings ▸ Chat's "Let the AI
-  split large TODOs" switch writes (off by default; the module reads it). `TodoData.splitLine` and `TodoSplitLine` (`Piece`):
+- TODO split screens (App, docs/TODO_SPLIT_PLAN.md 1.5 step 4): `TaskLink.splitEnabledKey`, the key of the former
+  "Let the AI split large TODOs" switch (splitting is always on since 2026-12-31; nothing reads it, the name stays). `TodoData.splitLine` and `TodoSplitLine` (`Piece`):
   a board row's place in its split, the pieces done, a stuck step, and the plan's estimate, reason, finish done-when line and
   files, read-only, so the board never sees the split fields themselves. `TodoStore.unpushedPieceCommits` counts the steps'
   own commits on no remote (git, called off the main thread) for "push 안 된 조각 커밋 n개": each step run's HEAD at its start
@@ -1537,7 +1537,7 @@ everything else, Discussion's state above all, stays internal):
   `Discussion.meets`/`autoPicked` (Settings' team picks); `reloadPictures(_:turn:done:)` (2026-12-01: the phone page's
   "Load picture again" under an answer's missing pictures, PhoneAccess; the Mac's card calls it inside the module).
 - ToolHub lists AIChat’s nine providers (`shared`, `active`, `tools`, `call`; `MemoryLink.newestTurn` binds session tools to a turn). `SkillLink` exposes `skill_read` to active member and side answers. `SkillLink.assistantSkills()`, `assistantRead(_:)` and `assistantPropose(_:evidence:turn:question:outside:)` (2026-12-06, memory plan 3-5, 3-6; `outside` from assistant memory 3/4: a candidate from a turn that read outside writing is marked `tainted` and goes straight to the Inbox, never a review meeting) are what the App hands the assistant, which has no chat for SkillLink's own gate: global skills only (a project may be an Enterprise one), and a memory candidate from source `assistant` under the same switches as `memory_propose`, one per turn and three a day; tested by `testKnowledgeCandidates`. The app also calls it for Ollama through `RunConditions.readSkill`, which lets AIRuntime replay a read-only skill request without a CLI. `RunConditions.editSkill` lets the app route an Ollama skill write through the same live-turn gate.
-  `DelegateLink.enabledKey`/`enabled`: Settings ▸ Chat's "Split into sub-rooms" switch (off by default) writes the key the module reads.
+  `DelegateLink.enabledKey`/`enabled`: the former "Split into sub-rooms" switch; `enabled` is always true since 2026-12-31 (the key stays).
 - `Conversation.goal`, `ChatGoal` (fields, `Item` and its `State`, inits, `open`/`blocked`/`doneCount`/`active`/`live`, `settle`, `fingerprint`,
   `counts`, `listing`, `resumeMark`) and `GoalLink` (2026-12-21, 끝까지 일하기): the goal is part of the chat's saved record, so its type is
   public like the record's other values; `GoalLink` is the ninth provider ToolHub lists. `ChatTurn.stoppedBy` is a saved field (who stopped a run).

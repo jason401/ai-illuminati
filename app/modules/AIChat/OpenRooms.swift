@@ -56,6 +56,7 @@ final class OpenRooms: ObservableObject {
         guard let store = store(coordinator: coordinator), books[store.project] == nil else { return }
         books[store.project] = store.book
         if let root = project(coordinator: coordinator)?.root { readMain(root) }
+        changed()
     }
     static func log(_ room: UUID) -> RoomLog { RoomLog.at(ChatFolders.folder(room).deletingLastPathComponent()) }
 
@@ -544,7 +545,7 @@ final class OpenRooms: ObservableObject {
     // startTurn of a coordinator chat: everything it must know, made again for each turn.
     func brief(coordinator: UUID, question: String) -> String {
         guard let store = store(coordinator: coordinator), let project = project(coordinator: coordinator) else { return "" }
-        if !CoordinatorBrief.isWake(question) { failures[coordinator] = 0 }
+        if !CoordinatorBrief.isWake(question) { failures[coordinator] = 0; parked.remove(coordinator) }
         let orders = store.book.orders.filter { $0.coordinator == coordinator }, ended = news(store, coordinator)
         shown[coordinator] = ended.map(\.id)
         var facts = OpenRoomBrief.Facts()
@@ -611,7 +612,7 @@ final class OpenRooms: ObservableObject {
     func trace(_ coordinator: UUID, _ line: String) { traces[coordinator, default: []].append(line) }
 
     // A run ended in a chat that is no seat (RunScheduler.runFinished): the coordinator read its results, or a wake may start now.
-    func chatEnded(_ room: UUID) {
+    func chatEnded(_ room: UUID, restarting: Bool = false) {
         guard let host else { return }
         if CoordinatorCenter.openRooms, let store = store(coordinator: room), let index = host.conversation(room).turns.indices.last {
             let turn = host.conversation(room).turns[index], read = shown.removeValue(forKey: room) ?? []
@@ -629,7 +630,7 @@ final class OpenRooms: ObservableObject {
                     let soon = Discussion.usableAgain(host.model.accounts.filter(\.isCloud), usage: host.model.latestUsage) ?? Date().addingTimeInterval(900)
                     later(room, max(Self.retryDelay, soon.timeIntervalSinceNow + 5)); parked.insert(room)
                 } else if count < 2 { later(room, Self.retryDelay) } else { parked.insert(room) }
-            } else if !news(store, room).isEmpty { parked.insert(room) }   // the user stopped it: it waits for them
+            } else if !restarting, !news(store, room).isEmpty { parked.insert(room) }   // the user stopped it: it waits for them
         }
         if !wanted.isEmpty { gather() }
     }

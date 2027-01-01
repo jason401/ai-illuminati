@@ -143,7 +143,7 @@ final class RunScheduler {
         if let coordinated = run.coordinatorRun { CoordinatorCenter.shared.finished(room: room, run: coordinated) }
         host.coordinators.afterRun(room)
         // Retire the old brief before flushQueue starts a new turn and replaces its shown results.
-        if run.seatRun == nil { host.openRooms.chatEnded(room) }
+        if run.seatRun == nil { host.openRooms.chatEnded(room, restarting: run.sendNext) }
         // A seat's unread messages go back to its queue before seatEnded continues the same order.
         restoreQueue(room, run: run, paused: pause || run.seatRun != nil)
         if let seat = run.seatRun { host.openRooms.seatEnded(room, run: seat) }

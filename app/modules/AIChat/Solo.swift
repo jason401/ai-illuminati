@@ -344,7 +344,7 @@ struct SoloRun {
                     solo.instruction += "\nSeveral AIs answer this message at the same time and do not see each other's replies: give your own view."
                     // Only the first may change files, so two AIs never edit the same files at once: the others
                     // get the folders read only.
-                    if k > 0 { solo.instruction += " \(host.label(called[0])) handles any file changes: your folders are read only, so read files if useful but do not try to create, edit or delete any." }
+                    if !coordinator && k > 0 { solo.instruction += " \(host.label(called[0])) handles any file changes: your folders are read only, so read files if useful but do not try to create, edit or delete any." }
                 }
                 if keepState && k == 0 { solo.keepState(id) }
                 // Several at once: every reply as it is written, each in its own column. One: as before.

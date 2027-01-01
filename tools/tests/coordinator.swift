@@ -644,6 +644,14 @@ private func testCoordinatorProfile(_ f: CoordinatorFixture, lead: WorkspaceBind
         let reply = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         expect(task.terminationStatus == 0 && (blocked.contains(name) ? reply.contains("deny") : reply == "{}\n"), "agy hook checks \(name)")
     }
+    let local = Account(id: "co-local", provider: .ollama, name: "Gemma", dir: nil, school: false)
+    let localRun = RunConditions.app(local, invocation, screen: true)
+    expect(localRun.screenTools == nil && localRun.readSkill == nil && localRun.editSkill == nil, "local coordinator gets no screen or skill tools")
+    if let tools = localRun.hands?(DebateCancellation(), .large) {
+        defer { tools.close() }
+        let blockedLocal = ["find_files", "list_dir", "spotlight_search", "terminal", "web_search", "web_fetch"]
+        expect(!tools.writes && blockedLocal.allSatisfy { !tools.offered.contains($0) }, "local coordinator hands omit file, shell and web tools: \(tools.offered)")
+    }
 }
 
 private func testCoordinatorPriority() {
@@ -655,7 +663,7 @@ private func testCoordinatorPriority() {
     let f = CoordinatorFixture("priority"), rooms = f.chat.openRooms
     let store = rooms.store(f.project.groupKey), release = DispatchSemaphore(value: 0)
     let room = try! rooms.openRoom(coordinator: f.room, title: "Priority")
-    var prompts: [String] = [], lead: WorkspaceBinding?, seat: WorkspaceBinding?
+    var prompts: [String] = [], lead: WorkspaceBinding?, seat: WorkspaceBinding?, activityOnRestart: ProjectActivity?
     f.chat.fakeModels.onWorkspace = { _, prompt, binding, token, progress in
         if prompt.contains("[Blank room]") {
             if prompt.contains("[Order #1 ") {
@@ -668,6 +676,7 @@ private func testCoordinatorPriority() {
         }
         let first = DispatchQueue.main.sync { () -> Bool in
             prompts.append(prompt); lead = binding
+            if prompts.count == 2 { activityOnRestart = ProjectActivity.all(in: f.chat)[f.project.groupKey] }
             return prompts.count == 1
         }
         if first {
@@ -693,6 +702,7 @@ private func testCoordinatorPriority() {
     expect(old.isCancelled && !running.isCancelled, "the user interrupts only the coordinator")
     expect(coordinatorSpin(10) { prompts.count >= 2 && !f.chat.runningRooms.contains(f.room) }, "the queued turn starts without waiting for agents")
     let chat = f.chat.conversation(f.room)
+    expect(activityOnRestart?.results == 1, "restarting for a user message does not park unread results: \(String(describing: activityOnRestart))")
     expect(prompts.count == 2 && prompts[0].contains("Pending finding 742") && prompts[1].contains("Change direction now")
            && prompts[1].contains("New results") && prompts[1].contains("Pending finding 742") && !prompts[1].contains("You can search the web.")
            && chat.turns.last?.final == "New reply" && chat.queued == nil && store.book.order(2)?.told == true, "the new turn receives and acknowledges the pending result")

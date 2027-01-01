@@ -49,6 +49,8 @@ The title stays centered over the chat whether the sidebar is pinned, hidden or 
 
 **Working** lists chats answering now. **Unread** lists answers, finished work and ordinary failures you have not opened (**Mark all read** clears it). **Inbox** holds what needs you: approval cards, TODO decisions and reviews, and requests the answering AI marked as needing your answer. An AI's request leaves the Inbox when you reply. (Beta: you can also take it out without replying, with hover ✓ or right-click on the Mac and a left swipe on the iPhone; this marks the chat read and can be undone once while it is the last turn. Approvals, TODO decisions and Apply/Reject cannot be taken out.) An approval that timed out can be asked again from its chat.
 
+Long sidebar lists (Unread, each project's chats, Recents, each other Mac's copies and the sidebar search) show their first 3 chats; each **Show more (n)** adds 5 more, and a lengthened list also shows **Show less**, back to the first 3. The open chat stays listed even further down, without counting. Change both numbers in Settings → Display → Sidebar (**Rows shown first**, **Rows per Show more**, 1–20 each); the iPhone page uses the same numbers. How far a list was lengthened is forgotten on restart.
+
 ## Asking other AIs and meetings
 
 The answering AI can ask other AIs on this Mac for a view, a fact check or a review (`ask_ai`, at most 4 calls per answer; a card shows each call), or hand a decision with several reasonable options to a short meeting of your AIs (`convene_meeting`): they give first views, discuss once more only where they disagree, and write a result (conclusion, reasons, what you must decide). Meetings fold under their chat in the sidebar. Asked AIs and meeting members only read.

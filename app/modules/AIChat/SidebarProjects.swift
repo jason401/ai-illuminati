@@ -204,40 +204,33 @@ public final class SidebarFold: ObservableObject {
     @Published private var pieceVisibility: [UUID: Bool] = [:]
     @Published var dropProject: String?             // the project folder a dragged chat is over
     private static let foldedKey = "sidebar.folded", pinnedKey = "sidebar.pinnedProjects", adoptedKey = "sidebar.pinsAdopted"
-    private static let projectPageKey = "sidebar.projectPage", defaultProjectPage = 3
-    public static let projectPageRange = 1...20
-    @Published private var projectPageSize: Int
-
-    public var projectPage: Int {
-        get { projectPageSize }
-        set {
-            let page = Self.clampedProjectPage(newValue)
-            guard page != projectPageSize else { return }
-            defaults.set(page, forKey: Self.projectPageKey)
-            projectPageSize = page
-            // Keep folders open, but start their regular chats at the new page size.
-            listLimits = listLimits.filter { !$0.key.hasPrefix(Self.projectChatsPrefix) }
-        }
+    // Every long list shows `firstPage` rows and each "Show more" adds `morePage` (Settings → Display → sidebar).
+    // The old "sidebar.projectPage" key is simply ignored.
+    private static let firstPageKey = "sidebar.firstPage", morePageKey = "sidebar.morePage"
+    public static let pageRange = 1...20
+    @Published public var firstPage: Int {
+        // Lengthened lists start again at the new size.
+        didSet { if firstPage != Self.clamped(firstPage) { firstPage = Self.clamped(firstPage) }; defaults.set(firstPage, forKey: Self.firstPageKey); listLimits = [:] }
     }
-
-    private static func clampedProjectPage(_ page: Int) -> Int {
-        min(max(page, projectPageRange.lowerBound), projectPageRange.upperBound)
+    @Published public var morePage: Int {
+        didSet { if morePage != Self.clamped(morePage) { morePage = Self.clamped(morePage) }; defaults.set(morePage, forKey: Self.morePageKey) }
     }
+    private static func clamped(_ page: Int) -> Int { min(max(page, pageRange.lowerBound), pageRange.upperBound) }
 
     init(defaults: UserDefaults) {
         self.defaults = defaults
         folded = Set(defaults.stringArray(forKey: Self.foldedKey) ?? [])
         pinnedProjects = Set(defaults.stringArray(forKey: Self.pinnedKey) ?? [])
-        projectPageSize = Self.clampedProjectPage(defaults.object(forKey: Self.projectPageKey) as? Int ?? Self.defaultProjectPage)
+        firstPage = Self.clamped(defaults.object(forKey: Self.firstPageKey) as? Int ?? 3)
+        morePage = Self.clamped(defaults.object(forKey: Self.morePageKey) as? Int ?? 5)
     }
 
-    // Long lists show a page and "Show more" adds a page. Limits reset on restart.
-    // A project's own chats share the newest page, including pins.
-    static let recentsPage = 10, devicePage = 5, topSectionPage = 5
+    // Long lists start at firstPage and "Show more" adds morePage. Limits reset on restart.
+    // A project's own chats share the newest rows, including pins.
     static let projectChatsPrefix = "project-chats."
     @Published private(set) var listLimits: [String: Int] = [:]
-    func limit(_ key: String, page: Int) -> Int { listLimits[key] ?? page }
-    func showMore(_ key: String, page: Int) { listLimits[key] = limit(key, page: page) + page }
+    func limit(_ key: String) -> Int { max(listLimits[key] ?? firstPage, firstPage) }
+    func showMore(_ key: String) { listLimits[key] = limit(key) + morePage }
     func showLess(_ key: String) { listLimits[key] = nil }
 
     // The first `limit` rows, plus the open one when it is further down (only it, so "Show less" still shortens).

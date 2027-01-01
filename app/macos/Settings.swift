@@ -764,13 +764,21 @@ struct AppearanceSettingsTab: View {
                 }
             }
             SettingsCard(title: L("사이드바", "Sidebar")) {
-                let title = L("프로젝트 채팅 수", "Project chat count")
-                SettingsRow(title: title) {
-                    Text("\(folds.projectPage)").monospacedDigit()
+                let first = L("처음 보이는 개수", "Rows shown first"), more = L("더 보기 한 번에 추가", "Rows per Show more")
+                SettingsRow(title: first) {
+                    Text("\(folds.firstPage)").monospacedDigit()
                     Spacer()
-                    Stepper(title, value: $folds.projectPage, in: SidebarFold.projectPageRange).labelsHidden()
-                        .help(L("프로젝트마다 처음 표시할 일반 채팅 수예요. iPhone 원격 화면에도 적용돼요.",
-                                "Number of regular chats initially shown in each project. Also applies to iPhone remote access."))
+                    Stepper(first, value: $folds.firstPage, in: SidebarFold.pageRange).labelsHidden()
+                        .help(L("사이드바 목록마다 처음 보이는 채팅 수예요. iPhone 원격 화면에도 적용돼요.",
+                                "Chats each sidebar list shows first. Also applies to iPhone remote access."))
+                }
+                Divider()
+                SettingsRow(title: more) {
+                    Text("\(folds.morePage)").monospacedDigit()
+                    Spacer()
+                    Stepper(more, value: $folds.morePage, in: SidebarFold.pageRange).labelsHidden()
+                        .help(L("‘더 보기’를 한 번 누를 때 늘어나는 채팅 수예요. iPhone 원격 화면에도 적용돼요.",
+                                "Chats each ‘Show more’ adds. Also applies to iPhone remote access."))
                 }
             }
             AIColorsSettingsCard()

@@ -10,15 +10,17 @@ import AIRuntime
 // JSON (strings, numbers, arrays), so the page and the server need no chat type.
 public enum RemoteChats {
     // Working, Unread, Pinned, Projects (each folder with its newest chats), Recents, like ChatView's sidebar.
-    // Long lists start at the sidebar's page; `limits` (the phone's "Show more") lengthens one by its key. A shortened
-    // list carries "more": its key, page, how many it has and how many are left out. The sections the Mac folds and each
+    // Long lists start at the sidebar's firstPage; `limits` (the phone's "Show more") lengthens one by its key, never
+    // below firstPage. A shortened list carries "more": its key, page (firstPage), step (morePage, what the phone's
+    // "Show more" adds), how many it has and how many are left out. The sections the Mac folds and each
     // project folder carry "fold" (the sidebar's key) and "folded": one state with the Mac's sidebar (SidebarFold), so
     // every page of this Mac (Safari, the Home Screen app, another Mac's panel) shows the same and nothing is lost when
     // a browser's storage is.
     public static func list(_ d: Discussion, limits: [String: Int] = [:]) -> [[String: Any]] {
-        func limit(_ key: String, _ page: Int) -> Int { max(limits[key] ?? page, page) }
-        func more(_ key: String, page: Int, total: Int, listed: Int) -> [String: Any]? {
-            total > page ? ["key": key, "page": page, "total": total, "hidden": total - listed] : nil
+        let folds = SidebarFold.shared, page = folds.firstPage
+        func limit(_ key: String) -> Int { max(limits[key] ?? page, page) }
+        func more(_ key: String, total: Int, listed: Int) -> [String: Any]? {
+            total > page ? ["key": key, "page": page, "step": folds.morePage, "total": total, "hidden": total - listed] : nil
         }
         let todo = TodoStore.shared.snapshot, names = ProjectInfoStore.shared.names
         let waiting = Dictionary(grouping: ProjectCenter.shared.requests, by: { d.approvalHome($0.room) }).mapValues(\.count)
@@ -32,7 +34,6 @@ public enum RemoteChats {
             return row
         }
         var sections: [[String: Any]] = []
-        let folds = SidebarFold.shared
         func add(_ title: String, _ rows: [[String: Any]], more: [String: Any]? = nil, fold: String? = nil) {
             guard !rows.isEmpty else { return }
             var section: [String: Any] = ["title": title, "chats": rows]
@@ -43,31 +44,30 @@ public enum RemoteChats {
         add(L("작업 중", "Working"), WorkingChats.list(conversations: d.conversations, running: d.runningRooms, stopping: d.stoppingRooms,
                                                      todo: todo, names: names).map { row($0.conversation, detail: $0.project) }, fold: "working")
         let unread = UnreadChats.list(conversations: d.conversations, unread: d.unreadRooms, running: d.runningRooms, todo: todo, names: names)
-        let unreadPage = SidebarFold.topSectionPage
-        let unreadListed = unread.prefix(limit("unread", unreadPage))
+        let unreadListed = unread.prefix(limit("unread"))
         add(L("안 읽음", "Unread"), unreadListed.map {
             var item = row($0.conversation, detail: $0.project)
             if $0.failed { item["failed"] = true }
             return item
-        }, more: more("unread", page: unreadPage, total: unread.count, listed: unreadListed.count), fold: "unread")
+        }, more: more("unread", total: unread.count, listed: unreadListed.count), fold: "unread")
         let grouped = SidebarProjects.group(d.listedConversations.filter(\.hasContent), todo: todo, pinned: folds.pinnedProjects, names: names)
         // Pinned project chats show in Pinned too (with their project's name); every pinned chat stays in its own list, as on the Mac.
         let projectOf = Dictionary(grouped.projects.flatMap { g in g.chats.map { ($0.id, g.name) } }, uniquingKeysWith: { a, _ in a })
         add(L("고정됨", "Pinned"), SidebarProjects.pinned(grouped).map { row($0, detail: projectOf[$0.id]) }, fold: "pinned")
         add(L("프로젝트", "Projects"), grouped.projects.flatMap { group -> [[String: Any]] in
             let rooms = SidebarProjects.runningFirst(group, todo: todo, running: d.runningRooms)
-            let key = "project." + group.id, page = folds.projectPage
-            let listed = SidebarFold.listedChats(rooms.chats, limit: limit(key, page), open: nil)
+            let key = "project." + group.id
+            let listed = SidebarFold.listedChats(rooms.chats, limit: limit(key), open: nil)
             let chats = rooms.running + rooms.going + listed.rows
             var folder: [String: Any] = ["folder": group.name, "id": key, "project": group.id, "fold": key, "folded": folds.isFolded(key)]
-            if let more = more(key, page: page, total: listed.total, listed: listed.listed) { folder["more"] = more }
+            if let more = more(key, total: listed.total, listed: listed.listed) { folder["more"] = more }
             let count = group.chats.reduce(0) { $0 + (waiting[$1.id] ?? 0) }
             if count > 0 { folder["approvals"] = count }
             return [folder] + chats.map { row($0, depth: 1) }
         }, fold: "projects")
-        let recents = grouped.loose, recentsListed = recents.prefix(limit("recents", SidebarFold.recentsPage))
+        let recents = grouped.loose, recentsListed = recents.prefix(limit("recents"))
         add(L("최근", "Recents"), recentsListed.map { row($0) },
-            more: more("recents", page: SidebarFold.recentsPage, total: recents.count, listed: recentsListed.count), fold: "recents")
+            more: more("recents", total: recents.count, listed: recentsListed.count), fold: "recents")
         return sections
     }
 

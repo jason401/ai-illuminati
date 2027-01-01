@@ -19,7 +19,7 @@ private final class RemotePageProbe: NSObject, WKScriptMessageHandler {
     }
 }
 
-private func exerciseRemotePage(_ html: String, _ exercise: String) -> [Bool]? {
+private func exerciseRemotePage(_ html: String, _ exercise: String, width: CGFloat = 400, height: CGFloat = 820) -> [Bool]? {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
     let probe = RemotePageProbe()
@@ -27,7 +27,7 @@ private func exerciseRemotePage(_ html: String, _ exercise: String) -> [Bool]? {
     config.userContentController.addUserScript(WKUserScript(source: """
         Object.defineProperty(window, 'localStorage', {value: {getItem: () => null, setItem: () => {}, removeItem: () => {}}});
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 820), configuration: config)
+    let view = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: config)
     view.loadHTMLString(html.replacingOccurrences(of: "route();\n</script>", with: exercise + "\n</script>"), baseURL: nil)
     let deadline = Date().addingTimeInterval(8)
     while probe.results == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.03)) }
@@ -174,6 +174,173 @@ private func testRemoteCoordinator(_ chat: Discussion, _ project: ProjectBinding
         })();
         """)
     expect(results == Array(repeating: true, count: 12), "phone coordinator: child fold, plan, step, stop, report, return: \(String(describing: results))")
+}
+
+// Coordinator open orders on the phone (RemoteChats.chat "orders", RemoteChats.list "subtitle", RemoteOrders.swift):
+// API JSON shape (only on coordinator chats), coordinator row subtitle matching the Mac sidebar, collapsed bar above the
+// message box, scrollable ~60vh bottom sheet with running first and waiting rows, non-tappable rows, iPhone 15 Pro width.
+private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: String,
+                              call: (String, String, [String: Any]?) -> (Int, [String: Any])) {
+    typealias Row = [String: Any]
+    let saved = chat.conversations
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("phone-orders-\(UUID().uuidString)").path
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let project = ProjectBinding(root: dir, common: dir + "/.git", remote: "", remoteURL: "")
+    let key = project.groupKey
+    let store = chat.openRooms.store(key)
+    defer {
+        try? store.update { $0.orders = [] }
+        chat.conversations = saved
+        let wait = Date().addingTimeInterval(0.5)
+        while chat.openRooms.shownActivity.coordinators.values.contains(where: { $0.orders > 0 || $0.arrived > 0 }) && Date() < wait {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        try? FileManager.default.removeItem(atPath: dir)
+    }
+
+    let workspace = WorkspaceBinding(roots: [], project: project)
+    var coordinator = Conversation(title: "Coordinator", workspace: workspace)
+    coordinator.coordinatorOf = key
+    coordinator.turns = [ChatTurn(question: "Coordinate")]
+    func makeRoom(_ n: Int, _ title: String) -> Conversation {
+        var c = Conversation(title: title, workspace: workspace)
+        c.openRoom = OpenRoomLink(coordinator: coordinator.id, number: n)
+        c.meetingOf = MeetingLink(room: coordinator.id, turn: UUID())
+        return c
+    }
+    func makeSeat(_ activity: String?, minutes: Double) -> Conversation {
+        var c = Conversation(title: "seat", workspace: workspace)
+        c.seatOf = SeatLink(room: UUID())
+        c.meetingOf = MeetingLink(room: coordinator.id, turn: UUID())
+        var t = ChatTurn(question: "order")
+        t.activity = activity; t.askedAt = Date().addingTimeInterval(-minutes * 60 - 5)
+        c.turns = [t]
+        return c
+    }
+    let r9 = makeRoom(9, "Diff panel"), r14 = makeRoom(14, "Orders dock")
+    let s1 = makeSeat("작업 중… (Bash)", minutes: 128), s2 = makeSeat(L("파일 쓰는 중…", "Writing files…"), minutes: 4)
+    chat.conversations += [coordinator, r9, r14, s1, s2]
+
+    func makeOrder(_ id: Int, _ text: String, room: UUID, _ state: RoomOrder.State, after: [Int] = [], runs: [RoomOrder.Run] = [], told: Bool = false) -> RoomOrder {
+        var o = RoomOrder(id: id, room: room, coordinator: coordinator.id, text: text, slots: [])
+        o.state = state; o.after = after; o.runs = runs; o.told = told
+        return o
+    }
+    var run1 = RoomOrder.Run(); run1.name = "ChatGPT (개인)"; run1.seat = s1.id
+    var run2 = RoomOrder.Run(); run2.name = "Claude (학교)"; run2.seat = s2.id
+    let sixOrders: [RoomOrder] = [
+        makeOrder(4, "Ended order with result", room: r9.id, .done, told: false),
+        makeOrder(13, "STEP P2 (AI Illuminati): line comments\nCheck every diff hunk.", room: r9.id, .running, runs: [run1]),
+        makeOrder(12, "Orders dock cleanup\nKeep scrolling smooth.", room: r14.id, .running, runs: [run2]),
+        makeOrder(17, "STEP C: read-only room view on iPhone", room: r14.id, .waiting, after: [14, 16]),
+        makeOrder(16, "STEP B2: follow-up tests", room: r14.id, .waiting, after: [14]),
+        makeOrder(14, "STEP B: iPhone orders list", room: r14.id, .waiting, after: [12, 4]),
+        makeOrder(15, "Extra waiting task", room: r9.id, .waiting, after: [13]),
+    ]
+    try! store.update { $0.orders = sixOrders }
+    let deadline = Date().addingTimeInterval(2)
+    while chat.openRooms.shownActivity.coordinators[coordinator.id]?.orders != 6 && Date() < deadline {
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+
+    // 1) Chat state API: `orders` present only for coordinator chats, with the exact OrderDockRow JSON shape.
+    let regular = call("GET", "/api/chat/\(regularRoom.uuidString)", nil)
+    expect(regular.0 == 200 && regular.1["orders"] == nil, "phone orders: non-coordinator chats omit orders")
+    let coordResp = call("GET", "/api/chat/\(coordinator.id.uuidString)", nil)
+    let orders = coordResp.1["orders"] as? [Row] ?? []
+    expect(coordResp.0 == 200 && orders.count == 6, "phone orders: coordinator chat returns all 6 open orders: \(orders.count)")
+    expect(orders.compactMap { $0["id"] as? Int } == [12, 13, 14, 15, 16, 17], "phone orders: running first, then waiting in dependency order: \(orders.compactMap { $0["id"] })")
+    let p2 = orders.first { $0["id"] as? Int == 13 } ?? [:]
+    expect(Set(p2.keys) == ["id", "room", "roomTitle", "title", "state", "who", "tool", "minutes", "after", "prompt"],
+           "phone orders: running row JSON keys: \(p2.keys.sorted())")
+    expect(p2["room"] as? String == "R9" && p2["roomTitle"] as? String == "Diff panel" && p2["title"] as? String == "Diff panel · STEP P2"
+           && p2["state"] as? String == "running" && p2["who"] as? String == "ChatGPT (개인)" && p2["tool"] as? String == "Bash"
+           && (p2["minutes"] as? Int) == 128 && (p2["after"] as? [Int]) == []
+           && (p2["prompt"] as? String)?.contains("Check every diff hunk.") == true, "phone orders: running row values: \(p2)")
+    let wait17 = orders.first { $0["id"] as? Int == 17 } ?? [:]
+    expect(wait17["state"] as? String == "waiting" && (wait17["after"] as? [Int]) == [14, 16]
+           && wait17["who"] as? String == "" && wait17["tool"] == nil && wait17["minutes"] == nil,
+           "phone orders: waiting row values: \(wait17)")
+    let wait14 = orders.first { $0["id"] as? Int == 14 } ?? [:]
+    expect((wait14["after"] as? [Int]) == [12], "phone orders: ended dependencies are dropped from after: \(wait14)")
+
+    // 2) Chat list API: coordinator row subtitle matches the Mac sidebar wording and values.
+    let listData = call("GET", "/api/chats", nil).1
+    let sections = listData["sections"] as? [Row] ?? []
+    let projChats = sections.first { $0["fold"] as? String == "projects" }?["chats"] as? [Row] ?? []
+    let coordRow = projChats.first { $0["id"] as? String == coordinator.id.uuidString } ?? [:]
+    let wantSub = L("지시 6개 진행 중 · 결과 도착 1", "6 orders in progress · 1 result in")
+    expect(coordRow["subtitle"] as? String == wantSub && coordRow["arrived"] as? Int == 1 && coordRow["working"] as? Bool == true,
+           "phone orders: coordinator list subtitle matches Mac sidebar: \(coordRow)")
+
+    // 12 orders payload to verify bottom sheet scroll inside ~60% viewport height.
+    var manyOrders = sixOrders
+    for n in 20..<26 { manyOrders.append(makeOrder(n, "STEP W\(n): long order description to verify scrolling and wrapping on iPhone 15 Pro width", room: r9.id, .waiting, after: [17])) }
+    try! store.update { $0.orders = manyOrders }
+    let manyResp = call("GET", "/api/chat/\(coordinator.id.uuidString)", nil).1
+    expect((manyResp["orders"] as? [Row])?.count == 12, "phone orders: 12 open orders are not truncated")
+
+    // Empty orders for coordinator returns [].
+    try! store.update { $0.orders = [] }
+    let emptyResp = call("GET", "/api/chat/\(coordinator.id.uuidString)", nil).1
+    expect((emptyResp["orders"] as? [Row])?.isEmpty == true, "phone orders: coordinator with no open orders returns []")
+
+    // 3) RemotePage smoke test at iPhone 15 Pro dimensions (393x852).
+    let payload = String(decoding: try! JSONSerialization.data(withJSONObject: [listData, regular.1, coordResp.1, manyResp, emptyResp]), as: UTF8.self)
+    let wantSubJSON = String(decoding: try! JSONEncoder().encode(wantSub), as: UTF8.self)
+    let results = exerciseRemotePage(html, """
+        (() => {
+        const [listData, regularData, sixData, manyData, emptyData] = \(payload);
+        renderList(listData);
+        const listRow = $('list').querySelector('a.row[data-id="' + sixData.id + '"]');
+        const listSub = !!listRow && listRow.querySelector('.sub')?.textContent === \(wantSubJSON)
+          && !listRow.querySelector('.badge.arrived') && listRow.scrollWidth <= listRow.clientWidth;
+
+        const draw = d => { current = chatId = d.id; cache[d.id] = d; renderChat(d, true); };
+        draw(regularData);
+        const hiddenForRegular = !!$('ordersBar') && $('ordersBar').classList.contains('hidden') && !sheetOpen;
+
+        draw(sixData);
+        const bar = $('ordersBar');
+        const wantBar = ORDER_S.summary.replace('{t}', 6).replace('{r}', 2).replace('{w}', 4);
+        const barShown = !bar.classList.contains('hidden') && !sheetOpen && bar.parentElement === $('footer')
+          && !!(bar.compareDocumentPosition($('box')) & Node.DOCUMENT_POSITION_FOLLOWING)
+          && bar.textContent.includes(wantBar) && bar.textContent.includes('▾') && bar.scrollWidth <= bar.clientWidth;
+
+        bar.click();
+        const sheet = $('sheet'), olist = $('sheetBody').querySelector('.osheet .olist');
+        const rows = [...$('sheetBody').querySelectorAll('.osheet .orow')];
+        const wantWait17 = ORDER_S.waitingAfter.replace('{id}', 17).replace('{after}', '#14, #16');
+        const wantMin128 = ORDER_S.minutes.replace('{m}', 128);
+        const sheetOk = sheetOpen && rows.length === 6 && rows[0].classList.contains('o-running') && rows[1].classList.contains('o-running')
+          && rows[2].classList.contains('o-waiting') && rows[1].textContent.includes('#13 R9 Diff panel · STEP P2')
+          && rows[1].textContent.includes('ChatGPT (개인) · Bash · ' + wantMin128)
+          && rows[5].textContent.includes(wantWait17);
+        const notTappable = rows.every(r => !r.querySelector('a, button') && r.tagName === 'DIV');
+        const beforeHash = location.hash;
+        rows[0].click();
+        const clickNoOp = sheetOpen && location.hash === beforeHash;
+
+        // With 12 orders, the sheet stays capped around 60% of the viewport height and scrolls inside .olist.
+        draw(manyData);
+        const manyList = $('sheetBody').querySelector('.osheet .olist');
+        const max60 = Math.ceil(window.innerHeight * 0.60) + 2;
+        const capped = sheetOpen && sheet.offsetHeight <= max60 && manyList.scrollHeight > manyList.clientHeight
+          && manyList.scrollWidth <= manyList.clientWidth && sheet.scrollWidth <= sheet.clientWidth;
+        manyList.scrollTop = 60;
+        const refreshedData = Object.assign({}, manyData, { orders: manyData.orders.map((o, i) => i === 0 ? Object.assign({}, o, { minutes: 5 }) : o) });
+        draw(refreshedData);
+        const keptScroll = $('sheetBody').querySelector('.osheet .olist').scrollTop === 60;
+
+        // Emptying orders closes the open sheet and hides the bar.
+        draw(emptyData);
+        const closedOnEmpty = !sheetOpen && bar.classList.contains('hidden');
+
+        window.webkit.messageHandlers.testPage.postMessage([listSub, hiddenForRegular, barShown, sheetOk, notTappable && clickNoOp, capped, keptScroll, closedOnEmpty]);
+        })();
+        """, width: 393, height: 852)
+    expect(results == Array(repeating: true, count: 8),
+           "phone orders page: list subtitle, hidden on plain chat, collapsed bar, sheet rows, non-tappable, 60vh scroll, preserve scroll, close when empty: \(String(describing: results))")
 }
 
 private func testRemoteComposerKeys(_ html: String) {
@@ -726,6 +893,7 @@ func testPhoneServer() {
                "phone server: \(path) returns \(count) rows in recency order, the page, step and hidden count, with the older pin still in Pinned")
     }
     testRemoteCoordinator(chat, projectChats[0].workspace!.project!, markdown, call: call)
+    testRemoteOrders(chat, room, markdown, call: call)
     expectProject("/api/chats", count: 3, page: 3)
     expectProject("/api/chats?n.\(folderKey)=8", count: 8, page: 3)
     folds.firstPage = 1; folds.morePage = 2

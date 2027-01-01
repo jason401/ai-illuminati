@@ -80,10 +80,11 @@ public enum RemoteChats {
                                       "working": d.runningRooms.contains(chat.id), "unread": d.unreadRooms[chat.id] != nil]
             if chat.coordinatorOf != nil {
                 row["coordinator"] = true
-                // "지시 2개 진행 중 · Agent 3" under its name with a ring, and "결과 도착" as each order ends.
+                // "지시 2개 진행 중 · 결과 도착 1" under its name (the Mac sidebar's wording and values), with a ring while running.
                 if let a = blank.coordinators[chat.id] {
                     if a.orders > 0 { row["working"] = true; row["activity"] = a.line }
                     if a.arrived > 0 { row["arrived"] = a.arrived; row["arrivedLabel"] = L("결과 도착 \(a.arrived)", "\(a.arrived) result\(a.arrived == 1 ? "" : "s") in") }
+                    if !a.subtitle.isEmpty { row["subtitle"] = a.subtitle }
                 }
             } else if let detail { row["detail"] = detail }
             if let count = waiting[chat.id] { row["approvals"] = count }
@@ -611,6 +612,11 @@ public enum RemoteChats {
                 agents[child.id] = child.coordinatorAgent?.step
             }
             result["plan"] = PlanItem.list(plan).map { $0.json(agents: agents) }
+        }
+        if let key = chat.coordinatorOf {
+            let book = d.openRooms.store(coordinator: room)?.book ?? d.openRooms.books[key]
+            let rows = OrderDockRows.rows(coordinator: room, book: book, conversations: d.conversations)
+            result["orders"] = (try? JSONEncoder().encode(rows)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [[String: Any]] ?? []
         }
         result["notes"] = notes(room)
         result["goal"] = GoalDock.remote(d, room)

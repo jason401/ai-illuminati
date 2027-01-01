@@ -69,6 +69,9 @@ expect(page.contains("id=\"activityTool\"") && page.contains("/api/assistant/act
 // The page sends the ETag back, the lane redraws only changed messages, and nothing pushes the chat sideways.
 expect(page.contains("'If-None-Match'") && page.contains("r.status === 304") && page.contains("el._sig !== sig")
        && page.contains("#chatScroll { padding-bottom:12px; overflow-x:hidden; }") && page.contains(".achips > div > span {"), "the page polls and redraws lightly")
+// Coordinator open orders: collapsed bar above the input and ~60vh scrollable bottom sheet, localized.
+expect(page.contains("function ordersFrom(data)") && page.contains("function ordersSheet()") && page.contains("max-height:60vh")
+       && !page.contains("__ORDER_STRINGS__"), "the page includes the coordinator orders bar and bottom sheet")
 
 // A real server on 127.0.0.1: the page and icon without a key, /api/ only with it, answers from the handler on the main queue.
 var port: UInt16 = 0

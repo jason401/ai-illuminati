@@ -39,6 +39,11 @@ public struct ProjectActivity: Equatable {
     var line: String {
         [orders > 0 ? L("지시 \(orders)개 진행 중", "\(orders) order\(orders == 1 ? "" : "s") in progress") : "", summary].filter { !$0.isEmpty }.joined(separator: " · ")
     }
+    /// A coordinator row's subtitle on the phone: "지시 2개 진행 중 · 결과 도착 1", matching the Mac sidebar's wording and values.
+    var subtitle: String {
+        [orders > 0 ? L("지시 \(orders)개 진행 중", "\(orders) order\(orders == 1 ? "" : "s") in progress") : "",
+         arrived > 0 ? L("결과 도착 \(arrived)", "\(arrived) result\(arrived == 1 ? "" : "s") in") : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
     /// "Agent 2 · 폴더 준비 1 · 결과 처리 대기 1"; empty when nothing is left.
     public var summary: String {
         [(agents, L("Agent \(agents)", "Agents \(agents)")), (waiting, L("순서 대기 \(waiting)", "Waiting \(waiting)")),

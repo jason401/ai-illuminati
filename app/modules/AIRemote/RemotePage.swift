@@ -165,8 +165,8 @@ public enum RemotePage {
         let json = String(data: (try? JSONSerialization.data(withJSONObject: strings)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
         return Data(template.replacingOccurrences(of: "__STRINGS__", with: json)
             .replacingOccurrences(of: "__LANG__", with: L("ko", "en"))
-            .replacingOccurrences(of: "<!--__PUSHHEAD__-->", with: RemotePush.pageHead() + RemoteGoal.pageHead())
-            .replacingOccurrences(of: "//__PUSH__", with: RemotePush.pageScript() + RemoteGoal.pageScript()).utf8)
+            .replacingOccurrences(of: "<!--__PUSHHEAD__-->", with: RemotePush.pageHead() + RemoteGoal.pageHead() + RemoteOrders.pageHead())
+            .replacingOccurrences(of: "//__PUSH__", with: RemotePush.pageScript() + RemoteGoal.pageScript() + RemoteOrders.pageScript()).utf8)
     }
 
     static let template = #"""
@@ -980,7 +980,7 @@ function route() {
     permRequest++; permBusy = false; permAI = null; permRecent = false;
     perm = null; permOffline = ''; permNotice = '';
   }
-  if (key !== current) { notesLeave(); if (opinion) sheetShow(false); goalFrom(null); planFrom(null); }
+  if (key !== current) { notesLeave(); if (opinion) sheetShow(false); goalFrom(null); ordersFrom(null); planFrom(null); }
   if (key && key !== current) {
     chatId = id; newProject = project; opened = false; lastChat = ''; photos = []; renderThumbs();
     $('text').value = drafts[key] || ''; picked = draftPicked[key] || []; drawReset(); menuClose(); setPicks(null); setConfig(null, false); toastHide();
@@ -1032,10 +1032,11 @@ function chatRow(c, child) {
   const mark = c.step ? stepDot(c) : c.working ? '<span class="ring"' + colorStyle(c.color) + '></span>'
     : c.failed ? '<span class="unread-warning" role="img" aria-label="' + esc(S.unreadFailed) + '">⚠︎</span>'
     : c.unread ? '<span class="dot"></span>' : '';
+  const sub = c.subtitle || c.detail || c.activity || '';
   const row = '<a class="row' + (c.depth === 2 ? ' nested' : child || c.depth ? ' child' : '') + '" href="#c=' + encodeURIComponent(c.id) + '" data-id="' + esc(c.id) + '"><span class="mark">' + mark + '</span>' +
-    '<span class="name"><div>' + esc(c.title) + '</div>' + (c.detail || c.activity ? '<div class="sub">' + esc(c.detail || c.activity) + '</div>' : '') + '</span>' +
+    '<span class="name"><div>' + esc(c.title) + '</div>' + (sub ? '<div class="sub">' + esc(sub) + '</div>' : '') + '</span>' +
     (c.progress ? '<span class="progressChip">' + esc(c.progress) + '</span>' : '') +
-    (c.arrived ? '<span class="badge arrived" aria-label="' + esc(c.arrivedLabel || '') + '">' + esc(c.arrivedLabel || c.arrived) + '</span>' : '') +
+    (c.arrived && !c.subtitle ? '<span class="badge arrived" aria-label="' + esc(c.arrivedLabel || '') + '">' + esc(c.arrivedLabel || c.arrived) + '</span>' : '') +
     (c.approvals ? '<span class="badge">' + c.approvals + '</span>' : '') + '</a>';
   if (c.child) return row;
   // Swiped to the left: Rename, Pin, Delete, as the Mac's right-click menu (Delete waits while the chat answers, as there).
@@ -2141,7 +2142,7 @@ function renderChat(data, first) {
   showMac(data.device);
   setPicks(data);
   setConfig(data.config, data.working);
-  notesFrom(data); goalFrom(data); planFrom(data);
+  notesFrom(data); ordersFrom(data); goalFrom(data); planFrom(data);
   $('chatTitle').textContent = data.title;
   $('chatSub').textContent = chatSub(data.project || '');
   if (data.readOnly) $('box').classList.add('hidden');

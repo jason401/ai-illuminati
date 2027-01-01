@@ -411,7 +411,8 @@ private func openRoomDisplay() {
     let rows = sections.first { $0["fold"] as? String == "projects" }?["chats"] as? [[String: Any]] ?? []
     let folder = rows.first { $0["project"] as? String == key }, row = rows.first { $0["id"] as? String == lead.uuidString }
     expect(folder?["folded"] as? Bool == true && folder?["activity"] as? String == project.headline, "a folded project shows its agents: \(String(describing: folder))")
-    expect(row?["working"] as? Bool == true && row?["activity"] as? String == now.line && row?["arrived"] as? Int == 1, "the coordinator's row: ring, orders, result in: \(String(describing: row))")
+    expect(row?["working"] as? Bool == true && row?["activity"] as? String == now.line && row?["arrived"] as? Int == 1
+           && row?["subtitle"] as? String == now.subtitle, "the coordinator's row: ring, orders, result in: \(String(describing: row))")
     let working = sections.first { $0["fold"] as? String == "working" }?["chats"] as? [[String: Any]] ?? []
     expect(working.contains { $0["id"] as? String == lead.uuidString }, "the coordinator is in Working while its orders go on")
     // Opening a room shows its results: B has none yet, A's goes.

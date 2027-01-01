@@ -203,6 +203,9 @@ func testOpenRoomRound() {
     expect(turn == 3 && r.ended(1, 2), "one wake for each batch, none more: \(turn) turns, \(replies)")
     expect(r.leadPrompts.count == 3 && r.leadPrompts[1].contains("Edited a.txt.") && r.leadPrompts[2].contains("Looks right."), "it reads the answers in its next turn")
     let brief = r.leadPrompts.first ?? ""
+    let destination = "Coordinator chat files: " + ChatFolders.folder(r.f.room).path
+    expect(r.leadPrompts.allSatisfy { $0.contains(destination) } && (r.prompts(1) + r.prompts(2)).allSatisfy { $0.prompt.contains(destination) },
+           "the coordinator and both agents get the coordinator's absolute destination without it in the order")
     expect(["room_diff. When a copy order ends, the app itself", "Never have an agent merge into main", "have an agent push it", "before AGENTS.md", "split by file name", "main's last commit"].allSatisfy(brief.contains),
            "the coordinator's brief suggests the usual order: copy, test, commit, room_diff, the app's merge, push")
     expect(r.prompts(1).count == 1 && r.prompts(2).count == 1 && r.reviews == 0, "each agent ran once and the app added no review")
@@ -236,9 +239,13 @@ func testOpenRoomParallelAndMerge() {
     try! "mine\n".write(to: r.f.root.appendingPathComponent("user.txt"), atomically: true, encoding: .utf8)
     let gate = DispatchSemaphore(value: 0), lock = NSLock()
     var together = 0, most = 0
+    let files = ChatFolders.folder(r.f.room), main = r.f.root.path
     r.orders[1] = { account, _, context, root in
+        guard context.roots.contains(WorkspaceRoot(path: files.path, directory: true, writable: true)),
+              !context.roots.contains(where: { $0.path == main && $0.writable == true }) else { return "wrong copy permissions" }
         lock.lock(); together += 1; most = max(most, together); if together == 2 { gate.signal(); gate.signal() }; lock.unlock()
         _ = gate.wait(timeout: .now() + 20)
+        try! "report".write(to: files.appendingPathComponent(account.id + ".md"), atomically: true, encoding: .utf8)
         let file = account.id + ".txt"
         try! "x\n".write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
         let commit = GitLink.shared.call("git_commit", ["paths": [file], "message": file], context: context)
@@ -270,6 +277,8 @@ func testOpenRoomParallelAndMerge() {
     expect(r.book.order(2)?.state == .waiting, "it waits for order 1")
     r.quiet()
     expect(most == 2 && Set(r.book.order(1)!.runs.compactMap(\.account)).count == 2, "both worked at the same time, two different AIs: \(most)")
+    expect(r.book.order(1)!.runs.compactMap(\.account).allSatisfy { FileManager.default.fileExists(atPath: files.appendingPathComponent($0 + ".md").path) },
+           "both copies deliver to the same user-visible chat")
     expect(r.posts(room).filter { $0.order == 1 && $0.kind == .answer }.allSatisfy { $0.text == "committed in a copy" }, "each in its own copy: \(r.posts(room).map(\.text))")
     expect(refused && r.f.git(["status", "--porcelain"]).contains("user.txt"), "the seat cannot merge and the user's file is untouched")
     var own = OpenRooms.Ask(); own.text = "Your own opinion."; own.see = .order
@@ -482,6 +491,8 @@ func testOpenRoomSteering() {
     hold = false
     r.quiet()
     expect(r.prompts(2).count == 2 && r.posts(room).last?.text == "blue then" && r.book.order(2)?.state == .done, "what was said is taken up by the same order: \(r.posts(room).suffix(3).map(\.text))")
+    expect(r.prompts(2).last?.prompt.contains(OpenRoomBrief.agentNote(files: ChatFolders.folder(r.f.room).path)) == true,
+           "a queued follow-up keeps the delivery instructions")
 
     expect(delivery.destination == .coordinator && delivery.send(path: nil) == nil, "finished order targets its coordinator")
     r.quiet()

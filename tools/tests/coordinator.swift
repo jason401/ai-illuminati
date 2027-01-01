@@ -729,8 +729,12 @@ private func testCoordinatorProfile(_ f: CoordinatorFixture, lead: WorkspaceBind
 }
 
 private func testCoordinatorPriority() {
-    let brief = OpenRoomBrief.coordinator(.init())
+    let brief = OpenRoomBrief.coordinator(.init(), files: "/chats/lead.work/files")
     expect(brief + "\n" == (try? String(contentsOfFile: "tools/tests/coordinator_prompt.golden", encoding: .utf8)), "coordinator prompt golden")
+    let agentNote = OpenRoomBrief.agentNote(files: "/chats/lead.work/files")
+    expect(agentNote + "\n" == (try? String(contentsOfFile: "tools/tests/room_agent_prompt.golden", encoding: .utf8)), "room agent prompt golden")
+    expect(!OpenRoomBrief.shell(fullAuto: false).contains("writes outside the project")
+           && OpenRoomBrief.shell(fullAuto: false).contains("listed writable folders"), "restricted agents can use the listed files folder")
     expect(brief.contains("only from the chat state, room posts and order results") && brief.contains("Always delegate code reading, web research and root-cause analysis")
            && !brief.contains("read and answer it yourself"), "quick replies and mandatory delegation")
 
@@ -772,6 +776,30 @@ private func testCoordinatorPriority() {
           let lead, let seat, let agent = store.book.order(1)?.runs.first?.seat, let running = f.chat.runToken(agent), let old = f.chat.runToken(f.room)
     else { expect(false, "the first result wakes the coordinator while another agent runs"); return }
     do { try testCoordinatorProfile(f, lead: lead, seat: seat) } catch { expect(false, "coordinator tools: \(error)") }
+    let files = ChatFolders.folder(f.room).path
+    expect(lead.roots.isEmpty && seat.fullAccessActive && seat.roots.contains(WorkspaceRoot(path: files, directory: true, writable: true)),
+           "the full-auto agent gets the coordinator's files and the coordinator keeps no file access")
+    do {
+        var restricted = seat
+        restricted.fullAuto = false
+        let backup = f.chat.conversation(agent).turns.last?.backupPath
+        let invocation = WorkspaceInvocation(binding: restricted, room: agent, readOnly: false, backupPath: backup)
+        let dir = coordinatorFolder("seat-profile")
+        let writable = invocation.executionFolders
+        expect(Set(writable) == [f.project.root, ChatFolders.folder(agent).path, files], "only the project and two files folders are writable: \(writable)")
+        let args = try invocation.arguments(provider: .claude, original: ["-p", "question", "--tools", "Read"], directory: dir, web: false, tools: { _ in nil })
+        expect(args.contains { $0.contains("\"allowWrite\":" + WorkspaceInvocation.jsonArgument(writable)) }
+               && args.contains { $0.contains("Edit(/" + files + "/**)") }, "Claude allows both shell and file writes in the coordinator folder")
+        let codex = try invocation.arguments(provider: .codex, original: ["exec", "question"], directory: dir, web: false, tools: { _ in nil })
+        expect(codex.contains("sandbox_workspace_write.writable_roots=" + WorkspaceInvocation.jsonArgument(writable)), "Codex allows the same backed-up folders")
+    } catch { expect(false, "agent sandbox: \(error)") }
+    if var redirected = SeatRuns.shared.run(seat: agent) {
+        redirected.coordinator = UUID()
+        let folder = redirected.files
+        try! FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try! FileManager.default.createSymbolicLink(at: folder, withDestinationURL: coordinatorFolder("outside"))
+        expect((try? redirected.deliverableRoot()) == nil, "a symlink cannot redirect the agent's writable root")
+    }
     f.chat.enqueue(QueuedMessage(text: "Change direction now"), room: f.room)
     expect(old.isCancelled && !running.isCancelled, "the user interrupts only the coordinator")
     expect(coordinatorSpin(10) { prompts.count >= 2 && !f.chat.runningRooms.contains(f.room) }, "the queued turn starts without waiting for agents")

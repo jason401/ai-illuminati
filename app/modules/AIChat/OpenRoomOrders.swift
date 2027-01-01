@@ -1,5 +1,7 @@
 import Foundation
 import AIAccounts
+import AILocalization
+import AIWorkspace
 import AIProjects
 
 // What the coordinator (or the user) ordered in blank rooms (docs/OPEN_ROOM_PLAN.md): one form instead of the app's ways of
@@ -118,11 +120,24 @@ final class OrderStore {
 // Which seats (an agent's hidden chat) work now, read from any thread: the run rules, the tools, the answering places.
 final class SeatRuns {
     struct Run: Equatable {
-        var id: UUID, order: Int, room: UUID
+        var id: UUID, order: Int, room: UUID, coordinator: UUID
+        var files: URL { ChatFolders.folder(coordinator) }
         var allowed: Set<String>      // who may do it: the one named, or everyone an automatic pick may take
         var copy: Bool
         var see: RoomOrder.See
         var upTo: Int                 // the room's newest post when it started (`see` posts and later ones it may not read)
+
+        // A shared destination only for the live order. Never follow a redirected .work or files folder.
+        func deliverableRoot() throws -> WorkspaceRoot {
+            let folder = files
+            for url in [folder.deletingLastPathComponent(), folder] {
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                guard try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false else {
+                    throw MaterialReader.error(L("코디네이터 대화 폴더가 심볼릭 링크예요.", "The coordinator chat folder is a symbolic link."))
+                }
+            }
+            return WorkspaceRoot(path: folder.path, directory: true, writable: true)
+        }
     }
     static let shared = SeatRuns()
     private let lock = NSLock()

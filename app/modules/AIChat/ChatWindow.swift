@@ -142,7 +142,7 @@ struct ChatView<Model: ChatSettings>: View {
         let showingChat = discussion.showingChat
         let answersAvailable = panelAvailable && showingChat
         let stale = answer == nil ? discussion.navigation.answersPanel : nil
-        // A clicked photo is shown large over the whole window until it is closed.
+        // A clicked photo is shown large over the chat area only, so the sidebar and right panels stay usable.
         let photoShown = photo.image != nil && !discussion.viewingBoard && discussion.navigation.viewingSpace == nil
         Group {
             ZStack(alignment: .leading) {
@@ -157,7 +157,13 @@ struct ChatView<Model: ChatSettings>: View {
                         if discussion.viewingAssistant { ChatApp.screens.assistant(discussion) }
                         else { chat() }
                     }
-                        .frame(minWidth: 0, maxWidth: .infinity).clipped()
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .overlay {
+                            if photoShown, let image = photo.image {
+                                PhotoOverlay(item: image) { photo.image = nil }
+                            }
+                        }
+                        .clipped()
                     if panel != .none && notesInline {
                         Divider().opacity(0.5)
                         chatPanel(room: room, answer: answer)
@@ -183,9 +189,6 @@ struct ChatView<Model: ChatSettings>: View {
                 if inboxShown && !notesInline { slidOver(InboxPanel(discussion: discussion) { discussion.navigation.inboxShown = false }) }
                 if let macShown, !macInline { slidOver(MacPanel(device: macShown, sync: sync)) }
                 if panel != .none && !notesInline { slidOver(chatPanel(room: room, answer: answer)) }
-                if photoShown, let image = photo.image {
-                    PhotoOverlay(item: image) { photo.image = nil }
-                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

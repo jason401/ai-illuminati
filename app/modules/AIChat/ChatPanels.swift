@@ -440,7 +440,7 @@ struct PhotoOverlay: View {
             Color.black.opacity(0.72).contentShape(Rectangle()).onTapGesture(perform: close)
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
-                    // Room for the window's traffic lights; the bar still moves the window.
+                    // Only over the chat area now, so no room for the traffic lights; the bar still moves the window.
                     WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
                     Text(item.name).font(.system(size: 13, weight: .medium)).foregroundColor(.white)
                         .lineLimit(1).truncationMode(.middle)
@@ -460,7 +460,7 @@ struct PhotoOverlay: View {
                         .keyboardShortcut(.cancelAction)
                         .help(L("사진 닫기 (Esc)", "Close photo (Esc)"))
                 }
-                .padding(.leading, 80).padding(.trailing, 12).frame(height: 44)
+                .padding(.horizontal, 12).frame(height: 44)
                 Group {
                     // Chat pictures are stored at most 1600 px on a side (ImageStore), so reading the whole file is fine.
                     if let image = NSImage(contentsOf: item.url) {
@@ -477,7 +477,7 @@ struct PhotoOverlay: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 32).padding(.bottom, 32)
+                .padding(.horizontal, 20).padding(.bottom, 20)
             }
         }
         .transition(.opacity)

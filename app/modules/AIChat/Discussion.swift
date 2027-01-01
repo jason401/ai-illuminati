@@ -1300,10 +1300,17 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // made again from the ledger (CoordinatorScheduler.brief).
         let coordinator = policy.origin == .coordinator
         let seat: UUID? = if case .seat(let run) = policy.origin { run } else { nil }
-        if coordinator, !CoordinatorCenter.openRooms, let key = conversation(id).coordinatorOf,
-           CoordinatorCenter.shared.saveFailures.contains(key) || CoordinatorShip.running(key) ||
-           CoordinatorCenter.shared.store(project: key).load()?.pendingOperation != nil {
-            return L("먼저 계획 저장 상태와 진행 중인 작업을 확인하세요.", "Check the saved plan or pending operation first.")
+        // A live ship keeps its own operation and its tools refuse merge and ship (CoordinatorTools.available), so the user can
+        // still talk to the coordinator. An operation left without a ship was cut off: the dock's "I checked Git" clears it.
+        if coordinator, !CoordinatorCenter.openRooms, let key = conversation(id).coordinatorOf {
+            if CoordinatorCenter.shared.saveFailures.contains(key) {
+                return L("계획 저장이 실패했어요. 코디네이터 창 아래 안내를 보고 '다시 확인'을 누르세요.",
+                         "The plan could not be saved. See the note below the coordinator chat and press Retry.")
+            }
+            if !CoordinatorShip.running(key), let operation = CoordinatorCenter.shared.store(project: key).load()?.pendingOperation {
+                return L("끊긴 작업(\(operation))을 먼저 정리해야 해요. Git 상태를 확인한 뒤 코디네이터 창 아래 'Git 확인 완료'를 누르세요.",
+                         "An interrupted operation (\(operation)) needs settling first. Check Git, then press \"I checked Git\" below the coordinator chat.")
+            }
         }
         let forced: RouteChoice? = coordinator ? .one : forced
         let plan: TurnPlan

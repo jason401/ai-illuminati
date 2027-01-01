@@ -1546,6 +1546,10 @@ private func testCoordinatorDuringShip() {
            && coordinatorFailed(f.call("ship", ["item": "W2"])), "the shipping item, main and other ships stay locked")
     let sent = f.call("dispatch", ["step": "S1"])
     expect(!coordinatorFailed(sent), "the independent agent can start while the gate holds main: \(coordinatorText(sent))")
+    // The coordinator's turn only reads, so the user can still write while the ship tests and pushes.
+    f.closeTurn()
+    let asked = f.chat.startTurn(room: f.room, question: "How is the ship going?")
+    expect(asked == nil && CoordinatorShip.running(f.project.groupKey), "the coordinator chat takes a message during a live ship: \(asked ?? "")")
     try? FileManager.default.removeItem(at: marker)
     expect(coordinatorSpin(30) { !CoordinatorShip.running(f.project.groupKey) && f.chat.runningRooms.isEmpty }, "both operations finish")
     let result = f.store.load()!
@@ -1592,12 +1596,17 @@ private func testCoordinatorSafety() {
     try! f.store.update { $0.pendingOperation = "ship" }
     f.chat.coordinators.recover()
     expect(coordinatorFailed(f.call("ship", ["item": "W1"])) && !CoordinatorShip.running(key), "interrupted ship is never replayed")
+    let cut = f.chat.startTurn(room: f.room, question: "What happened?")
+    expect(cut?.contains("(ship)") == true && cut?.contains(L("Git 확인 완료", "I checked Git")) == true && f.chat.runningRooms.isEmpty,
+           "an interrupted operation holds the chat and names the dock's button: \(cut ?? "started")")
     try! f.store.update { $0.pendingOperation = nil }
     let saved = try! Data(contentsOf: f.store.url)
     chmod(f.store.folder.path, 0o555)
     do { try f.store.update { $0.items[0].goal = "lost" }; expect(false, "read-only plan rejected") } catch {}
     chmod(f.store.folder.path, 0o755)
     expect(coordinatorSpin(3) { center.saveFailures.contains(key) }, "plan failure reaches the UI")
+    let unsaved = f.chat.startTurn(room: f.room, question: "What happened?")
+    expect(unsaved?.contains(L("다시 확인", "Retry")) == true && f.chat.runningRooms.isEmpty, "a plan save failure holds the chat: \(unsaved ?? "started")")
     expect((try? Data(contentsOf: f.store.url)) == saved && coordinatorFailed(f.call("ship", ["item": "W1"])), "original preserved and push blocked")
     expect(center.retry(project: key) && !center.saveFailures.contains(key), "explicit plan recovery")
     f.closeTurn()

@@ -192,18 +192,27 @@ final class SplitScheduler {
 
     // A message for a sub-room (main thread), from its main room's AI or the user's card: read in its running answer, or
     // it starts again with it. Kept on the card as "→ sent to part n". nil: no work left there to steer.
-    func messageSub(_ link: SubRoomLink, _ message: String, from: String) -> String? {
+    func messageSub(_ link: SubRoomLink, _ message: String, from: String, review: Bool = false) -> String? {
         guard let host, let part = SplitStore.shared.split(link.room, link.split)?.parts.first(where: { $0.n == link.n }),
               part.tree != nil, !part.removed, part.state != .merged else { return nil }
+        if review && host.conversations.first(where: { $0.id == part.room })?.subOf != link { return nil }
         let said = from + message
         SplitStore.shared.changePart(link) { $0.sent = Array((($0.sent ?? []) + [String(message.prefix(300))]).suffix(20)) }
         if host.runningRooms.contains(part.room) {
-            host.enqueue(QueuedMessage(text: said), room: part.room)
+            host.enqueue(review ? .review(said) : QueuedMessage(text: said), room: part.room)
             return "Sent; sub-room \(link.n) reads it in its answer or its next turn."
         }
         SplitStore.shared.changePart(link) { $0.state = .ready; $0.question = nil }
         SplitStore.shared.change(link.room, link.split) { $0.paused = false; $0.delivered = false }
-        queueSub(part.room, question: said)
+        // A part waiting for a slot still needs its original instructions and earlier reviews.
+        if review, let i = subWaiting.firstIndex(where: { $0.room == part.room }) {
+            subWaiting[i].question += "\n\n" + said
+        } else {
+            queueSub(part.room, question: said)
+        }
+        if review && !host.runningRooms.contains(part.room) && !subWaiting.contains(where: { $0.room == part.room }) {
+            return nil
+        }
         return "Sub-room \(link.n) starts again with your message."
     }
     // Stops one sub-room (main thread); its work tree stays.

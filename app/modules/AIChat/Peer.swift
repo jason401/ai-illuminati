@@ -962,7 +962,7 @@ struct ProjectSnapshot {
     static func take(root: String) -> ProjectSnapshot {
         func git(_ args: [String]) -> String? { try? ProjectProcess.git(args, root: root, timeout: 60) }
         var snapshot = ProjectSnapshot(head: git(["rev-parse", "HEAD"]))
-        var entries = (git(["status", "--porcelain", "-uall", "-z"]) ?? "").split(separator: "\0").makeIterator()
+        var entries = (git(["--no-optional-locks", "status", "--porcelain", "-uall", "-z"]) ?? "").split(separator: "\0").makeIterator()
         while let line = entries.next(), snapshot.status.count < 500 {
             guard line.count > 3 else { continue }
             let code = String(line.prefix(2)), path = String(line.dropFirst(3))
@@ -986,18 +986,23 @@ struct ProjectSnapshot {
         func git(_ args: [String]) -> String? { try? ProjectProcess.git(args, root: root, timeout: 60) }
         let now = Self.take(root: root)
         var parts: [String] = []
+        func material(_ source: DiffSource, paths: [String] = []) -> (stat: String, patch: String) {
+            do {
+                let review = try ReviewDiff.load(source, root: root, paths: paths)
+                let diff = review.patch(limit: Peer.diffLimit + 1)
+                let patch = diff.count > Peer.diffLimit ? String(diff.prefix(Peer.diffLimit)) + "\n[Diff cut here; open the files for the rest]" : diff
+                return (review.stat, patch)
+            } catch { return ("", "[Diff unavailable: \(error.localizedDescription)]") }
+        }
         if let from = head, let current = now.head, from != current {
             let log = git(["log", "--oneline", "\(from)..\(current)"]) ?? ""
-            let stat = git(["diff", "--stat", from, current]) ?? ""
-            var diff = git(["diff", "--no-ext-diff", "--no-textconv", from, current]) ?? ""
-            if diff.count > Peer.diffLimit { diff = String(diff.prefix(Peer.diffLimit)) + "\n[Diff cut here; open the files for the rest]" }
-            parts.append("[Commits made in this answer: \(from.prefix(8))..\(current.prefix(8))]\n\(log)\n[Changed files]\n\(stat)\n[Diff]\n\(diff)")
+            let review = material(.range(from, current))
+            parts.append("[Commits made in this answer: \(from.prefix(8))..\(current.prefix(8))]\n\(log)\n[Changed files]\n\(review.stat)\n[Diff]\n\(review.patch)")
         }
         let touched = now.status.filter { status[$0.key] != $0.value }.map(\.key).sorted()
         if !touched.isEmpty {
-            var diff = git(["diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"] + touched) ?? ""
-            if diff.count > Peer.diffLimit { diff = String(diff.prefix(Peer.diffLimit)) + "\n[Diff cut here; open the files for the rest]" }
-            parts.append("[Uncommitted files changed in this answer (new files: open them)]\n" + touched.prefix(60).joined(separator: "\n") + (diff.isEmpty ? "" : "\n[Diff]\n" + diff))
+            let diff = material(.workingTree, paths: touched).patch
+            parts.append("[Uncommitted files changed in this answer]\n" + touched.prefix(60).joined(separator: "\n") + (diff.isEmpty ? "" : "\n[Diff]\n" + diff))
         }
         // Uncommitted at the start and clean now: discarded, unless HEAD now holds the starting content (committed).
         func committed(_ path: String) -> Bool {

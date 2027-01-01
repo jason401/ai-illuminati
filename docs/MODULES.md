@@ -1180,6 +1180,16 @@ Chat-side files are AIChat's since C1: `ProjectChat.swift` (approval views; the 
 `ProjectCreate.swift` (`extension Discussion`: `addProjectChat`, disconnecting a folder, the menus), `TodoChatsApp.swift`
 (Discussion as `TodoChats`, the crew by `AutoPick`/`Enterprise.permits`, `TodoScheduler.noCrew`, the photo import),
 `SidebarProjects.swift` and `ProjectSnapshot` (Peer.swift, the review).
+
+- AIChat passes Git endpoints in `DiffSource` (turn start and optional end ref, two turns, order start, copy base
+  and branch, working tree, commit or range) to `ReviewDiff.load(_:root:paths:)` on a worker. `stat` and
+  `patch(limit:)` supply room_diff and peer review text. For line review, `files` exposes `DiffFile`
+  (`path`, `oldPath`, `status` with `Status` A/M/D/R, `binary`, `added`, `removed`, `truncated`, `hunks`),
+  `DiffHunk` (`header`, `oldStart`, `oldCount`, `newStart`, `newCount`, `lines`) and `DiffLine` (`kind` with
+  `Kind` context/add/del, `oldLine`, `newLine`, `text`). Working comparisons stage into a private index.
+  AIChat calls `DiffFile.context(root:oldStart:newStart:count:)` on a worker to reveal skipped lines from
+  the original Git blob in the review panel. This keeps the file list and initial patches compact.
+  `testProjectSnapshot` covers parsing, legacy and paired refs, untracked files and index isolation.
 TODO usage bar: `AutoPick.need(window:kind:purpose:now:checkedAt:)` (Solo.swift) is the one rule for how much must be left. For `.todo` it lowers the weekly bar to min(10, max(3, 5 × days to the reset)) and the five-hour bar to 3 in its last hour; for `.chat` (plain and project chats, `Peer.pick`) it stays `AutoPick.threshold` (10); never above 10, and no reset time, a reset already past or a reading `staleAfter` (30 min) old gives 10. `AutoPick.surplus` (the smaller of the two left − bar) orders the TODO crew (`todoCrew`, a tie by weekly left); `choose` orders by weekly left by default (`rank: .weeklyLeft`: reviewers and meetings); plain and project chat answers (`soloNext`, the answer loop, the project loop and its Goal handoff check) pass `rank: .resetPace`, `AutoPick.pace` = (weekly left − 10) ÷ days to the weekly reset (≥ 0.25; 7 when unknown, past or stale; no weekly limit 90) with Enterprise first within 90% of the best (test todo_work `testChatResetPace`); `todoBar` gives `TodoScheduler.noCrew` the lowest bar of the able accounts for the waiting text (Discussion's `noCrew`, also on the board). Tests: todo_work `testTodoUsageBar`, `testTodoCrew`; mode2 "plain chat (auto pick 10% …)". App keeps `TodoBoard.swift`, `ProjectInfoView.swift`,
 `GitBranches.swift`, `ApprovalAlerts.swift`, `ToolHub` with the 15 providers in their order.
 

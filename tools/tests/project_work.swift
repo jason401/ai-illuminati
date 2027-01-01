@@ -1317,7 +1317,139 @@ func testRoute() {
 }
 
 // The review sees a user's uncommitted change that the answer put back to HEAD.
+private func checkReviewDiff() {
+    // Raw and numstat paths are authoritative even when Git quotes the patch headers.
+    let path = "폴더/눈\t🙂\n.txt"
+    let records = [
+        ":000000 100644 0000000 1111111 A", path,
+        ":100644 000000 1111111 0000000 D", "gone",
+        ":100644 100644 1111111 1111111 R100", "old name", "new name",
+        ":100644 100644 1111111 2222222 M", "image",
+        ":100644 100644 1111111 2222222 M", "edit",
+        "2\t0\t" + path, "0\t1\tgone", "0\t0\t", "old name", "new name", "-\t-\timage", "2\t2\tedit", "", ""
+    ]
+    let patch = """
+    diff --git a/quoted b/quoted
+    new file mode 100644
+    --- /dev/null
+    +++ b/quoted
+    @@ -0,0 +1,2 @@
+    +first\r
+    +last
+    \\ No newline at end of file
+    diff --git a/gone b/gone
+    deleted file mode 100644
+    --- a/gone
+    +++ /dev/null
+    @@ -1 +0,0 @@
+    -removed
+    diff --git a/old name b/new name
+    similarity index 100%
+    rename from old name
+    rename to new name
+    diff --git a/image b/image
+    Binary files a/image and b/image differ
+    diff --git a/edit b/edit
+    --- a/edit
+    +++ b/edit
+    @@ -3,2 +3,2 @@ example
+     context\r
+    -before\r
+    +after\r
+    @@ -15 +15 @@
+    -old
+    \\ No newline at end of file
+    +new
+    \\ No newline at end of file
+
+    """
+    let parser = ReviewDiffParser()
+    for byte in (records.joined(separator: "\0") + patch).utf8 { parser.consume(Data([byte])) }
+    let review = try! parser.finish()
+    let files = review.files
+    expect(files.map(\.status) == [.added, .deleted, .renamed, .modified, .modified], "raw status order")
+    let added = files[0].hunks[0], deleted = files[1].hunks[0]
+    expect(files[0].path == path && files[0].added == 2 && added.oldStart == 0 && added.oldCount == 0 && added.newCount == 2,
+           "NUL-delimited Unicode, tab and newline in a path, zero-length old span")
+    expect(added.lines.map(\.text) == ["first", "last"] && added.lines[1].newLine == 2 && added.lines[1].oldLine == nil,
+           "CRLF, no newline at EOF and addition numbers")
+    expect(deleted.lines[0].kind == .del && deleted.lines[0].oldLine == 1 && deleted.lines[0].newLine == nil && files[1].removed == 1,
+           "deletion with implicit count one")
+    expect(files[2].oldPath == "old name" && files[2].path == "new name" && files[2].hunks.isEmpty, "rename without text")
+    expect(files[3].binary && files[3].hunks.isEmpty, "binary has no text hunks")
+    let edit = files[4].hunks
+    expect(edit[0].header == "@@ -3,2 +3,2 @@ example" && edit[0].lines.map(\.kind) == [.context, .del, .add]
+           && edit[0].lines.map(\.oldLine) == [3, 4, nil] && edit[0].lines.map(\.newLine) == [3, nil, 4]
+           && edit[1].lines.map(\.text) == ["old", "new"] && edit[1].lines.last?.newLine == 15, "hunks reset counters, EOF markers never increment")
+    expect(review.patch(limit: 5000) == patch, "AI patch keeps the original text and EOF markers")
+
+    let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent(UUID().uuidString)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    @discardableResult func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    func write(_ path: String, _ text: String) { try! text.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8) }
+    func load(_ source: DiffSource, _ paths: [String] = []) -> ReviewDiff { try! ReviewDiff.load(source, root: root.path, paths: paths) }
+    git(["init", "-b", "main"])
+    git(["config", "user.name", "Fixture"])
+    git(["config", "user.email", "fixture@example.invalid"])
+    write("file", "base\n")
+    git(["add", "file"])
+    git(["commit", "-m", "First"])
+    let base = git(["rev-parse", "HEAD"]), legacy = "refs/ai-illuminati/" + UUID().uuidString
+    let run = "refs/ai-illuminati/" + UUID().uuidString
+    git(["update-ref", legacy, base])
+    git(["update-ref", run + "/start", base])
+    write("file", "committed\n")
+    git(["commit", "-am", "Second"])
+    git(["update-ref", run + "/end", "HEAD"])
+    write("file", "staged\n")
+    git(["add", "file"])
+    write("file", "unstaged\n")
+    let start = ProjectSnapshot.take(root: root.path)
+    let index = root.appendingPathComponent(".git/index")
+    let saved = try! Data(contentsOf: index)
+    write("새 파일", "untracked text\n")
+    let peer = start.changes(root: root.path) ?? ""
+    expect(peer.contains("+untracked text") && !peer.contains("+unstaged"), "peer sees only files touched during the answer")
+    let live = load(.turn(start: legacy))
+    let context = try! live.files.first { $0.path == "file" }!.context(root: root.path, oldStart: 1, newStart: 7, count: 2)
+    expect(context.map(\.text) == ["base"] && context.first?.oldLine == 1 && context.first?.newLine == 7,
+           "folds read the original blob and preserve both line numbers despite later edits")
+    expect(live.files.count == 2 && live.patch(limit: 5000).contains("+unstaged") && live.files.contains { $0.path == "새 파일" },
+           "legacy turn includes working and untracked content")
+    for source in [DiffSource.turn(start: run + "/start", end: run + "/end"), .twoTurns(legacy, run + "/end"),
+                   .range(base, "HEAD"), .commit("HEAD"), .subRoom(base: base, branch: "main")] {
+        let fixed = load(source)
+        expect(fixed.files.count == 1 && fixed.files[0].hunks[0].lines.map(\.text) == ["base", "committed"], "fixed endpoints exclude local edits")
+    }
+    expect(load(.commit(base)).files.first?.status == .added, "root commit compares to the empty tree")
+    expect(load(.orderRun(base: base), ["새 파일"]).files.map(\.path) == ["새 파일"], "order paths filter untracked files too")
+    expect((try? ReviewDiff.load(.turn(start: "refs/ai-illuminati/missing"), root: root.path)) == nil, "a missing ref is an error")
+    write("big", "keep\n" + String(repeating: "x", count: 1_048_577) + "\n")
+    write("z", "after cap\n")
+    let bounded = load(.workingTree)
+    let big = bounded.files.first { $0.path == "big" }
+    expect(big?.truncated == true && big?.added == 2 && big?.hunks.first?.lines.map(\.text) == ["keep"]
+           && bounded.files.first { $0.path == "z" }?.hunks.first?.lines.first?.text == "after cap", "per-file cap drops partial lines and resumes at next file")
+    expect((try! Data(contentsOf: index)) == saved && git(["show", ":file"]) == "staged" && git(["stash", "list"]).isEmpty,
+           "review leaves the actual index byte-for-byte identical and the stash empty")
+    let room = UUID(), directory = WorkspaceBackup.base.appendingPathComponent(room.uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let backup = directory.appendingPathComponent(UUID().uuidString)
+    try! FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+    let metadata = ["gitStates": [root.path + ": " + base, "/unlinked: " + base]]
+    try! JSONEncoder().encode(metadata).write(to: backup.appendingPathComponent("complete.json"))
+    let turn = ChatTurn(question: "First turn", backupPath: backup.path)
+    var chat = Conversation(id: room, turns: [turn], workspace: WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)]))
+    let points = TurnDiff.Input(chat).read()
+    expect(points.count == 1 && points.first?.start == base && points.first?.id == turn.id, "turn menu reads the linked project's saved object")
+    chat.id = UUID()
+    expect(TurnDiff.Input(chat).read().isEmpty, "another chat's backup cannot supply a turn diff")
+    print("PASS: review diff fixtures and private Git index")
+}
+
 func testProjectSnapshot() {
+    checkReviewDiff()
     let root = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("snapshot-project")
     try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     func git(_ args: [String]) { _ = try! ProjectProcess.git(args, root: root.path) }

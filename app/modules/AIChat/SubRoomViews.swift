@@ -276,6 +276,11 @@ struct SplitProgressCard: View {
                 Text(L("작업 \(part.n)", "Part \(part.n)")).font(.system(size: 12, weight: .semibold))
                 Text(part.goal).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
+                if let tree = part.tree, !part.removed {
+                    Button { discussion.navigation.showDiff(.copy(tree, sub: link)) } label: {
+                        Image(systemName: "doc.text.magnifyingglass").frame(width: 24, height: 24)
+                    }.buttonStyle(.plainHit).help(L("사본 브랜치 변경 보기", "View copy branch diff"))
+                }
                 Button(action: { discussion.open(part.room) }) { Image(systemName: "arrow.up.forward.square").frame(width: 24, height: 24) }
                     .buttonStyle(.plainHit).help(L("하위방 열기", "Open the sub-room"))
                     .disabled(!discussion.conversations.contains { $0.id == part.room })

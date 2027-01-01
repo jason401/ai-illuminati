@@ -66,6 +66,9 @@ struct ChatComposer<Model: ChatSettings>: View {
                 if discussion.navigation.mentionQuery != nil { mentionList }
                 if discussion.navigation.slashMenu != nil || discussion.navigation.drawSlash != nil { slashList }
                 if let text = discussion.navigation.drawText, !discussion.navigation.drawClosed { DrawOptionsPanel(discussion: discussion, text: text) }
+                if !discussion.current.attachedReviews.isEmpty {
+                    ReviewChip(discussion: discussion).id(discussion.currentID)
+                }
                 if !discussion.pendingImages.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -480,7 +483,7 @@ struct ChatComposer<Model: ChatSettings>: View {
             ForEach(steering, id: \.message.id) { pair in
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.turn.down.right").font(.system(size: 10)).foregroundColor(.secondary)
-                    Text(pair.message.text).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+                    Text(pair.message.includingReview(pair.message.text)).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
                     Spacer()
                     Text(L("AI가 읽으면 이 답에 반영돼요", "Read into this answer when the AI gets to it")).font(.system(size: 11)).foregroundColor(.secondary)
                 }
@@ -489,7 +492,7 @@ struct ChatComposer<Model: ChatSettings>: View {
                 HStack(spacing: 6) {
                     Text("\(n + 1).").font(.system(size: 12)).foregroundColor(.secondary)
                     if !(message.images ?? []).isEmpty { Image(systemName: "photo").font(.system(size: 11)).foregroundColor(.secondary) }
-                    Text(message.text).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+                    Text(message.includingReview(message.text)).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
                     Spacer()
                     Button(action: { discussion.editQueued(message.id) }) { Image(systemName: "pencil") }
                         .buttonStyle(.plainHit).foregroundColor(.secondary)

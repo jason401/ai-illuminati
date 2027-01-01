@@ -355,6 +355,7 @@ public struct Conversation: Identifiable, Codable {
     public var queued: [QueuedMessage]?
     // What the user asked this project chat to finish (ChatGoal.swift): the work goes on until every item is done or blocked.
     public var goal: ChatGoal?
+    var reviewNotes: [ReviewNote]?
 
     static var coordinatorTitle: String { L("코디네이터", "Coordinator") }
 
@@ -435,6 +436,18 @@ public struct QueuedMessage: Identifiable, Codable, Equatable {
     public var mentions: [String]?   // accounts picked from the @ list
     public var route: String?        // the way picked with the chip (RouteChoice raw value)
     public var sentAt = Date()
+    // Kept apart from typed text so slash commands, @ names and whitespace cleanup skip code.
+    var reviewText: String?
+    var reviewIDs: [UUID]?
+    static func review(_ text: String) -> Self {
+        var message = Self(text: "")
+        message.reviewText = text
+        return message
+    }
+    func includingReview(_ typed: String) -> String {
+        guard let reviewText else { return typed }
+        return typed.isEmpty ? reviewText : typed + "\n\n" + reviewText
+    }
     public init(id: UUID = UUID(), text: String, images: [ChatImage]? = nil, mentions: [String]? = nil, route: String? = nil, sentAt: Date = Date()) {
         self.id = id; self.text = text; self.images = images; self.mentions = mentions; self.route = route; self.sentAt = sentAt
     }

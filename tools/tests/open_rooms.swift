@@ -28,7 +28,8 @@ func testRoomLog() {
 }
 
 // Short waits and the fake AIs (blank rooms are always on): what each agent does by its order's number, what the coordinator does by its turn.
-private final class RoomsFixture {
+// Also used by the TODO tests (todoSeatLock).
+final class RoomsFixture {
     let f: CoordinatorFixture
     private let lock = NSLock()
     private var agentPrompts: [(order: Int, account: String, prompt: String)] = []

@@ -861,8 +861,67 @@ private func checkTodoGoalSettlement() {
     expect(run([complete], report: done).state == .review && run([complete], report: done, step: true).state == .done, "completed step skips review")
 }
 
+// A blank room's agent in the main folder and a TODO never write it at once: the later one waits, then starts when the
+// first ends; an agent in its own copy blocks no TODO.
+private func todoSeatLock() {
+    let r = RoomsFixture("rooms-todo-lock")
+    let saved = (TodoStore.shared, RunScheduler.lockWaitStep, r.chat.fakeModels.onWorkspace)
+    let store = TodoStore(url: todoStoreFile("seat-lock"))
+    TodoStore.shared = store; RunScheduler.lockWaitStep = 0.05
+    defer { r.done(); (TodoStore.shared, RunScheduler.lockWaitStep) = (saved.0, saved.1) }
+    let scheduler = TodoScheduler(discussion: r.chat, store: store), root = r.f.root.path
+    let agent = DispatchSemaphore(value: 0), todo = DispatchSemaphore(value: 0)
+    var todoRuns = 0
+    r.chat.fakeModels.onWorkspace = { account, prompt, binding, a, b in
+        guard prompt.contains("[TODO work]") else { return saved.2!(account, prompt, binding, a, b) }
+        todoRuns += 1
+        _ = todo.wait(timeout: .now() + 20)
+        let room = store.current.items.first { $0.state == .running }?.room ?? UUID()
+        _ = todoDone(["summary": "Done"], context: ToolContext(room: room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration))
+        return .success("TODO done.")
+    }
+    for n in 1...3 { r.orders[n] = { _, _, _, _ in _ = agent.wait(timeout: .now() + 20); return "done" } }
+    func add(_ title: String) -> UUID { let item = try! store.add(title: title, project: r.f.project, projectName: "P"); store.startDrafts(); return item.id }
+    func state(_ id: UUID) -> TodoItem.State? { store.current.item(id)?.state }
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Lock")
+    var ask = OpenRooms.Ask(); ask.to = ["Lead"]; ask.text = "Work in main."
+
+    // 1. The agent works in the main folder: a TODO there waits, and starts once it ends.
+    try! r.rooms.order(ask, room: room, coordinator: r.f.room)
+    r.wait { r.prompts(1).count == 1 }
+    let first = add("after the agent")
+    scheduler.tick()
+    expect(ProjectWork.isHeld(root) && state(first) == .ready && todoRuns == 0, "a main-folder agent holds the folder; the TODO waits: \(String(describing: state(first)))")
+    agent.signal(); r.quiet()
+    expect(!ProjectWork.isHeld(root) && r.book.order(1)?.state == .done, "the agent ended and let go of the folder")
+    r.wait { scheduler.tick(); return todoRuns == 1 }
+    expect(state(first) == .running && todoRuns == 1, "the TODO starts when the agent ends: \(String(describing: state(first)))")
+
+    // 2. The TODO works first: the agent waits (not failed) and starts once it ends.
+    try! r.rooms.order(ask, room: room, coordinator: r.f.room)
+    let seat = { r.book.order(2)?.runs.first?.seat }
+    r.wait { seat().map { r.chat.conversation($0).turns.last?.status.contains(L("메인 폴더", "main folder")) == true } ?? false }
+    expect(r.prompts(2).isEmpty && r.book.order(2)?.state == .running, "the agent waits for the TODO, with a note: \(String(describing: seat().flatMap { r.chat.conversation($0).turns.last?.status }))")
+    todo.signal()
+    r.wait { r.prompts(2).count == 1 }
+    expect(r.prompts(2).count == 1, "the agent starts once the TODO ends")
+    agent.signal(); r.quiet()
+    expect(r.book.order(2)?.state == .done, "and its order ends as usual: \(String(describing: r.book.order(2)?.state))")
+
+    // 3. An agent in its own copy takes no lock on the main folder: a TODO starts meanwhile.
+    ask.place = .copy
+    try! r.rooms.order(ask, room: room, coordinator: r.f.room)
+    r.wait { r.prompts(3).count == 1 }
+    let second = add("beside the copy")
+    r.wait { scheduler.tick(); return state(second) == .running }
+    expect(!ProjectWork.isHeld(root) && state(second) == .running && r.book.order(3)?.state == .running, "a copy's agent blocks no TODO: \(String(describing: state(second)))")
+    todo.signal(); agent.signal(); r.quiet()
+    r.wait { !r.chat.anyRunning }
+}
+
 func testTodoScheduler() {
     checkTodoGoalSettlement()
+    todoSeatLock()
     let project = todoProject("todo-project")
     let saved = TodoStore.shared
     let store = TodoStore(url: todoStoreFile("scheduler"))

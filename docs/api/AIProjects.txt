@@ -885,6 +885,10 @@ SubWork.Merge.conflicts | var conflicts: [String]
 SubWork.Merge.head | var head: String
 SubWork.Merge.merged | var merged: String?
 SubWork.Merge.outside | var outside: [String]
+SubWork.Review | struct Review
+SubWork.Review.commits | let commits: String
+SubWork.Review.dirty | let dirty: Bool
+SubWork.Review.tip | let tip: String
 SubWork.Tree | struct Tree
 SubWork.Tree.base | var base: String
 SubWork.Tree.branch | var branch: String
@@ -893,13 +897,15 @@ SubWork.Tree.init(path:branch:base:setupNote:) | init(path: String, branch: Stri
 SubWork.Tree.path | var path: String
 SubWork.Tree.setupNote | var setupNote: String?
 SubWork.create(_:split:n:allowDirty:token:) | static func create(_ binding: ProjectBinding, split: String, n: Int, allowDirty: Bool = false, token: DebateCancellation? = nil) throws -> SubWork.Tree
-SubWork.discard(_:_:token:) | static func discard(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil) throws -> String?
+SubWork.discard(_:_:token:review:) | static func discard(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil, review: SubWork.Review? = nil) throws -> String?
 SubWork.halfMerged(_:) | static func halfMerged(_ binding: ProjectBinding) -> Bool
 SubWork.leftover(_:split:n:) | static func leftover(_ binding: ProjectBinding, split: String, n: Int) throws -> SubWork.Leftover
-SubWork.merge(_:_:sha:owned:reported:strict:allowDirty:token:) | static func merge(_ binding: ProjectBinding, _ tree: SubWork.Tree, sha asked: String, owned: [String], reported: Bool, strict: Bool = false, allowDirty: Bool = false, token: DebateCancellation? = nil) throws -> SubWork.Merge
+SubWork.merge(_:_:sha:owned:reported:strict:token:) | static func merge(_ binding: ProjectBinding, _ tree: SubWork.Tree, sha asked: String, owned: [String], reported: Bool, strict: Bool = false, token: DebateCancellation? = nil) throws -> SubWork.Merge
+SubWork.mergeReviewed(_:_:review:owned:) | static func mergeReviewed(_ binding: ProjectBinding, _ tree: SubWork.Tree, review: SubWork.Review, owned: [String]) throws -> SubWork.Merge
 SubWork.remove(_:_:token:) | static func remove(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil) throws
 SubWork.report(_:token:) | static func report(_ tree: SubWork.Tree, token: DebateCancellation? = nil) throws -> (sha: String, changed: [String])
 SubWork.resync(_:_:token:) | static func resync(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil) throws -> [String]
+SubWork.review(_:_:) | static func review(_ binding: ProjectBinding, _ tree: SubWork.Tree) throws -> SubWork.Review
 TaskLink | final class TaskLink
 TaskLink.active | var active: Bool { get }
 TaskLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]

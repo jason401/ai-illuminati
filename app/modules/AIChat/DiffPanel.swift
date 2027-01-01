@@ -102,33 +102,37 @@ struct TurnDiffMenu: View {
     let turn: UUID
     let navigation: ChatNavigation
     let turns: [TurnDiff]
-    var compare = false
 
     var body: some View {
-        let points = turns.filter { point in
-            point.id == turn && (!compare || turns.contains { $0.root == point.root && $0.id != turn })
+        let points = turns.filter { $0.id == turn }
+        if let point = points.first, points.count == 1 {
+            Button(L("변경 보기", "View diff")) { open(point) }.buttonStyle(.link)
+        } else if !points.isEmpty {
+            Menu(L("변경 보기", "View diff")) {
+                ForEach(points, id: \.root) { point in Button(point.root) { open(point) } }
+            }.menuStyle(.borderlessButton).fixedSize()
         }
-        if !points.isEmpty {
-            if compare {
-                Menu {
-                    ForEach(points, id: \.root) { point in
-                        Menu(L("두 답변 비교", "Compare two turns") + (points.count > 1 ? " · " + point.root : "")) {
-                            ForEach(turns.filter { $0.root == point.root && $0.id != turn }, id: \.id) { other in
-                                Button("#\(other.number) · " + other.summary) {
-                                    navigation.showDiff(DiffTarget(root: point.root, source: Self.compare(point, other),
-                                                                   label: "#\(point.number) → #\(other.number)", turns: [point.id, other.id]))
-                                }
-                            }
-                        }
+    }
+
+    // The turn's one ⋯ menu (ChatTurnView) takes these items: from this turn to the latest, or to any other turn of the same root.
+    static func comparable(_ turn: UUID, _ turns: [TurnDiff]) -> [TurnDiff] {
+        turns.filter { point in point.id == turn && turns.contains { $0.root == point.root && $0.id != turn } }
+    }
+
+    @ViewBuilder static func compareItems(_ turn: UUID, _ turns: [TurnDiff], navigation: ChatNavigation) -> some View {
+        let targets = latest(from: turn, turns: turns)
+        ForEach(targets, id: \.root) { target in
+            Button(L("여기부터 비교", "Compare from here") + (targets.count > 1 ? " · " + target.root : "")) { navigation.showDiff(target) }
+        }
+        let points = comparable(turn, turns)
+        ForEach(points, id: \.root) { point in
+            Menu(L("두 답변 비교", "Compare two turns") + (points.count > 1 ? " · " + point.root : "")) {
+                ForEach(turns.filter { $0.root == point.root && $0.id != turn }, id: \.id) { other in
+                    Button("#\(other.number) · " + other.summary) {
+                        navigation.showDiff(DiffTarget(root: point.root, source: compare(point, other),
+                                                       label: "#\(point.number) → #\(other.number)", turns: [point.id, other.id]))
                     }
-                } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton).fixedSize().help(L("두 답변 비교", "Compare two turns"))
-            } else if let point = points.first, points.count == 1 {
-                Button(L("변경 보기", "View diff")) { open(point) }.buttonStyle(.link)
-            } else {
-                Menu(L("변경 보기", "View diff")) {
-                    ForEach(points, id: \.root) { point in Button(point.root) { open(point) } }
-                }.menuStyle(.borderlessButton).fixedSize()
+                }
             }
         }
     }
@@ -136,6 +140,15 @@ struct TurnDiffMenu: View {
     private func open(_ point: TurnDiff) {
         navigation.showDiff(DiffTarget(root: point.root, source: .turn(start: point.start, end: point.end), label: "#\(point.number)", turns: [point.id]))
     }
+    // "Compare from here": this turn against the latest turn of the same root.
+    static func latest(from id: UUID, turns: [TurnDiff]) -> [DiffTarget] {
+        turns.filter { $0.id == id }.compactMap { point in
+            guard let latest = turns.last(where: { $0.root == point.root }), latest.number > point.number else { return nil }
+            return DiffTarget(root: point.root, source: compare(point, latest),
+                              label: "#\(point.number) → #\(latest.number)", turns: [id, latest.id])
+        }
+    }
+
     // The states after the two turns when both have an end checkpoint; otherwise (older backups) their starts, as before.
     static func compare(_ a: TurnDiff, _ b: TurnDiff) -> DiffSource {
         if let x = a.end, let y = b.end { return .twoTurns(x, y) }

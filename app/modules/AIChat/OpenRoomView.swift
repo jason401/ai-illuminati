@@ -77,6 +77,10 @@ struct OpenRoomView: View {
             }
             if post.kind == .answer && post.failed != true { MarkdownText(text: post.text, size: 14).textSelection(.enabled) }
             else { Text(post.text).font(.system(size: order ? 13 : 14)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+            if post.kind == .order, let number = post.order,
+               let item = rooms.books.values.lazy.compactMap({ $0.order(number) }).first(where: { $0.room == room.id }) {
+                OrderReviews(discussion: discussion, order: item)
+            }
         }
         .padding(order || post.kind == .user ? 10 : 0)
         .background(RoundedRectangle(cornerRadius: 10).fill(order || post.kind == .user ? Color.primary.opacity(0.05) : .clear))
@@ -130,7 +134,7 @@ private struct OrderDiffMenu: View {
     let order: RoomOrder
 
     var body: some View {
-        let runs = order.runs.filter { $0.base != nil && $0.root != nil }
+        let runs = order.runs.filter { $0.base != nil && $0.root != nil && $0.review != .discarded }
         if !runs.isEmpty {
             Menu(L("변경 보기", "View diff")) {
                 ForEach(runs) { run in
@@ -154,36 +158,65 @@ private struct OrderDiffMenu: View {
     }
 }
 
-// Above a coordinator chat's message box while blank rooms are on: the orders at work, each with its room, and one stop for all.
+private struct OrderReviews: View {
+    let discussion: Discussion
+    let order: RoomOrder
+
+    var body: some View {
+        if let project = discussion.openRooms.project(coordinator: order.coordinator) {
+            ForEach(order.runs) { run in
+                if let seat = run.seat, let base = run.base,
+                   let tree = discussion.conversations.first(where: { $0.id == seat })?.seatOf?.tree,
+                   tree.path == run.root, tree.branch == run.branch,
+                   run.review?.finished == true || discussion.openRooms.books[project.groupKey]?.orders.last(where: {
+                       $0.runs.contains { $0.branch == tree.branch }
+                   })?.id == order.id {
+                    let ref = DiffTarget.Order(coordinator: order.coordinator, id: order.id, run: run.id)
+                    let label = "#\(order.id) · " + run.name
+                    let target = DiffTarget(root: tree.path, source: .orderRun(base: base), label: label, order: ref)
+                    CopyReview(discussion: discussion, project: project, tree: tree, target: target,
+                               decision: run.review, running: !order.state.ended, name: label)
+                }
+            }
+        }
+    }
+}
+
+// Finished orders stay reachable. For reused copies the latest order owns the buttons in this dock.
 struct OpenRoomDock: View {
     let discussion: Discussion
     @ObservedObject var rooms: OpenRooms
 
     var body: some View {
         let chat = discussion.current
-        let open = chat.coordinatorOf.flatMap { rooms.books[$0]?.orders.filter { $0.coordinator == chat.id && !$0.state.ended } } ?? []
+        let orders = chat.coordinatorOf.flatMap { rooms.books[$0]?.orders.filter { $0.coordinator == chat.id } } ?? []
+        let open = orders.filter { !$0.state.ended }
+        let copies = orders.filter { $0.state.ended && $0.runs.contains { $0.branch != nil } }
         Group {
-            if !open.isEmpty {
+            if !open.isEmpty || !copies.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text(L("진행 중인 지시 \(open.count)", "Orders at work: \(open.count)")).font(.system(size: 12, weight: .semibold))
-                        Spacer()
-                        Button(L("모두 멈추기", "Stop all")) { rooms.stopAll(coordinator: chat.id) }.controlSize(.small)
-                    }
-                    ForEach(open.suffix(6)) { order in
-                        HStack(spacing: 8) {
-                            Button { discussion.open(order.room) } label: {
-                                HStack(spacing: 6) {
-                                    Circle().fill(order.state == .running ? Color.blue : Color.gray).frame(width: 7, height: 7)
-                                    Text("#\(order.id) " + (order.state == .waiting ? L("대기", "waiting") : order.runs.map(\.name).joined(separator: ", "))).fixedSize()
-                                    Text(OpenRoomBrief.line(order.text, 120)).foregroundStyle(.secondary).lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).help(order.text)
-                            OrderDiffMenu(discussion: discussion, order: order)
+                        if !open.isEmpty {
+                            Text(L("진행 중인 지시 \(open.count)", "Orders at work: \(open.count)")).bold()
+                            Spacer()
+                            Button(L("모두 멈추기", "Stop all")) { rooms.stopAll(coordinator: chat.id) }.controlSize(.small)
                         }
+                    }
+                    if !open.isEmpty {
+                        ScrollView {
+                            LazyVStack(alignment: .leading) {
+                                ForEach(open) { order in row(order) }
+                            }
+                        }.frame(maxHeight: 148)
+                    }
+                    if !copies.isEmpty {
+                        DisclosureGroup(L("완료된 사본 지시 검토", "Review finished copy orders")) {
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 8) {
+                                    ForEach(copies.reversed()) { order in row(order) }
+                                }
+                            }.frame(height: 200)
+                        }.id(chat.id)
                     }
                 }
                 .font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
@@ -192,5 +225,23 @@ struct OpenRoomDock: View {
         }
         .onAppear { rooms.load(coordinator: chat.id) }
         .onChange(of: chat.id) { rooms.load(coordinator: $0) }
+    }
+
+    private func row(_ order: RoomOrder) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Button { discussion.open(order.room) } label: {
+                    HStack(spacing: 6) {
+                        Circle().fill(order.state == .running ? Color.blue : Color.gray).frame(width: 7, height: 7)
+                        Text("#\(order.id) " + (order.state == .waiting ? L("대기", "waiting") : order.runs.map(\.name).joined(separator: ", "))).lineLimit(1)
+                        Text(OpenRoomBrief.line(order.text, 120)).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).help(order.text)
+                OrderDiffMenu(discussion: discussion, order: order)
+            }
+            OrderReviews(discussion: discussion, order: order)
+        }
     }
 }

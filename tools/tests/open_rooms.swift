@@ -101,12 +101,14 @@ func testOpenRoomRound() {
     expect(turn == 3 && r.ended(1, 2), "one wake for each batch, none more: \(turn) turns, \(replies)")
     expect(r.leadPrompts.count == 3 && r.leadPrompts[1].contains("Edited a.txt.") && r.leadPrompts[2].contains("Looks right."), "it reads the answers in its next turn")
     let brief = r.leadPrompts.first ?? ""
-    expect(["room_diff; one agent merges", "full test (the test command in AGENTS.md)", "before AGENTS.md", "split by file name", "main's last commit"].allSatisfy(brief.contains),
+    expect(["room_diff. Only the user can merge", "full test (the test command in AGENTS.md)", "before AGENTS.md", "split by file name", "main's last commit"].allSatisfy(brief.contains),
            "the coordinator's brief suggests the usual order: copy, test, commit, room_diff, merge, full test, push")
     expect(r.prompts(1).count == 1 && r.prompts(2).count == 1 && r.reviews == 0, "each agent ran once and the app added no review")
     expect(r.prompts(1).first?.account == "co-lead" && r.prompts(2).first?.account == "co-reviewer", "named, then anyone but Lead")
     expect(r.prompts(1).first?.prompt.contains("Edit a.txt only.") == true && r.prompts(1).first?.prompt.contains("Run relevant tests") == false, "only the order, not the app's work rules")
     expect(r.prompts(2).first?.prompt.contains("Edited a.txt.") == true, "a later agent gets the room's record")
+    let userOnly: Set<String> = ["merge", "discard", "git_merge_sub", "request_changes", "view_changes", "compare_from_here"]
+    expect(userOnly.isDisjoint(with: seen.union(seatTools).union(gitTools)), "review card actions are absent from AI tools")
     expect(seatTools == OpenRoomTools.agent && !gitTools.contains("git_push"), "the agent's tools: \(seatTools), \(gitTools)")
     expect(r.f.git(["rev-parse", "HEAD"]) == head && r.f.git(["status", "--porcelain"]).contains("a.txt"), "edit only: nothing was committed")
     expect(r.f.git(["rev-parse", "refs/heads/main"], at: r.f.origin) == head, "nothing was pushed")
@@ -125,7 +127,7 @@ func testOpenRoomRound() {
     r.f.closeTurn()
 }
 
-// Two agents at the same time, each in its own copy with the main folder dirty; own answers only (see order); then merge and push by order.
+// Two agents at the same time, each in its own copy with the main folder dirty; a user review before merging, and push by order.
 func testOpenRoomParallelAndMerge() {
     let r = RoomsFixture("rooms-merge")
     defer { r.done() }
@@ -141,11 +143,14 @@ func testOpenRoomParallelAndMerge() {
         lock.lock(); together -= 1; lock.unlock()
         return coordinatorFailed(commit) ? coordinatorText(commit) : "committed in \(root.path == r.f.root.path ? "main" : "a copy")"
     }
-    var merged = "", pushed = "", read = ""
+    var refused = false, pushed = "", read = ""
     r.orders[2] = { _, _, context, _ in
-        for branch in r.book.order(1)!.runs.compactMap(\.branch) { merged += coordinatorText(OpenRoomTools.shared.call("merge", ["branch": branch], context: context)) + "\n" }
+        refused = coordinatorFailed(OpenRoomTools.shared.call("merge", ["order": 1], context: context))
+        return "waiting for the user"
+    }
+    r.orders[4] = { _, _, context, _ in
         pushed = coordinatorText(OpenRoomTools.shared.call("push", [:], context: context))
-        return "merged and pushed"
+        return "pushed"
     }
     var commit = "", ran = ""
     r.orders[3] = { _, _, context, root in
@@ -158,20 +163,32 @@ func testOpenRoomParallelAndMerge() {
     let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Both")
     var ask = OpenRooms.Ask(); ask.to = ["auto", "auto"]; ask.text = "Add your file and commit."; ask.place = .copy
     try! r.rooms.order(ask, room: room, coordinator: r.f.room)
-    var second = OpenRooms.Ask(); second.text = "Merge both and push."; second.after = [1]
+    var second = OpenRooms.Ask(); second.text = "Check both."; second.after = [1]
     try! r.rooms.order(second, room: room, coordinator: r.f.room)
     expect(r.book.order(2)?.state == .waiting, "it waits for order 1")
     r.quiet()
     expect(most == 2 && Set(r.book.order(1)!.runs.compactMap(\.account)).count == 2, "both worked at the same time, two different AIs: \(most)")
     expect(r.posts(room).filter { $0.order == 1 && $0.kind == .answer }.allSatisfy { $0.text == "committed in a copy" }, "each in its own copy: \(r.posts(room).map(\.text))")
-    expect(FileManager.default.fileExists(atPath: r.f.root.appendingPathComponent("co-lead.txt").path) && FileManager.default.fileExists(atPath: r.f.root.appendingPathComponent("co-reviewer.txt").path), "merged into the main folder: \(merged)")
-    expect(r.f.git(["rev-parse", "refs/heads/main"], at: r.f.origin) == r.f.git(["rev-parse", "HEAD"]), "pushed by order, with no card: \(pushed)")
-    expect(r.f.git(["status", "--porcelain"]).contains("user.txt"), "the user's uncommitted file is untouched")
+    expect(refused && r.f.git(["status", "--porcelain"]).contains("user.txt"), "the seat cannot merge and the user's file is untouched")
     var own = OpenRooms.Ask(); own.text = "Your own opinion."; own.see = .order
     try! r.rooms.order(own, room: room, coordinator: r.f.room)
     r.quiet()
     expect(r.f.git(["log", "-1", "--format=%s"]) == "own" && ran.contains("user.txt"), "an agent commits in the main folder when told: \(commit)")
     expect(r.prompts(3).first?.prompt.contains("committed in a copy") == false && read.contains("without reading the room"), "see order: neither given nor readable: \(read)")
+    _ = r.f.git(["add", "user.txt"]); _ = r.f.git(["commit", "-qm", "user"])
+    for run in r.book.order(1)!.runs {
+        let tree = r.chat.conversation(run.seat!).seatOf!.tree!
+        let ref = DiffTarget.Order(coordinator: r.f.room, id: 1, run: run.id)
+        let target = DiffTarget(root: tree.path, source: .orderRun(base: run.base!), order: ref)
+        let merged = try! SubWork.mergeReviewed(r.f.project, tree, review: SubWork.review(r.f.project, tree), owned: [])
+        try! CopyReviewRecord(discussion: r.chat).record(.merged(merged.merged!), for: target)
+        expect(r.book.order(1)?.runs.first(where: { $0.id == run.id })?.review == .merged(merged.merged!), "the matching order card stores the SHA")
+    }
+    expect(["co-lead.txt", "co-reviewer.txt"].allSatisfy { FileManager.default.fileExists(atPath: r.f.root.appendingPathComponent($0).path) }, "both copies landed")
+    var push = OpenRooms.Ask(); push.text = "Push."
+    try! r.rooms.order(push, room: room, coordinator: r.f.room)
+    r.quiet()
+    expect(r.f.git(["rev-parse", "refs/heads/main"], at: r.f.origin) == r.f.git(["rev-parse", "HEAD"]), "pushed by order: \(pushed)")
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.

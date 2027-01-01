@@ -7,14 +7,14 @@ import AIProjects
 
 // The tools of blank rooms (docs/OPEN_ROOM_PLAN.md). The coordinator chat, while it answers: who can work, the rooms, orders
 // and reading what came of them; none of them changes the project. An agent, while it works on an order: read and post in its
-// room, take a copy's branch into the main folder, push. The switch off, or any other chat: none.
+// room and push. The switch off, or any other chat: none.
 public final class OpenRoomTools: ToolProvider {
     public static let shared = OpenRoomTools()
     weak var host: Discussion?
     public var active: Bool { CoordinatorCenter.openRooms || !SeatRuns.shared.isEmpty }
     public func tools() -> [[String: Any]] { [] }
     static let lead: Set<String> = ["agents", "rooms", "room_open", "order", "order_tell", "order_stop", "room_read", "room_diff", "plan_write", "mistake_note"]
-    static let agent: Set<String> = ["room_read", "room_post", "merge", "push"]
+    static let agent: Set<String> = ["room_read", "room_post", "push"]
     static let limit = 20_000
 
     private func main<T>(_ work: () throws -> T) rethrows -> T { Thread.isMainThread ? try work() : try DispatchQueue.main.sync(execute: work) }
@@ -69,8 +69,6 @@ public final class OpenRoomTools: ToolProvider {
             let read = run.see == .order ? [] : [tool("room_read", "Read posts of this room: the newest, by number, or those containing a text.", ["posts": numbers, "query": string, "last": number])]
             return read + [
                 tool("room_post", "Post something in the room while you still work, only when others need it now. Your answer is posted by itself.", ["text": string], ["text"]),
-                tool("merge", "Only when your order says to merge: take the commits of a copy's branch into the branch checked out in the project's main folder. With conflicts nothing is merged and the files are named.",
-                     ["order": ["type": "integer", "description": "The order whose copy to merge"], "branch": ["type": "string", "description": "Or the copy's branch"]]),
                 tool("push", "Only when your order says to push: push the branch checked out in the project's main folder as it is. Never stable, never force."),
             ]
         }
@@ -229,30 +227,14 @@ public final class OpenRoomTools: ToolProvider {
             let post = try OpenRooms.log(run.room).add(RoomPost(kind: .note, by: by, account: context.asker?.id, text: text, order: run.order, seat: context.room))
             main { host?.openRooms.noted(run.room) }
             return "Posted as #\(post.id)."
-        case "merge":
-            let (project, tree) = try main { () -> (ProjectBinding, SubWork.Tree) in
-                guard let host, let room = host.conversations.first(where: { $0.id == run.room })?.openRoom,
-                      let project = host.openRooms.project(coordinator: room.coordinator) else { throw MaterialReader.error("The room is gone.") }
-                let branch = Self.text(arguments, "branch")
-                let named = Self.int(arguments["order"]).flatMap { host.openRooms.store(project.groupKey).book.order($0) }?.runs.compactMap(\.branch) ?? []
-                let trees = host.conversations.compactMap { $0.seatOf?.tree }
-                guard let tree = trees.first(where: { !branch.isEmpty ? $0.branch == branch : named.contains($0.branch) }) else { throw MaterialReader.error("No copy of that order or branch. Give order or branch.") }
-                if branch.isEmpty && Set(named).count > 1 { throw MaterialReader.error("That order made several copies; give the branch: \(named.joined(separator: ", ")).") }
-                return (project, tree)
-            }
-            let sha = try ProjectProcess.git(["rev-parse", "refs/heads/" + tree.branch], root: project.root)
-            let left = (try? ProjectProcess.git(["status", "--porcelain"], root: tree.path)) ?? ""
-            let result = try SubWork.merge(project, tree, sha: sha, owned: [], reported: true, allowDirty: true, token: live.attempt)
-            let note = left.isEmpty ? "" : " The copy still has uncommitted changes, which are not part of it."
-            guard let merged = result.merged else { return "Nothing was merged: \(tree.branch) conflicts with the main folder's branch in \(result.conflicts.joined(separator: ", "))." + note }
-            return "Merged \(tree.branch) (\(sha.prefix(9))); the main folder is now at \(merged.prefix(9))." + note
-        default:
+        case "push":
             guard let project = main({ () -> ProjectBinding? in
                 guard let host, let room = host.conversations.first(where: { $0.id == run.room })?.openRoom else { return nil }
                 return host.openRooms.project(coordinator: room.coordinator)
             }) else { throw MaterialReader.error("The room is gone.") }
             let pushed = try GitLink.pushCurrent(project, token: live.attempt)
             return "Pushed \(pushed.branch) at \(pushed.sha)."
+        default: throw MaterialReader.error("Unknown tool: " + name)   // merge and discard are the user's card buttons only
         }
     }
 }

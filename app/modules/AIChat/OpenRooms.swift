@@ -241,7 +241,7 @@ final class OpenRooms: ObservableObject {
     private func launch(_ store: OrderStore, _ order: RoomOrder) {
         guard let host, let project = project(coordinator: order.coordinator) else { return finish(store, order.id, .failed) }
         var runs: [RoomOrder.Run] = [], taken = Set<UUID>(), used = Set<String>(), copies: [(run: UUID, seat: UUID)] = []
-        let all = seats(order.room)
+        let all = seats(order.room).filter { $0.seatOf?.discarded != true }
         // Before the automatic picks, so those take someone else.
         for slot in order.slots { if let account = slot.account { used.insert(account) } }
         for (n, slot) in order.slots.enumerated() {
@@ -249,7 +249,7 @@ final class OpenRooms: ObservableObject {
             var wantedTree: SubWork.Tree?, inMain = order.place == .main, lost = false
             if case .of(let other) = order.place {
                 let work = store.book.order(other)?.runs.first
-                wantedTree = work?.seat.flatMap { id in host.conversations.first { $0.id == id } }?.seatOf?.tree
+                wantedTree = work?.seat.flatMap { id in all.first { $0.id == id } }?.seatOf?.tree
                 inMain = wantedTree == nil; lost = inMain && work?.branch != nil
             }
             func fits(_ seat: Conversation) -> Bool {

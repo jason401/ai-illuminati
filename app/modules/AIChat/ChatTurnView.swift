@@ -156,7 +156,6 @@ struct TurnView: View, Equatable {
                             .font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     if let askedTime { timeText(askedTime) }
-                    TurnDiffMenu(turn: turn.id, navigation: discussion.navigation, turns: diffTurns, compare: true)
                     CopyButton(text: turn.question, key: "question-\(turn.id)")
                 }
             }
@@ -228,13 +227,17 @@ struct TurnView: View, Equatable {
                 Button(turn.undone == true ? L("되돌림 완료", "Restored") : L("되돌리기", "Undo file changes")) { discussion.undoWorkspace(turn) }
                     .disabled(turn.undone == true || busy)
             }
-            // The turn menu: files back from the answer's start Git checkpoint (the user's click only; it asks first).
-            if turn.status.isEmpty, let backupPath = turn.backupPath, FileManager.default.fileExists(atPath: backupPath) {
+            // The turn's one menu: comparisons, and files back from the answer's start Git checkpoint (the user's click only; it asks first).
+            let restorable = turn.status.isEmpty && turn.backupPath.map { FileManager.default.fileExists(atPath: $0) } == true
+            if restorable || !TurnDiffMenu.comparable(turn.id, diffTurns).isEmpty {
                 Menu {
-                    Button(L("이 답 이전으로 파일 되돌리기…", "Restore files to before this turn…")) { discussion.restoreFilesBeforeTurn(turn) }
+                    TurnDiffMenu.compareItems(turn.id, diffTurns, navigation: discussion.navigation)
+                    if restorable {
+                        Button(L("이 답 이전으로 파일 되돌리기…", "Restore files to before this turn…")) { discussion.restoreFilesBeforeTurn(turn) }
+                            .disabled(busy)
+                    }
                 } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .disabled(busy)
                     .help(L("이 답의 메뉴", "This turn's menu"))
             }
             if let tasks = turn.tasks {

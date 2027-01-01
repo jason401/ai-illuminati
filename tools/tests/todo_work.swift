@@ -359,14 +359,12 @@ func testTodoSplitExecution() {
     func failed(_ reply: [String: Any]) -> Bool { reply["isError"] as? Bool == true }
     func names(_ tools: [[String: Any]]) -> Set<String> { Set(tools.compactMap { $0["name"] as? String }) }
 
-    let saved = TodoStore.shared, oldHost = DelegateLink.shared.host, delegateEnabled = DelegateLink.enabled
+    let saved = TodoStore.shared, oldHost = DelegateLink.shared.host
     let store = TodoStore(url: todoStoreFile("split-execution"))
     TodoStore.shared = store
-    UserDefaults.app.set(true, forKey: DelegateLink.enabledKey)
     defer {
         TodoStore.shared = saved
         DelegateLink.shared.host = oldHost
-        UserDefaults.app.set(delegateEnabled, forKey: DelegateLink.enabledKey)
     }
 
     let model = AppModel()
@@ -585,18 +583,17 @@ func testTodoSplitExecution() {
     print("PASS: TODO split execution (late reports, exact turn boundary, recover, tools, checkEach, group review and one push, missing and cancelled steps, auto needsYou)")
 }
 
-// task_split / task_pieces (docs/TODO_SPLIT_PLAN.md 7: 8 tool part, 9 switch off, 10 full auto without a card).
+// task_split / task_pieces (docs/TODO_SPLIT_PLAN.md 7: 8 tool part, 10 full auto without a card; always on).
 func testTodoSplitTool() {
     let project = todoProject("todo-split-tool")
     let root = URL(fileURLWithPath: project.root)
-    let saved = TodoStore.shared, wasOn = UserDefaults.app.object(forKey: TaskLink.splitEnabledKey)
+    let saved = TodoStore.shared
     let store = TodoStore(url: todoStoreFile("split-tool"))
     TodoStore.shared = store
     var runs: [ProjectRun] = []
     defer {
         runs.forEach(ProjectWork.finish)
         TodoStore.shared = saved
-        UserDefaults.app.set(wasOn, forKey: TaskLink.splitEnabledKey)
     }
     func names(_ context: ToolContext) -> Set<String> { Set(TaskLink.shared.tools(context: context).compactMap { $0["name"] as? String }) }
     func call(_ name: String, _ args: [String: Any], _ context: ToolContext) -> (ok: Bool, text: String) {
@@ -624,18 +621,16 @@ func testTodoSplitTool() {
     func plan(_ pieces: [[String: Any]]) -> [String: Any] { ["pieces": pieces, "estimated_minutes": 90, "reason": "Storage before behavior"] }
     let good = plan([piece("Storage", files: ["Store.swift"]), piece("Behavior", files: ["Run.swift"]), piece("", finish: true, done: "Full test passes", files: ["Screen.swift"])])
 
-    // 9: off by default, and off means no tool and no note.
+    // Always on: a false saved by the old switch still offers task_split.
+    UserDefaults.app.set(false, forKey: TaskLink.splitEnabledKey)
+    let old = todo("Old switch off")
+    expect(names(old.context).contains("task_split"), "a saved false from the old switch still offers task_split")
     UserDefaults.app.removeObject(forKey: TaskLink.splitEnabledKey)
-    let off = todo("Off")
-    expect(!TaskLink.splitEnabled && !names(off.context).contains("task_split") && !names(off.context).contains("task_pieces")
-           && !call("task_split", good, off.context).ok && store.current.item(off.id)?.group == nil,
-           "with the switch off there is no task_split and calling it splits nothing")
-    expect(!TodoScheduler.instruction(store.current.item(off.id)!).contains("[Splitting]"), "no splitting note while the switch is off")
-    UserDefaults.app.set(true, forKey: TaskLink.splitEnabledKey)
-    let note = TodoScheduler.instruction(store.current.item(off.id)!, split: true)
+    expect(!TodoScheduler.instruction(store.current.item(old.id)!).contains("[Splitting]"), "no splitting note unless the run may split")
+    let note = TodoScheduler.instruction(store.current.item(old.id)!, split: true)
     expect(note.contains("[Splitting]") && note.contains("60 minutes") && note.contains("나눠서") && note.contains("sub-rooms"),
            "the splitting note gives the 1.5 rules")
-    try! store.change(off.id) { $0.state = .cancelled }
+    try! store.change(old.id) { $0.state = .cancelled }
 
     // 8: refused plans change nothing.
     let refuse = todo("Refuse")
@@ -794,7 +789,7 @@ func testTodoSplitTool() {
     let checked = todo("Checked", auto: true)
     let asked = carded(checked.context, allow: true)
     expect(asked.ok && asked.detail != "no card" && store.current.item(checked.id)?.piece == .finish, "checkEach shows the card in full auto: \(asked.text)")
-    print("PASS: TODO split tools (switch off, refusals, changed files, first run only, full auto without a card, no resplit, task_pieces, board lines, declined card)")
+    print("PASS: TODO split tools (always on, refusals, changed files, first run only, full auto without a card, no resplit, task_pieces, board lines, declined card)")
 }
 
 // Settle a single turn without tick starting the next attempt, or opening any repository.
@@ -940,7 +935,7 @@ func testTodoScheduler() {
     settle { store.current.item(second.id)?.state == .needsYou }
     let done = store.current.item(first.id)!
     expect(done.state == .review && done.result == "Did the first" && done.assumptions == ["kept the API"] && done.files == ["a.swift"], "task_done: waits for the check with the report")
-    expect(asked.allSatisfy { $0 == "todo-claude" } && toolsSeen == ["task_done", "task_ask"], "only the account with 10% left works: \(asked) \(toolsSeen)")
+    expect(asked.allSatisfy { $0 == "todo-claude" } && toolsSeen == ["task_done", "task_ask", "task_split"], "only the account with 10% left works: \(asked) \(toolsSeen)")
     expect(chat.conversation(room).configuration?.memberIDs == ["todo-claude"], "no reviewer under 10%")
     // The second started when the first waited for the check (in order, the default gate), and asked.
     let asking = store.current.item(second.id)!

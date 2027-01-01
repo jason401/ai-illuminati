@@ -808,7 +808,7 @@ import AIWorkspace
 // --rooms: a blank room with an order, an answer, a failed one and an agent at work; CHAT_ROOMS=lead: the coordinator chat
 // with its orders at work and (CHAT_SIDEBAR=1) the room under it.
 private func roomsScene(chat: Discussion) throws {
-    UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey); UserDefaults.app.set(true, forKey: CoordinatorCenter.openRoomsKey)
+    UserDefaults.app.set(true, forKey: CoordinatorCenter.openRoomsKey)
     let env = ProcessInfo.processInfo.environment
     let repo = ProjectBinding(root: "/tmp/preview/AI Illuminati", common: "/tmp/preview/AI Illuminati/.git", remote: "origin", remoteURL: "")
     var lead = Conversation(title: "Coordinator")
@@ -838,7 +838,6 @@ private func roomsScene(chat: Discussion) throws {
 // chats folded under it (CHAT_SIDEBAR=1 shows them); CHAT_COORDINATOR_OPEN=1 unfolds the plan, CHAT_COORDINATOR_PAUSED=1 pauses it,
 // CHAT_COORDINATOR_EMPTY=1: no plan yet, one answer whose record lists the tools it was offered (the app's reminder follows).
 private func coordinatorScene(chat: Discussion) throws {
-    UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
     let env = ProcessInfo.processInfo.environment
     let repo = ProjectBinding(root: "/tmp/preview/AI Illuminati", common: "/tmp/preview/AI Illuminati/.git", remote: "origin", remoteURL: "")
     var coordinator = Conversation(title: "Coordinator")

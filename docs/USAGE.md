@@ -154,16 +154,15 @@ review and revert those changes.
 
 Click a project folder in the sidebar to open its board (**All TODOs** shows every project). Add TODOs there, or let any chat add one with `todo_add`. **Start this project** makes its drafts ready; ready TODOs run top to bottom, one per project folder and at most 4 across the app, keeping one answering place for you, on accounts with enough usage left (see the usage bar above). Each board has a run mode for questions and failures; the default, **AI decides, else park**, stops the list on a question, lets another AI answer or propose a fix after 15 minutes, and parks the TODO (the next one goes on) if that is declined, 30 minutes pass or it is stuck again. A TODO that needs you shows in the Inbox. **Mark as done** works from the board at any state.
 
-### Splitting large TODOs (experimental, off by default)
+### Splitting large TODOs
 
-Settings → Chat → **Let the AI split large TODOs** (큰 TODO를 AI가 나눠서 하기). Off, TODOs run exactly as before.
-On, a TODO of a Git project that would take over an hour (or says "나눠서") may be split by its AI before it changes
+Always on. A TODO of a Git project that would take over an hour (or says "나눠서") may be split by its AI before it changes
 any file: pieces of about 30 minutes (2 to 6 in all) placed right above the TODO, which itself becomes the finish.
 The pieces run in order; each runs its related tests and commits without a push or a check card. The finish runs the
 full tests, gets the review and pushes once. Outside full auto a card shows the estimate, the reason and each piece's
 title, done-when line and files first; deny it and the TODO is done as one. In full auto there is no card.
 On the board a piece shows "① · AI가 나눔" and the finish "마무리 · AI가 나눔 · 1/3"; the finish unfolds the split record
-(estimate, reason, files of each piece). Switching it off lets splits already made finish.
+(estimate, reason, files of each piece).
 
 Try it first on a small project such as AI Face. Limits for now: a push from another chat of the same project before
 the finish also pushes the piece commits that are not checked yet (the finish shows "push 안 된 조각 커밋 n개");

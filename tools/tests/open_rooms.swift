@@ -66,7 +66,7 @@ private final class RoomsFixture {
     func done() {
         chat.fakeModels.onWorkspace = nil
         (OpenRooms.gatherDelay, OpenRooms.retryDelay) = saved
-        UserDefaults.app.removeObject(forKey: CoordinatorCenter.openRoomsKey); f.done()
+        UserDefaults.app.removeObject(forKey: CoordinatorCenter.openRoomsKey)
     }
 }
 

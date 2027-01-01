@@ -1131,15 +1131,13 @@ public final class TaskLink: ToolProvider {
               let item = run.todoStore.current.item(attempt.id), item.matchesAttempt(attempt) else { return nil }
         return item
     }
-    // Settings ▸ Chat ▸ "Let the AI split large TODOs" (experimental, off by default; Settings.swift writes the key).
-    // Off: no task_split and no splitting note. A group already made keeps task_pieces, so it can finish.
+    // Splitting large TODOs is always on: the old Settings switch is gone and a saved false is ignored. The key stays
+    // for the public API.
     public static let splitEnabledKey = "todoSplitEnabled"
-    static var splitEnabled: Bool { UserDefaults.app.bool(forKey: splitEnabledKey) }
     static let mostPieces = 6
 
     // Why this run may not split (nil: it may). `files`: also check that nothing changed yet (git; the call, not the listing).
     func splitRefusal(_ item: TodoItem, _ run: ProjectRun, files: Bool) -> String? {
-        guard Self.splitEnabled else { return "Splitting TODOs is off." }
         if run.binding.isDocuments || run.binding.isFolderless || run.isSubRoom { return "Only a TODO of a Git project can be split." }
         if run.usedSubRooms { return "This TODO uses sub-rooms already; a TODO uses either sub-rooms or a split. Do it as one TODO." }
         if item.group != nil { return "This TODO is a piece of a split already; a piece cannot be split again." }
@@ -1711,7 +1709,7 @@ public final class TodoScheduler: ObservableObject {
         } catch {
             return error.localizedDescription
         }
-        if let reason = chats.start(room: room, question: question, photos: delivered.photos, review: reviewer != nil, extra: Self.instruction(item, documents: project.isDocuments, split: TaskLink.splitEnabled && !project.isDocuments && !project.isFolderless)) {
+        if let reason = chats.start(room: room, question: question, photos: delivered.photos, review: reviewer != nil, extra: Self.instruction(item, documents: project.isDocuments, split: !project.isDocuments && !project.isFolderless)) {
             try? store.change(item.id) { $0.state = .ready; $0.lastError = reason }
             return reason
         }
@@ -2034,7 +2032,7 @@ public final class TodoScheduler: ObservableObject {
         return text
     }
 
-    // split: task_split may be offered (the switch is on and the project has Git).
+    // split: task_split may be offered (the project has Git).
     public static func instruction(_ item: TodoItem, documents: Bool = false, split: Bool = false) -> String {
         let usual: String
         if documents {

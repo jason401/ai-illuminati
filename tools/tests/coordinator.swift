@@ -58,7 +58,9 @@ func testRunPolicyCoordinatorAgent() {
     }
     var chat = RunFacts(); chat.coordinatorChat = true; chat.coordinatorRun = run
     expect(RunPolicy.make(chat).origin == .coordinator, "the coordinator chat itself comes first")
-    expect(!CoordinatorCenter.enabled, "the coordinator is off by default")
+    UserDefaults.app.set(false, forKey: CoordinatorCenter.enabledKey)
+    expect(CoordinatorCenter.enabled, "the coordinator is on even with the old switch saved off")
+    UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey)
 }
 
 // A coordinator's agent commits only: the remote Git tools are left out of its list and refused when called by name.
@@ -466,7 +468,6 @@ struct CoordinatorFixture {
     func closeTurn() { if let i = chat.conversation(room).turns.indices.last { chat.changeTurn(room, i, save: true) { $0.answeredAt = Date(); $0.final = "ok" } } }
 
     init(_ name: String) {
-        UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
         let base = coordinatorFolder(name)
         root = base.appendingPathComponent("repo"); origin = base.appendingPathComponent("origin.git")
         _ = try! ProjectProcess.git(["init", "-q", "--bare", origin.path], root: base.path)
@@ -487,7 +488,6 @@ struct CoordinatorFixture {
         chat = Discussion(model: model)
         room = chat.openCoordinator(project: project, open: false)
     }
-    func done() { UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey) }
 }
 
 private func testCoordinatorTitles() {
@@ -495,7 +495,6 @@ private func testCoordinatorTitles() {
     defer { AppLanguage.current = language }
     AppLanguage.current = .korean
     let f = CoordinatorFixture("titles")
-    defer { f.done() }
     let chat = f.chat, room = f.room
     expect(chat.conversation(room).title == "코디네이터", "the coordinator is created in the app language")
     let plain = chat.addProjectChat(f.project, title: "Coordinator", open: false)
@@ -560,7 +559,6 @@ private func testCoordinatorTitles() {
 func testCoordinatorGuards() {
     testCoordinatorTitles()
     let f = CoordinatorFixture("guards")
-    defer { f.done() }
     expect(f.chat.conversation(f.room).coordinatorOf == f.project.groupKey && f.chat.conversation(f.room).workspace?.fullAuto == true, "the coordinator chat is made in full auto for its project")
     expect(f.chat.openCoordinator(project: f.project, open: false) == f.room, "one coordinator chat per project")
     expect(f.store.load()?.room == f.room, "its empty plan is saved")
@@ -625,27 +623,12 @@ func testCoordinatorGuards() {
     f.chat.change(plain, save: true) { $0.turns = [ChatTurn(question: "newer")]; $0.updatedAt = Date().addingTimeInterval(60) }
     let grouped = SidebarProjects.group(f.chat.conversations, todo: TodoData(), pinned: [])
     expect(grouped.projects.first { $0.id == SidebarProjects.key(f.project) }?.chats.first?.id == f.room, "the coordinator chat is first in its project")
-
-    // Off: no tools, no wakes, and the chat answers like any project chat.
-    _ = f.openTurn("hello")
-    UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey)
-    let turnsOff = f.chat.conversation(f.room).turns.count
-    f.closeTurn()
-    f.chat.coordinators.wake(f.room)
-    coordinatorSpin(CoordinatorScheduler.gatherDelay + 0.5) { false }
-    expect(f.chat.conversation(f.room).turns.count == turnsOff && f.chat.runningRooms.isEmpty, "off: the coordinator is not woken")
-    _ = f.openTurn("hello again")
-    expect(CoordinatorLink.shared.tools(context: f.context()).isEmpty && coordinatorFailed(f.call("ledger_read")), "off: no coordinator tools")
-    expect(RunPolicy.make(RunFacts.collect(chat: f.chat.conversation(f.room), room: f.room, question: "x")).origin == .user, "off: the coordinator chat is a plain chat")
-    UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
-    f.closeTurn()
 }
 
 // One round with fake AIs: plan, dispatch, the agent commits and reports, the coordinator wakes, marks it done, hands out
 // the next step, which fails twice: no third dispatch, and a needs-you line. The coordinator's turns read only.
 func testCoordinatorRound() {
     let f = CoordinatorFixture("round")
-    defer { f.done() }
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
     let initial = f.git(["rev-parse", "HEAD"])
@@ -739,7 +722,6 @@ func testCoordinatorRound() {
 // While the coordinator answers, two agents' ends become one woken turn after it.
 func testCoordinatorWakeMerge() {
     let f = CoordinatorFixture("merge")
-    defer { f.done() }
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
     var woken = 0
@@ -773,7 +755,6 @@ func testCoordinatorWakeMerge() {
 // no trace is lost (failed, not counted).
 func testCoordinatorRestart() {
     let f = CoordinatorFixture("restart")
-    defer { f.done() }
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
     f.chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("ok") }
@@ -814,7 +795,6 @@ func testCoordinatorRestart() {
 // Three woken turns that change nothing pause the coordinator and ask the user; the user's message lets it go on.
 func testCoordinatorStall() {
     let f = CoordinatorFixture("stall")
-    defer { f.done() }
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
     f.chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("Nothing to do.") }
@@ -1068,7 +1048,6 @@ func testCoordinatorStrictMerge() {
 
     // The coordinator's merge tool is strict: a step in review with a file outside its scope stays in review.
     let f = CoordinatorFixture("strict-tool")
-    defer { f.done() }
     var step = LedgerStep(id: "S1", title: "A", brief: "b", scope: ["app/A/"])
     let stepTree = try! SubWork.create(f.project, split: "co-tool-s1", n: 1)
     let st = URL(fileURLWithPath: stepTree.path)
@@ -1096,7 +1075,6 @@ func testCoordinatorScopeOverlap() {
     expect(CoordinatorLink.refusal("S\(Ledger.mostRunning + 1)", in: crowded)?.contains("at most \(Ledger.mostRunning)") == true, "at most \(Ledger.mostRunning) run at once")
 
     let f = CoordinatorFixture("overlap")
-    defer { f.done() }
     // No wakes here: this test drives the coordinator's tools on one open turn itself (the agents' ends are not settled).
     let savedFinished = CoordinatorCenter.shared.onFinished
     CoordinatorCenter.shared.onFinished = { _ in }
@@ -1193,7 +1171,6 @@ func testCoordinatorScopeOverlap() {
 // step's agent has no such tool; merge's strict check accepts a file it added.
 func testCoordinatorRequestScope() {
     let f = CoordinatorFixture("request-scope")
-    defer { f.done() }
     try! FileManager.default.createDirectory(at: f.root.appendingPathComponent("tools"), withIntermediateDirectories: true)
     try! "CHANGELOG.md\n".write(to: f.root.appendingPathComponent(Scope.sharedList), atomically: true, encoding: .utf8)
     _ = f.git(["add", "."]); _ = f.git(["commit", "-q", "-m", "Shared list"])
@@ -1293,7 +1270,6 @@ func testCoordinatorSharedFiles() {
 
     // Through dispatch: two steps that share only the listed CHANGELOG.md run at the same time; a folder line is named.
     let f = CoordinatorFixture("shared")
-    defer { f.done() }
     let savedFinished = CoordinatorCenter.shared.onFinished
     CoordinatorCenter.shared.onFinished = { _ in }
     defer { CoordinatorCenter.shared.onFinished = savedFinished }
@@ -1323,7 +1299,6 @@ func testCoordinatorSharedFiles() {
 func testCoordinatorParallel() {
     if ProcessInfo.processInfo.environment["AI_ILLUMINATI_COORDINATOR_SAMPLES"] == "1" { coordinatorSamples() }
     let f = CoordinatorFixture("parallel")
-    defer { f.done() }
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
     try! #"{"version":1,"commands":{"test":{"executable":"/usr/bin/true","args":[]}}}"#.write(to: f.root.appendingPathComponent(".ai-illuminati.json"), atomically: true, encoding: .utf8)
@@ -1401,7 +1376,6 @@ func testCoordinatorParallel() {
 // the full test; merge marks it done and ship pushes that SHA without running the same test again. A later commit is tested.
 func testCoordinatorMainStep() {
     let f = CoordinatorFixture("main-step")
-    defer { f.done() }
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
     try! #"{"version":1,"commands":{"test":{"executable":"/usr/bin/true","args":[]}}}"#.write(to: f.root.appendingPathComponent(".ai-illuminati.json"), atomically: true, encoding: .utf8)
@@ -1485,7 +1459,6 @@ func testCoordinatorMainStep() {
 // Keep the registered test name. Questions used to trigger a reminder, then a needs-you line.
 func testCoordinatorNudge() {
     let f = CoordinatorFixture("nudge")
-    defer { f.done() }
     let savedGather = CoordinatorScheduler.gatherDelay; CoordinatorScheduler.gatherDelay = 0.05
     defer { CoordinatorScheduler.gatherDelay = savedGather }
     var empty = f.store.load()!
@@ -1552,7 +1525,7 @@ private func testCoordinatorDuringShip() {
     CoordinatorCenter.shared.onGate = nil
     let priorFinished = CoordinatorCenter.shared.onFinished
     CoordinatorCenter.shared.onFinished = nil
-    defer { CoordinatorCenter.shared.onGate = priorGate; CoordinatorCenter.shared.onFinished = priorFinished; f.done() }
+    defer { CoordinatorCenter.shared.onGate = priorGate; CoordinatorCenter.shared.onFinished = priorFinished }
     let marker = f.root.deletingLastPathComponent().appendingPathComponent("testing")
     let script = marker.appendingPathExtension("sh")
     try! "touch '\(marker.path)'\nn=0; while [ $n -lt 400 ]; do n=$((n+1)); test -e '\(marker.path)' || break; sleep 0.1; done\n".write(to: script, atomically: true, encoding: .utf8)
@@ -1581,14 +1554,13 @@ private func testCoordinatorDuringShip() {
     f.closeTurn()
 }
 
-// No external push. Stop, switch off, and permission changes must leave the fixture remote untouched.
+// No external push. Stop and permission changes must leave the fixture remote untouched.
 private func testCoordinatorSafety() {
     let f = CoordinatorFixture("safety")
     let priorGate = CoordinatorCenter.shared.onGate
     CoordinatorCenter.shared.onGate = nil
     defer { CoordinatorCenter.shared.onGate = priorGate }
     f.chat.fakeModels.onWorkspace = { _, _, _, _, _ in .success("fixture") }
-    defer { f.done() }
     let key = f.project.groupKey, center = CoordinatorCenter.shared
     let before = f.git(["rev-parse", "HEAD"])
     let marker = f.root.deletingLastPathComponent().appendingPathComponent("testing")
@@ -1599,7 +1571,7 @@ private func testCoordinatorSafety() {
     _ = f.git(["add", "."]); _ = f.git(["commit", "-qm", "fixture"])
     _ = f.openTurn("ship")
     try! f.store.update { _ = $0.addItem(goal: "Test gate") }
-    for action in ["stop", "disable", "revoke"] {
+    for action in ["stop", "revoke"] {
         // A new SHA each time: a test that passed before the stop took effect would be reused on the same one (ProjectCommands).
         _ = f.git(["commit", "-q", "--allow-empty", "-m", action])
         try? FileManager.default.removeItem(at: marker)
@@ -1611,13 +1583,11 @@ private func testCoordinatorSafety() {
         expect(f.chat.deleteAsked(f.room) != nil && f.chat.conversations.contains { $0.id == f.room }, "cannot delete during ship")
         switch action {
         case "stop": f.chat.coordinators.stop(f.room)
-        case "disable": UserDefaults.app.set(false, forKey: CoordinatorCenter.enabledKey)
         default: f.chat.change(f.room) { $0.workspace?.fullAuto = false }
         }
         expect(coordinatorSpin(20) { !CoordinatorShip.running(key) }, "ship ends after \(action)")
         expect(f.store.load()?.items.first?.state == .active, "the item is active after a stopped gate")
         expect(f.git(["rev-parse", "refs/heads/main"], at: f.origin) == before, "\(action) prevents push")
-        UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
     }
     try! f.store.update { $0.pendingOperation = "ship" }
     f.chat.coordinators.recover()
@@ -1658,7 +1628,7 @@ private func coordinatorSamples() {
     for (label, paths) in cases {
         for coordinated in [false, true] {
             let f = CoordinatorFixture("sample-\(label)-\(coordinated)")
-            defer { f.chat.fakeModels.onWorkspace = nil; f.done() }
+            defer { f.chat.fakeModels.onWorkspace = nil }
             let room = coordinated ? f.room : f.chat.addProjectChat(f.project, title: "Direct", open: false)
             if !coordinated { f.chat.configure(room: room) { $0.mode = 0; $0.leadID = "co-lead" } }
             let units = label == "independent" ? paths.map { [$0] } : [paths]

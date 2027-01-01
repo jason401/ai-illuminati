@@ -175,7 +175,6 @@ import AIWorkspace
             conversation.turns = [earlier, turn]
         }
         chat.conversations = [conversation]; chat.currentID = conversation.id
-        if CommandLine.arguments.contains("--answers-panel") { chat.navigation.notesPanelOpened = true }
         if CommandLine.arguments.contains("--find-answer") {
             chat.navigation.findOpen = true; chat.navigation.findText = "측정 오차"; chat.findStep(0)
         } else if CommandLine.arguments.contains("--digest") {
@@ -382,6 +381,7 @@ import AIWorkspace
         }
         if CommandLine.arguments.contains("--toolbar") { return try toolbar(chat: chat, model: model, output: output) }
         if CommandLine.arguments.contains("--fullscreen") { return try fullScreen(chat: chat, model: model, output: output) }
+        if CommandLine.arguments.contains("--right-panel") { return try rightPanel(chat: chat, model: model, output: output) }
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             let host = NSHostingController(rootView: ChatView(discussion: chat, model: model).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
             host.sizingOptions = []
@@ -511,14 +511,10 @@ import AIWorkspace
                 let header = window.toolbar!.items.last!.view as! ChatHeader
                 let title = header.path.convert(header.path.bounds, to: nil)
                 let slot = header.convert(header.bounds, to: nil)
-                if state == "pinned" {
-                    precondition(abs(title.midX - (ChatViewSize.sidebarWidth + 1 + window.frame.width) / 2) < 1)
+                // The title starts 12pt inside the chat column (the peek floats and moves nothing), or after the button.
+                checkTitle(window, header)
+                if pin.showsPinned {
                     precondition(header.hitTest(NSPoint(x: header.frame.minX + 30, y: header.frame.midY)) == nil, "empty space stays native")
-                } else {
-                    // Hiding the sidebar makes room for Notes, which opens on its own; the peek floats and moves nothing.
-                    let right = window.frame.width - (ChatPanelVisibility.current(chat).panel != .none ? ChatViewSize.panelWidth : 0)
-                    precondition(abs(title.midX - right / 2) < 1 && title.minX >= slot.minX,
-                                 "peeking and hidden titles center from the window edge: \(title) in \(slot), chat ends at \(right)")
                 }
                 spots.insert("\(button)")
                 try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("toolbar-\(state)-\(theme).png"))
@@ -583,10 +579,10 @@ import AIWorkspace
             func checkMarksGap(open: Bool) {
                 let marks = controls.convert(controls.bounds, to: nil)
                 let toggle = header.toggle.convert(header.toggle.bounds, to: nil)
-                let edge = open ? window.frame.width - ChatViewSize.panelWidth : toggle.minX + ChatHeaderLayout.notesGlyphInset
+                let edge = ChatLayout.shared.placement(width: window.frame.width).chatRight
                 let gap = edge - marks.maxX
-                print("width \(window.frame.width), notes \(open), marks end \(marks.maxX), edge \(edge), visual inset \(gap)")
-                precondition(abs(gap - 11.5) < 0.01)
+                print("width \(window.frame.width), panel \(open), marks end \(marks.maxX), edge \(edge), toggle \(toggle.minX), inset \(gap)")
+                precondition(RightPanel.shown(chat) == open && abs(gap - ChatHeaderLayout.marksGap) < 0.01)
             }
             func click(_ view: NSView, x: CGFloat, count: Int = 1, delay: Double = 0.2) {
                 let point = view.convert(NSPoint(x: x, y: view.bounds.midY), to: nil)
@@ -673,9 +669,7 @@ import AIWorkspace
                     print("\(stem) slot \(slot) title \(title) marks \(marks)")
                     checkMarksGap(open: open)
                     try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent(stem + ".png"))
-                    let right = window.frame.width - (open ? ChatViewSize.panelWidth : 0)
-                    let center = ((pinned ? ChatViewSize.sidebarWidth + 1 : 0) + right) / 2
-                    precondition(abs(title.midX - center) < 1)
+                    checkTitle(window, header)
                     precondition(slot.maxX > window.frame.width - 40)
                 }
             }
@@ -684,19 +678,29 @@ import AIWorkspace
             chat.showNotesPanel(false, room: project.id)
             window.setContentSize(NSSize(width: ChatViewSize.minSize.width, height: 600))
             settle(window, 0.4)
+            // Too narrow for the panel: the button widens the window (the screen has room) and opens Notes; again, the rail.
+            click(header.toggle, x: 12, delay: 0.6)
+            precondition(RightPanel.shown(chat) && RightPanel.front(chat, in: RightPanel.tabs(chat)) == .notes, "the panel opens on Notes: \(window.frame.width)")
             click(header.toggle, x: 12)
-            precondition(ChatPanelVisibility.current(chat).panel == .notes)
-            click(header.toggle, x: 12)
-            precondition(ChatPanelVisibility.current(chat).panel == .none)
+            precondition(!RightPanel.shown(chat) && RightPanel.tabs(chat) == [.notes], "the panel folds to its rail, the tab kept")
+            chat.showNotesPanel(false, room: project.id)
+            window.setContentSize(NSSize(width: ChatViewSize.minSize.width, height: 600))
+            settle(window, 0.4)
             click(path, x: 12)
             settle(window, 0.4)
             // Project info: its title and TODO button are in the toolbar too, no header row in the content.
             precondition(chat.viewingBoard && chat.navigation.boardTab == .info && controls.intrinsicContentSize.width > 40)
             try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("header-info-\(theme).png"))
-            let todoShown = ChatPanelVisibility.todoProject(chat) != nil
-            click(controls, x: controls.bounds.midX)
-            precondition((ChatPanelVisibility.todoProject(chat) != nil) != todoShown, "the toolbar's TODO button toggles the panel")
-            click(controls, x: controls.bounds.midX)
+            // Shown: the tab is in front of an open panel (the button widens a window too narrow for it).
+            func todosShown() -> Bool {
+                ChatPanelVisibility.todoProject(chat) != nil && RightPanel.shown(chat) && RightPanel.front(chat, in: RightPanel.tabs(chat)) == .todos
+            }
+            let todoShown = todosShown()
+            click(controls, x: controls.bounds.midX, delay: 0.6)
+            precondition(todosShown() != todoShown, "the toolbar's TODO button opens or closes its tab (\(todoShown), window \(window.frame.width))")
+            click(controls, x: controls.bounds.midX, delay: 0.6)
+            precondition(todosShown() == todoShown, "and back")
+            window.setContentSize(NSSize(width: ChatViewSize.minSize.width, height: 600))
             chat.viewingBoard = false
             // A model starting while jobs are running: even its long chip must leave all actions in the toolbar.
             let local = Account(id: "preview-local", provider: .ollama, name: "Preview local model", model: "long-preview-model:latest")
@@ -711,8 +715,8 @@ import AIWorkspace
             checkMarksGap(open: false)
             precondition(toolbar.visibleItems?.contains { $0.view === header } == true && path.window === window)
             precondition(controls.convert(controls.bounds, to: nil).maxX <= window.frame.width)
-            click(header.toggle, x: 12)
-            precondition(ChatPanelVisibility.current(chat).panel == .notes)
+            click(header.toggle, x: 12, delay: 0.6)
+            precondition(RightPanel.shown(chat))
             settle(window, 0.3)
             try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("header-busy-notes-\(theme).png"))
             let narrowMarks = controls.convert(controls.bounds, to: nil)
@@ -722,8 +726,10 @@ import AIWorkspace
             precondition(narrowMarks.minX >= sidebar.convert(sidebar.bounds, to: nil).maxX)
             precondition(controls.fittingSize.width <= narrowMarks.width, "the compact row fits without overlapping the sidebar button")
             click(header.toggle, x: 12, delay: 0.4)
+            window.setContentSize(NSSize(width: ChatViewSize.minSize.width, height: 600))
+            settle(window, 0.4)
             checkMarksGap(open: false)
-            precondition(controls.frame.width == closedWidth, "closing Notes restores the original marks")
+            precondition(controls.frame.width == closedWidth, "folding the panel restores the original marks")
             chat.running = false
             chat.conversations[1] = project
             model.accounts = []
@@ -732,6 +738,96 @@ import AIWorkspace
             window.orderOut(nil); window.contentView = nil
         }
         print("PASS: chat toolbar at minimum width, notes toggle and Project info")
+    }
+
+    // A chat's title: 12pt inside the chat column (PanelLayout's edges), or right after the sidebar button; never over the
+    // sidebar or past the controls, which end 12pt inside the column.
+    private static func checkTitle(_ window: NSWindow, _ header: ChatHeader) {
+        let title = header.path.convert(header.path.bounds, to: nil), marks = header.controls.convert(header.controls.bounds, to: nil)
+        let slot = header.convert(header.bounds, to: nil)
+        let left = SidebarPin.shared.showsPinned ? ChatViewSize.sidebarWidth + 1 : 0
+        let right = ChatLayout.shared.placement(width: window.frame.width).chatRight
+        let start = max(slot.minX, left + ChatHeaderLayout.titleInset)
+        precondition(abs(title.minX - start) < 1 && title.maxX <= marks.minX - 8 + 0.5 && marks.maxX <= right - ChatHeaderLayout.marksGap + 0.5,
+                     "the title starts inside the chat column: \(title) from \(start), marks \(marks), column \(left)–\(right)")
+    }
+
+    // The right panel at several widths (render_chat.sh --right-panel): the sidebar pinned or not, the panel open or its
+    // rail. Checks what folds at which width against PanelLayout, the chat's minimum, the title and a drag of the border.
+    private static func rightPanel(chat: Discussion, model: AppModel, output: URL) throws {
+        setvbuf(stdout, nil, _IONBF, 0)
+        NSApp.setActivationPolicy(.accessory)
+        var room = chat.current
+        room.title = L("주간 회의 준비", "Weekly meeting prep")
+        let repo = ProjectBinding(root: "/tmp/preview/AI Illuminati", common: "/tmp/preview/AI Illuminati/.git", remote: "origin", remoteURL: "")
+        room.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: repo.root, directory: true, writable: true)], project: repo)
+        chat.conversations = [room]; chat.currentID = room.id
+        chat.sessionNote = "Claude: session resumed"
+        ChatNotes.shared.open(room.id); ChatNotes.shared.text = L("- 실험 결과 검토\n- 다음 실험 일정", "- Review results\n- Next run")
+        let pin = SidebarPin.shared, width = PanelWidth.shared
+        width.reset()
+        let window = chatWindow(chat, model, .darkAqua)
+        let header = window.toolbar!.items.last!.view as! ChatHeader
+        func border() -> NSView? {
+            func find(_ view: NSView) -> NSView? { view is PanelResizeBorder.Handle ? view : view.subviews.lazy.compactMap(find).first }
+            return find(window.contentView!)
+        }
+        let widths = (ProcessInfo.processInfo.environment["CHAT_WIDTHS"] ?? "900 1200 1600").split(separator: " ").compactMap { Double($0) }
+        for w in widths {
+            for pinned in [true, false] {
+                for open in [true, false] {
+                    pin.close(); pin.floating = false; pin.pinned = pinned
+                    chat.navigation.inboxShown = true
+                    chat.showNotesPanel(true, room: room.id)
+                    chat.navigation.panelExpanded = open
+                    window.setContentSize(NSSize(width: w, height: 720))
+                    settle(window, 0.5)
+                    let expected = PanelLayout(width: w, pinned: pinned, open: open, preferred: width.preferred)
+                    let placed = ChatLayout.shared.placement(width: window.frame.width)
+                    precondition(placed == expected && pin.showsPinned == expected.sidebar && RightPanel.shown(chat) == (expected.panel != nil),
+                                 "\(w) pinned \(pinned) open \(open): \(placed) vs \(expected), sidebar \(pin.showsPinned) wide \(ChatLayout.shared.wide) \(ChatLayout.shared.widePanel) \(ChatLayout.shared.wideRail) open \(ChatLayout.shared.open) floating \(pin.floating) width \(ChatLayout.shared.width)")
+                    precondition(expected.chatRight - expected.chatLeft >= ChatViewSize.chatMin, "the chat keeps its minimum")
+                    if expected.panel != nil {
+                        let line = border()!.convert(border()!.bounds, to: nil)
+                        precondition(abs(line.midX - (expected.chatRight + 0.5)) < 1.5, "the border sits where PanelLayout puts it: \(line) vs \(expected.chatRight)")
+                    }
+                    checkTitle(window, header)
+                    let name = "right-panel-impl-\(Int(w))-\(pinned ? "pinned" : "hidden")-\(open ? "panel" : "rail")"
+                    try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent(name + ".png"))
+                    print("\(name): \(expected)")
+                }
+            }
+        }
+        // A drag on the border: left widens, never past what leaves the chat its minimum, no window move; a double click resets.
+        pin.pinned = false; chat.navigation.panelExpanded = true
+        window.setContentSize(NSSize(width: 1400, height: 720)); settle(window, 0.4)
+        let handle = border()!, origin = window.frame.origin
+        let at = handle.convert(NSPoint(x: handle.bounds.midX, y: handle.bounds.midY), to: nil)
+        // The 8pt grab area sits over both sides of the 1pt line, above the chat and the panel.
+        let frameView = window.contentView!.superview!
+        for dx: CGFloat in [-3, 0, 3] {
+            precondition(frameView.hitTest(frameView.convert(NSPoint(x: at.x + dx, y: at.y), from: nil)) === handle, "the border takes the press \(dx)pt off the line")
+        }
+        // The offscreen window does not route synthesized presses to content views: hand them to the border as AppKit would.
+        func mouse(_ kind: NSEvent.EventType, _ x: CGFloat, clicks: Int = 1) {
+            let event = NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: at.y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
+            switch kind { case .leftMouseDown: handle.mouseDown(with: event); case .leftMouseDragged: handle.mouseDragged(with: event); default: handle.mouseUp(with: event) }
+        }
+        precondition(!handle.mouseDownCanMoveWindow, "a press on the border never moves the window")
+        mouse(.leftMouseDown, at.x); mouse(.leftMouseDragged, at.x - 200); mouse(.leftMouseUp, at.x - 200); settle(window, 0.3)
+        precondition(width.preferred == ChatViewSize.panelDefault + 200 && window.frame.origin == origin, "dragging widens the panel, the window stays: \(width.preferred)")
+        let line = border()!.convert(border()!.bounds, to: nil)
+        precondition(abs(line.midX - (ChatLayout.shared.placement(width: 1400).chatRight + 0.5)) < 1.5, "the chat narrows with it: \(line)")
+        precondition(UserDefaults.app.double(forKey: width.key) == Double(ChatViewSize.panelDefault + 200), "the dragged width is saved for the window")
+        try writeBitmap(window.contentView!.superview!, to: output.appendingPathComponent("right-panel-impl-drag.png"))
+        mouse(.leftMouseDown, at.x); mouse(.leftMouseDragged, at.x - 2000); mouse(.leftMouseUp, at.x - 2000); settle(window, 0.3)
+        precondition(width.preferred == PanelLayout.widest(width: 1400, sidebar: false), "at most what leaves the chat its minimum: \(width.preferred)")
+        mouse(.leftMouseDown, at.x, clicks: 2); mouse(.leftMouseUp, at.x, clicks: 2)
+        settle(window, 0.3)
+        precondition(width.preferred == ChatViewSize.panelDefault, "a double click resets the width")
+        window.orderOut(nil); window.contentView = nil
+        print("PASS: right panel at \(widths.map { Int($0) }) pt (sidebar pinned and not, panel and rail), border drag and reset")
     }
 
     // Full screen for real (render_chat.sh --fullscreen): the toolbar and its sidebar button stay shown. Takes the screen a few seconds.

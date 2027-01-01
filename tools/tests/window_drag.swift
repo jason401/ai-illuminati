@@ -48,12 +48,12 @@ func testWindowDrag() {
     host.sizingOptions = []
     let chat = ChatDragWindow(contentViewController: host)
     chat.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-    chat.minimumContentSize = NSSize(width: 560, height: 480)
+    chat.minimumContentSize = ChatViewSize.minSize
     chat.setContentSize(NSSize(width: 1040, height: 720))
     chat.contentView?.needsUpdateConstraints = true
     chat.contentView?.layoutSubtreeIfNeeded()
     chat.contentMinSize = .zero
-    expect(chat.contentMinSize == NSSize(width: 560, height: 480), "the chat window keeps its minimum size after the hosting view resets it")
+    expect(chat.contentMinSize == NSSize(width: 565, height: 480), "the chat window keeps its minimum size (chat 520 + rail) after the hosting view resets it")
     // The chat window's title bar (ChatToolbar.style): a toolbar with the sidebar button, still opaque, no drag view of ours.
     let styled = ChatDragWindow(contentViewController: NSHostingController(rootView: Color.clear))
     ChatToolbar.style(styled, discussion: Discussion(model: AppModel(persist: false)))
@@ -84,34 +84,107 @@ private func testChatHeader() {
     expect(short(10800) == "3h" && short(10700) == "3h" && short(2700) == "45m" && short(1) == "1m", "short approval countdown")
     expect(AutoApprovalChip.shortLeft(Date.distantFuture.timeIntervalSince1970, now: now) == "∞"
            && AutoApprovalChip.shortLeft(0, now: now) == nil && short(0) == nil, "indefinite, off and expired approval")
+    // A chat's title starts 12pt inside the chat column (or right after the sidebar button), whatever the panel does.
     let slot = NSRect(x: 120, y: 0, width: 1200, height: 24)
-    for open in [false, true] {
-        let right = slot.maxX - (open ? ChatViewSize.panelWidth : 0)
-        for pinned in [false, true] {
-            let layout = ChatHeaderLayout(width: slot.maxX, slot: slot, pinned: pinned, panel: open, titleWidth: 220, marksWidth: 80)
-            expect(layout.marks.maxX == right - (open ? ChatHeaderLayout.panelGap : 0),
-                   "marks leave a gap before the panel and otherwise use the whole slot")
-            let left = pinned ? ChatViewSize.sidebarWidth + 1 : 0
-            expect(abs(layout.title.midX - (left + right) / 2) < 1 && layout.title.minX >= slot.minX,
-                   "the title centers over the chat, from the window edge when the sidebar is hidden or peeking")
+    for right: CGFloat in [1320 - 341, 1320 - 45] {
+        for left: CGFloat in [0, ChatViewSize.sidebarWidth + 1] {
+            let layout = ChatHeaderLayout(slot: slot, left: left, right: right, leading: true, titleWidth: 220, marksWidth: 80)
+            expect(layout.marks.maxX == right - ChatHeaderLayout.marksGap, "the controls end 12pt inside the chat column")
+            expect(layout.title.minX == max(slot.minX, left + ChatHeaderLayout.titleInset) && layout.title.width == 220,
+                   "the title starts at the chat column's left, the same with a short or long panel")
         }
     }
-    // With both panels present, the last 28pt of title and 8pt of separation must fit after the inset.
-    let left = ChatViewSize.sidebarWidth + 1
-    let threshold = left + 28 + 8 + 80 + ChatHeaderLayout.panelGap + ChatViewSize.panelWidth
-    func atWidth(_ width: CGFloat) -> ChatHeaderLayout {
-        ChatHeaderLayout(width: width, slot: slot, pinned: true, panel: true, titleWidth: 220, marksWidth: 80)
+    let centered = ChatHeaderLayout(slot: slot, left: 251, right: 1275, leading: false, titleWidth: 200, marksWidth: 80)
+    expect(abs(centered.title.midX - (251 + 1275) / 2) < 1, "other screens' titles stay centered over the column")
+    // The title gives way first: it stops 8pt before the controls, and under 28pt it falls back beside the button.
+    let tight = ChatHeaderLayout(slot: slot, left: 251, right: 251 + 12 + 28 + 8 + 80 + 12, leading: true, titleWidth: 220, marksWidth: 80)
+    expect(tight.title.minX == 263 && tight.title.width == 28 && tight.title.maxX == tight.marks.minX - 8, "the title keeps 28pt inside the column")
+    let tighter = ChatHeaderLayout(slot: slot, left: 251, right: 251 + 12 + 27 + 8 + 80 + 12, leading: true, titleWidth: 220, marksWidth: 80)
+    expect(tighter.title.minX == slot.minX, "one point less falls back beside the sidebar button")
+    let narrow = ChatHeaderLayout(slot: slot, left: 0, right: 520, leading: true, titleWidth: 800, marksWidth: 130)
+    expect(narrow.title.minX == slot.minX && narrow.title.maxX == narrow.marks.minX - 8 && narrow.marks.width == 130, "a long title yields to the controls")
+    testPanelLayout()
+}
+
+// What folds at which width (PanelLayout): the chat keeps 520pt, then the panel shrinks to 340, then the pinned sidebar
+// folds, then the panel goes to its 44pt rail; only what the width folded returns, the user's choices stay.
+private func testPanelLayout() {
+    let side = ChatViewSize.sidebarWidth + 1
+    func at(_ width: CGFloat, pinned: Bool = true, open: Bool = true, preferred: CGFloat = 340) -> PanelLayout {
+        PanelLayout(width: width, pinned: pinned, open: open, preferred: preferred)
     }
-    let exact = atWidth(threshold)
-    expect(exact.title.minX == left && exact.title.width == 28 && exact.title.maxX == exact.marks.minX - 8,
-           "the title stays inside the chat when exactly 28pt fit")
-    expect(atWidth(threshold - 1).title.minX == slot.minX, "one point less falls back beside the sidebar button")
-    let floating = ChatHeaderLayout(width: 560, slot: slot, pinned: true, panel: true, titleWidth: 100, marksWidth: 50)
-    expect(floating.title.minX == slot.minX && floating.title.width >= 28, "overlapping floating panels leave space beside the button")
-    let narrow = ChatHeaderLayout(width: 560, slot: slot, pinned: false, panel: false, titleWidth: 800, marksWidth: 130)
-    expect(narrow.title.maxX < narrow.marks.minX && narrow.marks.width == 130, "title yields to the controls")
-    expect(narrow.title.minX == slot.minX, "a narrow window starts the title beside the sidebar button")
-    let wide = NSRect(x: 200, y: 0, width: 1200, height: 24)
-    let short = ChatHeaderLayout(width: 560, slot: wide, pinned: false, panel: false, titleWidth: 200, marksWidth: 130)
-    expect(short.title.minX == wide.minX && short.title.width == 200, "the center never moves left of the sidebar button")
+    expect(ChatViewSize.chatMin == 520 && ChatViewSize.panelMin == 340 && ChatViewSize.panelMax == 760 && ChatViewSize.railWidth == 44
+           && ChatViewSize.minSize.width == 565, "sizes: chat 520, panel 340–760, rail 44, window at least chat + rail")
+    let three = at(side + 521 + 340)
+    expect(three.sidebar && three.panel == 340 && three.chatRight - three.chatLeft == 520, "1112pt: sidebar, chat and panel")
+    let two = at(side + 521 + 339)
+    expect(!two.sidebar && two.panel == 340 && two.chatLeft == 0, "one point less: the sidebar folds, the panel stays")
+    let shrink = at(1300, preferred: 600)
+    expect(shrink.sidebar && shrink.panel == 1300 - side - 521 && shrink.chatRight - shrink.chatLeft == 520, "a wide panel gives way before the chat goes under 520")
+    let alone = at(861)
+    expect(!alone.sidebar && alone.panel == 340 && alone.chatRight == 520, "861pt: chat and panel")
+    let rail = at(860)
+    expect(!rail.sidebar && rail.panel == nil && rail.chatRight == 860 - 45, "one point less: the panel folds to its rail")
+    let minimum = at(ChatViewSize.minSize.width)
+    expect(minimum.panel == nil && minimum.chatRight - minimum.chatLeft == 520, "the smallest window: chat and rail")
+    expect(at(816, open: false).sidebar && !at(815, open: false).sidebar, "the rail by choice: the pinned sidebar fits from 816pt")
+    expect(!at(1600, pinned: false).sidebar && at(1600, open: false).panel == nil, "the user's choices stay: unpinned, or the rail")
+    for width in stride(from: CGFloat(565), through: 1800, by: 7) {
+        for pinned in [false, true] {
+            for open in [false, true] {
+                let p = at(width, pinned: pinned, open: open, preferred: 700)
+                expect(p.chatRight - p.chatLeft >= 520 && p.chatLeft + 520 + 1 + (p.panel ?? 44) <= width + 0.001 && (p.panel.map { $0 >= 340 && $0 <= 700 } ?? true),
+                       "never under the chat's minimum, never over the window (\(width) \(pinned) \(open))")
+            }
+        }
+    }
+    let widening = [860, 861, 1111, 1112].map { at($0) }
+    expect(widening.map(\.sidebar) == [false, false, false, true] && widening.map { $0.panel != nil } == [false, true, true, true],
+           "widening returns the panel first, then the sidebar")
+    expect(PanelLayout.clamp(100) == 340 && PanelLayout.clamp(900) == 760 && PanelLayout.widest(width: 1400, sidebar: false) == 760
+           && PanelLayout.widest(width: 1400, sidebar: true) == 1400 - side - 521, "drag limits: 340–760 and the chat's minimum")
+    // ChatLayout publishes only the folds, and the toolbar's placement follows the same math.
+    let store = UserDefaults.app   // the test home's (AccountStore.place), never the real app's
+    let id = "test-" + UUID().uuidString, other = "other-" + UUID().uuidString
+    let width = PanelWidth(window: id, defaults: store)
+    let layout = ChatLayout(panelWidth: width)
+    layout.wants(pinned: true, open: true)
+    layout.measure(1111)
+    expect(!layout.wide && layout.panel && layout.wideRail, "1111pt: the sidebar folds beside the panel, it would fit beside the rail")
+    layout.measure(1112)
+    expect(layout.wide && layout.placement == at(1112), "1112pt: it returns")
+    layout.measure(860)
+    expect(!layout.panel && !layout.wide, "860pt: the panel folds to its rail")
+    layout.wants(pinned: true, open: false)
+    expect(layout.wide && layout.placement.sidebar, "folded by hand, the pinned sidebar fits beside the rail")
+    // The dragged width: saved for the window only when a drag ends; a double click resets it.
+    expect(width.preferred == ChatViewSize.panelDefault, "the default width")
+    width.drag(to: 520, widest: 760)
+    expect(width.preferred == 520 && store.object(forKey: width.key) == nil, "dragging is not saved until the drag ends")
+    width.save()
+    expect(PanelWidth(window: id, defaults: store).preferred == 520 && PanelWidth(window: other, defaults: store).preferred == 340,
+           "the width is remembered per window")
+    width.drag(to: 2000, widest: 600)
+    expect(width.preferred == 600, "a drag stops where the chat would go under its minimum")
+    width.drag(to: 10, widest: 600)
+    expect(width.preferred == 340, "and at the panel's minimum")
+    width.reset()
+    expect(width.preferred == 340 && PanelWidth(window: id, defaults: store).preferred == 340, "a double click resets it")
+    // The border: a press never moves the window, a drag to the left widens, a double click resets.
+    let handle = PanelResizeBorder.Handle(frame: NSRect(x: 0, y: 0, width: 8, height: 400))
+    handle.width = width
+    handle.widest = { 760 }
+    func event(_ kind: NSEvent.EventType, x: CGFloat, clicks: Int = 1) -> NSEvent {
+        NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: 10), modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                           eventNumber: 0, clickCount: clicks, pressure: 1)!
+    }
+    expect(!handle.mouseDownCanMoveWindow && handle.acceptsFirstMouse(for: nil) && handle.accessibilityRole() == .splitter,
+           "the border never drags the window, takes the first click and is a splitter for VoiceOver")
+    handle.mouseDown(with: event(.leftMouseDown, x: 500)); handle.mouseDragged(with: event(.leftMouseDragged, x: 380))
+    handle.mouseUp(with: event(.leftMouseUp, x: 380))
+    expect(width.preferred == 460 && store.double(forKey: width.key) == 460, "dragging 120pt left widens the panel by 120 and saves it")
+    expect(handle.accessibilityPerformDecrement() && width.preferred == 440, "VoiceOver narrows it by 20")
+    handle.mouseDown(with: event(.leftMouseDown, x: 380, clicks: 2)); handle.mouseDragged(with: event(.leftMouseDragged, x: 100))
+    expect(width.preferred == 340, "a double click resets it (and no drag follows)")
+    store.removeObject(forKey: width.key)
 }

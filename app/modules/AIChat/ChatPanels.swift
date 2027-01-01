@@ -109,15 +109,8 @@ struct AnswersPanel: View {
         let turn = target.turn
         let firstLine = turn.question.prefix { !$0.isNewline }
         let highlight = discussion.findHighlight(turn: turn.id, speaker: target.selected.name)
+        // Its tab in the right panel carries the title and ×; Esc closes it too.
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(L("답변", "Answers")).font(.system(size: 13, weight: .semibold))
-                WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11)).frame(width: 22, height: 22) }
-                    .buttonStyle(.plainHit).foregroundColor(.secondary)
-                    .help(L("답변 닫기", "Close answers"))
-            }
-            .padding(.horizontal, 14).frame(height: 40)
             tabs
             Divider()
             Text(L("질문: \(firstLine)", "Question: \(firstLine)"))
@@ -139,9 +132,7 @@ struct AnswersPanel: View {
             .simultaneousGesture(TapGesture().onEnded { focused = true })
         }
         .id(turn.id)
-        .frame(width: ChatViewSize.panelWidth)
-        .frame(maxHeight: .infinity)
-        .background(Color.primary.opacity(0.035))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onExitCommand(perform: close)
     }
 
@@ -184,22 +175,13 @@ struct AnswersPanel: View {
     }
 }
 
-// The chat's notes on the right: only the user edits them; each answer reads them (see ChatNotes).
+// The chat's notes, a tab of the right panel: only the user edits them; each answer reads them (see ChatNotes).
 struct NotesPanel: View {
     let room: UUID
-    let close: () -> Void
     @ObservedObject var notes = ChatNotes.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(L("메모", "Notes")).font(.system(size: 13, weight: .medium))
-                WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11)).frame(width: 22, height: 22) }
-                    .buttonStyle(.plainHit).foregroundColor(.secondary)
-                    .help(L("메모 접기", "Hide notes"))
-            }
-            .padding(.horizontal, 14).frame(height: 40)
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $notes.text)
                     .font(.system(size: 13))
@@ -213,14 +195,12 @@ struct NotesPanel: View {
                         .allowsHitTesting(false)
                 }
             }
-            .padding(.horizontal, 10).padding(.bottom, 10)
+            .padding(.horizontal, 10).padding(.vertical, 10)
             Text(L("AI는 읽기만 해요", "The AI only reads these"))
                 .font(.system(size: 11)).foregroundColor(.secondary)
                 .padding(.horizontal, 14).padding(.bottom, 12)
         }
-        .frame(width: ChatViewSize.panelWidth)
-        .frame(maxHeight: .infinity)
-        .background(Color.primary.opacity(0.035))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onAppear { notes.open(room) }
         .onChange(of: room) { notes.open($0) }
         .onDisappear { notes.flush() }

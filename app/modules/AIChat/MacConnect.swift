@@ -182,7 +182,7 @@ struct MacPageView: View {
     }
 }
 
-// The side panel (the notes' place): the Mac's name and state, Reload, New window, Close.
+// Its tab in the right panel (the tab closes it): the Mac's name and state, Reload, New window.
 struct MacPanel: View {
     let device: RemoteDevice
     @ObservedObject var sync: DeviceSync
@@ -201,8 +201,6 @@ struct MacPanel: View {
                     Button(action: { connect.openWindow(device) }) { Image(systemName: "macwindow.badge.plus").font(.system(size: 11)).frame(width: 22, height: 22) }
                         .buttonStyle(.plainHit).foregroundColor(.secondary).help(L("새 창으로", "Open in New Window"))
                 }
-                Button(action: { connect.shown = nil }) { Image(systemName: "xmark").font(.system(size: 11)).frame(width: 22, height: 22) }
-                    .buttonStyle(.plainHit).foregroundColor(.secondary).help(L("닫기", "Close"))
             }
             .padding(.horizontal, 12).frame(height: 40)
             Divider().opacity(0.5)
@@ -227,8 +225,7 @@ struct MacPanel: View {
                 .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: ChatViewSize.panelWidth)
-        .frame(maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

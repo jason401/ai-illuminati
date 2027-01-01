@@ -3,8 +3,9 @@ import AIAccounts
 
 // The chat sidebar (one chat window, like ChatLayout). Pinned (saved) sits beside the chat; pinning in a narrow window
 // widens it, or the sidebar floats over the chat when it cannot (screen edge, full screen, Split View). Peek: resting on
-// the sidebar button slides it over the chat until the pointer has left button and sidebar. A window shrunk under
-// `sidebarFits` folds a pinned sidebar away and brings it back when wide again.
+// the sidebar button slides it over the chat until the pointer has left button and sidebar. A window too narrow for it
+// (PanelLayout) folds a pinned sidebar away and brings it back when wide again. Pinned where it fits only beside the right
+// panel's rail, the panel waits on its rail (ChatNavigation.panelYield) until a chat is picked or the panel asked for.
 final class SidebarPin: ObservableObject {
     static let shared = SidebarPin()
     static let pinnedKey = "chat.sidebarPinned"
@@ -19,6 +20,7 @@ final class SidebarPin: ObservableObject {
     private var monitor: Any?
     private var widened: (from: NSRect, to: NSRect)?
     private var window: NSWindow? { NSApp.windows.first { $0 is ChatDragWindow && $0.isVisible } }
+    var yield: (() -> Void)?   // the window's right panel steps aside to its rail (set by ChatView)
 
     init() {
         let center = NotificationCenter.default
@@ -37,8 +39,10 @@ final class SidebarPin: ObservableObject {
             widened = nil
             suppressedAt = NSEvent.mouseLocation
         } else {
-            let floats = !ChatLayout.shared.wide && !widen()   // widened while the peek still shows, so it does not blink
+            let layout = ChatLayout.shared, folded = !layout.wide
+            let floats = folded && !layout.wideRail && !widen()   // widened while the peek still shows, so it does not blink
             close(); pinned = true; floating = floats
+            if folded && !floats && layout.open { yield?() }
         }
     }
 
@@ -103,11 +107,13 @@ final class SidebarPin: ObservableObject {
         return true
     }
 
-    // To the left so the chat stays put (to the right at the screen's edge); nil when the screen has no room.
-    static func widened(_ frame: NSRect, content: CGFloat, visible: NSRect) -> NSRect? {
-        let need = ceil(ChatViewSize.sidebarFits - content)
+    // To the left so the chat stays put (to the right at the screen's edge; `rightward` for the right panel: the other
+    // way round) until the content is `target` wide; nil when the screen has no room.
+    static func widened(_ frame: NSRect, content: CGFloat, visible: NSRect, to target: CGFloat = ChatViewSize.sidebarFits, rightward: Bool = false) -> NSRect? {
+        let need = ceil(target - content)
         guard need > 0 else { return frame }
-        let wider = NSRect(x: max(visible.minX, frame.minX - need), y: frame.minY, width: frame.width + need, height: frame.height)
+        let x = rightward ? min(frame.minX, visible.maxX - frame.width - need) : frame.minX - need
+        let wider = NSRect(x: max(visible.minX, x), y: frame.minY, width: frame.width + need, height: frame.height)
         return wider.maxX <= visible.maxX + 0.5 ? wider : nil
     }
 }

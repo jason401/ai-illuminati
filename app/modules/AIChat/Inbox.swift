@@ -201,14 +201,13 @@ final class InboxDetails: ObservableObject {
     @Published var undo: (room: UUID, name: String)?   // the request just taken out by hand, until Undo or the next one
 }
 
-// The inbox on the right of the chat window, in the notes' place (ChatView), opened by the bell in the sidebar. A panel,
+// The inbox, a tab of the chat window's right panel (RightPanel.swift), opened by the bell in the sidebar. A panel,
 // not a popover: one keeps what was typed when the user clicks elsewhere. Clicking an item opens where it is; each item
 // can also be handled here with the calls its own card makes: Allow/Deny (ProjectCenter.decide)
 // and a TODO's answer or result box (the board's TodoCard, through ChatApp.screens.inboxCard, with the same draft).
 // An outside MCP tool keeps its macOS notification as the way to answer: its row only counts down.
 struct InboxPanel: View {
     @ObservedObject var discussion: Discussion
-    let close: () -> Void
     @ObservedObject private var center = ProjectCenter.shared
     @ObservedObject private var todos = TodoStore.shared
     @ObservedObject private var projectInfo = ProjectInfoStore.shared
@@ -221,15 +220,9 @@ struct InboxPanel: View {
         let inbox = Inbox.of(discussion)
         // Seconds count down only while an outside MCP tool waits (60 seconds); minutes otherwise.
         let seconds = inbox.blocked.contains { if case .approval(let r) = $0 { return r.alwaysAllow != nil }; return false }
+        // Its tab in the right panel carries the title and ×.
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(L("알림함", "Inbox")).font(.system(size: 13, weight: .medium))
-                WindowDragRegion().frame(maxWidth: .infinity, maxHeight: .infinity)
-                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11)).frame(width: 22, height: 22) }
-                    .buttonStyle(.plainHit).foregroundColor(.secondary)
-                    .help(L("알림함 닫기", "Close the inbox"))
-            }
-            .padding(.horizontal, 14).frame(height: 40)
+            Color.clear.frame(height: 8)
             if let notice = details.notice {
                 Text(notice).font(.system(size: 11)).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14).padding(.bottom, 4).onTapGesture { details.notice = nil }
@@ -268,9 +261,7 @@ struct InboxPanel: View {
                 }
             }
         }
-        .frame(width: ChatViewSize.panelWidth)
-        .frame(maxHeight: .infinity)
-        .background(Color.primary.opacity(0.035))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func header(_ title: String, color: Color, count: Int) -> some View {

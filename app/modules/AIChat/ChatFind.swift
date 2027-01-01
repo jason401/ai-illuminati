@@ -124,7 +124,7 @@ extension Discussion {
     }
 
     var findHits: [ChatFind.Hit] {
-        ChatFind.hits(current, navigation.findText, panelAvailable: showingChat && !navigation.inboxShown && ChatPanelVisibility.shownMac == nil)
+        ChatFind.hits(current, navigation.findText, panelAvailable: showingChat)
     }
 
     func findHighlight(turn: UUID, speaker: String? = nil) -> FindHighlight {

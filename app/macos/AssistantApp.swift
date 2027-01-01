@@ -185,6 +185,10 @@ enum AssistantApp {
         }
         ChatApp.screens.assistantRow = { AnyView(AssistantSidebar(discussion: $0)) }
         ChatApp.screens.assistant = { AnyView(AssistantLane(discussion: $0, model: model)) }
+        ChatApp.screens.activityPanel = { discussion in
+            AssistantActivityState.shared.close = { [weak discussion] in discussion?.activityShown = false }
+            return AnyView(AssistantActivityPanel(center: center, state: .shared))
+        }
         jobObserver = NotificationCenter.default.addObserver(forName: .projectJobEnded, object: nil, queue: .main) { [weak discussion] event in
             guard let room = event.userInfo?["room"] as? UUID,
                   discussion?.conversations.first(where: { $0.id == room })?.isEnterprise == false else { return }
@@ -659,17 +663,12 @@ private struct AssistantLane: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var center = AssistantCenter.shared
     @StateObject private var state = AssistantLaneState()
-    @StateObject private var activity = AssistantActivityState()
+    @ObservedObject private var activity = AssistantActivityState.shared
 
-    var body: some View {
-        HStack(spacing: 0) {
-            lane
-            if activity.open && center.enabled {
-                Divider()
-                AssistantActivityPanel(center: center, state: activity)
-            }
-        }
-    }
+    // The activity is a tab of the chat window's right panel (ChatApp.screens.activityPanel), shown beside this lane.
+    var body: some View { lane }
+
+    private func reveal(_ show: () -> Void) { show(); discussion.activityShown = true }
 
     private var lane: some View {
         VStack(spacing: 0) {
@@ -680,13 +679,13 @@ private struct AssistantLane: View {
                     .help(L("채팅으로 돌아가기", "Back to chats"))
                 Text(center.displayName).font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Spacer()
-                if let live = center.liveRun { AssistantLiveChip(run: live) { activity.show(live) } }
+                if let live = center.liveRun { AssistantLiveChip(run: live) { reveal { activity.show(live) } } }
                 else if center.working != nil { ProgressView().controlSize(.small) }
                 if center.enabled {
-                    Button { activity.open.toggle(); activity.selected = nil; activity.marked = [] } label: {
+                    Button { activity.selected = nil; activity.marked = []; discussion.toggleActivity() } label: {
                         Label(L("활동", "Activity"), systemImage: "clock").font(.system(size: 12))
                             .padding(.horizontal, 10).frame(height: 26)
-                            .background(activity.open ? Color.accentColor.opacity(0.18) : Color.clear, in: Capsule())
+                            .background(discussion.activityShown ? Color.accentColor.opacity(0.18) : Color.clear, in: Capsule())
                             .overlay(Capsule().strokeBorder(Color.primary.opacity(0.15)))
                     }
                     .buttonStyle(.plainHit).foregroundColor(.secondary)
@@ -892,7 +891,7 @@ private struct AssistantLane: View {
                      checks > 0 ? L("확인 \(checks)", "\(checks) checks") : nil].compactMap { $0 }
         return HStack {
             Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
-            Button { activity.show(group: runs) } label: {
+            Button { reveal { activity.show(group: runs) } } label: {
                 Text(parts.joined(separator: " · ") + " ›").font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
                     .padding(.horizontal, 12).frame(height: 24)
                     .background(Color.secondary.opacity(0.12), in: Capsule())
@@ -957,7 +956,7 @@ private struct AssistantLane: View {
                     }
                     Text(message.at, style: .time).font(.system(size: 11)).foregroundStyle(.secondary)
                     if let run {
-                        Button { activity.show(run) } label: {
+                        Button { reveal { activity.show(run) } } label: {
                             Text(L("어떻게 했는지 ›", "How it did this ›")).font(.system(size: 11)).frame(minHeight: 22)
                         }
                         .buttonStyle(.plainHit).foregroundColor(.secondary)
@@ -970,7 +969,7 @@ private struct AssistantLane: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contextMenu {
-            if let run { Button(L("어떻게 했는지 보기", "How it did this")) { activity.show(run) } }
+            if let run { Button(L("어떻게 했는지 보기", "How it did this")) { reveal { activity.show(run) } } }
             forgetItem(message)
         }
     }

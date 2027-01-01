@@ -8,16 +8,6 @@ final class ChatNotes: ObservableObject {
     static let shared = ChatNotes()
     // Longer notes reach the AI cut to this many characters, with a line saying so.
     static let promptLimit = 20_000
-    private static let closedPanelsKey = "chat.closedNotesPanels"
-
-    static var closedPanels: Set<UUID> {
-        get { Set((UserDefaults.app.stringArray(forKey: closedPanelsKey) ?? []).compactMap(UUID.init(uuidString:))) }
-        set {
-            if newValue.isEmpty { UserDefaults.app.removeObject(forKey: closedPanelsKey) }
-            else { UserDefaults.app.set(newValue.map(\.uuidString).sorted(), forKey: closedPanelsKey) }
-        }
-    }
-
     @Published private(set) var room: UUID?
     @Published var text = "" { didSet { if text != oldValue, room != nil { scheduleSave() } } }
     private var pending: DispatchWorkItem?

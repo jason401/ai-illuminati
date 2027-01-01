@@ -66,6 +66,7 @@ ChatApp.ScreenAnswer.room | let room: UUID
 ChatApp.ScreenAnswer.speaker | let speaker: String
 ChatApp.ScreenAnswer.stop | let stop: () -> Void
 ChatApp.Screens | struct Screens
+ChatApp.Screens.activityPanel | var activityPanel: ((Discussion) -> AnyView)?
 ChatApp.Screens.approvals | var approvals: () -> Void
 ChatApp.Screens.assistant | var assistant: (Discussion) -> AnyView
 ChatApp.Screens.assistantRow | var assistantRow: (Discussion) -> AnyView
@@ -371,6 +372,7 @@ DeviceSyncSettings.sharesConnection | var sharesConnection: Bool { get set }
 DeviceSyncSettings.syncKnowledge | var syncKnowledge: Bool?
 DeviceSyncSettings.syncsKnowledge | var syncsKnowledge: Bool { get set }
 Discussion | final class Discussion
+Discussion.activityShown | var activityShown: Bool { get set }
 Discussion.addChat(_:title:lock:) | func addChat(_ project: ProjectBinding, title: String, lock: EnterpriseLock?) -> UUID
 Discussion.addWorkFolder(_:path:) | func addWorkFolder(_ key: String, path: String) throws
 Discussion.answering | var answering: Set<UUID> { get }
@@ -427,6 +429,7 @@ Discussion.start(room:question:photos:review:extra:) | func start(room: UUID, qu
 Discussion.stop(_:) | func stop(_ room: UUID)
 Discussion.stoppingJobsForDeletion | @Published var stoppingJobsForDeletion: Bool { get set }
 Discussion.stoppingRooms | @Published var stoppingRooms: Set<UUID> { get set }
+Discussion.toggleActivity() | func toggleActivity()
 Discussion.unreadFile | static var unreadFile: URL?
 Discussion.useWorkFolder(_:path:name:) | func useWorkFolder(_ key: String, path: String, name: String)
 Discussion.userWrote(_:since:) | func userWrote(_ room: UUID, since: Date) -> Bool

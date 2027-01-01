@@ -12,9 +12,14 @@ import AIProjects
 // each other (own answers, then reviews) is folded under the answer.
 // The window's sizes (ChatView is generic over the app's settings, which holds no stored statics).
 enum ChatViewSize {
-    // Smallest window: room for the chat or the TODO board (its rows fold onto more lines) on their own. The sidebar
-    // sits beside them only while they keep that width (`sidebarFits`); narrower, it slides over them.
-    static let minSize = NSSize(width: 560, height: 480)
+    // The chat column keeps `chatMin`; beside it the right panel (340 to 760, RightPanel.swift) or its 44pt rail, and the
+    // pinned sidebar while both fit (PanelLayout). The smallest window is the chat and the rail, the sidebar folded.
+    static let chatMin: CGFloat = 520
+    static let panelMin: CGFloat = 340
+    static let panelMax: CGFloat = 760
+    static let panelDefault: CGFloat = 340
+    static let railWidth: CGFloat = 44
+    static let minSize = NSSize(width: chatMin + 1 + railWidth, height: 480)
     static let shortHeight: CGFloat = 600   // below it the goal card unfolds 3 rows, not 6 (approval cards need the room)
     static let sidebarWidth: CGFloat = 250
     static let sidebarChatRowHeight: CGFloat = 30
@@ -23,12 +28,8 @@ enum ChatViewSize {
     static let sidebarChatSpacing: CGFloat = 4
     static func chatRowInset(depth: Int) -> CGFloat { 10 + CGFloat(depth) * 12 }
     static func titleInset(depth: Int) -> CGFloat { chatRowInset(depth: depth) + sidebarChatIconWidth + sidebarChatSpacing }
-    static let sidebarFits = sidebarWidth + 1 + minSize.width
-    // The notes sit beside a chat that keeps at least this much.
-    static let wide: CGFloat = 700
-    static let panelWidth: CGFloat = 340
-    static let diffWidth: CGFloat = 680
-    static let infoBeside: CGFloat = 440   // Project info keeps this much beside the TODO panel (its sections wrap), else the panel slides over it
+    // The pinned sidebar fits beside the chat and the rail from here (beside an open panel: PanelLayout).
+    static let sidebarFits = sidebarWidth + 1 + chatMin + 1 + railWidth
     static let bottomSlack: CGFloat = 80
     static let bottomID = "transcript-bottom"
 }
@@ -38,41 +39,17 @@ enum ChatPanelVisibility {
         MacConnect.shared.shown.flatMap { id in DeviceSync.shared.devices.first { $0.id == id } }
     }
 
-    static func shows(manuallyOpened: Bool, automatic: Bool, fits: Bool, wasClosed: Bool) -> Bool {
-        manuallyOpened || (automatic && fits && !wasClosed)
+    static func shows(manuallyOpened: Bool, automatic: Bool, wasClosed: Bool) -> Bool {
+        manuallyOpened || (automatic && !wasClosed)
     }
 
-    enum ChatPanel { case none, notes, answers, diff }
-
-    // The toolbar toggle and the content must agree even when another panel covers notes.
-    static func current(_ d: Discussion) -> (panel: ChatPanel, answer: PanelAnswer?, inline: Bool) {
-        let layout = ChatLayout.shared
-        let pinned = layout.wide && SidebarPin.shared.pinned
-        if d.navigation.diffPanel != nil, d.showingChat, !d.navigation.inboxShown, shownMac == nil {
-            return (.diff, nil, pinned ? layout.diffFit : layout.diffFitAlone)
-        }
-        let fits = pinned ? layout.notesFit : layout.notesFitAlone
-        let answer = d.navigation.answersPanel.flatMap { PanelAnswer($0, in: d.current) }
-        let panel = chat(available: !d.navigation.inboxShown && shownMac == nil, showingChat: d.showingChat, hasAnswer: answer != nil,
-                         notesOpened: d.navigation.notesPanelOpened, fits: fits, notesClosed: d.navigation.notesPanelClosedRooms.contains(d.currentID))
-        return (panel, answer, fits)
-    }
-
-    // The project whose TODO panel is open: the toolbar's TODO button and the content read the same answer.
+    // The project whose TODOs tab is open: Project info's own (by itself unless closed there), or the open chat's from "+".
     static func todoProject(_ d: Discussion) -> String? {
-        let layout = ChatLayout.shared
-        let fits = layout.wide && SidebarPin.shared.pinned ? layout.todoFit : layout.todoFitAlone
+        if d.showingChat { return d.navigation.chatTodos ? d.chatProject : nil }
         let info = d.viewingBoard && d.navigation.boardTab == .info
         return d.boardProject.flatMap { project in
-            !d.navigation.inboxShown && shownMac == nil && shows(manuallyOpened: info && d.navigation.todoPanelOpened, automatic: info, fits: fits,
-                                                     wasClosed: d.todoPanelWasClosed(project)) ? project : nil
+            info && shows(manuallyOpened: d.navigation.todoPanelOpened, automatic: true, wasClosed: d.todoPanelWasClosed(project)) ? project : nil
         }
-    }
-
-    static func chat(available: Bool, showingChat: Bool, hasAnswer: Bool, notesOpened: Bool, fits: Bool, notesClosed: Bool) -> ChatPanel {
-        guard available && showingChat else { return .none }
-        if hasAnswer { return .answers }
-        return shows(manuallyOpened: notesOpened, automatic: true, fits: fits, wasClosed: notesClosed) ? .notes : .none
     }
 }
 
@@ -129,74 +106,61 @@ struct ChatView<Model: ChatSettings>: View {
 
     var body: some View {
         let _ = SidebarCount.chatView += 1   // redraw count (SidebarCount)
-        let wide = layout.wide
+        // The right panel beside the chat, never over it: its tabs, or only their rail when closed or without room.
+        let wantsPanel = RightPanel.wanted(discussion)
+        let wide = layout.wide(open: wantsPanel)
         // ⌘F: find in the open chat (again: back to the words).
         let findKey = Button("") { discussion.navigation.findOpen = true; discussion.navigation.findFocus += 1 }
             .keyboardShortcut("f", modifiers: .command).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
         let inline = wide && pin.pinned
         let overSidebar = !inline && (pin.pinned && pin.floating || pin.peek)   // floating (no dim, until unpinned) or peeking
-        // The notes sit beside the chat when it keeps at least `wide` points, else they slide over it.
-        let (panel, answer, notesInline) = ChatPanelVisibility.current(discussion)
-        let inboxShown = discussion.navigation.inboxShown
-        let macShown = inboxShown ? nil : ChatPanelVisibility.shownMac
-        let macInline = inline ? layout.macFit : layout.macFitAlone
-        let panelAvailable = !inboxShown && macShown == nil
-        let todoInline = inline ? layout.todoFit : layout.todoFitAlone
-        let todoProject = ChatPanelVisibility.todoProject(discussion)
-        let room = discussion.currentID
+        // ⌥⌘B: the right panel or its rail.
+        let panelKey = Button("") { discussion.togglePanel() }
+            .keyboardShortcut("b", modifiers: [.command, .option]).opacity(0).frame(width: 0, height: 0).accessibilityHidden(true)
+        let tabs = RightPanel.tabs(discussion)
+        let front = RightPanel.front(discussion, in: tabs)
+        let answer = discussion.navigation.answersPanel.flatMap { PanelAnswer($0, in: discussion.current) }
         let showingChat = discussion.showingChat
-        let answersAvailable = panelAvailable && showingChat
+        let answersAvailable = showingChat
         let stale = answer == nil ? discussion.navigation.answersPanel : nil
         // A clicked photo is shown large over the chat area only, so the sidebar and right panels stay usable.
         let photoShown = photo.image != nil && !discussion.viewingBoard && discussion.navigation.viewingSpace == nil
         Group {
             ZStack(alignment: .leading) {
                 findKey
+                panelKey
                 HStack(spacing: 0) {
                     if inline {
                         ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model).equatable()
                         Divider().opacity(0.5)
                     }
-                    // Never wider than what is left: something too wide is cut on the right, the sidebar stays whole.
+                    // Never narrower than its minimum (PanelLayout folds the sides first); too wide is cut on the right.
                     Group {
                         if discussion.viewingAssistant { ChatApp.screens.assistant(discussion) }
                         else { chat() }
                     }
-                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .frame(minWidth: ChatViewSize.chatMin, maxWidth: .infinity)
                         .overlay {
                             if photoShown, let image = photo.image {
                                 PhotoOverlay(item: image, editor: photo.editor, actions: photoActions(image)) { photo.image = nil }
                             }
                         }
                         .clipped()
-                    if panel != .none && notesInline {
-                        Divider().opacity(0.5)
-                        chatPanel(room: room, answer: answer)
-                    }
-                    if let macShown, macInline {
-                        Divider().opacity(0.5)
-                        MacPanel(device: macShown, sync: sync)
-                    }
-                    if inboxShown && notesInline {
-                        Divider().opacity(0.5)
-                        InboxPanel(discussion: discussion) { discussion.navigation.inboxShown = false }
-                    }
-                    if let todoProject, todoInline {
-                        Divider().opacity(0.5)
-                        ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)
+                    if wantsPanel && layout.panel, let front {
+                        PanelColumn(discussion: discussion, tabs: tabs, front: front) { panelContent(front, answer: answer) }
+                    } else {
+                        PanelRail(discussion: discussion, tabs: RightPanel.railTabs(discussion), front: front)
                     }
                 }
                 if overSidebar {
-                    // Under the right panels and the toolbar, whose sidebar button pins or hides from here.
+                    // Under the toolbar, whose sidebar button pins or hides from here.
                     slidOver(ChatSidebar(discussion: discussion, feed: sidebarFeed.feed, model: model).equatable().onHover { pin.hover("panel", $0, holds: discussion.navigation.sidebarSearching) }, from: .leading)
                 }
-                if let todoProject, !todoInline { slidOver(ChatApp.screens.todoPanel(discussion, todoProject).frame(width: ChatViewSize.panelWidth)) }
-                if inboxShown && !notesInline { slidOver(InboxPanel(discussion: discussion) { discussion.navigation.inboxShown = false }) }
-                if let macShown, !macInline { slidOver(MacPanel(device: macShown, sync: sync)) }
-                if panel != .none && !notesInline { slidOver(chatPanel(room: room, answer: answer)) }
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The window's width, not the columns' minimums: PanelLayout folds them to fit it.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipped()
         .safeAreaInset(edge: .top, spacing: 0) {
             if discussion.stoppingJobsForDeletion {
                 ProgressView(L("삭제할 채팅의 작업을 멈추는 중…", "Stopping jobs in chats to be deleted…"))
@@ -224,21 +188,22 @@ struct ChatView<Model: ChatSettings>: View {
             }
         }
         .onChange(of: discussion.currentID) { _ in discussion.viewingAssistant = false; photo.image = nil }
+        // What the width may fold depends on the user's sidebar and panel choices too (PanelLayout).
+        .onAppear {
+            layout.wants(pinned: pin.pinned, open: wantsPanel)
+            pin.yield = { [weak discussion] in discussion?.navigation.panelYield = true }
+        }
+        .onChange(of: wantsPanel) { layout.wants(pinned: pin.pinned, open: $0) }
+        .onChange(of: pin.pinned) { pinned in
+            if !pinned { discussion.navigation.panelYield = false }
+            layout.wants(pinned: pinned, open: RightPanel.wanted(discussion))
+        }
         // Wide again: a floating sidebar goes beside the chat, and a peek ends (else it would return when narrow again).
         .onChange(of: wide) { if $0 { pin.floating = false; pin.close() } }
-        .onChange(of: discussion.viewingAssistant) {
-            if $0 {
-                discussion.navigation.notesPanelOpened = false
-                discussion.navigation.todoPanelOpened = false
-                discussion.navigation.inboxShown = false
-                connect.shown = nil
-                photo.image = nil
-            }
-        }
+        .onChange(of: discussion.viewingAssistant) { if $0 { photo.image = nil } }
         .onChange(of: discussion.viewingBoard) { if $0 { discussion.viewingAssistant = false } }
         // A peeking sidebar closes too, so it does not cover the inbox opened from it.
-        .onChange(of: discussion.navigation.inboxShown) { if $0 { connect.shown = nil; discussion.navigation.notesPanelOpened = false; pin.close(); discussion.navigation.todoPanelOpened = false } }
-        .onChange(of: connect.shown) { if $0 != nil { discussion.navigation.inboxShown = false; discussion.navigation.notesPanelOpened = false; discussion.navigation.todoPanelOpened = false } }
+        .onChange(of: discussion.navigation.inboxShown) { if $0 { pin.close() } }
         // Leaving the chat (another Mac's chat, the board or a Space) closes the photo, so it does not come back later.
         .onChange(of: discussion.viewingRemote == nil) { if !$0 { discussion.viewingAssistant = false }; photo.image = nil }
         .onChange(of: discussion.viewingBoard) { _ in photo.image = nil }
@@ -267,16 +232,16 @@ struct ChatView<Model: ChatSettings>: View {
         }
     }
 
-    @ViewBuilder private func chatPanel(room: UUID, answer: PanelAnswer?) -> some View {
-        if let model = discussion.navigation.diffPanel {
-            DiffPanel(model: model, discussion: discussion) { discussion.navigation.diffPanel = nil }
-                .id(ObjectIdentifier(model))
-                .frame(minWidth: 0, idealWidth: ChatViewSize.diffWidth, maxWidth: ChatViewSize.diffWidth)
-                .layoutPriority(1)
-        } else if let answer {
-            AnswersPanel(discussion: discussion, target: answer) { discussion.navigation.answersPanel = nil }
-        } else {
-            NotesPanel(room: room) { discussion.showNotesPanel(false, room: room) }
+    // The right panel's chosen tab (RightPanel.swift); each is as wide as the panel.
+    @ViewBuilder private func panelContent(_ tab: PanelTab, answer: PanelAnswer?) -> some View {
+        switch tab {
+        case .notes: NotesPanel(room: discussion.currentID)
+        case .inbox: InboxPanel(discussion: discussion)
+        case .answers: if let answer { AnswersPanel(discussion: discussion, target: answer) { discussion.navigation.answersPanel = nil } }
+        case .diff: if let model = discussion.navigation.diffPanel { DiffPanel(model: model, discussion: discussion).id(ObjectIdentifier(model)) }
+        case .todos: if let project = ChatPanelVisibility.todoProject(discussion) { ChatApp.screens.todoPanel(discussion, project) }
+        case .mac: if let device = ChatPanelVisibility.shownMac { MacPanel(device: device, sync: sync) }
+        case .activity: ChatApp.screens.activityPanel?(discussion)
         }
     }
 
@@ -473,43 +438,40 @@ public final class ChatWindow {
     }
 }
 
-// Which side panels fit in the chat window (no @State: this Mac's Command Line Tools cannot build SwiftUI's @State macro). Published only when one changes.
+// What sits beside the chat in the chat window (PanelLayout; no @State: this Mac's Command Line Tools cannot build SwiftUI's
+// @State macro). Published only when one changes, so resizing redraws the chat only at those widths; the panel's exact
+// width in between comes from SwiftUI's layout (PanelColumn) and for the toolbar from `placement`.
 final class ChatLayout: ObservableObject {
     static let shared = ChatLayout()
-    @Published private(set) var wide = true
-    @Published private(set) var diffFit = false
-    @Published private(set) var diffFitAlone = false
-    @Published private(set) var notesFit = true
-    @Published private(set) var notesFitAlone = true
-    @Published private(set) var macFit = true
-    @Published private(set) var macFitAlone = true
-    @Published private(set) var todoFit = true
-    @Published private(set) var todoFitAlone = true
+    @Published private(set) var widePanel = true   // a pinned sidebar fits beside the chat and the open panel
+    @Published private(set) var wideRail = true    // ... and the panel's rail
+    @Published private(set) var panel = true       // the right panel fits beside the chat, else only its rail
     @Published private(set) var short = false   // under 600pt high: the goal card unfolds fewer rows
     @Published private(set) var ordersMost: CGFloat = 240   // a coordinator's unfolded orders: about 35% of the chat, 4 rows at least
+    private(set) var width: CGFloat = 1040
+    private var pinned = true
+    private(set) var open = true
+    let panelWidth: PanelWidth
 
+    init(panelWidth: PanelWidth = .shared) { self.panelWidth = panelWidth }
 
-    func measure(_ width: CGFloat) {
-        let isWide = width >= ChatViewSize.sidebarFits
-        let beside = width - ChatViewSize.panelWidth
-        let besideWithSidebar = beside - ChatViewSize.sidebarWidth - 1
-        let fit = besideWithSidebar >= ChatViewSize.wide
-        let fitAlone = beside >= ChatViewSize.wide
-        if isWide != wide { wide = isWide }
-        if fit != notesFit { notesFit = fit }
-        if fitAlone != notesFitAlone { notesFitAlone = fitAlone }
-        let diff = width - ChatViewSize.diffWidth - ChatViewSize.sidebarWidth - 1 >= ChatViewSize.wide
-        let diffAlone = width - ChatViewSize.diffWidth >= ChatViewSize.wide
-        if diff != diffFit { diffFit = diff }
-        if diffAlone != diffFitAlone { diffFitAlone = diffAlone }
-        let mac = besideWithSidebar >= ChatViewSize.minSize.width
-        let macAlone = beside >= ChatViewSize.minSize.width
-        if mac != macFit { macFit = mac }
-        if macAlone != macFitAlone { macFitAlone = macAlone }
-        let todo = besideWithSidebar >= ChatViewSize.infoBeside
-        let todoAlone = beside >= ChatViewSize.infoBeside
-        if todo != todoFit { todoFit = todo }
-        if todoAlone != todoFitAlone { todoFitAlone = todoAlone }
+    func measure(_ width: CGFloat) { self.width = width; place() }
+    // The user's choices: the sidebar pinned, the panel open (not its rail) with a tab to show.
+    func wants(pinned: Bool, open: Bool) { self.pinned = pinned; self.open = open; place() }
+
+    var placement: PanelLayout { PanelLayout(width: width, pinned: pinned, open: open, preferred: panelWidth.preferred) }
+    func placement(width: CGFloat) -> PanelLayout { PanelLayout(width: width, pinned: pinned, open: open, preferred: panelWidth.preferred) }
+    var widestPanel: CGFloat { PanelLayout.widest(width: width, sidebar: placement.sidebar) }
+    // Whether a pinned sidebar fits (as if pinned: the sidebar button pins into it, SidebarPin.click).
+    var wide: Bool { open ? widePanel : wideRail }
+    func wide(open: Bool) -> Bool { open ? widePanel : wideRail }
+
+    private func place() {
+        func fits(_ open: Bool) -> Bool { PanelLayout(width: width, pinned: true, open: open, preferred: ChatViewSize.panelMin).sidebar }
+        let besidePanel = fits(true), besideRail = fits(false), room = width >= ChatViewSize.chatMin + 1 + ChatViewSize.panelMin
+        if besidePanel != widePanel { widePanel = besidePanel }
+        if besideRail != wideRail { wideRail = besideRail }
+        if room != panel { panel = room }
     }
     func measure(height: CGFloat) {
         let isShort = height < ChatViewSize.shortHeight

@@ -93,9 +93,11 @@ struct AssistantWebResearchChip: View {
 
 // 활동: the assistant lane's right panel. One row per turn or digest (AIAssistant's runs/), a row opens its whole course:
 // why it woke → what it read → the tools it used (input and result) → the result, the quiet ones' unsent answer too.
+// One per window, kept while the assistant is left: the activity tab shows it (Discussion.activityShown opens the tab).
 final class AssistantActivityState: ObservableObject {
+    static let shared = AssistantActivityState()
+    var close: () -> Void = {}   // closes its tab (set with the tab, AssistantApp)
     enum Filter: String, CaseIterable { case all, lane, quiet, failed }
-    @Published var open = false
     @Published var day = AssistantStore.day(Date())
     @Published var filter = Filter.all
     @Published var hideChecks = true
@@ -108,11 +110,11 @@ final class AssistantActivityState: ObservableObject {
     @Published var selected: String? { didSet { if selected != oldValue { openTools = []; payloadOpen = false; readsOpen = false } } }
 
     func show(_ run: AssistantRun) {
-        day = AssistantStore.day(run.started); selected = run.id; marked = []; open = true
+        day = AssistantStore.day(run.started); selected = run.id; marked = []
     }
     func show(group: [AssistantRun]) {
         guard let first = group.first else { return }
-        day = AssistantStore.day(first.started); selected = nil; filter = .all; marked = Set(group.map(\.id)); open = true
+        day = AssistantStore.day(first.started); selected = nil; filter = .all; marked = Set(group.map(\.id))
     }
 }
 
@@ -178,9 +180,7 @@ struct AssistantActivityPanel: View {
                 rows
             }
         }
-        .frame(width: 340)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color(nsColor: .underPageBackgroundColor).opacity(0.5))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear(perform: reload)
         .onChange(of: state.day) { _ in reload() }
         .onChange(of: center.activityVersion) { _ in reload() }
@@ -230,8 +230,6 @@ struct AssistantActivityPanel: View {
                 }
                 .fixedSize()
                 Spacer()
-                Button { state.open = false } label: { Image(systemName: "xmark").frame(width: 22, height: 22) }
-                    .buttonStyle(.plainHit).help(L("닫기", "Close"))
             }
             HStack(spacing: 6) {
                 ForEach(AssistantActivityState.Filter.allCases, id: \.self) { filter in
@@ -460,7 +458,7 @@ struct AssistantRunDetail: View {
         case .answered, .brief:
             if let answer = run.answer { box { Text(answer).font(.caption).lineLimit(8).textSelection(.enabled) } }
             if run.message != nil {
-                Button(L("대화에서 이 답 보기 ›", "See this answer in the lane ›")) { state.open = false; state.selected = nil }
+                Button(L("대화에서 이 답 보기 ›", "See this answer in the lane ›")) { state.close(); state.selected = nil }
                     .buttonStyle(.link).font(.caption)
             }
         }

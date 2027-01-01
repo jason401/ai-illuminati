@@ -298,7 +298,6 @@ final class DiffPanelModel: ObservableObject {
 struct DiffPanel: View {
     @ObservedObject var model: DiffPanelModel
     @ObservedObject var discussion: Discussion
-    let close: () -> Void
     @StateObject private var state = CommentState()
     private final class CommentState: ObservableObject {
         @Published var selected: ReviewSelection?
@@ -357,8 +356,6 @@ struct DiffPanel: View {
                 Image(systemName: "doc.text.magnifyingglass").foregroundStyle(.secondary)
                 Text(model.target.title).font(.headline).lineLimit(1).truncationMode(.middle).help(model.target.title)
                 WindowDragRegion().frame(minWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
-                Button(action: close) { Image(systemName: "xmark").frame(width: 22, height: 22) }
-                    .buttonStyle(.plainHit).help(L("비교 닫기", "Close diff"))
             }
             .padding(.horizontal, 12).frame(height: 40)
             Divider()
@@ -369,10 +366,19 @@ struct DiffPanel: View {
                     if files.isEmpty {
                         Text(L("변경된 파일이 없어요.", "No changed files.")).foregroundStyle(.secondary)
                     } else {
-                        HStack(spacing: 0) {
-                            fileList(files).frame(width: 176)
-                            Divider()
-                            if let file = model.file { patch(file).id(model.selection) }
+                        // Narrow (the panel's 340 to ~520pt), the file list becomes a menu above the patch.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 0) {
+                                fileList(files).frame(width: 176)
+                                Divider()
+                                if let file = model.file { patch(file).id(model.selection) }
+                            }
+                            .frame(minWidth: 520)
+                            VStack(spacing: 0) {
+                                filePicker(files).padding(.horizontal, 10).padding(.vertical, 6)
+                                Divider()
+                                if let file = model.file { patch(file).id(model.selection) }
+                            }
                         }
                     }
                 } else if let error = model.error {
@@ -390,6 +396,13 @@ struct DiffPanel: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .task { await model.load() }
         .onChange(of: model.selection) { _ in clearSelection(); state.feedback = nil }
+    }
+
+    private func filePicker(_ files: [DiffFile]) -> some View {
+        Picker(L("파일", "File"), selection: Binding(get: { model.selection }, set: { $0.map(model.select) })) {
+            ForEach(files.indices, id: \.self) { index in Text(files[index].path).tag(Optional(index)) }
+        }
+        .labelsHidden().pickerStyle(.menu).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func fileList(_ files: [DiffFile]) -> some View {

@@ -56,6 +56,7 @@ public enum ChatApp {
         public var inboxCard: (TodoItem, Discussion) -> AnyView = { _, _ in AnyView(EmptyView()) }   // a TODO's answer or result box in the inbox
         public var projectInfo: (Discussion, String) -> AnyView = { _, _ in AnyView(EmptyView()) }
         public var todoPanel: (Discussion, String) -> AnyView = { _, _ in AnyView(EmptyView()) }   // a project's TODOs beside its Project info
+        public var activityPanel: ((Discussion) -> AnyView)?   // the assistant's activity, a tab of the right panel while the assistant shows
         public var renameProject: (String, String) -> Void = { _, _ in }
         public var icon: (Bool) -> NSImage = { _ in NSImage() }
         public var openSettings: () -> Void = {}   // the sidebar's Settings button: the app's Settings window

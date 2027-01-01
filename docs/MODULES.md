@@ -1555,7 +1555,8 @@ What the chat gets from the app, set by the app (the chat side names none of the
   (2026-11-23: the inbox opens the app's approval window for an outside tool's request; set in main.swift with ApprovalAlerts),
   `inboxCard` (2026-11-23: a TODO's answer or result box in the inbox panel, the board's own TodoCard in its narrow form, so the
   panel calls what the board and the chat card call and shares their draft), `todoPanel` (2026-11-24: a project's TODOs on the
-  right of its Project info, in the inbox's place; the app's ProjectTodoPanel beside the board it shortens):
+  right of its Project info, now a tab of the right panel), `activityPanel` (2027-01-01, R19 right panel: the assistant's
+  activity is a tab of the chat window's one right panel; the app's AssistantActivityPanel, nil where the app gives none):
   set in the new `ChatScreensApp.connect()` (main.swift after ChatLinksApp, stage 1 checks the place; the chat preview too).
 - `FolderSources` / `FolderSource`: outside folder kinds shown in the sidebar's Shared folders after the local ones (their
   + menu item, rows and folder count); none is registered since Google Drive was removed (2026-11-25). Only the list is joined,
@@ -1579,7 +1580,8 @@ everything else, Discussion's state above all, stays internal):
   and `deleteFinishedTodoChats(project:olderThan:)` (project-scoped cleanup after confirmation);
   `stoppingJobsForDeletion` and its publisher let Settings show progress and the TODO board disable repeat deletion
   while the chat waits for jobs to stop. Project info: `listedConversations`, `showBoardTab`, `showTodoPanel` (2026-11-24: the
-  TODO panel's ✕ and Project info's "TODOs left" open or close it and keep that choice),
+  TODO panel's ✕ and Project info's "TODOs left" open or close it and keep that choice), `activityShown`/`toggleActivity`
+  (2027-01-01, R19: the assistant lane's Activity button, live chip and "How it did this" open its tab in the right panel),
   `disconnectProjectFolder`, `openTurn` (2026-11-19: a project memory note opens the chat and message it was written in); approvals: `approvalChatName`, `viewingRemote`, `approvalHome` (sub-room P3: a sub-room's request is answered and
   noticed in its main room, ApprovalAlerts); `markTodoDone`: the board's and cards' [Mark as done],
   the same confirmation as the sidebar's ⋯); `TodoChats` (P0's seam, all its members);

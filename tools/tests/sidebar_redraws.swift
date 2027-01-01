@@ -44,7 +44,7 @@ import AIAccounts
         window.acceptsMouseMovedEvents = true
         SidebarPin.shared.peek = false
         SidebarPin.shared.pinned = true
-        window.setContentSize(NSSize(width: 1040, height: 720))
+        window.setContentSize(NSSize(width: 1320, height: 720))   // the sidebar beside the chat and Notes (PanelLayout: from 1112pt)
         func pump(_ seconds: TimeInterval = 0.01) {
             let end = Date().addingTimeInterval(seconds)
             repeat {
@@ -120,7 +120,7 @@ import AIAccounts
                 pump(0.2)
                 let original = chat.draft
                 for notes in [false, true] {
-                    chat.navigation.noteNotesPanel(notes, room: room)
+                    chat.showNotesPanel(notes, room: room)
                     pump(0.12)
                     var ms: [Double] = []
                     for width in [1320, 1250, 1180, 1110, 1040, 970, 900, 970, 1040, 1110, 1180, 1250, 1320] {

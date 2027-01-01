@@ -347,25 +347,38 @@ extension Discussion {
         if !viewingBoard || boardProject != project { navigation.todoPanelOpened = false }
         viewingRemote = nil; navigation.viewingSpace = nil; boardProject = project; viewingBoard = true
         navigation.boardTab = project == nil ? .todo : tab ?? .info
+        // Project info opens on its TODOs (unless closed there before), in front of the chat's tabs.
+        if let project, navigation.boardTab == .info, !todoPanelWasClosed(project) { navigation.frontTab(.todos) }
     }
     public func showBoardTab(_ tab: BoardTab) { navigation.boardTab = tab }
     func todoPanelWasClosed(_ project: String) -> Bool {
         UserDefaults.app.stringArray(forKey: Self.closedTodoPanelsKey)?.contains(project) == true
     }
 
+    // Project info's TODOs tab (its closing remembered per project: opened again by hand, it opens by itself again
+    // too), or in a project's chat the same tab opened from "+".
     public func showTodoPanel(_ shown: Bool) {
+        if showingChat {
+            navigation.chatTodos = shown && chatProject != nil
+            if navigation.chatTodos { navigation.showTab(.todos) } else { navigation.dropTab(.todos) }
+            return
+        }
         guard viewingBoard, navigation.boardTab == .info, let project = boardProject else { return }
         let defaults = UserDefaults.app
         var closed = Set(defaults.stringArray(forKey: Self.closedTodoPanelsKey) ?? [])
-        // The latest choice is remembered: opened again by hand, it opens by itself again too.
         if shown {
-            navigation.inboxShown = false
-            MacConnect.shared.shown = nil
             if closed.remove(project) != nil { defaults.set(closed.sorted(), forKey: Self.closedTodoPanelsKey) }
+            navigation.showTab(.todos)
         } else {
             if closed.insert(project).inserted { defaults.set(closed.sorted(), forKey: Self.closedTodoPanelsKey) }
+            navigation.dropTab(.todos)
         }
         navigation.todoPanelOpened = shown
+    }
+
+    // The open chat's project (its sidebar parent's for a sub-room), as its title shows it.
+    var chatProject: String? {
+        WorkingChats.titleProject(current, in: conversations, todo: TodoStore.shared.snapshot, names: ProjectInfoStore.shared.names)?.id
     }
 }
 

@@ -732,7 +732,7 @@ struct TodoBoardView: View {
     }
 }
 
-// A project's TODOs on the right of its Project info, in the inbox's place (ChatView shows one of the two): what waits
+// A project's TODOs, a tab of the chat window's right panel (by itself beside its Project info, or from "+"): what waits
 // for the user with the inbox's answer and result box, the other open TODOs one line each, and a title-only add box.
 // Order, modes, AIs, details, files and finished TODOs stay on the whole board ("Larger").
 struct ProjectTodoPanel: View {
@@ -792,7 +792,6 @@ struct ProjectTodoPanel: View {
             addBox.padding(10)
         }
         .frame(maxHeight: .infinity)
-        .background(Color.primary.opacity(0.035))
     }
 
     private func header(left: Int, lists: Set<UUID>) -> some View {
@@ -810,9 +809,6 @@ struct ProjectTodoPanel: View {
             }
             Button(L("크게 보기", "Larger")) { discussion.showBoardTab(.todo) }.buttonStyle(.link).font(.system(size: 12))
                 .help(L("순서·진행 방식·AI·자세한 내용·파일은 큰 보드에서", "Order, modes, AIs, details and files are on the whole board"))
-            Button(action: { discussion.showTodoPanel(false) }) { Image(systemName: "xmark").font(.system(size: 11)).frame(width: 22, height: 22) }
-                .buttonStyle(.plainHit).foregroundColor(.secondary)
-                .help(L("할 일 패널 닫기", "Close the TODO panel"))
         }
         .padding(.leading, 14).padding(.trailing, 8).frame(height: 40)
     }

@@ -44,7 +44,7 @@ elif [[ ${2-} == --side-panels ]]; then
         "$PREVIEW_DIR/render" "$OUTPUT_DIR/todo-$LABEL" --projects
     done
   done
-elif [[ ${2-} == --toolbar || ${2-} == --fullscreen ]]; then
+elif [[ ${2-} == --toolbar || ${2-} == --fullscreen || ${2-} == --right-panel ]]; then
   # The chat window's toolbar is installed only for an app: run the renderer from a throwaway .app bundle (own bundle ID,
   # test home). --fullscreen really enters full screen for a few seconds.
   APP="$PREVIEW_DIR/ChatToolbarPreview.app"

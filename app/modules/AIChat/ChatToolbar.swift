@@ -6,7 +6,8 @@ import AIProjects
 import AIWorkspace
 
 // The chat window's title bar holds a toolbar (.unifiedCompact): the sidebar button sits right of the traffic lights and
-// stays there pinned, hidden or peeking; the title centers over the chat in all three. The title bar stays opaque and
+// stays there pinned, hidden or peeking; a chat's title starts at the chat column's left in all three (other screens'
+// titles center over it), and the right panel's button sits at the far right. The title bar stays opaque and
 // has no drag view of ours (WindowDrag.swift): empty toolbar space moves the window natively.
 final class ChatToolbar: NSToolbar, NSToolbarDelegate {
     static let sidebar = NSToolbarItem.Identifier("chat.sidebar")
@@ -52,30 +53,26 @@ final class ChatToolbar: NSToolbar, NSToolbarDelegate {
 
 struct ChatHeaderLayout {
     static let toggleGap: CGFloat = 6
-    static let notesGlyphInset: CGFloat = 5.5   // First visible pixel of note.text in the 24pt button at 2x.
-    static let panelGap = toggleGap + notesGlyphInset
-
-    static func panelMarksEnd(width: CGFloat) -> CGFloat { width - ChatViewSize.panelWidth - panelGap }
+    static let titleInset: CGFloat = 12   // a chat's title starts this far inside the chat column
+    static let marksGap: CGFloat = 12     // and the controls end this far inside it
 
     let title: NSRect
     let marks: NSRect
 
-    // Window coordinates. A floating right panel covers the same width as an inline one. A hidden or peeking
-    // sidebar leaves the chat from the window's left edge (the peek floats over it, so opening it moves nothing).
-    init(width: CGFloat, slot: NSRect, pinned: Bool, panel: Bool, titleWidth: CGFloat, marksWidth: CGFloat) {
-        let left = pinned ? ChatViewSize.sidebarWidth + 1 : 0
-        let right = width - (panel ? ChatViewSize.panelWidth : 0)
-        let end = min(panel ? Self.panelMarksEnd(width: width) : right, slot.maxX)
-        // A pinned sidebar can float over a narrow window. Fall back beside the button if
-        // the two panels would consume the entire title, keeping the marks inside the chat.
-        let centered = end - marksWidth - left >= 28 + 8
-        let first = centered ? max(slot.minX, left) : slot.minX
-        // At minimum width with Notes over the chat, even the jobs count may need to fold.
+    // Window coordinates. `left`/`right`: the chat column's edges (PanelLayout; a hidden or peeking sidebar leaves it from
+    // the window's left edge, so opening the peek moves nothing). A chat's title starts `titleInset` inside the column, or
+    // right after the sidebar button when that is further right; other screens' titles center over the column.
+    // The controls end `marksGap` inside the column and the title stops 8pt before them.
+    init(slot: NSRect, left: CGFloat, right: CGFloat, leading: Bool, titleWidth: CGFloat, marksWidth: CGFloat) {
+        let end = min(right - Self.marksGap, slot.maxX)
         let used = min(marksWidth, max(0, end - slot.minX))
         marks = NSRect(x: end - used, y: slot.minY, width: used, height: slot.height)
         let last = marks.minX - 8
+        let inside = max(slot.minX, left + (leading ? Self.titleInset : 0))
+        // Fall back beside the button when the column leaves under 28pt of title after the inset.
+        let first = last - inside >= 28 ? inside : slot.minX
         let size = min(titleWidth, max(0, last - first))
-        let start = centered ? max(first, min((left + right - size) / 2, last - size)) : first
+        let start = leading ? first : max(first, min((left + right - size) / 2, last - size))
         title = NSRect(x: start, y: slot.minY, width: size, height: slot.height)
     }
 }
@@ -94,7 +91,7 @@ final class ChatHeader: NSView {
         self.discussion = discussion
         path = Self.host(ChatPath(discussion: discussion).clipped())
         controls = Self.host(ChatControls(discussion: discussion))
-        toggle = Self.host(NotesToggle(discussion: discussion))
+        toggle = Self.host(PanelToggle(discussion: discussion))
         super.init(frame: NSRect(x: 0, y: 0, width: 340, height: 24))
         heightAnchor.constraint(equalToConstant: 24).isActive = true
         widthAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
@@ -102,7 +99,7 @@ final class ChatHeader: NSView {
         for view in [path, controls, toggle] { addSubview(view) }
         changes = Publishers.MergeMany([discussion.objectWillChange, ChatLayout.shared.objectWillChange,
                                         SidebarPin.shared.objectWillChange, MacConnect.shared.objectWillChange,
-                                        DeviceSync.shared.objectWillChange])
+                                        DeviceSync.shared.objectWillChange, PanelWidth.shared.objectWillChange])
             .sink { [weak self] _ in self?.refresh() }
     }
     required init?(coder: NSCoder) { nil }
@@ -139,24 +136,25 @@ final class ChatHeader: NSView {
         super.layout()
         guard let window else { return }
         let chat = discussion.showingChat
-        let panel = chat && (discussion.navigation.inboxShown || ChatPanelVisibility.shownMac != nil ||
-                             ChatPanelVisibility.current(discussion).panel != .none)
+        let shown = RightPanel.shown(discussion)
         var slot = convert(bounds, to: nil)
-        toggle.isHidden = !chat
         toggle.frame = NSRect(x: bounds.maxX - 24, y: 0, width: 24, height: bounds.height)
-        if chat { slot.size.width = max(0, slot.width - toggle.frame.width - ChatHeaderLayout.toggleGap) }
-        // Measure the compact row too when a floating panel leaves less than the usual limit.
-        let available = panel ? max(0, ChatHeaderLayout.panelMarksEnd(width: window.frame.width) - slot.minX) : .infinity
-        let limit = min(available, ChatControls.widthLimit)
+        slot.size.width = max(0, slot.width - toggle.frame.width - ChatHeaderLayout.toggleGap)
+        // The chat column as ChatView places it: the sidebar pinned beside it (or floating over it), the panel or its rail.
+        let columns = ChatLayout.shared.placement(width: window.frame.width)
+        let left = SidebarPin.shared.showsPinned ? ChatViewSize.sidebarWidth + 1 : 0
+        let right = columns.chatRight
+        // Measure the compact row too when the column leaves less than the usual limit.
+        let limit = min(max(0, right - ChatHeaderLayout.marksGap - slot.minX), ChatControls.widthLimit)
         if controls.rootView.limit != limit {
             controls.rootView.limit = limit
             controls.layoutSubtreeIfNeeded()   // Use the new row width from the first frame of the panel animation.
         }
-        let placement = ChatHeaderLayout(width: window.frame.width, slot: slot, pinned: chat && SidebarPin.shared.showsPinned,
-                                         panel: panel, titleWidth: max(0, path.intrinsicContentSize.width),
+        let placement = ChatHeaderLayout(slot: slot, left: left, right: right, leading: chat,
+                                         titleWidth: max(0, path.intrinsicContentSize.width),
                                          marksWidth: max(0, controls.intrinsicContentSize.width))
-        let animate = lastPanel != nil && panel != lastPanel && !window.inLiveResize && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        lastPanel = panel
+        let animate = lastPanel != nil && shown != lastPanel && !window.inLiveResize && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        lastPanel = shown
         path.isHidden = placement.title.width < 28
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animate ? 0.16 : 0
@@ -216,10 +214,12 @@ struct ChatPath: View {
                         }
                     }
                     .accessibilityAction { discussion.rename(discussion.currentID) }
-                    .help(L("두 번 눌러 이름 바꾸기", "Double-click to rename"))
+                    .help(discussion.current.title + "\n" + L("두 번 눌러 이름 바꾸기", "Double-click to rename"))
                     .disabled(discussion.running || discussion.importingMaterials)
+                    .layoutPriority(2)
+                // Short of room the status shortens first, then the folder; the chat's title stays longest.
                 if !discussion.sessionNote.isEmpty {
-                    Text(discussion.sessionNote).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
+                    Text(discussion.sessionNote).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1).help(discussion.sessionNote)
                 }
             }
         } else if discussion.viewingBoard && discussion.boardProject != nil && discussion.navigation.boardTab == .todo {
@@ -245,7 +245,7 @@ struct ChatPath: View {
     private func title(_ text: String) -> some View { Text(text).font(.system(size: 13, weight: .medium)).lineLimit(1) }
 }
 
-// Opens or closes a project's TODO panel (it takes the inbox's place); the orange number counts what waits for the user.
+// Opens (or brings to the front) or closes a project's TODOs tab; the orange number counts what waits for the user.
 struct TodoPanelButton: View {
     @ObservedObject var discussion: Discussion
     let project: String
@@ -255,10 +255,11 @@ struct TodoPanelButton: View {
     @ObservedObject private var connect = MacConnect.shared
 
     var body: some View {
-        let shown = ChatPanelVisibility.todoProject(discussion) != nil
+        let shown = ChatPanelVisibility.todoProject(discussion) != nil && RightPanel.shown(discussion)
+            && RightPanel.front(discussion, in: RightPanel.tabs(discussion)) == .todos
         let lists = todos.snapshot.lists.filter { $0.project.map(SidebarProjects.key) == project }.map(\.id)
         let waiting = SidebarProjects.waiting(todos.snapshot, lists: lists)
-        Button(action: { discussion.showTodoPanel(!shown) }) {
+        Button(action: { if shown { discussion.showTodoPanel(false) } else { discussion.openTab(.todos) } }) {
             HStack(spacing: 5) {
                 Image(systemName: "checklist")
                 Text(L("할 일", "TODOs"))
@@ -273,8 +274,8 @@ struct TodoPanelButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plainHit)
-        .help(shown ? L("할 일 패널 닫기", "Close the TODO panel")
-                    : L("오른쪽에 이 프로젝트의 할 일 보기 (알림함은 닫혀요)", "Show this project's TODOs on the right (closes the inbox)"))
+        .help(shown ? L("할 일 탭 닫기", "Close the TODOs tab")
+                    : L("오른쪽 패널에 이 프로젝트의 할 일 보기", "Show this project's TODOs in the right panel"))
     }
 }
 
@@ -346,24 +347,20 @@ struct ChatControls: View {
     }
 }
 
-private struct NotesToggle: View {
+// The right panel (RightPanel.swift): the whole panel or its rail, its tabs kept.
+private struct PanelToggle: View {
     @ObservedObject var discussion: Discussion
     @ObservedObject private var layout = ChatLayout.shared
-    @ObservedObject private var pin = SidebarPin.shared
     @ObservedObject private var connect = MacConnect.shared
-    @ObservedObject private var sync = DeviceSync.shared
 
     var body: some View {
-        if discussion.showingChat {
-            let room = discussion.currentID
-            let notesShown = ChatPanelVisibility.current(discussion).panel == .notes
-            Button(action: { discussion.navigation.answersPanel = nil; discussion.showNotesPanel(!notesShown, room: room) }) {
-                Image(systemName: "note.text").frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plainHit).foregroundColor(notesShown ? .accentColor : .secondary)
-            .help(notesShown ? L("메모 접기", "Hide notes") : L("메모 펼치기 (AI는 읽기만 해요)", "Show notes (the AI only reads them)"))
-            .accessibilityLabel(L("메모", "Notes"))
+        let shown = RightPanel.shown(discussion)
+        Button(action: { discussion.togglePanel() }) {
+            Image(systemName: "sidebar.right").frame(width: 24, height: 24)
         }
+        .buttonStyle(.plainHit).foregroundColor(shown ? .accentColor : .secondary)
+        .help(shown ? L("오른쪽 패널 접기 (⌥⌘B)", "Fold the right panel (⌥⌘B)") : L("오른쪽 패널 펼치기 (⌥⌘B)", "Show the right panel (⌥⌘B)"))
+        .accessibilityLabel(L("오른쪽 패널", "Right panel"))
     }
 }
 

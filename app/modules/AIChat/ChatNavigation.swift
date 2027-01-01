@@ -39,28 +39,37 @@ final class ChatNavigation: ObservableObject {
         var speaker: String
         var openedByFind = false
     }
+    // Each opens its tab in the right panel (RightPanel.swift) beside the others, and closing it closes the tab.
     @Published var answersPanel: AnswersPanelTarget? {
-        didSet { if answersPanel != nil { diffPanel = nil } }
+        didSet { if answersPanel != nil { if answersPanel != oldValue { showTab(.answers) } } else { dropTab(.answers) } }
     }
-    @Published var diffPanel: DiffPanelModel?
+    @Published var diffPanel: DiffPanelModel? {
+        didSet { if diffPanel != nil { showTab(.diff) } else { dropTab(.diff) } }
+    }
     @Published var turnDiffs: [TurnDiff] = []
 
-    func showDiff(_ target: DiffTarget) {
-        inboxShown = false
-        MacConnect.shared.shown = nil
-        answersPanel = nil
-        diffPanel = DiffPanelModel(target)
-    }
+    func showDiff(_ target: DiffTarget) { diffPanel = DiffPanelModel(target) }
+
+    // The right panel's tabs (RightPanel.swift), kept while the window is open: their order, the one in front (and the
+    // one before it, which comes back when it closes), and the user's choice of the whole panel or its rail.
+    @Published var panelOrder: [PanelTab] = [.notes]
+    @Published var panelFront: PanelTab? = .notes
+    var panelBefore: PanelTab?
+    @Published var panelExpanded = true
+    @Published var panelYield = false    // the sidebar was pinned where both do not fit: the panel waits on its rail
+    @Published var notesClosed = false   // Notes' ×: closed until another chat opens
+    @Published var chatTodos = false     // the open chat's project TODOs, opened from "+"
+    @Published var activityShown = false // the assistant's activity (Discussion.activityShown)
+    private var macShown: AnyCancellable?
 
     @Published var viewingSpace: String?           // a Space in place of the chat (SpaceView.swift)
     @Published var boardTab: BoardTab = .todo       // a project's folder: its Project info (ProjectInfoView.swift) or its whole TODO board
     @Published var splitPlanShown: Set<String> = []   // approved split cards unfolded by the user
     @Published var inputHeight: CGFloat = 40
-    // Manual opens belong to the current chat; ChatView decides when notes open automatically.
-    @Published var notesPanelOpened = false
-    @Published private(set) var notesPanelClosedRooms: Set<UUID> = []
-    // The inbox panel (Inbox.swift) in the notes' place; closed at launch, so it is never a window that stays up.
-    @Published var inboxShown = false
+    // The inbox's tab (Inbox.swift); closed at launch, so it is never a window that stays up.
+    @Published var inboxShown = false {
+        didSet { if inboxShown != oldValue { if inboxShown { showTab(.inbox) } else { dropTab(.inbox) } } }
+    }
     // Manual opens belong to the current project; ChatView decides when its TODOs open automatically.
     @Published var todoPanelOpened = false
     @Published var teamSettingsOpen = false   // the team mode settings popover in the message box
@@ -86,6 +95,21 @@ final class ChatNavigation: ObservableObject {
     @Published var draggingProvider: Account.Provider?
     var draggingConversationID: UUID?
 
+    init() {
+        // Another Mac beside the chat (MacConnect.shown, set from the sidebar too) is a tab like the others.
+        macShown = MacConnect.shared.$shown.dropFirst().removeDuplicates().sink { [weak self] id in
+            if id != nil { self?.showTab(.mac) } else { self?.dropTab(.mac) }
+        }
+    }
+
+    // Another chat opened: its notes come back and take the front, unless the window's own inbox or Mac is there.
+    func enterChat() {
+        notesClosed = false; chatTodos = false
+        if !panelOrder.contains(.notes) { panelOrder.insert(.notes, at: 0) }
+        if panelFront != .inbox && panelFront != .mac { panelFront = .notes }
+        panelYield = false
+    }
+
     // Coming back to a chat (or reopening the window) starts again from its latest turns.
     func showLatestTurns() {
         shownTurns = Self.turnPage; reachedBottom = false; loadingEarlier = false; earlierRowInView = false
@@ -97,28 +121,5 @@ final class ChatNavigation: ObservableObject {
     func showAnswer(turn: UUID, speaker: String) {
         let target = AnswersPanelTarget(turnID: turn, speaker: speaker)
         answersPanel = answersPanel?.turnID == turn && answersPanel?.speaker == speaker ? nil : target
-    }
-
-    // The notes panel's latest choice per chat is remembered: opened again by hand, it opens by itself again too.
-    func noteNotesPanel(_ shown: Bool, room: UUID) {
-        if shown {
-            diffPanel = nil
-            if notesPanelClosedRooms.remove(room) != nil { ChatNotes.closedPanels = notesPanelClosedRooms }
-        } else if notesPanelClosedRooms.insert(room).inserted {
-            ChatNotes.closedPanels = notesPanelClosedRooms
-        }
-        notesPanelOpened = shown
-    }
-
-    func restoreClosedNotesPanels(keeping known: Set<UUID>) {
-        notesPanelClosedRooms = ChatNotes.closedPanels
-        pruneClosedNotesPanels(keeping: known)
-    }
-
-    func pruneClosedNotesPanels(keeping known: Set<UUID>) {
-        let remaining = notesPanelClosedRooms.intersection(known)
-        guard remaining != notesPanelClosedRooms else { return }
-        notesPanelClosedRooms = remaining
-        ChatNotes.closedPanels = remaining
     }
 }

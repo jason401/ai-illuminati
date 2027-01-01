@@ -180,7 +180,7 @@ import AILocalization
         d.editQueued(sent.id)
         d.running = false
         precondition(d.current.attachedReviews.count == 3 && d.draft == "typed" && d.current.queued == nil)
-        let host = NSHostingView(rootView: DiffPanel(model: model, discussion: d, close: {}).frame(width: 680, height: 480))
+        let host = NSHostingView(rootView: DiffPanel(model: model, discussion: d).frame(width: 680, height: 480))
         host.frame = NSRect(x: 0, y: 0, width: 680, height: 480)
         host.layoutSubtreeIfNeeded()
         precondition(host.fittingSize.width == 680 && host.fittingSize.height == 480)
@@ -346,7 +346,7 @@ import AILocalization
     streaming.currentID = room
     SidebarPin.shared.peek = false; SidebarPin.shared.pinned = true
     let chatWindow = ChatDragWindow(contentViewController: NSHostingController(rootView: ChatView(discussion: streaming, model: streamingModel)))
-    chatWindow.setContentSize(NSSize(width: 1040, height: 720))
+    chatWindow.setContentSize(NSSize(width: 1320, height: 720))   // the sidebar beside the chat and Notes (PanelLayout: from 1112pt)
     func pump() { chatWindow.contentView?.layoutSubtreeIfNeeded(); chatWindow.displayIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
     for _ in 0..<20 { pump() }
     let views = SidebarCount.chatView, bodies = SidebarCount.body

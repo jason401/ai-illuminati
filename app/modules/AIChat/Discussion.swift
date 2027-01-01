@@ -24,8 +24,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // Coming back to a chat starts again from its latest turns.
         didSet {
             if currentID != oldValue {
-                navigation.notesPanelOpened = false; navigation.answersPanel = nil
-                navigation.diffPanel = nil; navigation.turnDiffs = []
+                navigation.answersPanel = nil; navigation.diffPanel = nil; navigation.turnDiffs = []
+                navigation.enterChat()
                 closeFind(); navigation.showLatestTurns(); pickedRoute = nil; splitSeen(currentID)
             }
         }
@@ -584,7 +584,6 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         navigationChange = navigation.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         store.removed = { [weak self] before in self?.chatsRemoved(before) }
-        navigation.restoreClosedNotesPanels(keeping: Set(conversations.map(\.id)))
         roomDrafts = saved
         unreadRooms = parts.unread.loadUnread(known: known)
         restoreDraft()
@@ -794,20 +793,94 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     }
     public func conversation(_ room: UUID) -> Conversation { conversations.first { $0.id == room } ?? Conversation() }
 
-    // Chats went (deleted, moved to another Mac): the notes panels kept closed for them and the open notes of one go too.
+    // Chats went (deleted, moved to another Mac): the open notes of one go too.
     private func chatsRemoved(_ before: [Conversation]) {
         let known = Set(conversations.map(\.id))
-        navigation.pruneClosedNotesPanels(keeping: known)
         if let room = ChatNotes.shared.room, !known.contains(room), before.contains(where: { $0.id == room }) {
             ChatNotes.shared.discard()
         }
     }
 
+    // The chat's Notes tab: closed stays closed until another chat opens (the old saved closings are not read).
     func showNotesPanel(_ shown: Bool, room: UUID) {
         guard room == currentID, showingChat else { return }
-        // The latest choice is remembered: opened again by hand, it opens by itself again too.
-        if shown { navigation.inboxShown = false; MacConnect.shared.shown = nil }
-        navigation.noteNotesPanel(shown, room: room)
+        navigation.notesClosed = !shown
+        if shown { navigation.showTab(.notes) } else { navigation.dropTab(.notes) }
+    }
+
+    // The right panel's tabs (RightPanel.swift). A tab's ×: the notes stay closed until another chat opens; the rest
+    // close what they show.
+    func closeTab(_ tab: PanelTab) {
+        switch tab {
+        case .notes: navigation.notesClosed = true; navigation.dropTab(.notes)
+        case .inbox: navigation.inboxShown = false
+        case .answers: navigation.answersPanel = nil
+        case .diff: navigation.diffPanel = nil
+        case .todos: showTodoPanel(false)
+        case .mac: MacConnect.shared.shown = nil
+        case .activity: activityShown = false
+        }
+    }
+
+    func openTab(_ tab: PanelTab) {
+        switch tab {
+        case .notes: if showingChat { showNotesPanel(true, room: currentID) }
+        case .inbox: navigation.inboxShown = true; navigation.showTab(.inbox)
+        case .todos: showTodoPanel(true)
+        case .activity: activityShown = true
+        case .answers, .diff, .mac: if RightPanel.shows(tab, self) { navigation.showTab(tab) }
+        }
+        widenForPanel()
+    }
+
+    // The toolbar's right button: the whole panel or its rail, the tabs kept. Opened with no tab, the screen's own one.
+    func togglePanel() {
+        if RightPanel.shown(self) { navigation.panelExpanded = false; return }
+        if RightPanel.tabs(self).isEmpty {
+            if showingChat { navigation.notesClosed = false; navigation.showTab(.notes) }
+            else if viewingBoard && navigation.boardTab == .info && boardProject != nil { showTodoPanel(true) }
+            else if viewingAssistant && ChatApp.screens.activityPanel != nil { activityShown = true }
+            else { navigation.inboxShown = true }
+        }
+        navigation.panelExpanded = true
+        navigation.panelYield = false
+        widenForPanel()
+    }
+
+    // The assistant's Activity button: its tab in front, or closed when it already is.
+    public func toggleActivity() {
+        if activityShown && RightPanel.front(self, in: RightPanel.tabs(self)) == .activity && RightPanel.shown(self) { activityShown = false }
+        else { openTab(.activity) }
+    }
+
+    // The sidebar's bell: the inbox in front, or closed when it already is.
+    func toggleInbox() {
+        if navigation.inboxShown && RightPanel.front(self, in: RightPanel.tabs(self)) == .inbox && RightPanel.shown(self) {
+            navigation.inboxShown = false
+        } else {
+            openTab(.inbox)
+        }
+    }
+
+    // The assistant's activity tab (the app's AssistantActivityPanel through ChatApp.screens.activityPanel).
+    public var activityShown: Bool {
+        get { navigation.activityShown }
+        set {
+            navigation.activityShown = newValue
+            if newValue { navigation.showTab(.activity) } else { navigation.dropTab(.activity) }
+        }
+    }
+
+    // Asked for where the window is too narrow for the panel beside the chat: widen it when the screen has room (the
+    // chat stays put), else the tab waits on the rail until the window is wide enough.
+    private func widenForPanel() {
+        guard !ChatLayout.shared.panel, let w = NSApp.windows.first(where: { $0 is ChatDragWindow && $0.isVisible }),
+              !w.styleMask.contains(.fullScreen), let screen = w.screen else { return }
+        let need = ChatViewSize.chatMin + 1 + ChatViewSize.panelMin
+        if let frame = SidebarPin.widened(w.frame, content: w.contentView?.bounds.width ?? w.frame.width, visible: screen.visibleFrame, to: need, rightward: true),
+           frame != w.frame {
+            w.setFrame(frame, display: true, animate: true)
+        }
     }
 
     // Starts an empty chat (reuses the open one if it is still empty).

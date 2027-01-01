@@ -295,7 +295,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     // The red badge counts what blocks work, like the Dock. The second number counts requests and reviews.
     private var inboxRow: some View {
         let inbox = Inbox.of(discussion)
-        return Button(action: { discussion.navigation.inboxShown.toggle() }) {
+        return Button(action: { discussion.toggleInbox() }) {
             HStack(spacing: 8) {
                 Image(systemName: inbox.blocked.isEmpty ? "bell" : "bell.badge").frame(width: 18)
                     .foregroundColor(inbox.blocked.isEmpty ? nil : .red)

@@ -299,12 +299,17 @@ private func testFindDigestAnswers(_ chat: Discussion) {
     expect(chat.navigation.answersPanel?.speaker == "B", "a manual panel stays at the retargeted tab")
     chat.navigation.answersPanel = nil
     chat.navigation.inboxShown = true
-    search("second")
-    expect(chat.navigation.answersPanel == nil, "Inbox keeps the answer inline")
     let jump = chat.navigation.jumpCount
-    chat.navigation.inboxShown = false; chat.findPanelChanged()
-    expect(chat.navigation.jumpCount == jump, "restoring answer tabs does not scroll the transcript")
-    expect(chat.navigation.answersPanel?.speaker == "B", "the panel takes over when available again")
+    chat.findPanelChanged()
+    search("second")
+    expect(chat.navigation.answersPanel?.speaker == "B" && RightPanel.front(chat, in: RightPanel.tabs(chat)) == .answers && chat.navigation.inboxShown,
+           "with the inbox open, a found answer opens its tab beside it")
+    expect(chat.navigation.jumpCount > jump, "and the transcript goes to it")
+    chat.closeFind()
+    expect(chat.navigation.answersPanel == nil && RightPanel.front(chat, in: RightPanel.tabs(chat)) == .inbox, "closing find goes back to the inbox")
+    chat.navigation.inboxShown = false
+    search("second")
+    expect(chat.navigation.answersPanel?.speaker == "B", "the panel takes the found answer again")
     chat.navigation.showAnswer(turn: turn.id, speaker: "A"); chat.closeFind()
     expect(chat.navigation.answersPanel?.speaker == "A", "a chip picked during find remains open")
     search("second")

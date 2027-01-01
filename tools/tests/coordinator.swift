@@ -850,10 +850,27 @@ func testCoordinatorShip() {
     expect(refused(ship(), "uncommitted"), "a dirty tree is refused")
     try! FileManager.default.removeItem(at: root.appendingPathComponent("left.txt"))
 
-    // The test fails.
-    setMode("echo broken; exit 1\n")
+    // A parallel shard fails past the command reply's prefix and other shards keep logging.
+    let output = String(repeating: "shard 1 running\n", count: 4000)
+        + "shard 2 FAIL testMiddle\nCompiler.swift:9: error: broken\n"
+        + String(repeating: "NSLog noise\n", count: 300) + "last shard stopped\n"
+    let old = (1...5).map { "ship-W9-\($0).log" }
+    for name in old { try! Data().write(to: store.folder.appendingPathComponent(name)) }
+    setMode("cat <<'END'\n\(output)END\nexit 1\n")
     let failed = ship()
     expect(refused(failed, "failed (exit 1)") && remote() == pushedBefore, "a failing test pushes nothing: \(failed)")
+    let event = store.load()!.events.last!.text
+    expect(refused(failed, "shard 2 FAIL testMiddle") && event.contains("error: broken") && event.contains("last shard stopped")
+           && event.prefix(600).contains("FAIL testMiddle"), "the gate shows the failure before the noisy tail: \(event)")
+    let logs = try! FileManager.default.contentsOfDirectory(atPath: store.folder.path)
+        .filter { $0.hasPrefix("ship-") && $0.hasSuffix(".log") }
+    expect(logs.count == 5 && logs.filter { $0.hasPrefix("ship-W9-") }.sorted() == Array(old.dropFirst()),
+           "only the latest five ship logs remain: \(logs)")
+    let name = logs.first { $0.hasPrefix("ship-W1-") } ?? ""
+    let log = store.folder.appendingPathComponent(name)
+    expect(!name.isEmpty && event.prefix(600).contains(log.path), "expected \(log.path) in \(event.prefix(600))")
+    let saved = try? String(contentsOf: log, encoding: .utf8)
+    expect(saved == output, "expected \(output.utf8.count) bytes, got \(saved?.utf8.count ?? 0): \(saved?.prefix(160) ?? "")")
 
     // A commit made while the test runs: the tested SHA is no longer HEAD.
     setMode("/usr/bin/git -C '\(root.path)' -c user.name=x -c user.email=x@example.invalid commit -q --allow-empty -m during\nexit 0\n")

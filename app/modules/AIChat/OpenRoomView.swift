@@ -136,14 +136,15 @@ private struct OrderDiffMenu: View {
                 ForEach(runs) { run in
                     if let base = run.base, let root = run.root {
                         let label = "#\(order.id) · " + run.name
+                        let ref = DiffTarget.Order(coordinator: order.coordinator, id: order.id, run: run.id)
                         Button(label + L(" · 지시 시작부터", " · Since order start")) {
-                            discussion.navigation.showDiff(DiffTarget(root: root, source: .orderRun(base: base), label: label))
+                            discussion.navigation.showDiff(DiffTarget(root: root, source: .orderRun(base: base), label: label, order: ref))
                         }
                         if let seat = run.seat,
                            let tree = discussion.conversations.first(where: { $0.id == seat })?.seatOf?.tree,
                            tree.path == root, tree.branch == run.branch {
                             Button(label + L(" · 사본 브랜치", " · Copy branch")) {
-                                discussion.navigation.showDiff(.copy(tree))
+                                discussion.navigation.showDiff(.copy(tree, order: ref))
                             }
                         }
                     }

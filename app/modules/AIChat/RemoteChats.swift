@@ -559,7 +559,8 @@ public enum RemoteChats {
             }
         }
         for (n, queued) in (chat.queued ?? []).enumerated() {
-            turns.append(["key": "queued.\(n).\(queued.text.hashValue)", "mine": true, "text": queued.text, "images": links(queued.images), "waiting": true])
+            let text = queued.includingReview(queued.text)
+            turns.append(["key": "queued.\(n).\(text.hashValue)", "mine": true, "text": text, "images": links(queued.images), "waiting": true])
         }
         // A sub-room's requests wait in its main room (its own chat is hidden), as on the Mac (SubRoomCards).
         let approvals = ProjectCenter.shared.requests.filter { $0.room == room || d.subLink($0.room)?.room == room }.map { r -> [String: Any] in

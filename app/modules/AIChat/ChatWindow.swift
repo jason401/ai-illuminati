@@ -269,7 +269,7 @@ struct ChatView<Model: ChatSettings>: View {
 
     @ViewBuilder private func chatPanel(room: UUID, answer: PanelAnswer?) -> some View {
         if let model = discussion.navigation.diffPanel {
-            DiffPanel(model: model) { discussion.navigation.diffPanel = nil }
+            DiffPanel(model: model, discussion: discussion) { discussion.navigation.diffPanel = nil }
                 .id(ObjectIdentifier(model))
                 .frame(minWidth: 0, idealWidth: ChatViewSize.diffWidth, maxWidth: ChatViewSize.diffWidth)
                 .layoutPriority(1)

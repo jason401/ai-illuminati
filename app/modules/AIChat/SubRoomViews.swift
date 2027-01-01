@@ -277,7 +277,7 @@ struct SplitProgressCard: View {
                 Text(part.goal).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
                 if let tree = part.tree, !part.removed {
-                    Button { discussion.navigation.showDiff(.copy(tree)) } label: {
+                    Button { discussion.navigation.showDiff(.copy(tree, sub: link)) } label: {
                         Image(systemName: "doc.text.magnifyingglass").frame(width: 24, height: 24)
                     }.buttonStyle(.plainHit).help(L("사본 브랜치 변경 보기", "View copy branch diff"))
                 }

@@ -195,11 +195,32 @@ func testOpenRoomSteering() {
     var long = OpenRooms.Ask(); long.to = ["Reviewer"]; long.text = "Paint it."
     try! r.rooms.order(long, room: room, coordinator: r.f.room)
     r.wait { r.prompts(2).count == 1 }
-    _ = try! r.rooms.tell(2, "Use blue", coordinator: r.f.room)
+    // The same open panel must switch recipients when the order ends.
+    r.chat.open(room)
+    let run = r.book.order(2)!.runs[0]
+    let diff = DiffTarget(root: run.root!, source: .orderRun(base: run.base!),
+                          order: .init(coordinator: r.f.room, id: 2, run: run.id))
+    let delivery = ReviewDelivery(discussion: r.chat, room: room, diff: diff)
+    func review(_ body: String) -> ReviewNote {
+        ReviewNote(diff: diff, path: "paint", side: .new, lines: 4...4,
+                   excerpt: "    color = red", body: body, target: .order)
+    }
+    let blue = review("Use blue"), follow = review("Check contrast")
+    r.chat.change(room, save: true) { $0.reviewNotes = [blue] }
+    expect(delivery.send(path: "paint") == nil && r.posts(room).last?.text == ReviewNote.message([blue]),
+           "the order gets the exact excerpt as a tell")
+    r.chat.change(room, save: true) { $0.reviewNotes?.append(follow) }
     expect(r.book.order(2)?.state == .running, "told without stopping")
     hold = false
     r.quiet()
     expect(r.prompts(2).count == 2 && r.posts(room).last?.text == "blue then" && r.book.order(2)?.state == .done, "what was said is taken up by the same order: \(r.posts(room).suffix(3).map(\.text))")
+
+    expect(delivery.destination == .coordinator && delivery.send(path: nil) == nil, "finished order targets its coordinator")
+    r.quiet()
+    let question = r.chat.conversation(r.f.room).turns.last?.question ?? ""
+    let sent = r.chat.conversation(room).reviewNotes ?? []
+    expect(question.contains(ReviewNote.message([follow])) && !question.contains(blue.body), "coordinator gets only the unsent review")
+    expect(sent.map(\.target) == [.order, .coordinator] && sent.allSatisfy { $0.sentAt != nil }, "accepted reviews marked sent")
 
     hold = true
     r.orders[3] = { _, _, _, _ in while hold { Thread.sleep(forTimeInterval: 0.02) }; return "late" }

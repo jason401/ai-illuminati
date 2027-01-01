@@ -3,10 +3,18 @@ import AILocalization
 import AIProjects
 import AIWorkspace
 
-struct DiffTarget: Sendable {
+struct DiffTarget: Codable, Equatable {
+    struct Order: Codable, Sendable, Equatable {
+        let coordinator: UUID
+        let id: Int
+        let run: UUID
+    }
     let root: String
     let source: DiffSource
     var label = ""
+    var turns: [UUID] = []
+    var order: Order?
+    var sub: SubRoomLink?
 
     var title: String {
         let name: String
@@ -23,8 +31,8 @@ struct DiffTarget: Sendable {
         return label.isEmpty ? name : name + " · " + label
     }
 
-    static func copy(_ tree: SubWork.Tree) -> Self {
-        Self(root: tree.path, source: .subRoom(base: tree.base, branch: tree.branch))
+    static func copy(_ tree: SubWork.Tree, order: Order? = nil, sub: SubRoomLink? = nil) -> Self {
+        Self(root: tree.path, source: .subRoom(base: tree.base, branch: tree.branch), order: order, sub: sub)
     }
 }
 
@@ -101,7 +109,7 @@ struct TurnDiffMenu: View {
                             ForEach(turns.filter { $0.root == point.root && $0.id != turn }, id: \.id) { other in
                                 Button("#\(other.number) · " + other.summary) {
                                     navigation.showDiff(DiffTarget(root: point.root, source: .twoTurns(point.start, other.start),
-                                                                   label: "#\(point.number) → #\(other.number)"))
+                                                                   label: "#\(point.number) → #\(other.number)", turns: [point.id, other.id]))
                                 }
                             }
                         }
@@ -119,7 +127,7 @@ struct TurnDiffMenu: View {
     }
 
     private func open(_ point: TurnDiff) {
-        navigation.showDiff(DiffTarget(root: point.root, source: .turn(start: point.start), label: "#\(point.number)"))
+        navigation.showDiff(DiffTarget(root: point.root, source: .turn(start: point.start), label: "#\(point.number)", turns: [point.id]))
     }
 }
 
@@ -152,10 +160,10 @@ final class DiffPanelModel: ObservableObject {
     @MainActor func load() async {
         guard files == nil else { return }
         error = nil
-        let target = target
+        let source = target.source, root = target.root
         do {
             let result = try await Task.detached(priority: .userInitiated) {
-                try ReviewDiff.load(target.source, root: target.root)
+                try ReviewDiff.load(source, root: root)
             }.value
             if !Task.isCancelled { display(result) }
         } catch {
@@ -180,6 +188,24 @@ final class DiffPanelModel: ObservableObject {
         loadingContext = false
         contextError = nil
         rebuild()
+    }
+
+    // Never pin an old comment to unrelated code at the same line number.
+    func inlineComments(_ notes: [ReviewNote]) -> [Int: [ReviewNote]] {
+        guard !notes.isEmpty else { return [:] }
+        var old = [Int: Int](), new = [Int: Int](), result = [Int: [ReviewNote]]()
+        for (i, row) in rows.enumerated() {
+            guard case .line(let line) = row else { continue }
+            if let n = line.oldLine { old[n] = i }
+            if let n = line.newLine { new[n] = i }
+        }
+        for note in notes {
+            let index = note.side == .old ? old : new
+            guard let start = index[note.lines.lowerBound], let end = index[note.lines.upperBound],
+                  ReviewSelection(rows: rows, side: note.side, from: start, to: end)?.excerpt == note.excerpt else { continue }
+            result[end, default: []].append(note)
+        }
+        return result
     }
 
     func more() {
@@ -246,7 +272,59 @@ final class DiffPanelModel: ObservableObject {
 
 struct DiffPanel: View {
     @ObservedObject var model: DiffPanelModel
+    @ObservedObject var discussion: Discussion
     let close: () -> Void
+    @StateObject private var state = CommentState()
+    private final class CommentState: ObservableObject {
+        @Published var selected: ReviewSelection?
+        @Published var writing = false
+        @Published var showNotes = false
+        @Published var feedback: String?
+        var frames: [Int: CGRect] = [:]
+    }
+
+    private var delivery: ReviewDelivery {
+        ReviewDelivery(discussion: discussion, room: discussion.currentID, diff: model.target)
+    }
+    private var notes: [ReviewNote] {
+        (discussion.current.reviewNotes ?? []).filter { model.target.matches($0.diff) }
+    }
+
+    private func clearSelection() { state.selected = nil; state.writing = false }
+
+    private func send(_ path: String?) {
+        state.feedback = delivery.send(path: path)
+    }
+
+    private var reviewBar: some View {
+        let pending = notes.filter(\.pending)
+        let target = delivery.destination
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Button { state.showNotes.toggle() } label: {
+                    Label("\(notes.count)", systemImage: "text.bubble")
+                }.disabled(notes.isEmpty).help(L("검토 댓글", "Review comments"))
+                    .popover(isPresented: $state.showNotes) {
+                        ReviewList(discussion: discussion, room: discussion.currentID, diff: model.target)
+                    }
+                Group {
+                    switch target {
+                    case .chat: Text(L("이 채팅 입력창에 첨부", "Attach to this chat"))
+                    case .order: Text(L("진행 중인 지시로", "To active order"))
+                    case .coordinator: Text(L("코디네이터에게", "To coordinator"))
+                    case .subRoom: Text(L("하위방으로", "To sub-room"))
+                    case nil: Text(L("보낼 대상 없음", "Recipient unavailable"))
+                    }
+                }.foregroundStyle(.secondary)
+                Spacer()
+                Button(L("이 파일 보내기", "Send this file")) { if let path = model.file?.path { send(path) } }
+                    .disabled(target == nil || !pending.contains { $0.path == model.file?.path })
+                Button(L("미전송 모두 보내기", "Send all unsent")) { send(nil) }
+                    .disabled(target == nil || pending.isEmpty)
+            }.controlSize(.small)
+            if let feedback = state.feedback { Text(feedback).foregroundColor(.red) }
+        }.font(.callout).padding(.horizontal, 10).padding(.vertical, 6)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -258,6 +336,8 @@ struct DiffPanel: View {
                     .buttonStyle(.plainHit).help(L("비교 닫기", "Close diff"))
             }
             .padding(.horizontal, 12).frame(height: 40)
+            Divider()
+            reviewBar
             Divider()
             Group {
                 if let files = model.files {
@@ -284,6 +364,7 @@ struct DiffPanel: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .task { await model.load() }
+        .onChange(of: model.selection) { _ in clearSelection(); state.feedback = nil }
     }
 
     private func fileList(_ files: [DiffFile]) -> some View {
@@ -316,7 +397,9 @@ struct DiffPanel: View {
     }
 
     private func patch(_ file: DiffFile) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let comments = model.inlineComments(notes.filter { $0.path == file.path })
+        let target = delivery.destination
+        return VStack(alignment: .leading, spacing: 0) {
             Text(verbatim: (file.oldPath.map { $0 + " → " } ?? "") + file.path)
                 .font(.system(size: 12, weight: .medium)).textSelection(.enabled).padding(9)
             Divider()
@@ -326,7 +409,10 @@ struct DiffPanel: View {
                     if file.binary { Text(L("바이너리 파일", "Binary file")).padding() }
                     else if file.hunks.isEmpty && !file.truncated { Text(L("텍스트 변경 없음", "No text changes")).padding() }
                     ForEach(model.rows.indices, id: \.self) { i in
-                        row(model.rows[i])
+                        row(model.rows[i], index: i, enabled: target != nil)
+                        ForEach(comments[i] ?? []) { note in
+                            ReviewCard(discussion: discussion, room: discussion.currentID, note: note)
+                        }
                     }
                     if model.hasMore {
                         Button(L("더 보기", "Show more")) { model.more() }.padding(10)
@@ -334,11 +420,23 @@ struct DiffPanel: View {
                         Text(L("1 MB를 넘는 부분은 표시하지 않아요.", "Diff truncated at 1 MB.")).foregroundColor(.orange).padding(10)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
+                .coordinateSpace(name: "reviewLines")
+                .onPreferenceChange(LinePositions.self) { state.frames = $0 }
+            }
+            if state.writing, let selected = state.selected, let target {
+                Divider()
+                ReviewEditor(title: "\(selected.side.rawValue) L\(selected.lines.lowerBound)–L\(selected.lines.upperBound)",
+                             text: "", cancel: clearSelection) { text in
+                    let note = ReviewNote(diff: model.target, path: file.path, side: selected.side, lines: selected.lines,
+                                          excerpt: selected.excerpt, body: text, target: target)
+                    discussion.change(discussion.currentID, save: true) { $0.reviewNotes = ($0.reviewNotes ?? []) + [note] }
+                    clearSelection()
+                }
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    @ViewBuilder private func row(_ row: DiffPanelModel.Row) -> some View {
+    @ViewBuilder private func row(_ row: DiffPanelModel.Row, index: Int, enabled: Bool) -> some View {
         switch row {
         case .header(let text):
             Text(verbatim: text).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
@@ -351,19 +449,41 @@ struct DiffPanel: View {
                      ?? L("변경 없는 줄 더 보기", "Show more unchanged lines"))
             }.disabled(model.loadingContext).buttonStyle(.link).font(.caption).padding(7)
         case .line(let line):
-            DiffLineRow(line: line)
+            DiffLineRow(line: line, selected: state.selected, enabled: enabled && !state.writing) { side, y, ended in
+                let end = state.frames.first { $0.value.minY <= y && $0.value.maxY > y }?.key ?? index
+                state.selected = ReviewSelection(rows: model.rows, side: side, from: index, to: end)
+                if ended {
+                    state.writing = state.selected != nil
+                    state.feedback = state.selected == nil ? L("접힌 줄을 먼저 펼쳐 주세요.", "Expand folded lines first.") : nil
+                }
+            }
+            .background(GeometryReader { proxy in
+                Color.clear.preference(key: LinePositions.self, value: [index: proxy.frame(in: .named("reviewLines"))])
+            })
         }
+    }
+}
+
+// Wrapped lines and inline comments have variable heights. Track laid-out rows without
+// publishing geometry back to the view on every scroll.
+private struct LinePositions: PreferenceKey {
+    static var defaultValue: [Int: CGRect] = [:]
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue()) { _, latest in latest }
     }
 }
 
 private struct DiffLineRow: View {
     let line: DiffLine
+    let selected: ReviewSelection?
+    let enabled: Bool
+    let drag: (ReviewNote.Side, CGFloat, Bool) -> Void
 
     var body: some View {
         let color: Color = line.kind == .add ? Color(nsColor: .systemGreen) : line.kind == .del ? Color(nsColor: .systemRed) : .clear
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            number(line.oldLine)
-            number(line.newLine)
+            number(line.oldLine, .old)
+            number(line.newLine, .new)
             Text(line.kind == .add ? "+" : line.kind == .del ? "−" : " ").foregroundColor(color)
             Text(verbatim: line.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
@@ -373,8 +493,17 @@ private struct DiffLineRow: View {
         .background(color.opacity(0.14))
     }
 
-    private func number(_ value: Int?) -> some View {
-        Text(value.map { String($0) } ?? "").foregroundStyle(.secondary).font(.system(size: 10, design: .monospaced))
+    private func number(_ value: Int?, _ side: ReviewNote.Side) -> some View {
+        let highlighted = selected?.side == side && value.map { selected?.lines.contains($0) == true } == true
+        return Text(value.map { String($0) } ?? "").foregroundStyle(.secondary).font(.system(size: 10, design: .monospaced))
             .lineLimit(1).minimumScaleFactor(0.7).frame(width: 39, alignment: .trailing)
+            .padding(.vertical, 2)
+            .background(Color.accentColor.opacity(highlighted ? 0.28 : 0))
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("reviewLines"))
+                .onChanged { drag(side, $0.location.y, false) }
+                .onEnded { drag(side, $0.location.y, true) })
+            .allowsHitTesting(value != nil && enabled)
+            .help(L("줄 번호를 클릭하거나 드래그해 댓글 달기", "Click or drag line numbers to comment"))
     }
 }

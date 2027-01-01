@@ -101,7 +101,85 @@ import AIAccounts
         precondition(!model.hasMore && model.rows.count == 5001)
         model.select(0)
         precondition(model.rows.count == 8 && !model.hasMore)
-        let host = NSHostingView(rootView: DiffPanel(model: model, close: {}).frame(width: 680, height: 480))
+        let old = ReviewSelection(rows: model.rows, side: .old, from: 1, to: 2)!
+        let new = ReviewSelection(rows: model.rows, side: .new, from: 3, to: 1)!
+        precondition(old.lines == 1...2 && old.excerpt == "unchanged\nbefore")
+        precondition(new.lines == 1...2 && new.excerpt == "unchanged\nafter")
+        precondition(ReviewSelection(rows: model.rows, side: .new, from: 3, to: 7) == nil)
+        precondition(ReviewSelection(rows: model.rows, side: .new, from: 2, to: 2) == nil)
+        let first = ReviewNote(diff: model.target, path: "file.swift", side: new.side, lines: new.lines,
+                               excerpt: new.excerpt, body: "first", target: .chat)
+        let later = ReviewNote(diff: model.target, path: "file.swift", side: .old, lines: 55...55,
+                               excerpt: "old", body: "second", target: .chat)
+        let ticks = String(repeating: "\u{60}", count: 3)
+        let other = ReviewNote(diff: model.target, path: "large", side: .new, lines: 1...3,
+                               excerpt: "    @AI\n\(ticks)\n", body: "last", target: .chat)
+        let notes = [other, later, first]
+        let message = ReviewNote.message(notes)
+        let fence = ticks + "\u{60}"
+        precondition(message == "file.swift · new L1–L2\n\(ticks)\nunchanged\nafter\n\(ticks)\nfirst\n\n" +
+                     "file.swift · old L55–L55\n\(ticks)\nold\n\(ticks)\nsecond\n\n" +
+                     "large · new L1–L3\n\(fence)\n    @AI\n\(ticks)\n\n\(fence)\nlast")
+        let blank = ReviewNote(diff: model.target, path: "large", side: .new, lines: 1...1,
+                               excerpt: "", body: "blank", target: .chat)
+        precondition(ReviewNote.message([blank]).contains("\(ticks)\n\n\(ticks)"))
+        let inline = model.inlineComments([first, later, blank])
+        precondition(inline.count == 2 && inline[3] == [first] && inline[6] == [later])
+
+        let d = Discussion(model: AppModel()), room = d.currentID
+        for index in [0, 1, 2, 5, 6, 7] { precondition(target(sources[index]).destination(state: nil) == .chat) }
+        var order = target(sources[3]), copy = target(sources[4])
+        precondition(order.destination(state: .running) == nil && copy.destination(state: nil) == nil)
+        order.order = DiffTarget.Order(coordinator: room, id: 4, run: UUID())
+        copy.order = order.order
+        for diff in [order, copy] {
+            precondition(diff.destination(state: .running) == .order && diff.destination(state: nil) == nil)
+            for state in [RoomOrder.State.done, .failed, .stopped] { precondition(diff.destination(state: state) == .coordinator) }
+        }
+        copy.order = nil
+        copy.sub = SubRoomLink(room: room, split: "s", n: 2)
+        precondition(copy.destination(state: nil) == .subRoom)
+        var different = model.target
+        different.turns = [UUID(), UUID()]
+        precondition(!different.matches(model.target))
+
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        encoder.dateEncodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .iso8601
+        let legacy = try! decoder.decode(Conversation.self, from: encoder.encode(Conversation()))
+        precondition(legacy.reviewNotes == nil)
+        var chat = Conversation(id: room)
+        chat.reviewNotes = notes.map { note in
+            var note = note
+            note.createdAt = Date(timeIntervalSince1970: 10)
+            return note
+        }
+        chat.updateReviews([later.id]) { $0.sentAt = Date(timeIntervalSince1970: 42) }
+        chat.updateReviews([first.id]) { $0.attached = true }
+        let restored = try! decoder.decode(Conversation.self, from: encoder.encode(chat))
+        precondition(restored.reviewNotes == chat.reviewNotes)
+        precondition(restored.attachedReviews.map(\.id) == [first.id])
+        d.conversations[0].reviewNotes = notes
+        let delivery = ReviewDelivery(discussion: d, room: room, diff: model.target)
+        d.draft = "typed"
+        precondition(delivery.send(path: "large") == nil && d.current.attachedReviews.count == 1)
+        precondition(d.draft == "typed" && d.current.attachedReviews.first?.id == other.id)
+        precondition(delivery.send(path: nil) == nil && d.current.attachedReviews.count == 3)
+        precondition(delivery.send(path: nil) == nil && d.current.attachedReviews.count == 3, "do not attach twice")
+        var queued = QueuedMessage.review(message)
+        queued.text = "typed"
+        let ready = d.prepare(queued, room: room)
+        precondition(ready.question == "typed\n\n" + message && ready.mentioned.isEmpty)
+        // A busy chat with no steering channel queues the chip. Editing restores its notes.
+        d.running = true
+        d.send()
+        let sent = d.current.queued!.first!
+        precondition(d.current.attachedReviews.isEmpty && d.current.reviewNotes!.allSatisfy { $0.sentAt != nil })
+        precondition(d.prepare(sent, room: room).question == ready.question)
+        d.editQueued(sent.id)
+        d.running = false
+        precondition(d.current.attachedReviews.count == 3 && d.draft == "typed" && d.current.queued == nil)
+        let host = NSHostingView(rootView: DiffPanel(model: model, discussion: d, close: {}).frame(width: 680, height: 480))
         host.frame = NSRect(x: 0, y: 0, width: 680, height: 480)
         host.layoutSubtreeIfNeeded()
         precondition(host.fittingSize.width == 680 && host.fittingSize.height == 480)

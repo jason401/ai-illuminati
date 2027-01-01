@@ -627,7 +627,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     func prepare(_ message: QueuedMessage, room: UUID, forced: Bool = false) -> PendingInputs.Ready {
         // "/draw …" goes to the picture model as typed: no @ names or ways taken out of it.
         if Pictures.direct(message.text) != nil {
-            return .init(question: message.text.trimmingCharacters(in: .whitespacesAndNewlines), mentioned: [], picked: nil, images: message.images ?? [])
+            return .init(question: message.includingReview(message.text.trimmingCharacters(in: .whitespacesAndNewlines)), mentioned: [], picked: nil, images: message.images ?? [])
         }
         let chat = conversation(room)
         let plain = configuration(of: room).mode == 0
@@ -647,7 +647,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         }
         typed = typed.replacingOccurrences(of: "  ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         let images = message.images ?? []
-        let question = !typed.isEmpty ? typed : !mentioned.isEmpty || picked != nil ? L("지금까지의 대화에 대해 네 의견을 말해 줘.", "What do you think about this conversation so far?")
+        let question = !typed.isEmpty || message.reviewText != nil ? message.includingReview(typed) : !mentioned.isEmpty || picked != nil ? L("지금까지의 대화에 대해 네 의견을 말해 줘.", "What do you think about this conversation so far?")
             : images.isEmpty ? "" : L("첨부한 이미지를 설명해줘.", "Describe the attached images.")
         return .init(question: question, mentioned: mentioned, picked: picked, images: images)
     }
@@ -742,7 +742,11 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // A queued message back into the message box (to change it), or away.
     func editQueued(_ id: UUID) {
         guard let message = current.queued?.first(where: { $0.id == id }) else { return }
-        draft = draft.isEmpty ? message.text : message.text + "\n" + draft
+        let text = message.reviewIDs == nil ? message.includingReview(message.text) : message.text
+        if !text.isEmpty { draft = draft.isEmpty ? text : text + "\n" + draft }
+        if let ids = message.reviewIDs {
+            change(currentID, save: true) { $0.updateReviews(Set(ids)) { $0.sentAt = nil; $0.attached = true } }
+        }
         draftMentions += (message.mentions ?? []).filter { !draftMentions.contains($0) }
         removeQueued(id)
     }
@@ -1239,8 +1243,13 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         guard currentID != Self.legacyHistoryRoom, canSend else { return }
         // Plain chat: "@Name" picked from the list, or typed ("@지피", "@ㅋㄹㄷ"), sends this one message to those accounts;
         // "/work " at the start picks the way for this message, like the chip in the message box (prepare).
-        let message = QueuedMessage(text: draft, images: pendingImages.isEmpty ? nil : pendingImages,
+        var message = QueuedMessage(text: draft, images: pendingImages.isEmpty ? nil : pendingImages,
                                     mentions: draftMentions.isEmpty ? nil : draftMentions, route: (forcedRoute ?? pickedRoute)?.rawValue)
+        let reviews = current.attachedReviews
+        if !reviews.isEmpty {
+            message.reviewIDs = reviews.map(\.id)
+            message.reviewText = ReviewNote.message(reviews)
+        }
         if running {
             enqueue(message, room: currentID)
         } else {
@@ -1259,6 +1268,13 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         attachmentError = nil
     }
     private func clearDraft() {
+        let reviews = current.attachedReviews
+        if !reviews.isEmpty {
+            let now = Date()
+            change(currentID, save: true) { chat in
+                chat.updateReviews(Set(reviews.map(\.id))) { $0.attached = false; $0.sentAt = now }
+            }
+        }
         draftMentions = []
         navigation.mentionQuery = nil
         navigation.slashMenu = nil; navigation.drawSlash = nil; navigation.drawText = nil; navigation.drawClosed = false

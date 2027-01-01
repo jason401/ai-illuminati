@@ -14,7 +14,10 @@ The `stable` branch has everything below except the items marked **(Beta)**, whi
 - Messages sent while an AI answers wait and are answered together.
 - Find in chat (⌘F), search across chats, per-chat notes, dates and times, Copy buttons, Markdown headings and tables; image files an AI writes as `![name](path)` show in the chat.
 - Sidebar: projects as folders, Pinned, Working, Unread, Inbox and Other Macs; a chat's meetings fold under it.
-- Sidebar lists share one rule: the first 3 chats, each Show more adds 5, Show less goes back; both numbers in Settings → Display → Sidebar (replaces the project chat count), the same on the iPhone page.
+- Sidebar lists start with 3 rows. Each **Show more** adds 5, and **Show less** returns to the first page. Settings → Display → Sidebar sets both numbers for Mac and iPhone.
+- Pinned and Unread now scroll with the sidebar. Projects, TODO pieces, Spaces, Later, Hidden and local Shared folders have independent pages. Working keeps its existing limit.
+- Pinned projects come first and the open chat’s project always has a place. Answering chats and running TODOs count toward the first page but stay visible. Other ongoing TODOs share the page with regular chats.
+- **›n** combines meetings, agents, sub-rooms, coordinator steps and rooms by activity, with working and in-review entries first. Steps show their ID and plan title.
 - Approval requests reach you outside their chat (menu bar count, banner, optional notification).
 - **(Beta)** Inbox: take an AI's request out without replying, with Undo.
 - **(Beta)** Sidebar search lists the newest chats before you type, then the newest that have every word (with how long ago and how many in all), paged like the other sidebar lists.

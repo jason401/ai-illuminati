@@ -88,15 +88,15 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             .padding(.horizontal, 10)
             // Other chats stay usable while one answers (Discussion.maxRunning at once).
             .disabled(state.importingMaterials)
-            pinnedChats(SidebarProjects.pinned(grouped), projects: grouped.projects)
-            if !state.sidebarSearching {
-                workingChats
-                unreadChats
-            }
-            // Full-width hairlines above and below the scroll view: where the fixed rows end and where the list is cut.
+            // Expanded lists share the scroll area so their controls stay reachable in a short window.
             Divider().padding(.top, 6)
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
+                    if !state.sidebarSearching {
+                        pinnedChats(SidebarProjects.pinned(grouped), projects: grouped.projects)
+                        workingChats
+                        unreadChats
+                    }
                     if state.sidebarSearching {
                         searchResults(query, in: chats)
                     } else {
@@ -111,7 +111,9 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                             }
                             .buttonStyle(.plainHit).disabled(state.running || state.importingMaterials)
                         } else {
-                            ForEach(grouped.projects) { projectGroup($0, projects: grouped.projects) }
+                            let listed = folds.listedProjects(grouped.projects, open: state.listedOpen)
+                            ForEach(listed) { projectGroup($0, projects: grouped.projects) }
+                            folds.moreRow("projects", total: grouped.projects.count, listed: listed.count)
                         }
                         SpaceSidebarSection(discussion: discussion); sharedFolders
                         // Loose pinned chats stay at the top of Recents too.
@@ -122,7 +124,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                                 // The newest page (and the open chat, or the chat of the open meeting).
                                 let listed = SidebarFold.listed(recents, limit: folds.limit("recents"), open: state.listedOpen)
                                 ForEach(listed) { chatGroup($0, projects: grouped.projects) }
-                                moreRow("recents", total: recents.count, listed: listed.count)
+                                folds.moreRow("recents", total: recents.count, listed: listed.count)
                             }
                         }
                     }
@@ -180,7 +182,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 .help(dateText(result.updatedAt))
                 .disabled(feed.state.importingMaterials)
         }
-        moreRow(Self.searchFold, total: found.total, listed: found.results.count)
+        folds.moreRow(Self.searchFold, total: found.total, listed: found.results.count)
     }
 
     @ViewBuilder private func pinnedChats(_ chats: [Conversation], projects: [ProjectGroup]) -> some View {
@@ -188,18 +190,15 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             VStack(alignment: .leading, spacing: 1) {
                 SidebarHeader(title: L("고정됨", "Pinned"), fold: "pinned")
                 if !folds.isFolded("pinned") {
-                    fixedSidebarRows(rowHeight: ChatViewSize.sidebarChatRowHeight, maxRows: Self.cappedRows) {
-                        ForEach(chats) { chatGroup($0, projects: projects) }
-                    }
+                    let page = SidebarFold.listedChats(chats, limit: folds.limit("pinned"), open: nil)
+                    ForEach(page.rows) { chatGroup($0, projects: projects) }
+                    folds.moreRow("pinned", total: page.total, listed: page.listed)
                 }
             }
-            .padding(.horizontal, 10)
         }
     }
 
-    // Let crowded sections scroll independently; a short section takes only its rows' height.
-    // Pinned and Unread scroll past this many rows, so projects keep room in a short window.
-    private static var cappedRows: Int { 5 }
+    // Working keeps its existing height and row cap.
     private func fixedSidebarRows<Rows: View>(rowHeight: CGFloat, maxRows: Int, @ViewBuilder rows: () -> Rows) -> some View {
         CappedSidebarRows(rowHeight: rowHeight, maxHeight: CGFloat(maxRows) * (rowHeight + 1) - 1, rows: rows)
     }
@@ -228,13 +227,10 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                     }
                 }
             }
-            .padding(.horizontal, 10)
             .disabled(state.importingMaterials)
         }
     }
 
-
-    // Keep the Unread header in view and limit the rows' height so projects still have room in a short window.
     @ViewBuilder private var unreadChats: some View {
         let chats = UnreadChats.list(conversations: discussion.conversations, unread: discussion.unreadRooms,
                                     running: feed.state.runningRooms, todo: todos.snapshot, names: projectInfo.names)
@@ -248,13 +244,10 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 }
                 if !folds.isFolded(key) {
                     let listed = chats.prefix(folds.limit(key))
-                    fixedSidebarRows(rowHeight: ChatViewSize.sidebarCompactRowHeight, maxRows: Self.cappedRows) {
-                        ForEach(listed) { unreadRow($0) }
-                    }
-                    moreRow(key, total: chats.count, listed: listed.count)
+                    ForEach(listed) { unreadRow($0) }
+                    folds.moreRow(key, total: chats.count, listed: listed.count)
                 }
             }
-            .padding(.horizontal, 10)
         }
     }
 
@@ -442,16 +435,16 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             let rooms = SidebarProjects.runningFirst(group, todo: todos.snapshot, running: running,
                                                      groupPieces: true)
             if open {
-                // Chats answering now come first, then ongoing TODO chats.
-                ForEach(rooms.running) { room in
-                    if todoIDs.contains(room.id) { todoRoom(room, pieces: rooms.pieces[room.id], projects: projects) } else { chatGroup(room, depth: 1, projects: projects) }
-                }
-                ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id], projects: projects) }
-                // Its own chats: the newest page and the open chat.
                 let key = SidebarFold.projectChatsPrefix + group.id
-                let chats = SidebarFold.listedChats(rooms.chats, limit: folds.limit(key), open: state.listedOpen)
-                ForEach(chats.rows) { chatGroup($0, depth: 1, projects: projects) }
-                moreRow(key, total: chats.total, listed: chats.listed, depth: 1)
+                let rest = rooms.going + rooms.chats
+                // Keep the finish row in view for an open piece.
+                let parent = rooms.pieces.first { $0.value.rows.contains { $0.id == openTodo } }?.key
+                let listed = folds.projectChats(key, running: rooms.running, rest: rest, open: parent ?? state.listedOpen)
+                ForEach(listed) { room in
+                    if todoIDs.contains(room.id) { todoRoom(room, pieces: rooms.pieces[room.id], projects: projects) }
+                    else { chatGroup(room, depth: 1, projects: projects) }
+                }
+                folds.moreRow(key, total: rooms.running.count + rest.count, listed: listed.count, depth: 1)
             }
             ForEach(SidebarProjects.visibleFinished(rooms.finished, pieces: rooms.pieces, open: openTodo,
                                                      searching: false)) {
@@ -486,9 +479,13 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             .buttonStyle(.plainHit)
             .accessibilityValue(shown ? L("펼쳐짐", "Expanded") : L("접힘", "Collapsed"))
         }
-        ForEach(SidebarProjects.visiblePieces(pieces, open: current, contextOnly: contextOnly, expanded: shown)) {
+        let key = "todo-pieces." + parent.uuidString
+        let rows = SidebarProjects.visiblePieces(pieces, open: current, contextOnly: contextOnly, expanded: shown)
+        let listed = SidebarFold.listed(rows, limit: folds.limit(key), open: current)
+        ForEach(listed) {
             chatGroup($0.chat, depth: 2, todo: $0.state, pieceNumber: $0.number, projects: projects)
         }
+        if shown { folds.moreRow(key, total: rows.count, listed: listed.count, depth: 2) }
     }
 
     private func projectRow(_ group: ProjectGroup, open: Bool) -> some View {
@@ -603,9 +600,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         if folds.isFolded("project." + group.id) { folds.toggle("project." + group.id) }
     }
 
-    // A chat and, under it, the rooms attached to it, folded together behind one chip on its row (childrenShown,
-    // Meeting.swift): sub-rooms by part, then meetings (the newest 5 until "show all"), then subagent records (working
-    // ones first, the newest 8). depth 1: inside a project folder. todo: the state of the TODO this chat works on.
+    // A chat and its attached rooms share one fold chip. Each parent has its own page.
     private func chatGroup(_ conversation: Conversation, depth: Int = 0, todo: TodoItem.State? = nil, pieceNumber: Int? = nil, projects: [ProjectGroup]) -> some View {
         chatGroup(conversation, depth: depth, todo: todo, pieceNumber: pieceNumber, projects: projects) { EmptyView() }
     }
@@ -614,36 +609,49 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                                                      projects: [ProjectGroup], @ViewBuilder below: () -> Below) -> some View {
         let state = feed.state
         // Blank rooms are listed; their agents' own chats open from the room.
-        let attached = discussion.meetings(of: conversation.id).filter { $0.seatOf == nil }
-        let rooms = attached.filter { $0.openRoom != nil }
-        let subs = discussion.subRooms(of: conversation.id)
-        let steps = attached.filter { $0.coordinatorAgent != nil }.sorted { $0.createdAt < $1.createdAt }
-        let meetings = attached.filter { $0.subOf == nil && $0.agentOf == nil && $0.coordinatorAgent == nil && $0.openRoom == nil }
-        let agents = attached.filter { $0.agentOf != nil }.map { ($0, discussion.agentRunning($0)) }
-            .sorted { $0.1 != $1.1 ? $0.1 : $0.0.createdAt > $1.0.createdAt }.map(\.0)
-        let children = ChatChildren(subs: subs.count, meetings: meetings.count, agents: agents.count,
-                                    working: attached.filter { discussion.childWorking($0) }.count, steps: steps.count, rooms: rooms.count)
+        let attached = discussion.conversations.filter { $0.sidebarParent == conversation.id && $0.seatOf == nil }
+        let working = Set(attached.filter { discussion.childWorking($0) }.map(\.id))
+        let steps = attached.filter { $0.coordinatorAgent != nil }
+        let children = ChatChildren(subs: attached.filter { $0.subOf != nil }.count,
+                                    meetings: attached.filter { $0.subOf == nil && $0.agentOf == nil && $0.coordinatorAgent == nil && $0.openRoom == nil }.count,
+                                    agents: attached.filter { $0.agentOf != nil }.count, working: working.count,
+                                    steps: steps.count, rooms: attached.filter { $0.openRoom != nil }.count)
         let shown = children.total > 0 && discussion.childrenShown(conversation.id)
         let selectedChild = todo != nil && state.openTodoChat == conversation.id && state.currentID != conversation.id ? state.currentID : nil
         chatRow(conversation, children: children, shown: shown, depth: depth, todo: todo, pieceNumber: pieceNumber, projects: projects)
         below()
         if shown || selectedChild != nil || steps.contains(where: { $0.id == state.currentID }) {
-            ForEach(shown ? rooms : rooms.filter { $0.id == selectedChild }) { openRoomRow($0, depth: depth) }
-            ForEach(shown ? steps : steps.filter { $0.id == state.currentID }) { CoordinatorStepRow(room: $0, project: conversation.coordinatorOf, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) }
-            ForEach(shown ? subs : subs.filter { $0.id == selectedChild }) { SubRoomRow(room: $0, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) }
-            let all = state.meetingsAll.contains(conversation.id)
-            // The open meeting or record stays listed even when it is older than the newest 5 or 8.
-            let listed = all ? meetings : meetings.enumerated().filter { $0.offset < 5 || $0.element.id == state.currentID }.map(\.element)
-            ForEach(shown ? listed : listed.filter { $0.id == selectedChild }) { meetingRow($0, depth: depth) }
-            if shown && meetings.count > 5 && !all {
-                Button(L("회의 전체 보기 (\(meetings.count))", "Show all meetings (\(meetings.count))")) { discussion.navigation.meetingsAll.insert(conversation.id) }
-                    .buttonStyle(.link).font(.system(size: 11)).padding(.leading, 47 + CGFloat(depth) * 12).frame(height: 22)
-            }
-            ForEach(agents.enumerated().filter { (shown && ($0.offset < 8 || $0.element.id == state.currentID))
-                || $0.element.id == selectedChild }.map(\.element)) {
-                AgentRoomRow(room: $0, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth)
+            let key = "children." + conversation.id.uuidString
+            let active = working.union(state.runningRooms)
+            if let project = conversation.coordinatorOf, !steps.isEmpty {
+                CoordinatorChildren(project: project) { ledger in
+                    childRows(attached, key: key, shown: shown, working: active, ledger: ledger, depth: depth)
+                }
+            } else {
+                childRows(attached, key: key, shown: shown, working: active, ledger: nil, depth: depth)
             }
         }
+    }
+
+    @ViewBuilder private func childRows(_ rooms: [Conversation], key: String, shown: Bool, working: Set<UUID>,
+                                        ledger: Ledger?, depth: Int) -> some View {
+        let listed = SidebarChild.listed(rooms, ledger: ledger, working: working, limit: shown ? folds.limit(key) : 0,
+                                         open: feed.state.currentID)
+        ForEach(listed) { child in
+            let room = child.room
+            if room.openRoom != nil {
+                openRoomRow(room, depth: depth)
+            } else if room.coordinatorAgent != nil {
+                CoordinatorStepRow(room: room, title: child.title, state: child.state, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth)
+            } else if room.subOf != nil {
+                SubRoomRow(room: room, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth)
+            } else if room.agentOf != nil {
+                AgentRoomRow(room: room, discussion: discussion, feed: feed, hover: sidebarHover, depth: depth)
+            } else {
+                meetingRow(room, depth: depth)
+            }
+        }
+        if shown { folds.moreRow(key, total: rooms.count, listed: listed.count, depth: depth + 1) }
     }
 
     private func openRoomRow(_ room: Conversation, depth: Int) -> some View {
@@ -794,7 +802,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                     let listed = all ? chats : SidebarFold.listed(chats, limit: folds.limit(key), open: feed.state.remoteID)
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(listed) { remoteRow($0) }
-                        if !all { moreRow(key, total: chats.count, listed: listed.count) }
+                        if !all { folds.moreRow(key, total: chats.count, listed: listed.count) }
                         if chats.isEmpty {
                             Text(L("저장된 사본이 없어요", "No saved copies")).font(.system(size: 11)).foregroundColor(.secondary)
                                 .padding(.leading, ChatViewSize.chatRowInset(depth: 0)).frame(height: 22)
@@ -845,23 +853,6 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         .disabled(feed.state.importingMaterials)
     }
 
-    // "Show more (n)" under a shortened list, and "Show less" once it was lengthened.
-    @ViewBuilder private func moreRow(_ key: String, total: Int, listed: Int, depth: Int = 0) -> some View {
-        let hidden = total - listed, first = folds.firstPage
-        let expanded = folds.limit(key) > first && total > first
-        if hidden > 0 || expanded {
-            VStack(alignment: .leading, spacing: 0) {
-                if hidden > 0 {
-                    Button(L("더 보기 (\(hidden))", "Show more (\(hidden))")) { folds.showMore(key) }.frame(height: 22)
-                }
-                if expanded {
-                    Button(L("접기", "Show less")) { folds.showLess(key) }.frame(height: 22)
-                }
-            }
-            .buttonStyle(.link).font(.system(size: 11)).padding(.leading, ChatViewSize.titleInset(depth: depth))
-        }
-    }
-
     private func remoteRow(_ chat: RemoteChat) -> some View {
         let selected = feed.state.remoteID == chat.id
         let key = "remote." + chat.id
@@ -907,7 +898,8 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             }
             // Double-click opens the folder in Finder; the pencil lets the AIs change it (backed up before each
             // answer); the eye turns sharing on or off (the folder stays listed); right-click to remove it.
-            ForEach(folds.isFolded("shared") ? [] : model.sharedFolders, id: \.self) { path in
+            let listed = model.sharedFolders.prefix(folds.isFolded("shared") ? 0 : folds.limit("shared"))
+            ForEach(listed, id: \.self) { path in
                 let paused = model.pausedSharedFolders.contains(path)
                 let writable = model.writableSharedFolders.contains(path)
                 let toggleWrite = { if writable { model.writableSharedFolders.remove(path) } else { model.writableSharedFolders.insert(path) } }
@@ -953,6 +945,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                     Button(L("공동 폴더에서 빼기", "Remove from shared folders"), role: .destructive) { model.sharedFolders.removeAll { $0 == path } }
                 }
             }
+            if !folds.isFolded("shared") { folds.moreRow("shared", total: model.sharedFolders.count, listed: listed.count) }
             // Shown folded too: a kind's rows hide themselves under the fold but keep their sheets and refreshes.
             ForEach(folderSources.list, id: \.id) { source in source.rows() }
         }
@@ -985,25 +978,34 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     }
 }
 
-// Observe ledger saves only in agent rows, keeping the rest of the sidebar independent.
+// Observe ledger saves at the list, so even a step outside the page can move to the top.
+private struct CoordinatorChildren<Rows: View>: View {
+    let project: String
+    let rows: (Ledger?) -> Rows
+    @ObservedObject private var coordinators = CoordinatorCenter.shared
+
+    var body: some View {
+        rows(coordinators.ledgers[project])
+            .onAppear { coordinators.refresh(project: project) }
+    }
+}
+
 private struct CoordinatorStepRow: View {
     let room: Conversation
-    let project: String?
+    let title: String
+    let state: StepState?
     let discussion: Discussion
     @ObservedObject var feed: SidebarFeed
     let hover: SidebarRowHover
     let depth: Int
-    @ObservedObject private var coordinators = CoordinatorCenter.shared
 
     var body: some View {
-        let state = project.flatMap { coordinators.ledgers[$0] }.flatMap { l in room.coordinatorAgent.flatMap { l.anyStep($0.step) } }
-        return ChildRoomRow(room: room, title: room.title, help: room.title + (state.map { " · " + CoordinatorDock.label($0) } ?? ""),
-                            key: "step." + room.id.uuidString, discussion: discussion, feed: feed, hover: hover, depth: depth) {
+        ChildRoomRow(room: room, title: title, help: room.title + (state.map { " · " + CoordinatorDock.label($0) } ?? ""),
+                     key: "step." + room.id.uuidString, discussion: discussion, feed: feed, hover: hover, depth: depth) {
             Circle().fill(state.map { CoordinatorDock.color($0) } ?? Color.secondary).frame(width: 7, height: 7)
         } trailing: {
             if feed.state.runningRooms.contains(room.id) { ProgressView().controlSize(.mini).help(L("작업 중", "Working")) }
             else if let state { Text(CoordinatorDock.label(state)) }
         }
-        .onAppear { if let key = project { coordinators.refresh(project: key) } }
     }
 }

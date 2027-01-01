@@ -775,7 +775,7 @@ struct SpaceSidebarSection: View {
                     Text(L("채팅에서 \"…트래커 만들어 줘\"라고 해 보세요", "Ask a chat to \"make a … tracker\""))
                         .font(.system(size: 12)).foregroundColor(.secondary).padding(.horizontal, 10).frame(height: 28, alignment: .leading)
                 }
-                ForEach(shown) { row($0, listed: shown.map(\.id)) }
+                page(shown, key: "spaces")
                 group(L("나중에", "Later"), key: "spaces.later.open", spaces: later)
                 group(L("숨김", "Hidden"), key: "spaces.hidden.open", spaces: hidden)
             }
@@ -796,8 +796,15 @@ struct SpaceSidebarSection: View {
                 .padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
             }
             .buttonStyle(.plainHit)
-            if open { ForEach(spaces) { row($0, listed: spaces.map(\.id)) } }
+            if open { page(spaces, key: key) }
         }
+    }
+
+    @ViewBuilder private func page(_ spaces: [SpaceManifest], key: String) -> some View {
+        let listed = spaces.prefix(folds.limit(key))
+        let order = spaces.map(\.id) // Move up/down still works across page boundaries.
+        ForEach(listed) { row($0, listed: order) }
+        folds.moreRow(key, total: spaces.count, listed: listed.count)
     }
 
     private var addMenu: some View {

@@ -2,12 +2,31 @@ import Cocoa
 import SwiftUI
 import AILocalization
 
+extension SidebarFold {
+    // "Show more (n)" under a shortened list, and "Show less" once it was lengthened.
+    @ViewBuilder func moreRow(_ key: String, total: Int, listed: Int, depth: Int = 0) -> some View {
+        let hidden = total - listed, first = self.firstPage
+        let expanded = self.limit(key) > first && total > first
+        if hidden > 0 || expanded {
+            VStack(alignment: .leading, spacing: 0) {
+                if hidden > 0 {
+                    Button(L("더 보기 (\(hidden))", "Show more (\(hidden))")) { self.showMore(key) }.frame(height: 22)
+                }
+                if expanded {
+                    Button(L("접기", "Show less")) { self.showLess(key) }.frame(height: 22)
+                }
+            }
+            .buttonStyle(.link).font(.system(size: 11)).padding(.leading, ChatViewSize.titleInset(depth: depth))
+        }
+    }
+}
+
 private struct SidebarRowsHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-// Pinned/Working/Unread rows: only as tall as their rows, up to maxHeight, then they scroll inside it.
+// Working rows: only as tall as their rows, up to maxHeight, then they scroll inside it.
 // (ViewThatFits with a max frame took the whole max height even for one row. The measured height in an
 // ObservableObject: this Mac's Command Line Tools cannot build SwiftUI's @State macro.)
 private final class SidebarRowsHeight: ObservableObject { @Published var measured: CGFloat? }

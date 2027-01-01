@@ -618,8 +618,10 @@ public enum ProjectWork {
     // lock files: an exclusive one for the folder and shared ones for every folder above it (a writer below or above
     // a documents folder then fails to lock); a plain folder around a documents folder is only seen inside this app.
     private static var documentsHeld: Set<String> = []
+    private static var sharedHeld: [String: Int] = [:]
+    private static var sharedDocumentsHeld: [String: Int] = [:]
     private static var plainHeld: [String: Int] = [:]
-    private static var leases: [String: (plain: [String], files: [Int32])] = [:]
+    private static var leases: [String: (plain: [String], shared: [String], sharedDocuments: [String], files: [Int32])] = [:]
     private static func overlaps(_ a: String, _ b: String) -> Bool { a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/") }
     private static func ancestors(_ path: String) -> [String] {
         var result: [String] = [], current = (path as NSString).deletingLastPathComponent
@@ -652,7 +654,9 @@ public enum ProjectWork {
         guard let path = try? ProjectProcess.git(["rev-parse", "--git-common-dir"], root: root) else { return nil }
         return canonical(path.hasPrefix("/") ? path : URL(fileURLWithPath: root).appendingPathComponent(path).path)
     }
-    public static func acquire(_ binding: WorkspaceBinding?) throws -> [String] {
+    /// Acquires folder locks for a writer. Main-folder blank-room seats pass `shared: true` so several seats may work
+    /// in the same folder together while still staying mutually exclusive with exclusive writers (TODOs and chats).
+    public static func acquire(_ binding: WorkspaceBinding?, shared: Bool = false) throws -> [String] {
         guard let binding else { return [] }
         let support = canonical(AccountStore.supportDir)
         var trees = Set<String>(), plain = Set<String>()
@@ -668,19 +672,30 @@ public enum ProjectWork {
         if let documents { trees.insert(documents); plain.remove(documents) }
         let busy = ProjectError.make(L(busyKorean, busyEnglish))
         mutex.lock(); defer { mutex.unlock() }
-        var acquired: [String] = [], files: [Int32] = []
+        var acquired: [String] = [], sharedTrees: [String] = [], sharedDocs: [String] = [], files: [Int32] = []
         do {
             for path in trees.sorted() {
                 guard held[path] == nil else { throw busy }
+                if !shared { guard sharedHeld[path] == nil else { throw busy } }
                 if path == documents {
-                    if held.keys.contains(where: { overlaps($0, path) }) || plainHeld.keys.contains(where: { overlaps($0, path) }) { throw busy }
-                } else if documentsHeld.contains(where: { overlaps($0, path) }) { throw busy }
-                held[path] = try lockFile(path == documents ? path : "worktree:" + path, LOCK_EX); acquired.append(path)
-                if path == documents { documentsHeld.insert(path) }
+                    if held.keys.contains(where: { overlaps($0, path) }) || plainHeld.keys.contains(where: { overlaps($0, path) })
+                        || (!shared && sharedHeld.keys.contains(where: { overlaps($0, path) })) { throw busy }
+                } else if documentsHeld.contains(where: { overlaps($0, path) })
+                    || (!shared && sharedDocumentsHeld.keys.contains(where: { overlaps($0, path) })) { throw busy }
+                let lockKey = path == documents ? path : "worktree:" + path
+                if shared {
+                    files.append(try lockFile(lockKey, LOCK_SH))
+                    sharedTrees.append(path)
+                    if path == documents { sharedDocs.append(path) }
+                } else {
+                    held[path] = try lockFile(lockKey, LOCK_EX); acquired.append(path)
+                    if path == documents { documentsHeld.insert(path) }
+                }
                 for folder in ancestors(path) + (path == documents ? [] : [path]) { files.append(try lockFile(folder, LOCK_SH)) }
             }
             for path in plain.sorted() {
-                guard !documentsHeld.contains(where: { overlaps($0, path) }) else { throw busy }
+                guard !documentsHeld.contains(where: { overlaps($0, path) }),
+                      !sharedDocumentsHeld.keys.contains(where: { overlaps($0, path) }) else { throw busy }
                 for folder in [path] + ancestors(path) { files.append(try lockFile(folder, LOCK_SH)) }
             }
         } catch {
@@ -688,10 +703,12 @@ public enum ProjectWork {
             for fd in files { close(fd) }
             throw error
         }
-        guard !plain.isEmpty || !files.isEmpty else { return acquired }
+        guard !plain.isEmpty || !sharedTrees.isEmpty || !files.isEmpty else { return acquired }
         for path in plain { plainHeld[path, default: 0] += 1 }
+        for path in sharedTrees { sharedHeld[path, default: 0] += 1 }
+        for path in sharedDocs { sharedDocumentsHeld[path, default: 0] += 1 }
         let token = Self.leasePrefix + UUID().uuidString
-        leases[token] = (Array(plain), files)
+        leases[token] = (Array(plain), sharedTrees, sharedDocs, files)
         return acquired + [token]
     }
     static let leasePrefix = "lease:"
@@ -701,10 +718,12 @@ public enum ProjectWork {
         guard let tree = workTree(root) else {
             // No Git: a documents project's folder, or one inside or around it, or that folder being written by a plain chat.
             mutex.lock(); defer { mutex.unlock() }
-            return documentsHeld.contains { overlaps($0, root) } || plainHeld.keys.contains { overlaps($0, root) } || held[root] != nil
+            return documentsHeld.contains { overlaps($0, root) } || sharedDocumentsHeld.keys.contains { overlaps($0, root) }
+                || plainHeld.keys.contains { overlaps($0, root) } || held[root] != nil || sharedHeld[root] != nil
         }
         mutex.lock(); defer { mutex.unlock() }
-        return held[tree] != nil || documentsHeld.contains { overlaps($0, root) }
+        return held[tree] != nil || sharedHeld[tree] != nil
+            || documentsHeld.contains { overlaps($0, root) } || sharedDocumentsHeld.keys.contains { overlaps($0, root) }
     }
     // The short refs lock: the app's Git commands that change what every work tree of a repository shares (branches and
     // switching, merges, fetch/pull/push, the work tree list) run one at a time per repository, also across app instances,
@@ -766,6 +785,8 @@ public enum ProjectWork {
             if let lease = leases.removeValue(forKey: path) {
                 for fd in lease.files { close(fd) }
                 for folder in lease.plain { plainHeld[folder, default: 1] -= 1; if plainHeld[folder] == 0 { plainHeld.removeValue(forKey: folder) } }
+                for folder in lease.shared { sharedHeld[folder, default: 1] -= 1; if sharedHeld[folder] == 0 { sharedHeld.removeValue(forKey: folder) } }
+                for folder in lease.sharedDocuments { sharedDocumentsHeld[folder, default: 1] -= 1; if sharedDocumentsHeld[folder] == 0 { sharedDocumentsHeld.removeValue(forKey: folder) } }
             } else if let fd = held.removeValue(forKey: path) {
                 close(fd); documentsHeld.remove(path)
             }

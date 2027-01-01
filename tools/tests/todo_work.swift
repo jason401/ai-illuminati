@@ -917,6 +917,28 @@ private func todoSeatLock() {
     expect(!ProjectWork.isHeld(root) && state(second) == .running && r.book.order(3)?.state == .running, "a copy's agent blocks no TODO: \(String(describing: state(second)))")
     todo.signal(); agent.signal(); r.quiet()
     r.wait { !r.chat.anyRunning }
+
+    // 4. Two main-folder agents work at the same time (shared lock) while a TODO waits until both end.
+    let release1 = DispatchSemaphore(value: 0), release2 = DispatchSemaphore(value: 0)
+    r.orders[4] = { _, _, _, _ in _ = release1.wait(timeout: .now() + 20); return "a" }
+    r.orders[5] = { _, _, _, _ in _ = release2.wait(timeout: .now() + 20); return "b" }
+    var firstMain = OpenRooms.Ask(); firstMain.to = ["Lead"]; firstMain.text = "Main A."
+    var secondMain = OpenRooms.Ask(); secondMain.to = ["Reviewer"]; secondMain.text = "Main B."
+    try! r.rooms.order(firstMain, room: room, coordinator: r.f.room)
+    try! r.rooms.order(secondMain, room: room, coordinator: r.f.room)
+    expect(r.wait { r.prompts(4).count == 1 && r.prompts(5).count == 1 }, "two main-folder agents run concurrently")
+    let third = add("after two main agents")
+    scheduler.tick()
+    expect(ProjectWork.isHeld(root) && state(third) == .ready, "TODO waits while main-folder agents hold the shared lock")
+    release1.signal()
+    expect(r.wait { r.book.order(4)?.state == .done }, "first main-folder agent ended")
+    scheduler.tick()
+    expect(ProjectWork.isHeld(root) && state(third) == .ready, "TODO still waits while the second main-folder agent runs")
+    release2.signal(); r.quiet()
+    expect(!ProjectWork.isHeld(root) && r.book.order(5)?.state == .done, "both ended and released the folder")
+    r.wait { scheduler.tick(); return state(third) == .running }
+    expect(state(third) == .running, "TODO starts once all main-folder agents end")
+    todo.signal(); r.wait { !r.chat.anyRunning }
 }
 
 func testTodoScheduler() {

@@ -670,7 +670,7 @@ ProjectSkillStore.undo(batch:project:by:actor:now:) | func undo(batch: UUID, pro
 ProjectSkillStore.undo(project:by:actor:now:change:) | func undo(project: String, by: SkillAuthor = .user, actor: String? = nil, now: Date = Date(), change: UUID? = nil) -> SkillOutcome
 ProjectSkillStore.undoBlock(batch:project:) | func undoBlock(batch: UUID, project: String) -> String?
 ProjectWork | enum ProjectWork
-ProjectWork.acquire(_:) | static func acquire(_ binding: WorkspaceBinding?) throws -> [String]
+ProjectWork.acquire(_:shared:) | static func acquire(_ binding: WorkspaceBinding?, shared: Bool = false) throws -> [String]
 ProjectWork.active | static var active: Bool { get }
 ProjectWork.busy(_:) | static func busy(_ binding: WorkspaceBinding?) -> Bool
 ProjectWork.busyEnglish | static let busyEnglish: String

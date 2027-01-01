@@ -100,7 +100,7 @@ struct AnswerRun {
     static func seatLock(_ turn: TurnContext, _ id: UUID, _ index: Int, cancellation: DebateCancellation, host: any AnswerHost) throws -> (locks: [String], waited: Bool)? {
         var waited = false
         while !cancellation.isCancelled {
-            do { return (try ProjectWork.acquire(turn.workspace), waited) }
+            do { return (try ProjectWork.acquire(turn.workspace, shared: true), waited) }
             catch where ProjectWork.isBusy(error.localizedDescription) {
                 if !waited {
                     waited = true

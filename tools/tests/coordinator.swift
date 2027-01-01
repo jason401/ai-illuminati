@@ -490,9 +490,42 @@ struct CoordinatorFixture {
     func done() { UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey) }
 }
 
+private func testCoordinatorTitles() {
+    let language = AppLanguage.current
+    defer { AppLanguage.current = language }
+    AppLanguage.current = .korean
+    let f = CoordinatorFixture("titles")
+    defer { f.done() }
+    let chat = f.chat, room = f.room
+    expect(chat.conversation(room).title == "코디네이터", "the coordinator is created in the app language")
+    let plain = chat.addProjectChat(f.project, title: "Coordinator", open: false)
+    // The help path saves a real first turn without running a model.
+    let question = "/draw help " + String(repeating: "가", count: 45)
+    let prefix = String(question.prefix(40))
+    for id in [room, plain] {
+        expect(chat.startDirectPicture(room: id, question: question, typed: "help") == nil
+               && chat.conversation(id).turns.first?.question == question, "the first turn is saved")
+    }
+    expect(chat.conversation(room).title == "코디네이터", "the first question never replaces the coordinator title")
+    expect(chat.conversation(plain).title == prefix, "an ordinary project's chat still takes the first 40 characters")
+    expect(chat.rename(plain, to: "  Notes  ") && chat.conversation(plain).displayTitle(projectName: "Lab") == "Notes",
+           "an ordinary chat can be renamed and keeps its own title")
+
+    chat.change(room, save: true) { $0.title = prefix }
+    AppLanguage.current = .english
+    let reopened = Discussion(model: f.model)
+    reopened.open(room)
+    expect(reopened.current.title == "Coordinator" && reopened.current.displayTitle(projectName: "Lab") == "Coordinator · Lab",
+           "an old coordinator displays in the current language inside and outside its project")
+    expect(!reopened.rename(room, to: "Other") && reopened.conversation(room).title == prefix
+           && ChatStore.loadAll().first(where: { $0.id == room })?.title == prefix,
+           "opening and trying to rename a coordinator leave its legacy title untouched")
+}
+
 // The coordinator's tools enforce the plan's rules: why, the goal only from the user's turn, one step at a time, two
 // failures, done only with a commit inside the scope; off, there are none and the chat answers as any project chat.
 func testCoordinatorGuards() {
+    testCoordinatorTitles()
     let f = CoordinatorFixture("guards")
     defer { f.done() }
     expect(f.chat.conversation(f.room).coordinatorOf == f.project.groupKey && f.chat.conversation(f.room).workspace?.fullAuto == true, "the coordinator chat is made in full auto for its project")
@@ -644,6 +677,7 @@ func testCoordinatorRound() {
         return .success("Nothing to do.")
     }
     expect(f.chat.startTurn(room: f.room, question: "Sync the papers: parse and write refs.bib") == nil, "the user's message starts the coordinator")
+    expect(f.chat.conversation(f.room).title == L("코디네이터", "Coordinator"), "the coordinator keeps its name after the first message")
     let finished = coordinatorSpin(180) {
         guard let s2 = f.store.load()?.step("S2") else { return false }
         return s2.state == .dropped && f.chat.runningRooms.isEmpty

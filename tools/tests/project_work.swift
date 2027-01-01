@@ -3240,6 +3240,83 @@ func testSubTrees() {
     print("PASS: sub-room work trees (outside the repo under the test home, clean main, no sub/ push, merge-tree check against the current HEAD, conflicts listed and not merged, outside files warned, SHA after the start, resync markers, removed only when merged and pushed)")
 }
 
+// A new agent copy's environment (docs/WORKTREES.md): .worktreeinclude brings in ignored files only, links that leave the
+// project are refused, worktreeSetup runs once in the copy, and a failing setup keeps the copy and says why.
+func testCopySetup() {
+    let base = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("copysetup-fixture-" + UUID().uuidString).resolvingSymlinksInPath()
+    let root = base.appendingPathComponent("repo"), outside = base.appendingPathComponent("outside")
+    let fm = FileManager.default
+    try! fm.createDirectory(at: outside, withIntermediateDirectories: true)
+    func git(_ args: [String], at folder: String) -> String { try! ProjectProcess.git(args, root: folder) }
+    func write(_ text: String, _ name: String, in folder: String) {
+        let path = folder + "/" + name
+        try! fm.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try! text.write(toFile: path, atomically: true, encoding: .utf8)
+    }
+    func read(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
+    func isLink(_ path: String) -> Bool { (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeSymbolicLink }
+    _ = git(["init", "-b", "main", root.path], at: base.path)
+    let main = root.path
+    _ = git(["config", "user.name", "Fixture"], at: main); _ = git(["config", "user.email", "fixture@example.invalid"], at: main)
+    _ = git(["remote", "add", "origin", base.appendingPathComponent("origin.git").path], at: main)
+    write(".env.local\nmodels/\nsecret.txt\nbuild/\n*-link\n", ".gitignore", in: main)
+    write("committed\n", "config.json", in: main)
+    write(".env.local\nmodels/\nconfig.json\nnotignored.txt\n*-link\n", ".worktreeinclude", in: main)
+    _ = git(["add", "-A"], at: main); _ = git(["commit", "-q", "-m", "First"], at: main)
+    write("KEY=1\n", ".env.local", in: main); write("weights\n", "models/deep/big.bin", in: main); write("secret\n", "secret.txt", in: main)
+    write("not ignored\n", "notignored.txt", in: main); write("main edit\n", "config.json", in: main)
+    write("outside\n", "file.txt", in: outside.path)
+    try! fm.createSymbolicLink(atPath: main + "/abs-link", withDestinationPath: outside.path + "/file.txt")
+    try! fm.createSymbolicLink(atPath: main + "/up-link", withDestinationPath: "../outside/file.txt")
+    try! fm.createSymbolicLink(atPath: main + "/env-link", withDestinationPath: ".env.local")
+    let binding = try! ProjectProcess.inspect(main)
+
+    // No .ai-illuminati.json: includes only.
+    let one = try! SubWork.create(binding, split: "CS1", n: 1, allowDirty: true)
+    expect(read(one.path + "/.env.local") == "KEY=1\n" && read(one.path + "/models/deep/big.bin") == "weights\n", "ignored files the patterns name are copied: \((try? fm.contentsOfDirectory(atPath: one.path)) ?? [])")
+    expect(read(one.path + "/config.json") == "committed\n", "a tracked file is skipped (the copy keeps what is committed)")
+    expect(!fm.fileExists(atPath: one.path + "/notignored.txt") && !fm.fileExists(atPath: one.path + "/secret.txt"), "untracked-not-ignored and unnamed ignored files stay out")
+    expect(!isLink(one.path + "/abs-link") && !isLink(one.path + "/up-link") && !fm.fileExists(atPath: one.path + "/up-link"), "links leading out of the project are refused")
+    expect(isLink(one.path + "/env-link") && (try? fm.destinationOfSymbolicLink(atPath: one.path + "/env-link")) == ".env.local", "a relative link inside the project is copied as a link")
+    let note = one.setupNote ?? ""
+    expect(note.contains("abs-link") && note.contains("up-link") && !note.contains("env-link") && !note.contains("failed"), "refused entries are in the note: \(note)")
+    expect(git(["status", "--porcelain"], at: one.path).isEmpty, "the copy stays clean (copied files are ignored)")
+    expect(CopySetup.include(main: main, copy: one.path, token: nil).copied.isEmpty, "a file already in the copy is not copied again")
+    for link in ["abs-link", "up-link"] { try! fm.removeItem(atPath: main + "/" + link) }
+
+    // worktreeSetup runs once, in the copy, with the main root named; its log is in the copy's own Git folder.
+    write(#"{"version":1,"worktreeSetup":["mkdir -p build && echo ran > build/ran.txt","printf '%s' \"$AI_ILLUMINATI_PROJECT_ROOT\" > build/root.txt"]}"#, ".ai-illuminati.json", in: main)
+    let two = try! SubWork.create(binding, split: "CS2", n: 1, allowDirty: true)
+    let gitDir = git(["rev-parse", "--absolute-git-dir"], at: two.path)
+    expect(read(two.path + "/build/ran.txt") == "ran\n" && read(two.path + "/build/root.txt") == main && !fm.fileExists(atPath: main + "/build/ran.txt"), "setup runs in the copy")
+    expect(two.setupNote == nil && read(gitDir + "/" + CopySetup.logName)?.contains("$ mkdir -p build") == true && !fm.fileExists(atPath: two.path + "/" + CopySetup.logName),
+           "a passing setup leaves nothing to tell and logs in the Git folder: \(two.setupNote ?? "")")
+
+    // A failing command stops the list; the copy stays listed and the note carries the log tail.
+    write(#"{"version":1,"worktreeSetup":["echo first","echo broken-step >&2; exit 3","mkdir -p build && echo never > build/never.txt"]}"#, ".ai-illuminati.json", in: main)
+    let three = try! SubWork.create(binding, split: "CS3", n: 1, allowDirty: true)
+    let failed = three.setupNote ?? ""
+    expect(failed.contains("[Copy setup failed]") && failed.contains("exit 3") && failed.contains("broken-step") && failed.contains(CopySetup.logName), "setup failure reported with its tail: \(failed)")
+    expect(fm.fileExists(atPath: three.path + "/config.json") && !fm.fileExists(atPath: three.path + "/build/never.txt")
+           && git(["worktree", "list", "--porcelain"], at: main).contains(three.path), "a failed setup keeps the copy and runs nothing after the failure")
+    var part = Split.Part(n: 1, room: UUID(), goal: "Do it.", owned: [], forbidden: [], interfaces: "", done: "")
+    part.tree = three
+    expect(Split.subQuestion(part).contains("broken-step"), "a sub-room's first question carries the setup failure")
+
+    // A setup that runs too long is stopped at worktreeSetupTimeout.
+    write(#"{"version":1,"worktreeSetupTimeout":1,"worktreeSetup":"sleep 20"}"#, ".ai-illuminati.json", in: main)
+    let started = Date(), four = try! SubWork.create(binding, split: "CS4", n: 1, allowDirty: true)
+    expect(Date().timeIntervalSince(started) < 10 && (four.setupNote ?? "").contains("timed out") && fm.fileExists(atPath: four.path), "a setup past its timeout is stopped and the copy kept: \(four.setupNote ?? "")")
+
+    // The note survives the split record's save (Codable), and an older record without it still reads.
+    let saved = try! JSONDecoder().decode(SubWork.Tree.self, from: JSONEncoder().encode(three))
+    let old = try! JSONDecoder().decode(SubWork.Tree.self, from: Data(#"{"path":"/x","branch":"sub/a/1","base":"abc"}"#.utf8))
+    expect(saved == three && old.setupNote == nil, "setupNote is saved with the tree; old records read")
+    for tree in [one, two, three, four] { _ = try? ProjectProcess.git(["worktree", "remove", "--force", tree.path], root: main) }
+    try? fm.removeItem(at: base)
+    print("PASS: copy setup (.worktreeinclude copies ignored files only, tracked skipped, outside links refused, worktreeSetup runs in the copy, failure and timeout reported with the copy kept)")
+}
+
 // A model on this Mac picked by hand in a project chat (the only one checked, or @ it alone) works itself: a cloud AI it did
 // not pick checks and commits (a checked one first, else one the app may pick by itself), shown above the answer. With no
 // cloud AI it still works and nothing is committed; with hands off it stops with the reason, never quietly a cloud AI.

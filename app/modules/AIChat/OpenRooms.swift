@@ -304,15 +304,17 @@ final class OpenRooms: ObservableObject {
         // Git may take a while for a new copy; the main folder's uncommitted changes stay out of it (the agent is told).
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             for (run, known) in zip(live, trees) {
-                var tree = known, problem: String?, binding: ProjectBinding?, base: String?
+                var tree = known, problem: String?, binding: ProjectBinding?, base: String?, setup: String?
                 do {
+                    // Its preparation (.worktreeinclude, worktreeSetup) is part of this step, so it counts in `folders`.
                     if tree == nil, copies.contains(where: { $0.run == run.id }) {
                         tree = try SubWork.create(project, split: "room-\(order.room.uuidString.prefix(8).lowercased())-\(run.id.uuidString.prefix(8).lowercased())", n: 1, allowDirty: true)
+                        setup = tree?.setupNote
                     }
                     if let tree { binding = try ProjectProcess.inspect(tree.path) }
                     base = try ProjectProcess.git(["rev-parse", "HEAD"], root: tree?.path ?? project.root)
                 } catch { problem = error.localizedDescription }
-                DispatchQueue.main.async { self?.begin(store, order.id, run.id, project: project, tree: tree, binding: binding, base: base, problem: problem) }
+                DispatchQueue.main.async { self?.begin(store, order.id, run.id, project: project, tree: tree, binding: binding, base: base, problem: problem, setup: setup) }
             }
         }
     }
@@ -329,7 +331,8 @@ final class OpenRooms: ObservableObject {
     }
 
     // One agent's turn: its folder, who answers, the message, then a plain work turn marked as a seat's (RunPolicy .seat).
-    private func begin(_ store: OrderStore, _ id: Int, _ runID: UUID, project: ProjectBinding, tree: SubWork.Tree?, binding: ProjectBinding?, base: String?, problem: String?) {
+    // `setup`: what preparing the copy just made left to tell (SubWork.Tree.setupNote); the room sees it and so does the agent.
+    private func begin(_ store: OrderStore, _ id: Int, _ runID: UUID, project: ProjectBinding, tree: SubWork.Tree?, binding: ProjectBinding?, base: String?, problem: String?, setup: String? = nil) {
         preparing.remove(runID)
         guard let host, let order = store.book.order(id), var run = order.runs.first(where: { $0.id == runID }), let seat = run.seat else { return }
         // Kept also when it was stopped meanwhile, so a copy just made is never lost.
@@ -343,6 +346,7 @@ final class OpenRooms: ObservableObject {
         run.base = base; run.root = tree?.path ?? project.root; run.branch = tree?.branch
         change(store, id) { o in if let i = o.runs.firstIndex(where: { $0.id == runID }) { o.runs[i].base = run.base; o.runs[i].root = run.root; o.runs[i].branch = run.branch; o.runs[i].begun = true } }
         if let why { return runEnded(store, id, runID, .failed, error: why) }
+        if let setup { post(order.room, RoomPost(kind: .note, by: "AI Illuminati", text: L("\(run.name)의 복사본 준비에 문제가 있었어요 (복사본은 그대로 두었어요).\n", "\(run.name)'s copy preparation had a problem (the copy was kept).\n") + setup, order: id)) }
         let posts = Self.log(order.room).posts, link = host.conversation(seat).seatOf
         let allowed: Set<String> = order.slots.first(where: { $0.account == run.account }) != nil ? [run.account!] : automatic(order).union([run.account!])
         let fullAuto = host.conversation(order.coordinator).workspace?.fullAuto
@@ -351,6 +355,7 @@ final class OpenRooms: ObservableObject {
         config.lastSoloAccountID = run.account; config.model = run.model; config.effort = order.effort
         host.change(seat, save: true) { c in c.configuration = config; c.workspace?.fullAuto = fullAuto; c.seatOf?.seen = posts.last?.id ?? 0 }
         let brief = OpenRoomBrief.agent(order, room: Self.name(host.conversation(order.room)), posts: posts, seen: link?.seen ?? 0, seat: seat, run: run)
+            + (setup.map { "\n\n" + $0 } ?? "")
         SeatRuns.shared.begin(.init(id: runID, order: id, room: order.room, allowed: allowed, copy: tree != nil, see: order.see, upTo: posts.last?.id ?? 0), seat: seat)
         if let why = host.startTurn(room: seat, question: brief, forced: .work, extra: OpenRoomBrief.agentNote) {
             SeatRuns.shared.end(seat: seat, run: runID)

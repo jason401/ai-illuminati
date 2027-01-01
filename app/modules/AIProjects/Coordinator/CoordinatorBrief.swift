@@ -75,7 +75,10 @@ public enum CoordinatorBrief {
         var text = "Goal of \(step.item): \(goal)\nStep \(step.id): \(step.title)\n\(step.brief)\n\nScope (change only these): "
             + (step.onMain ? "the whole repository" : step.scope.isEmpty ? "(none given: change nothing, report what you would change under outside)" : step.scope.joined(separator: ", "))
         if let failure = step.lastFailure, step.attempts > 0 { text += "\nThe last try failed: \(failure.prefix(600))" }
-        if let tree = step.tree { text += "\nYou work in this step's own work tree (\(tree.path), branch \(tree.branch)); commit there. The main work tree is read only." }
+        if let tree = step.tree {
+            text += "\nYou work in this step's own work tree (\(tree.path), branch \(tree.branch)); commit there. The main work tree is read only."
+            if let note = tree.setupNote { text += "\n" + note }
+        }
         if step.onMain {
             text += "\nYou work in the project's main work tree. Uncommitted changes there may be someone's unfinished work: read them "
                 + "(git status, git diff, git diff --cached), finish them as this step says and commit them. When everything is committed and the "

@@ -206,6 +206,7 @@ extension Split {
     }
     static func subQuestion(_ part: Split.Part) -> String {
         L("메인방이 맡긴 하위 작업 \(part.n)을 해 주세요: ", "Please do sub-room part \(part.n) from the main room: ") + part.goal
+            + (part.tree?.setupNote.map { "\n\n" + $0 } ?? "")
     }
 }
 

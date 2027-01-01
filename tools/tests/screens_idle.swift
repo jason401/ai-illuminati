@@ -1,6 +1,7 @@
 import Cocoa
 import SwiftUI
 import AIAccounts
+import AILocalization
 @testable import AIProjects
 @testable import AIChat
 
@@ -208,6 +209,34 @@ import AIAccounts
         window.contentView = nil
     }
     print("PASS: TODO cards stay still when nothing changes")
+
+    // A coordinator chat's orders dock (OrderDockCard): one line folded; unfolded, 10 orders scroll inside about 35% of
+    // the chat's height instead of being cut at 6, and the card holds still.
+    let dockChat = UUID()
+    let dockRows = (1...10).map { n in
+        OrderDockRow(id: n, room: "R\(n)", roomTitle: "Room \(n)", title: "Room \(n) · STEP P\(n)", state: n <= 3 ? .running : .waiting,
+                     who: n <= 3 ? "ChatGPT (개인)" : "", tool: n <= 3 ? "Bash" : nil, minutes: n <= 3 ? 100 + n : nil,
+                     after: n <= 3 ? [] : [n - 1], prompt: String(repeating: "Order text \(n). ", count: 30))
+    }
+    ChatLayout.shared.measure(height: 720)
+    func dockHeight() -> CGFloat {
+        let host = NSHostingView(rootView: OrderDockCard(discussion: discussion, coordinator: dockChat, rows: dockRows, orders: []).frame(width: 700))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = host
+        for _ in 0..<5 { host.layoutSubtreeIfNeeded(); window.displayIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        let start = cpu()
+        RunLoop.main.run(until: Date().addingTimeInterval(2))
+        guard cpu() - start < 0.5 else { print("FAIL: the orders dock redraws itself while nothing changes"); exit(1) }
+        defer { window.contentView = nil }
+        return host.fittingSize.height
+    }
+    let folded = dockHeight()
+    OrderDockFold.shared.toggle(dockChat)
+    let unfolded = dockHeight(), most = ChatLayout.shared.ordersMost
+    precondition(folded < 40, "folded: one line (\(folded))")
+    precondition(most == 240 && unfolded >= most && unfolded < most + 60, "unfolded: scrolls inside \(most) (\(unfolded))")
+    precondition(OrderDockRows.summary(dockRows) == L("지시 10 · 실행 3 · 대기 7", "Orders 10 · running 3 · waiting 7"))
+    print("PASS: the orders dock folds to one line and scrolls 10 orders inside 35% of the chat")
 
     // Settings > Skills & Memory > Manage skills (SkillsWindow.swift): the window shows and holds still, its toggle and
     // turn-all buttons reach the stores, and a skill turned off leaves the [Skills] list the AIs get.

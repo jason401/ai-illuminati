@@ -27,6 +27,64 @@ func testRoomLog() {
     expect(next.id == 102 && cut.posts.last?.text == "go on", "the next post has its own line and number: \(next.id)")
 }
 
+// The coordinator chat's dock (OrderDockRows): every open order, running ones first, waiting ones after those they wait for,
+// each titled by its room and STEP marker instead of the raw prompt. The iPhone gets the same rows as JSON.
+func testOrderDockRows() {
+    let coordinator = UUID(), now = Date(timeIntervalSince1970: 100_000)
+    var chats: [Conversation] = [], orders: [RoomOrder] = []
+    func room(_ n: Int, _ title: String) -> UUID {
+        var c = Conversation(title: title); c.openRoom = OpenRoomLink(coordinator: coordinator, number: n); chats.append(c); return c.id
+    }
+    func seat(_ activity: String?, minutes: Double) -> UUID {
+        var c = Conversation(title: "seat"); c.seatOf = SeatLink(room: UUID())
+        var turn = ChatTurn(question: "order"); turn.activity = activity; turn.askedAt = now.addingTimeInterval(-minutes * 60 - 5)
+        c.turns = [turn]; chats.append(c); return c.id
+    }
+    func order(_ id: Int, _ text: String, room: UUID, _ state: RoomOrder.State, after: [Int] = [], runs: [RoomOrder.Run] = []) {
+        var o = RoomOrder(id: id, room: room, coordinator: coordinator, text: text, slots: [])
+        o.state = state; o.after = after; o.runs = runs; orders.append(o)
+    }
+    let r9 = room(9, "Diff panel"), r14 = room(14, "Orders dock")
+    var run = RoomOrder.Run(); run.name = "ChatGPT (개인)"; run.seat = seat("작업 중… (Bash)", minutes: 128)
+    var other = RoomOrder.Run(); other.name = "Claude (학교)"; other.seat = seat(L("파일 쓰는 중…", "Writing files…"), minutes: 3)
+    order(13, "STEP P2 (AI Illuminati): line comments\nDo this.", room: r9, .running, runs: [run])
+    order(5, "Project: AI Illuminati. Read AGENTS.md first.", room: r14, .running, runs: [other])
+    order(4, "an ended one", room: r9, .done)
+    order(17, "STEP C: room view", room: r14, .waiting, after: [16, 14])
+    order(16, "Step 3 of the plan", room: r14, .waiting, after: [14])
+    order(14, "STEP B: iPhone orders", room: r14, .waiting, after: [5, 4])
+    order(20, "The room is gone now\nsecond line", room: UUID(), .waiting)
+    for n in 30..<38 { order(n, "filler \(n)", room: r9, .waiting) }   // 14 open orders in all
+    let book = OrderBook(project: "p", orders: orders)
+    let rows = OrderDockRows.rows(coordinator: coordinator, book: book, conversations: chats, now: now)
+    expect(rows.count == 14 && !rows.contains { $0.id == 4 }, "every open order, none cut at 6: \(rows.map(\.id))")
+    expect(rows.map(\.id) == [5, 13, 14, 16, 17, 20] + Array(30..<38), "running first, then each waiting one after what it waits for: \(rows.map(\.id))")
+    let p2 = rows.first { $0.id == 13 }!
+    expect(p2.room == "R9" && p2.roomTitle == "Diff panel" && p2.title == "Diff panel · STEP P2" && p2.state == .running, "room and STEP title: \(p2)")
+    expect(p2.who == "ChatGPT (개인)" && p2.tool == "Bash" && p2.minutes == 128, "who, tool and minutes: \(p2)")
+    expect(OrderDockRows.head(p2) == "#13 R9 Diff panel · STEP P2" && OrderDockRows.detail(p2) == "ChatGPT (개인) · Bash · " + L("128분", "128 min"), "running row text")
+    let plain = rows.first { $0.id == 5 }!
+    expect(plain.title == "Orders dock" && plain.tool == L("파일 쓰는 중", "Writing files") && plain.minutes == 3, "no STEP: the room title only: \(plain)")
+    expect(rows.first { $0.id == 16 }!.title == "Orders dock · STEP 3", "a numbered step")
+    let c = rows.first { $0.id == 17 }!
+    expect(c.after == [16, 14] && c.who.isEmpty && c.tool == nil && c.minutes == nil, "a waiting row: what it waits for, nobody at work: \(c)")
+    expect(OrderDockRows.head(c) == L("#17 대기 · #16, #14 끝나면", "#17 waiting · after #16, #14"), "waiting text: \(OrderDockRows.head(c))")
+    expect(rows.first { $0.id == 14 }!.after == [5], "an ended order is no longer waited for")
+    let gone = rows.first { $0.id == 20 }!
+    expect(gone.room.isEmpty && gone.title == "The room is gone now" && OrderDockRows.head(gone) == L("#20 대기", "#20 waiting"), "a deleted room: the order's first line")
+    expect(OrderDockRows.summary(rows) == L("지시 14 · 실행 2 · 대기 12", "Orders 14 · running 2 · waiting 12"), "folded line: \(OrderDockRows.summary(rows))")
+    expect(OrderDockRows.step("Fix STEPS in the doc") == nil && OrderDockRows.step("Do it\nSTEP A second line") == nil, "STEP only as a word of the first line")
+    // A loop in `after` (never made by the app) still shows both.
+    order(40, "a", room: r9, .waiting, after: [41]); order(41, "b", room: r9, .waiting, after: [40])
+    expect(OrderDockRows.rows(Array(orders.suffix(2)), rooms: [:], seats: [:]).map(\.id) == [40, 41], "a loop: by number")
+    // The same rows go to the iPhone.
+    let data = try! JSONEncoder().encode(rows)
+    expect(try! JSONDecoder().decode([OrderDockRow].self, from: data) == rows, "rows round-trip as JSON")
+    let keys = Set(((try! JSONSerialization.jsonObject(with: JSONEncoder().encode(p2))) as! [String: Any]).keys)
+    expect(keys == ["id", "room", "roomTitle", "title", "state", "who", "tool", "minutes", "after", "prompt"], "JSON keys: \(keys.sorted())")
+    expect(String(data: try! JSONEncoder().encode(c), encoding: .utf8)!.contains("\"state\":\"waiting\""), "state as a word")
+}
+
 // Short waits and the fake AIs (blank rooms are always on): what each agent does by its order's number, what the coordinator does by its turn.
 // Also used by the TODO tests (todoSeatLock).
 final class RoomsFixture {

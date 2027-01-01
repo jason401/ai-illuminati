@@ -486,6 +486,7 @@ final class ChatLayout: ObservableObject {
     @Published private(set) var todoFit = true
     @Published private(set) var todoFitAlone = true
     @Published private(set) var short = false   // under 600pt high: the goal card unfolds fewer rows
+    @Published private(set) var ordersMost: CGFloat = 240   // a coordinator's unfolded orders: about 35% of the chat, 4 rows at least
 
 
     func measure(_ width: CGFloat) {
@@ -513,6 +514,9 @@ final class ChatLayout: ObservableObject {
     func measure(height: CGFloat) {
         let isShort = height < ChatViewSize.shortHeight
         if isShort != short { short = isShort }
+        // In 20pt steps: a resize does not redraw the chat on every point.
+        let most = max(4 * 56, (height * 0.35 / 20).rounded(.down) * 20)
+        if most != ordersMost { ordersMost = most }
     }
 }
 

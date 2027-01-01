@@ -626,6 +626,45 @@ public enum RemoteChats {
         return result.merging(picks(d, plain: plain, project: chat.workspace?.project != nil, lock: chat.enterpriseLock)) { a, _ in a }
     }
 
+    static let openRoomDefaultLast = 20, openRoomMaxLast = 50, openRoomPostLimit = 4000
+
+    // One coordinator blank room, read-only (GET /api/chat/<coordinator>/room/<room>[?last=N]): title, who is working now,
+    // and its last N posts (oldest → newest so the newest sits at the bottom), long posts cut with a "more" marker like
+    // the coordinator's room_read. nil when the coordinator or room is unknown, or the room does not belong to it.
+    public static func openRoom(_ d: Discussion, coordinator: UUID, room key: String, last: Int? = nil) -> [String: Any]? {
+        guard let coord = d.conversations.first(where: { $0.id == coordinator }), let projectKey = coord.coordinatorOf else { return nil }
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let target = d.openRooms.room(trimmed, coordinator: coordinator)
+            ?? UUID(uuidString: trimmed).flatMap { id in d.conversations.first { $0.id == id && $0.openRoom?.coordinator == coordinator } }
+        guard let target, let link = target.openRoom, link.coordinator == coordinator else { return nil }
+        let book = d.openRooms.store(coordinator: coordinator)?.book ?? d.openRooms.books[projectKey]
+        var working: [String] = []
+        for order in (book?.orders ?? []) where order.coordinator == coordinator && order.room == target.id && order.state == .running {
+            for run in order.runs where run.state == .running && !run.name.isEmpty {
+                if !working.contains(run.name) { working.append(run.name) }
+            }
+        }
+        let count = min(max(last ?? Self.openRoomDefaultLast, 1), Self.openRoomMaxLast)
+        let all = OpenRooms.log(target.id).posts
+        let slice = Array(all.suffix(count))
+        let moreMarker = "\n… (" + L("더 있음", "more") + ")"
+        let posts: [[String: Any]] = slice.map { post in
+            let cut = post.text.count > Self.openRoomPostLimit
+            let text = cut ? String(post.text.prefix(Self.openRoomPostLimit)) + moreMarker : post.text
+            var row: [String: Any] = ["id": post.id, "kind": post.kind.rawValue, "by": post.by, "text": text,
+                                      "time": ChatTime.stamp(post.at)]
+            if let to = post.to, !to.isEmpty { row["to"] = to }
+            if let order = post.order { row["order"] = order }
+            if post.failed == true { row["failed"] = true }
+            if cut { row["more"] = true }
+            if let c = colors(post.by) { row["color"] = c }
+            return row
+        }
+        return ["id": target.id.uuidString, "room": "R\(link.number)", "title": target.title, "name": OpenRooms.name(target),
+                "working": working, "total": all.count, "omitted": max(0, all.count - slice.count), "posts": posts]
+    }
+
     // A turn's steps for the phone: an ended step's time as text, the one in progress (only while the turn runs) as its start.
     static func steps(_ plan: [WorkStep], running: Bool) -> [[String: Any]] {
         plan.map { step in

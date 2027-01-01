@@ -451,7 +451,8 @@ final class PhoneServer: ObservableObject {
         }
     }
 
-    // GET /api/chats[?n.<list>=<rows>] (with the inbox's 🔴/🟡), GET /api/search?q=, GET /api/chat/<id>[?open=1], GET /api/image/<chat>/<picture>,
+    // GET /api/chats[?n.<list>=<rows>] (with the inbox's 🔴/🟡), GET /api/search?q=, GET /api/chat/<id>[?open=1],
+    // GET /api/chat/<id>/room/<room>[?last=N] (a coordinator blank room, read-only), GET /api/image/<chat>/<picture>,
     // POST /api/chat/new {text, images, project?, mentions?, config?} → {id}, GET /api/chat/new[?project=&account=&model=&effort=]
     // (its message box's @ and / lists and chips), POST /api/chat/<id>/send {text, images, mentions?}, POST /api/chat/<id>/notes {text},
     // POST /api/chat/<id>/pictures {turn} (load again), POST /api/chat/<id>/configure {account|model|effort} ("" = Auto),
@@ -534,6 +535,13 @@ final class PhoneServer: ObservableObject {
                 return .error(404, L("대화를 찾지 못했어요.", "Chat not found."))
             }
             return .json(chat.merging(["device": deviceName()]) { a, _ in a })
+        case ("GET", "chat", 5) where parts[3] == "room":
+            let last = request.query["last"].flatMap(Int.init)
+            guard let coordinator = UUID(uuidString: parts[2]),
+                  let room = RemoteChats.openRoom(discussion, coordinator: coordinator, room: parts[4], last: last) else {
+                return .error(404, L("방을 찾지 못했어요.", "Room not found."))
+            }
+            return .json(room)
         case ("GET", "image", 4):
             guard let room = UUID(uuidString: parts[2]), let id = UUID(uuidString: parts[3]),
                   let url = RemoteChats.image(discussion, room, id: id), let data = try? Data(contentsOf: url) else { return .error(404, "no picture") }

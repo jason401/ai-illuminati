@@ -176,9 +176,10 @@ private func testRemoteCoordinator(_ chat: Discussion, _ project: ProjectBinding
     expect(results == Array(repeating: true, count: 12), "phone coordinator: child fold, plan, step, stop, report, return: \(String(describing: results))")
 }
 
-// Coordinator open orders on the phone (RemoteChats.chat "orders", RemoteChats.list "subtitle", RemoteOrders.swift):
-// API JSON shape (only on coordinator chats), coordinator row subtitle matching the Mac sidebar, collapsed bar above the
-// message box, scrollable ~60vh bottom sheet with running first and waiting rows, non-tappable rows, iPhone 15 Pro width.
+// Coordinator open orders and read-only blank rooms on the phone (RemoteChats.chat "orders", RemoteChats.list "subtitle",
+// RemoteChats.openRoom, RemoteOrders.swift): API JSON shape, subtitle, empty/truncated/unknown room API checks, collapsed bar,
+// scrollable ~60vh orders sheet, tapping an order row -> read-only Markdown room sheet (newest at bottom, polling refresh,
+// no writing / no stop buttons), iPhone 15 Pro width.
 private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: String,
                               call: (String, String, [String: Any]?) -> (Int, [String: Any])) {
     typealias Row = [String: Any]
@@ -188,9 +189,11 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     let project = ProjectBinding(root: dir, common: dir + "/.git", remote: "", remoteURL: "")
     let key = project.groupKey
     let store = chat.openRooms.store(key)
+    let r9ID = UUID(), r14ID = UUID()
     defer {
         try? store.update { $0.orders = [] }
         chat.conversations = saved
+        for rid in [r9ID, r14ID] { try? FileManager.default.removeItem(at: ChatFolders.folder(rid).deletingLastPathComponent()) }
         let wait = Date().addingTimeInterval(0.5)
         while chat.openRooms.shownActivity.coordinators.values.contains(where: { $0.orders > 0 || $0.arrived > 0 }) && Date() < wait {
             RunLoop.main.run(until: Date().addingTimeInterval(0.02))
@@ -202,8 +205,8 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     var coordinator = Conversation(title: "Coordinator", workspace: workspace)
     coordinator.coordinatorOf = key
     coordinator.turns = [ChatTurn(question: "Coordinate")]
-    func makeRoom(_ n: Int, _ title: String) -> Conversation {
-        var c = Conversation(title: title, workspace: workspace)
+    func makeRoom(_ id: UUID, _ n: Int, _ title: String) -> Conversation {
+        var c = Conversation(id: id, title: title, workspace: workspace)
         c.openRoom = OpenRoomLink(coordinator: coordinator.id, number: n)
         c.meetingOf = MeetingLink(room: coordinator.id, turn: UUID())
         return c
@@ -217,7 +220,7 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
         c.turns = [t]
         return c
     }
-    let r9 = makeRoom(9, "Diff panel"), r14 = makeRoom(14, "Orders dock")
+    let r9 = makeRoom(r9ID, 9, "Diff panel"), r14 = makeRoom(r14ID, 14, "Orders dock")
     let s1 = makeSeat("작업 중… (Bash)", minutes: 128), s2 = makeSeat(L("파일 쓰는 중…", "Writing files…"), minutes: 4)
     chat.conversations += [coordinator, r9, r14, s1, s2]
 
@@ -273,6 +276,71 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     expect(coordRow["subtitle"] as? String == wantSub && coordRow["arrived"] as? Int == 1 && coordRow["working"] as? Bool == true,
            "phone orders: coordinator list subtitle matches Mac sidebar: \(coordRow)")
 
+    // 3) Read-only blank room API (STEP C): empty room, last N posts, long post truncation, unknown room -> clean 404, no POST.
+    let roomPath = "/api/chat/\(coordinator.id.uuidString)/room/"
+    let emptyRoomResp = call("GET", roomPath + "R14", nil)
+    expect(emptyRoomResp.0 == 200 && emptyRoomResp.1["room"] as? String == "R14" && emptyRoomResp.1["title"] as? String == "Orders dock"
+           && emptyRoomResp.1["name"] as? String == "R14 Orders dock" && emptyRoomResp.1["working"] as? [String] == ["Claude (학교)"]
+           && (emptyRoomResp.1["posts"] as? [Row])?.isEmpty == true && emptyRoomResp.1["total"] as? Int == 0 && emptyRoomResp.1["omitted"] as? Int == 0,
+           "phone room: empty room returns title, active workers and empty posts: \(emptyRoomResp)")
+
+    let r9Log = OpenRooms.log(r9.id)
+    for i in 1...22 {
+        _ = try! r9Log.add(RoomPost(kind: .note, by: "Coordinator", text: "Earlier update #\(i)", order: 13))
+    }
+    let exactLimit = String(repeating: "x", count: RemoteChats.openRoomPostLimit)
+    let longText = "Header line\n" + String(repeating: "a", count: RemoteChats.openRoomPostLimit + 500) + "TAIL_MUST_BE_CUT"
+    _ = try! r9Log.add(RoomPost(kind: .order, by: "Coordinator", text: "STEP P2: check diff hunks", order: 13, to: "ChatGPT (개인)"))
+    _ = try! r9Log.add(RoomPost(kind: .answer, by: "Claude (학교)", text: exactLimit, order: 13))
+    _ = try! r9Log.add(RoomPost(kind: .answer, by: "ChatGPT (개인)", text: longText, order: 13))
+    _ = try! r9Log.add(RoomPost(kind: .answer, by: "Claude (학교)", text: "**Done** with `RoomLog`\n- item one\n```swift\nlet ok = true\n```", order: 13))
+
+    let r9Resp = call("GET", roomPath + "R9", nil)
+    let r9Posts = r9Resp.1["posts"] as? [Row] ?? []
+    expect(r9Resp.0 == 200 && r9Resp.1["room"] as? String == "R9" && r9Resp.1["title"] as? String == "Diff panel"
+           && r9Resp.1["working"] as? [String] == ["ChatGPT (개인)"] && r9Resp.1["total"] as? Int == 26
+           && r9Resp.1["omitted"] as? Int == 6 && r9Posts.count == 20
+           && (r9Posts.first?["id"] as? Int) == 7 && (r9Posts.last?["id"] as? Int) == 26,
+           "phone room: returns last 20 posts in chronological order with omitted count: \(r9Resp.0), count=\(r9Posts.count)")
+    let exactPost = r9Posts[r9Posts.count - 3]
+    let cutPost = r9Posts[r9Posts.count - 2]
+    let mdPost = r9Posts[r9Posts.count - 1]
+    let cutText = cutPost["text"] as? String ?? ""
+    expect(exactPost["more"] == nil && (exactPost["text"] as? String)?.count == RemoteChats.openRoomPostLimit,
+           "phone room: post at exact limit is not truncated")
+    expect(cutPost["more"] as? Bool == true && !cutText.contains("TAIL_MUST_BE_CUT")
+           && cutText.hasPrefix("Header line\n") && (cutText.contains("더 있음") || cutText.contains("more")),
+           "phone room: long post is cut with a more marker: len=\(cutText.count), more=\(String(describing: cutPost["more"]))")
+    expect(mdPost["more"] == nil && (mdPost["text"] as? String)?.contains("**Done**") == true && mdPost["color"] is [String],
+           "phone room: newest post at bottom with AI color")
+    let shortSlice = call("GET", roomPath + "R9?last=3", nil)
+    expect(shortSlice.0 == 200 && (shortSlice.1["posts"] as? [Row])?.count == 3 && shortSlice.1["omitted"] as? Int == 23,
+           "phone room: ?last=N limits the returned posts")
+    let byUUID = call("GET", roomPath + r9.id.uuidString, nil)
+    expect(byUUID.0 == 200 && byUUID.1["room"] as? String == "R9", "phone room: lookup also accepts room UUID")
+
+    // Unknown room / non-coordinator / non-blank room / write attempts -> clean 404 error.
+    let badRoom = call("GET", roomPath + "R99", nil)
+    let badUUID = call("GET", roomPath + UUID().uuidString, nil)
+    let regularTarget = call("GET", roomPath + regularRoom.uuidString, nil)
+    let nonCoord = call("GET", "/api/chat/\(regularRoom.uuidString)/room/R9", nil)
+    let badCoord = call("GET", "/api/chat/not-a-uuid/room/R9", nil)
+    let postWrite = call("POST", roomPath + "R9", ["text": "must not write"])
+    expect(badRoom.0 == 404 && (badRoom.1["error"] as? String)?.isEmpty == false
+           && badUUID.0 == 404 && (badUUID.1["error"] as? String)?.isEmpty == false
+           && regularTarget.0 == 404 && nonCoord.0 == 404 && badCoord.0 == 404 && postWrite.0 == 404,
+           "phone room: unknown rooms, non-coordinator chats and POST writes return clean 404 errors: \(badRoom)")
+
+    // Updated room payload for polling refresh check: one new post arrives and working clears.
+    _ = try! r9Log.add(RoomPost(kind: .answer, by: "ChatGPT (개인)", text: "Polled **new** reply", order: 13))
+    try! store.update { book in
+        if let idx = book.orders.firstIndex(where: { $0.id == 13 }) { book.orders[idx].state = .done }
+    }
+    let r9Updated = call("GET", roomPath + "R9", nil).1
+    expect((r9Updated["working"] as? [String])?.isEmpty == true && (r9Updated["total"] as? Int) == 27,
+           "phone room: updated snapshot reflects new post and cleared working status")
+    try! store.update { $0.orders = sixOrders }
+
     // 12 orders payload to verify bottom sheet scroll inside ~60% viewport height.
     var manyOrders = sixOrders
     for n in 20..<26 { manyOrders.append(makeOrder(n, "STEP W\(n): long order description to verify scrolling and wrapping on iPhone 15 Pro width", room: r9.id, .waiting, after: [17])) }
@@ -285,12 +353,25 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     let emptyResp = call("GET", "/api/chat/\(coordinator.id.uuidString)", nil).1
     expect((emptyResp["orders"] as? [Row])?.isEmpty == true, "phone orders: coordinator with no open orders returns []")
 
-    // 3) RemotePage smoke test at iPhone 15 Pro dimensions (393x852).
-    let payload = String(decoding: try! JSONSerialization.data(withJSONObject: [listData, regular.1, coordResp.1, manyResp, emptyResp]), as: UTF8.self)
+    // 4) RemotePage smoke test at iPhone 15 Pro dimensions (393x852).
+    let payload = String(decoding: try! JSONSerialization.data(withJSONObject: [
+        listData, regular.1, coordResp.1, manyResp, emptyResp, emptyRoomResp.1, r9Resp.1, r9Updated, badRoom.1,
+    ]), as: UTF8.self)
     let wantSubJSON = String(decoding: try! JSONEncoder().encode(wantSub), as: UTF8.self)
     let results = exerciseRemotePage(html, """
-        (() => {
-        const [listData, regularData, sixData, manyData, emptyData] = \(payload);
+        (async () => {
+        const [listData, regularData, sixData, manyData, emptyData, emptyRoomData, r9Data, r9NextData, badRoomData] = \(payload);
+        let r9Calls = 0, roomCalls = [];
+        api = async path => {
+          roomCalls.push(path);
+          if (path === '/api/chat/' + sixData.id + '/room/R9') { r9Calls++; return r9Calls === 1 ? r9Data : r9NextData; }
+          if (path === '/api/chat/' + sixData.id + '/room/R14') return emptyRoomData;
+          if (path === '/api/chat/' + sixData.id + '/room/R99') { const e = new Error(badRoomData.error); e.status = 404; throw e; }
+          if (path.startsWith('/api/chat/' + sixData.id)) return sixData;
+          return {};
+        };
+        const wait = () => new Promise(r => setTimeout(r, 20));
+
         renderList(listData);
         const listRow = $('list').querySelector('a.row[data-id="' + sixData.id + '"]');
         const listSub = !!listRow && listRow.querySelector('.sub')?.textContent === \(wantSubJSON)
@@ -308,18 +389,19 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
           && bar.textContent.includes(wantBar) && bar.textContent.includes('▾') && bar.scrollWidth <= bar.clientWidth;
 
         bar.click();
-        const sheet = $('sheet'), olist = $('sheetBody').querySelector('.osheet .olist');
+        const sheet = $('sheet');
         const rows = [...$('sheetBody').querySelectorAll('.osheet .orow')];
         const wantWait17 = ORDER_S.waitingAfter.replace('{id}', 17).replace('{after}', '#14, #16');
         const wantMin128 = ORDER_S.minutes.replace('{m}', 128);
         const sheetOk = sheetOpen && rows.length === 6 && rows[0].classList.contains('o-running') && rows[1].classList.contains('o-running')
           && rows[2].classList.contains('o-waiting') && rows[1].textContent.includes('#13 R9 Diff panel · STEP P2')
           && rows[1].textContent.includes('ChatGPT (개인) · Bash · ' + wantMin128)
-          && rows[5].textContent.includes(wantWait17);
-        const notTappable = rows.every(r => !r.querySelector('a, button') && r.tagName === 'DIV');
-        const beforeHash = location.hash;
-        rows[0].click();
-        const clickNoOp = sheetOpen && location.hash === beforeHash;
+          && rows[5].textContent.includes(wantWait17)
+          && rows.every(r => r.tagName === 'BUTTON' && !!r.dataset.openRoom);
+
+        // Deleted-room order row stays non-tappable.
+        const deletedHtml = orderRowHtml(Object.assign({}, sixData.orders[0], { room: '' }));
+        const deletedNonTappable = deletedHtml.startsWith('<div ') && !deletedHtml.includes('data-open-room');
 
         // With 12 orders, the sheet stays capped around 60% of the viewport height and scrolls inside .olist.
         draw(manyData);
@@ -332,15 +414,63 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
         draw(refreshedData);
         const keptScroll = $('sheetBody').querySelector('.osheet .olist').scrollTop === 60;
 
-        // Emptying orders closes the open sheet and hides the bar.
+        // Tapping an order row opens the read-only Markdown room sheet for R9, newest at bottom, no writing or stop controls.
+        draw(sixData);
+        const r9Row = $('sheetBody').querySelector('button.orow[data-open-room="R9"]');
+        r9Row.click();
+        await wait();
+        const rsheet = $('sheetBody').querySelector('.rsheet'), rlist = rsheet?.querySelector('.rlist');
+        const rposts = [...(rsheet?.querySelectorAll('.rpost') || [])];
+        const lastPost = rposts[rposts.length - 1];
+        const roomOpened = sheetOpen && !!rsheet && rsheet.querySelector('.rtitle')?.textContent === 'R9 Diff panel'
+          && rsheet.querySelector('.rsub')?.textContent.includes('ChatGPT (개인)')
+          && !!rsheet.querySelector('.romit') && rposts.length === 20
+          && !!lastPost?.querySelector('.md b') && lastPost.querySelector('.md b').textContent === 'Done'
+          && !!lastPost.querySelector('.md code') && !!lastPost.querySelector('.md .code')
+          && !!rsheet.querySelector('.rmore')
+          && rlist.scrollHeight > rlist.clientHeight
+          && Math.abs((rlist.scrollHeight - rlist.clientHeight) - rlist.scrollTop) < 4
+          && rlist.scrollWidth <= rlist.clientWidth && sheet.scrollWidth <= sheet.clientWidth;
+        const readOnlyOnly = !rsheet.querySelector('textarea, input, #stepStop, [data-stop], .allow, .deny');
+
+        // Polling cycle (loadChat) refreshes the open room sheet and brings in the new post at the bottom.
+        await loadChat();
+        await wait();
+        const afterPollPosts = [...rsheet.querySelectorAll('.rpost')];
+        const pollRefreshed = r9Calls >= 2 && afterPollPosts.length === 20
+          && afterPollPosts[afterPollPosts.length - 1].querySelector('.md b')?.textContent === 'new'
+          && !rsheet.querySelector('.rwork')
+          && Math.abs((rlist.scrollHeight - rlist.clientHeight) - rlist.scrollTop) < 4;
+
+        // Back button returns to the orders sheet; tapping R14 shows the empty room cleanly.
+        rsheet.querySelector('[data-room-back]').click();
+        const backToOrders = sheetOpen && !!$('sheetBody').querySelector('.osheet');
+        $('sheetBody').querySelector('button.orow[data-open-room="R14"]').click();
+        await wait();
+        const emptyRoomOk = sheetOpen && !!$('sheetBody').querySelector('.rsheet .rnote')
+          && $('sheetBody').querySelector('.rsheet .rnote').textContent === ORDER_S.emptyRoom
+          && $('sheetBody').querySelector('.rsheet .rsub').textContent.includes('Claude (학교)');
+
+        // Unknown room shows a clean error in the sheet.
+        openRoomSheet('R99', 'R99');
+        await wait();
+        const errRoomOk = sheetOpen && $('sheetBody').querySelector('.rsheet .rnote.rerr')?.textContent === badRoomData.error;
+
+        // Closing the sheet resets roomOpen; emptying orders closes the orders sheet and hides the bar.
+        $('sheetBody').querySelector('[data-room-close]').click();
+        const closedRoom = !sheetOpen && roomOpen === null;
+        bar.click();
         draw(emptyData);
         const closedOnEmpty = !sheetOpen && bar.classList.contains('hidden');
 
-        window.webkit.messageHandlers.testPage.postMessage([listSub, hiddenForRegular, barShown, sheetOk, notTappable && clickNoOp, capped, keptScroll, closedOnEmpty]);
+        window.webkit.messageHandlers.testPage.postMessage([
+          listSub, hiddenForRegular, barShown, sheetOk && deletedNonTappable, capped, keptScroll,
+          roomOpened, readOnlyOnly, pollRefreshed, backToOrders && emptyRoomOk, errRoomOk, closedRoom && closedOnEmpty
+        ]);
         })();
         """, width: 393, height: 852)
-    expect(results == Array(repeating: true, count: 8),
-           "phone orders page: list subtitle, hidden on plain chat, collapsed bar, sheet rows, non-tappable, 60vh scroll, preserve scroll, close when empty: \(String(describing: results))")
+    expect(results == Array(repeating: true, count: 12),
+           "phone orders/room page: list subtitle, hidden, bar, rows, 60vh scroll, keep scroll, room md+bottom, read-only, poll refresh, back+empty, 404 error, close: \(String(describing: results))")
 }
 
 private func testRemoteComposerKeys(_ html: String) {

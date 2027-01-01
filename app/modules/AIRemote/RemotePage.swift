@@ -1176,7 +1176,7 @@ function sheetShow(on) {
   sheetOpen = on; document.body.classList.toggle('sheet', on);
   $('sheet').setAttribute('aria-hidden', on ? 'false' : 'true');
   if (on) return;
-  sheetItem = null; sheetMenu = null; opinion = null;
+  sheetItem = null; sheetMenu = null; opinion = null; roomReset();
   if (document.activeElement && $('sheet').contains(document.activeElement)) document.activeElement.blur();
 }
 function inboxSheet(i) {
@@ -2224,6 +2224,7 @@ function showFound() {
 }
 async function loadChat() {
   const id = chatId;
+  const roomTask = roomOpen && roomOpen.chat === id ? loadOpenRoom(false) : null;
   try {
     const data = await api('/api/chat/' + encodeURIComponent(id) + (!opened ? '?open=1' : ''));
     if (id !== chatId) return;
@@ -2236,6 +2237,7 @@ async function loadChat() {
     lastChat = text;
     renderChat(data, first);
   } catch (e) { if (id === chatId && !cache[id]) $('chatTitle').textContent = e.message || S.offline; lastChat = ''; }
+  finally { if (roomTask) await roomTask; }
 }
 
 // A project's info (GET /api/project?id=), only to read: nothing on it changes the project. It is read again every few

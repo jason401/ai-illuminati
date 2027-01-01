@@ -547,11 +547,11 @@ func testPhoneServer() {
     expect(memory?["total"] as? Int == 1 && memory?["notes"] == nil, "phone server: how many project memory notes are in use, not their text")
     expect(call("GET", "/api/project?id=nowhere").0 == 404 && call("POST", "/api/project?id=" + key, ["name": "x"]).0 == 404,
            "phone server: an unknown project, and nothing to change through it")
-    // The project page uses the Mac's preference, including when a browser still requests an older limit.
+    // Lists start at the Mac's firstPage, also when a browser still requests a shorter limit; "more" carries morePage as its step.
     let folds = SidebarFold.shared
-    let savedPage = folds.projectPage, savedUnread = chat.unreadRooms
-    defer { folds.projectPage = savedPage }
-    expect(savedPage == 3, "phone server: a missing setting defaults to three")
+    let savedFirst = folds.firstPage, savedMore = folds.morePage, savedUnread = chat.unreadRooms
+    defer { folds.firstPage = savedFirst; folds.morePage = savedMore }
+    expect(savedFirst == 3 && savedMore == 5, "phone server: missing settings default to three and five")
     let base = Date()
     let projectChats = (0..<24).map { i -> Conversation in
         var c = Conversation()
@@ -566,31 +566,32 @@ func testPhoneServer() {
     chat.conversations += projectChats.reversed()
     let folderKey = "project." + key
     func sections(_ path: String) -> [[String: Any]] { call("GET", path).1["sections"] as? [[String: Any]] ?? [] }
-    func projectRows(_ path: String) -> (rows: [String], page: Int?, hidden: Int?, folded: Bool?, oldPinInPinned: Bool) {
+    func projectRows(_ path: String) -> (rows: [String], page: Int?, step: Int?, hidden: Int?, folded: Bool?, oldPinInPinned: Bool) {
         let sections = sections(path)
         let projects = sections.first { $0["fold"] as? String == "projects" }?["chats"] as? [[String: Any]] ?? []
         let pins = sections.first { $0["fold"] as? String == "pinned" }?["chats"] as? [[String: Any]] ?? []
-        guard let folder = projects.firstIndex(where: { $0["id"] as? String == folderKey }) else { return ([], nil, nil, nil, false) }
+        guard let folder = projects.firstIndex(where: { $0["id"] as? String == folderKey }) else { return ([], nil, nil, nil, nil, false) }
         let rows = projects.dropFirst(folder + 1).prefix { $0["depth"] as? Int == 1 }
         let more = projects[folder]["more"] as? [String: Any]
-        return (rows.compactMap { $0["id"] as? String }, more?["page"] as? Int, more?["hidden"] as? Int, projects[folder]["folded"] as? Bool,
+        return (rows.compactMap { $0["id"] as? String }, more?["page"] as? Int, more?["step"] as? Int, more?["hidden"] as? Int, projects[folder]["folded"] as? Bool,
                 pins.contains { $0["id"] as? String == projectChats[4].id.uuidString })
     }
     let projectIDs = projectChats.map { $0.id.uuidString }
-    func expectProject(_ path: String, count: Int, page: Int) {
+    func expectProject(_ path: String, count: Int, page: Int, step: Int = 5) {
         let listed = projectRows(path)
-        expect(listed.rows == Array(projectIDs.prefix(count)) && listed.page == page
+        expect(listed.rows == Array(projectIDs.prefix(count)) && listed.page == page && listed.step == step
                && listed.hidden == projectIDs.count - count && listed.oldPinInPinned,
-               "phone server: \(path) returns \(count) rows in recency order, the page and hidden count, with the older pin still in Pinned")
+               "phone server: \(path) returns \(count) rows in recency order, the page, step and hidden count, with the older pin still in Pinned")
     }
     expectProject("/api/chats", count: 3, page: 3)
-    expectProject("/api/chats?n.\(folderKey)=6", count: 6, page: 3)
-    folds.projectPage = 1
-    expectProject("/api/chats", count: 1, page: 1)
-    folds.projectPage = 20
-    expectProject("/api/chats?n.\(folderKey)=6", count: 20, page: 20)
-    expectProject("/api/chats?n.\(folderKey)=40", count: 24, page: 20)
-    expectProject("/api/chats", count: 20, page: 20)
+    expectProject("/api/chats?n.\(folderKey)=8", count: 8, page: 3)
+    folds.firstPage = 1; folds.morePage = 2
+    expectProject("/api/chats", count: 1, page: 1, step: 2)
+    folds.firstPage = 20
+    expectProject("/api/chats?n.\(folderKey)=6", count: 20, page: 20, step: 2)
+    expectProject("/api/chats?n.\(folderKey)=40", count: 24, page: 20, step: 2)
+    expectProject("/api/chats", count: 20, page: 20, step: 2)
+    folds.firstPage = 3; folds.morePage = 5
     expect(call("POST", "/api/fold", ["key": folderKey, "folded": true]).0 == 200
            && folds.isFolded(folderKey) && projectRows("/api/chats").folded == true, "phone server: folding a project updates the Mac")
     folds.toggle(folderKey)
@@ -598,9 +599,12 @@ func testPhoneServer() {
     let foundOlder = call("GET", "/api/search?q=paginationsearchfixture").1["results"] as? [[String: Any]] ?? []
     expect(foundOlder.first?["id"] as? String == projectIDs.last, "phone server: search reaches beyond the project page")
     for (i, projectChat) in projectChats.prefix(7).enumerated() { chat.unreadRooms[projectChat.id] = base.addingTimeInterval(-Double(i)) }
-    let unreadPage = sections("/api/chats").first { $0["fold"] as? String == "unread" }
-    expect((unreadPage?["chats"] as? [[String: Any]])?.count == 5 && (unreadPage?["more"] as? [String: Any])?["page"] as? Int == 5,
-           "phone server: Unread still starts at five while projects start at twenty")
+    func unreadRows(_ path: String) -> Int { (sections(path).first { $0["fold"] as? String == "unread" }?["chats"] as? [[String: Any]])?.count ?? 0 }
+    let unreadPage = sections("/api/chats").first { $0["fold"] as? String == "unread" }, unreadMore = unreadPage?["more"] as? [String: Any]
+    let unreadAll = unreadRows("/api/chats?n.unread=1000")
+    expect(unreadRows("/api/chats") == 3 && unreadMore?["page"] as? Int == 3 && unreadMore?["step"] as? Int == 5
+           && unreadMore?["hidden"] as? Int == unreadAll - 3, "phone server: Unread follows the same rule: three first, five per Show more \(String(describing: unreadMore)), all \(unreadAll)")
+    expect(unreadAll >= 7 && unreadRows("/api/chats?n.unread=8") == min(unreadAll, 8), "phone server: Show more on Unread reaches its older chats")
     chat.unreadRooms = savedUnread
     let projectChatIDs = Set(projectChats.map(\.id))
     chat.conversations.removeAll { projectChatIDs.contains($0.id) }
@@ -608,6 +612,7 @@ func testPhoneServer() {
     expect(infoPage.contains("data-info=") && infoPage.contains("function renderInfo(d)") && infoPage.contains("'/api/project?id='")
            && !infoPage.contains("api('/api/project', {"), "phone page: an info button on each project folder opens its info, only to read")
     let foldPage = String(decoding: RemotePage.html(), as: UTF8.self)
+    expect(foldPage.contains("data-step=") && foldPage.contains("+ step;"), "phone page: Show more adds the Mac's step, not the first page")
     expect(foldPage.contains("data-fold=") && foldPage.contains("'/api/fold'") && foldPage.contains("isFolded(s.fold, s.folded)")
            && !foldPage.contains("localStorage.setItem('folded'"), "phone page: sections and folders fold through the Mac, not this browser")
 
@@ -802,7 +807,7 @@ func testPhoneServer() {
                                                 && chat.configuration(of: $0).effort == "low" && chat.conversation($0).turns.count == 1 } == true,
            "phone server: a new chat starts with the chips picked on the phone \(picked.1)")
 
-    // Recents starts at the sidebar's page, with pins first. "Show more" (?n.<key>=) lengthens it.
+    // Recents starts at the sidebar's firstPage, with pins first. "Show more" (?n.<key>=) lengthens it.
     for i in 0..<14 { var c = Conversation(); c.title = "older \(i)"; c.turns = [ChatTurn(question: "q")]; chat.conversations.append(c) }
     var pinned = Conversation(); pinned.title = "pinned"; pinned.turns = [ChatTurn(question: "q")]; pinned.pinned = true
     chat.conversations.append(pinned)
@@ -815,11 +820,12 @@ func testPhoneServer() {
     // Recents holds loose chats only: project chats other tests left in a shared test home (a serial run) are in Projects.
     let total = chat.listedConversations.filter { $0.hasContent && $0.workspace?.project == nil }.count
     let short = recents("/api/chats"), long = recents("/api/chats?n.recents=20"), all = recents("/api/chats?n.recents=1000")
-    expect(total > 15 && short.rows == SidebarFold.recentsPage && short.more?["hidden"] as? Int == total - SidebarFold.recentsPage
+    let first = SidebarFold.shared.firstPage
+    expect(total > 15 && first == 3 && short.rows == first && short.more?["hidden"] as? Int == total - first && short.more?["step"] as? Int == 5
            && short.more?["key"] as? String == "recents" && short.pinned, "phone server: recents start at one page, the rest counted, pinned kept \(short), listed \(total)")
     expect(long.rows == min(total, 20) && long.more?["hidden"] as? Int == total - min(total, 20), "phone server: show more lengthens the list \(long)")
     expect(all.rows == total && all.more?["hidden"] as? Int == 0, "phone server: everything shown, show less still offered \(all)")
-    expect(recents("/api/chats?n.recents=1").rows == SidebarFold.recentsPage, "phone server: never shorter than one page")
+    expect(recents("/api/chats?n.recents=1").rows == first, "phone server: never shorter than the first rows")
 }
 
 func testPhoneUsage() {

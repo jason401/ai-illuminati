@@ -676,9 +676,10 @@ RouteJudging | enum RouteJudging
 RouteJudging.rulesOnlyKey | static let rulesOnlyKey: String
 RouteJudging.status(_:usage:) | static func status(_ accounts: [Account], usage: [String : AIUsage]) -> String
 SidebarFold | final class SidebarFold
+SidebarFold.firstPage | @Published var firstPage: Int { get set }
 SidebarFold.isFolded(_:) | func isFolded(_ key: String) -> Bool
-SidebarFold.projectPage | var projectPage: Int { get set }
-SidebarFold.projectPageRange | static let projectPageRange: ClosedRange<Int>
+SidebarFold.morePage | @Published var morePage: Int { get set }
+SidebarFold.pageRange | static let pageRange: ClosedRange<Int>
 SidebarFold.shared | static let shared: SidebarFold
 SidebarHeader | @MainActor struct SidebarHeader<Accessory> where Accessory : View
 SidebarHeader.body | @MainActor var body: some View { get }

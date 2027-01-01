@@ -120,10 +120,9 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                             SidebarHeader(title: L("최근", "Recents"), fold: "recents")
                             if !folds.isFolded("recents") {
                                 // The newest page (and the open chat, or the chat of the open meeting).
-                                let page = SidebarFold.recentsPage
-                                let listed = SidebarFold.listed(recents, limit: folds.limit("recents", page: page), open: state.listedOpen)
+                                let listed = SidebarFold.listed(recents, limit: folds.limit("recents"), open: state.listedOpen)
                                 ForEach(listed) { chatGroup($0, projects: grouped.projects) }
-                                moreRow("recents", page: page, total: recents.count, listed: listed.count)
+                                moreRow("recents", total: recents.count, listed: listed.count)
                             }
                         }
                     }
@@ -159,8 +158,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     // While searching: the newest chats before a word is typed, then the newest that have every word; a page at a time.
     private static var searchFold: String { "search" }
     @ViewBuilder private func searchResults(_ query: String, in chats: [Conversation]) -> some View {
-        let page = SidebarFold.recentsPage
-        let found = ChatSearch.newest(query, in: chats, limit: folds.limit(Self.searchFold, page: page))
+        let found = ChatSearch.newest(query, in: chats, limit: folds.limit(Self.searchFold))
         if query.isEmpty {
             SidebarHeader(title: L("최근", "Recent")) { EmptyView() }
         } else {
@@ -182,7 +180,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 .help(dateText(result.updatedAt))
                 .disabled(feed.state.importingMaterials)
         }
-        moreRow(Self.searchFold, page: page, total: found.total, listed: found.results.count)
+        moreRow(Self.searchFold, total: found.total, listed: found.results.count)
     }
 
     @ViewBuilder private func pinnedChats(_ chats: [Conversation], projects: [ProjectGroup]) -> some View {
@@ -190,7 +188,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             VStack(alignment: .leading, spacing: 1) {
                 SidebarHeader(title: L("고정됨", "Pinned"), fold: "pinned")
                 if !folds.isFolded("pinned") {
-                    fixedSidebarRows(rowHeight: ChatViewSize.sidebarChatRowHeight, maxRows: SidebarFold.topSectionPage) {
+                    fixedSidebarRows(rowHeight: ChatViewSize.sidebarChatRowHeight, maxRows: Self.cappedRows) {
                         ForEach(chats) { chatGroup($0, projects: projects) }
                     }
                 }
@@ -200,6 +198,8 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     }
 
     // Let crowded sections scroll independently; a short section takes only its rows' height.
+    // Pinned and Unread scroll past this many rows, so projects keep room in a short window.
+    private static var cappedRows: Int { 5 }
     private func fixedSidebarRows<Rows: View>(rowHeight: CGFloat, maxRows: Int, @ViewBuilder rows: () -> Rows) -> some View {
         CappedSidebarRows(rowHeight: rowHeight, maxHeight: CGFloat(maxRows) * (rowHeight + 1) - 1, rows: rows)
     }
@@ -239,7 +239,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
         let chats = UnreadChats.list(conversations: discussion.conversations, unread: discussion.unreadRooms,
                                     running: feed.state.runningRooms, todo: todos.snapshot, names: projectInfo.names)
         if !chats.isEmpty {
-            let key = "unread", page = SidebarFold.topSectionPage
+            let key = "unread"
             VStack(alignment: .leading, spacing: 1) {
                 SidebarHeader(title: L("안 읽음", "Unread"), fold: key) {
                     Button(L("모두 읽음", "Mark all read")) { discussion.markSeen(chats.map(\.id)) }
@@ -247,11 +247,11 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                     Text("\(chats.count)").font(.system(size: 10)).monospacedDigit().foregroundColor(.secondary)
                 }
                 if !folds.isFolded(key) {
-                    let listed = chats.prefix(folds.limit(key, page: page))
-                    fixedSidebarRows(rowHeight: ChatViewSize.sidebarCompactRowHeight, maxRows: page) {
+                    let listed = chats.prefix(folds.limit(key))
+                    fixedSidebarRows(rowHeight: ChatViewSize.sidebarCompactRowHeight, maxRows: Self.cappedRows) {
                         ForEach(listed) { unreadRow($0) }
                     }
-                    moreRow(key, page: page, total: chats.count, listed: listed.count)
+                    moreRow(key, total: chats.count, listed: listed.count)
                 }
             }
             .padding(.horizontal, 10)
@@ -448,10 +448,10 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 }
                 ForEach(rooms.going) { todoRoom($0, pieces: rooms.pieces[$0.id], projects: projects) }
                 // Its own chats: the newest page and the open chat.
-                let key = SidebarFold.projectChatsPrefix + group.id, page = folds.projectPage
-                let chats = SidebarFold.listedChats(rooms.chats, limit: folds.limit(key, page: page), open: state.listedOpen)
+                let key = SidebarFold.projectChatsPrefix + group.id
+                let chats = SidebarFold.listedChats(rooms.chats, limit: folds.limit(key), open: state.listedOpen)
                 ForEach(chats.rows) { chatGroup($0, depth: 1, projects: projects) }
-                moreRow(key, page: page, total: chats.total, listed: chats.listed, depth: 1)
+                moreRow(key, total: chats.total, listed: chats.listed, depth: 1)
             }
             ForEach(SidebarProjects.visibleFinished(rooms.finished, pieces: rooms.pieces, open: openTodo,
                                                      searching: false)) {
@@ -790,11 +790,11 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 if connect.copiesOpen.contains(device.id) || !search.isEmpty {
                     // Each Mac shows its newest page (and the open chat); every match once words are typed.
                     let all = !search.isEmpty
-                    let key = "device." + device.id, page = SidebarFold.devicePage
-                    let listed = all ? chats : SidebarFold.listed(chats, limit: folds.limit(key, page: page), open: feed.state.remoteID)
+                    let key = "device." + device.id
+                    let listed = all ? chats : SidebarFold.listed(chats, limit: folds.limit(key), open: feed.state.remoteID)
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(listed) { remoteRow($0) }
-                        if !all { moreRow(key, page: page, total: chats.count, listed: listed.count) }
+                        if !all { moreRow(key, total: chats.count, listed: listed.count) }
                         if chats.isEmpty {
                             Text(L("저장된 사본이 없어요", "No saved copies")).font(.system(size: 11)).foregroundColor(.secondary)
                                 .padding(.leading, ChatViewSize.chatRowInset(depth: 0)).frame(height: 22)
@@ -846,13 +846,13 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     }
 
     // "Show more (n)" under a shortened list, and "Show less" once it was lengthened.
-    @ViewBuilder private func moreRow(_ key: String, page: Int, total: Int, listed: Int, depth: Int = 0) -> some View {
-        let hidden = total - listed
-        let expanded = folds.limit(key, page: page) > page && total > page
+    @ViewBuilder private func moreRow(_ key: String, total: Int, listed: Int, depth: Int = 0) -> some View {
+        let hidden = total - listed, first = folds.firstPage
+        let expanded = folds.limit(key) > first && total > first
         if hidden > 0 || expanded {
             VStack(alignment: .leading, spacing: 0) {
                 if hidden > 0 {
-                    Button(L("더 보기 (\(hidden))", "Show more (\(hidden))")) { folds.showMore(key, page: page) }.frame(height: 22)
+                    Button(L("더 보기 (\(hidden))", "Show more (\(hidden))")) { folds.showMore(key) }.frame(height: 22)
                 }
                 if expanded {
                     Button(L("접기", "Show less")) { folds.showLess(key) }.frame(height: 22)

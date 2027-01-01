@@ -732,7 +732,7 @@ function moreRow(m) {
   if (!m) return '';
   const expanded = (limits[m.key] || m.page) > m.page;
   if (!m.hidden && !expanded) return '';
-  return '<div class="more" data-key="' + esc(m.key) + '" data-page="' + m.page + '">' +
+  return '<div class="more" data-key="' + esc(m.key) + '" data-page="' + m.page + '" data-step="' + (m.step || m.page) + '">' +
     (m.hidden ? '<button data-more="1">' + esc(S.showMore.replace('{n}', m.hidden)) + '</button>' : '') +
     (expanded ? '<button data-less="1">' + esc(S.showLess) + '</button>' : '') + '</div>';
 }
@@ -1257,8 +1257,9 @@ $('list').addEventListener('click', async e => {
   const more = e.target.closest('.more button');
   if (more) {
     e.preventDefault();
-    const box = more.parentElement, key = box.dataset.key, page = Number(box.dataset.page);
-    if (more.dataset.more) limits[key] = Math.max(limits[key] || 0, page) + page; else delete limits[key];
+    // Starts at the Mac's firstPage ("page"); each "Show more" adds its morePage ("step").
+    const box = more.parentElement, key = box.dataset.key, page = Number(box.dataset.page), step = Number(box.dataset.step) || page;
+    if (more.dataset.more) limits[key] = Math.max(limits[key] || 0, page) + step; else delete limits[key];
     lastList = ''; loadList();
     return;
   }

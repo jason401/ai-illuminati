@@ -144,9 +144,65 @@ public final class CoordinatorCenter: ObservableObject {
         return true
     }
 
-    public func refresh(project: String) {
+    // `root`: the project's main folder, when the caller knows it; the first load with it also reconciles the plan with Git.
+    public func refresh(project: String, root: String? = nil) {
+        if let root {
+            lock.lock(); let first = loadedWithRoot.insert(project).inserted; lock.unlock()
+            if first { reconcile(project: project, root: root) }
+        }
         guard ledgers[project] == nil, let ledger = store(project: project).load() else { return }
         ledgers[project] = ledger
+    }
+
+    // A step merged into main outside the app (plain git) stays in review, since only `merge` or plan_update moves it. At load
+    // and on each coordinator turn: a step in review whose commit (or, with none recorded, its branch's tip) is on the main
+    // folder's HEAD is done, as `merge` would have left it. Only review steps with their own branch, one Git call each; a Git
+    // error changes nothing.
+    // Off the main thread, one run at a time per project.
+    private var loadedWithRoot: Set<String> = []
+    private var reconciling: Set<String> = []
+    public func reconcile(project: String, root: String) {
+        lock.lock(); let start = reconciling.insert(project).inserted; lock.unlock()
+        guard start else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            defer { self.lock.lock(); self.reconciling.remove(project); self.lock.unlock() }
+            self.reconcileNow(project: project, root: root)
+        }
+    }
+
+    // The steps it moved to done.
+    @discardableResult
+    func reconcileNow(project: String, root: String) -> [String] {
+        let store = store(project: project)
+        guard let ledger = store.load(), ledger.pendingOperation == nil else { return [] }   // a merge or ship of the app's own is open
+        // A main step's commit is on main from the start: only `merge` (its review) makes it done.
+        let review = ledger.steps.filter { $0.state == .review && !$0.onMain }
+        guard !review.isEmpty, let head = try? ProjectProcess.git(["rev-parse", "--verify", "HEAD"], root: root) else { return [] }
+        var onMain: [String: String] = [:]
+        for step in review {
+            let tip = step.commit ?? step.tree.flatMap { try? ProjectProcess.git(["rev-parse", "--verify", "refs/heads/" + $0.branch], root: root) }
+            // A branch still at its base has no work of its own: being on main says nothing about it.
+            guard let sha = tip, !sha.isEmpty, sha != step.base, sha != step.tree?.base,
+                  (try? ProjectProcess.git(["merge-base", "--is-ancestor", sha, head], root: root)) != nil else { continue }
+            onMain[step.id] = sha
+        }
+        guard !onMain.isEmpty else { return [] }
+        var moved: [String] = []
+        let saved = try? store.update { l in
+            moved = []
+            guard l.pendingOperation == nil else { return }
+            for (id, sha) in onMain.sorted(by: { $0.key < $1.key }) {
+                guard let i = l.steps.firstIndex(where: { $0.id == id }), l.steps[i].state == .review, !l.steps[i].onMain,
+                      (l.steps[i].commit ?? sha) == sha else { continue }
+                try l.move(id, to: .done)
+                l.steps[i].commit = sha; l.steps[i].merged = head; l.steps[i].conflicts = nil
+                l.record(LedgerDecision(item: l.steps[i].item, by: "app", what: "\(id) done: merged into main outside the app", why: "its commit \(sha.prefix(9)) is on main \(head.prefix(9))"))
+                l.events.append(LedgerEvent(kind: .gate, step: id, text: "merged into main outside the app: \(sha.prefix(9)) is on \(head.prefix(9))", seen: true))
+                moved.append(id)
+            }
+        }
+        return saved == nil ? [] : moved
     }
 
     public func store(project: String) -> LedgerStore {

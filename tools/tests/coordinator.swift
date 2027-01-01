@@ -345,6 +345,57 @@ func testAgentCheckAndScope() {
     do { _ = try AgentCheck.compute(root: root.path, base: "0000000000000000000000000000000000000000", scope: []); expect(false, "an unknown base throws") } catch {}
 }
 
+// A step merged into main by hand (plain git, no `merge` tool) is done at the next load or wake; one whose commit is not on
+// main stays in review, and so does everything when Git cannot answer.
+func testLedgerReconcile() {
+    let root = coordinatorFolder("reconcile")
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: root.path) }
+    func commit(_ name: String) -> String {
+        try! name.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        _ = git(["add", "."]); _ = git(["commit", "-q", "-m", name]); return git(["rev-parse", "HEAD"])
+    }
+    _ = git(["init", "-q", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    let base = commit("README.md")
+    _ = git(["switch", "-q", "-c", "sub/a/1"]); let merged = commit("a.txt")
+    _ = git(["switch", "-q", "-c", "sub/c/1", "main"]); _ = commit("c.txt")   // no commit recorded: its branch tip counts
+    _ = git(["switch", "-q", "-c", "sub/b/1", "main"]); let open = commit("b.txt")
+    _ = git(["switch", "-q", "main"])
+    _ = git(["merge", "-q", "--no-ff", "-m", "By hand", "sub/a/1"]); _ = git(["merge", "-q", "--no-ff", "-m", "By hand", "sub/c/1"])
+    let head = git(["rev-parse", "HEAD"]), tip = git(["rev-parse", "sub/c/1"])
+
+    let center = CoordinatorCenter()
+    center.base = coordinatorFolder("reconcile-ledgers")
+    var ledger = Ledger(project: "reconcile-key", room: UUID(), goal: "Reconcile")
+    func step(_ id: String, commit: String?, branch: String, review: Bool = true) -> LedgerStep {
+        var s = LedgerStep(id: id, title: id, brief: id, scope: [id + "/"])
+        s.base = base; s.commit = commit; s.tree = SubWork.Tree(path: root.path + "-" + id, branch: branch, base: base)
+        return s
+    }
+    ledger.steps = [step("S1", commit: merged, branch: "sub/a/1"), step("S2", commit: open, branch: "sub/b/1"),
+                    step("S3", commit: nil, branch: "sub/c/1"), step("S4", commit: merged, branch: "sub/a/1"),
+                    step("S5", commit: nil, branch: "sub/none/1")]
+    var onMain = LedgerStep(id: "S6", title: "S6", brief: "S6", scope: [], main: true)
+    onMain.base = base; onMain.commit = merged
+    ledger.steps.append(onMain)
+    for id in ["S1", "S2", "S3", "S5", "S6"] { try! ledger.move(id, to: .running); try! ledger.move(id, to: .review) }
+    let store = center.store(project: "reconcile-key")
+    try! store.update(new: ledger) { _ in }
+
+    expect(center.reconcileNow(project: "reconcile-key", root: root.path + "-missing").isEmpty, "a Git error changes nothing")
+    expect(store.load()!.steps.filter { $0.state == .review }.count == 5, "still in review after the Git error")
+    let moved = center.reconcileNow(project: "reconcile-key", root: root.path)
+    let after = store.load()!
+    expect(moved == ["S1", "S3"], "the review steps on main are moved: \(moved)")
+    expect(after.step("S1")?.state == .done && after.step("S1")?.commit == merged && after.step("S1")?.merged == head, "a commit merged by hand is done on main's HEAD")
+    expect(after.step("S3")?.state == .done && after.step("S3")?.commit == tip, "a step without a commit gets its branch tip")
+    expect(after.step("S2")?.state == .review && after.step("S2")?.merged == nil, "a commit not on main stays in review")
+    expect(after.step("S4")?.state == .planned, "only review steps are looked at")
+    expect(after.step("S5")?.state == .review && after.step("S5")?.commit == nil, "a missing branch changes nothing")
+    expect(after.step("S6")?.state == .review, "a main step's commit is on main from the start: only merge (its review) makes it done")
+    expect(after.events.contains { $0.step == "S1" && $0.kind == .gate } && after.decisions.contains { $0.what.hasPrefix("S3 done") }, "the plan says why")
+    expect(center.reconcileNow(project: "reconcile-key", root: root.path).isEmpty, "a second run finds nothing to do")
+}
+
 // The chat side: an agent chat folded under the coordinator, its turn started as the coordinator's run (commit only,
 // no push tool, no goal), the end told once after its place is free, a refused start leaving nothing registered.
 func testCoordinatorChatsApp() {

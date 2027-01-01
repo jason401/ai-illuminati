@@ -1384,6 +1384,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // only and a card asks the user (BusyPlanRun). Only the chat's goal, a loop the user set going, waits for its turn
         // (RunScheduler.acquireWaiting, naming who it waits for). A TODO's own run still fails as busy: its scheduler tries again without counting.
         let waitBusy = project && !appWork && chat.goal?.live == true
+        // Steps merged into main by hand are done before the coordinator reads its plan again (CoordinatorCenter.reconcile).
+        if coordinator, let key = chat.coordinatorOf, let root = chat.workspace?.project?.root { CoordinatorCenter.shared.reconcile(project: key, root: root) }
         let extra = coordinator ? (CoordinatorCenter.openRooms ? openRooms.brief(coordinator: id, question: question) : coordinators.brief(room: id, question: question)) + (extra.isEmpty ? "" : "\n" + extra) : extra
         let answer = AnswerRun(plan: plan, id: id, index: index, config: config, forced: forced, appWork: appWork,
                                waitBusy: waitBusy, holder: holder, meetingID: meetingID, perAI: perAI, extra: extra, seat: seat != nil, coordinator: coordinator)

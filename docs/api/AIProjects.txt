@@ -111,7 +111,8 @@ CoordinatorCenter.onFinished | var onFinished: ((CoordinatorCenter.Running) -> V
 CoordinatorCenter.onGate | var onGate: ((String) -> Void)?
 CoordinatorCenter.openRooms | static var openRooms: Bool { get }
 CoordinatorCenter.openRoomsKey | static let openRoomsKey: String
-CoordinatorCenter.refresh(project:) | func refresh(project: String)
+CoordinatorCenter.reconcile(project:root:) | func reconcile(project: String, root: String)
+CoordinatorCenter.refresh(project:root:) | func refresh(project: String, root: String? = nil)
 CoordinatorCenter.register(run:room:step:project:) | @discardableResult func register(run: UUID, room: UUID, step: String, project: String) -> Bool
 CoordinatorCenter.registered(room:) | func registered(room: UUID) -> CoordinatorCenter.Running?
 CoordinatorCenter.retry(project:) | func retry(project: String) -> Bool

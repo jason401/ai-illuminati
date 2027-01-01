@@ -79,8 +79,8 @@ struct CoordinatorDock: View {
                     if !ledger.items.isEmpty || ledger.paused != nil { card(ledger) }
                 }
             }
-            .onAppear { center.refresh(project: key) }
-            .onChange(of: key) { center.refresh(project: $0) }
+            .onAppear { center.refresh(project: key, root: chat.workspace?.project?.root) }
+            .onChange(of: key) { center.refresh(project: $0, root: discussion.current.workspace?.project?.root) }
         }
     }
 

@@ -206,6 +206,7 @@ Ledger.pendingOperation | var pendingOperation: String? { get set }
 Ledger.project | var project: String
 Ledger.room | var room: UUID
 Ledger.step(_:) | func step(_ id: String) -> LedgerStep?
+Ledger.stepSummary(_:) | func stepSummary(_ id: String) -> (title: String, state: StepState)?
 Ledger.steps | var steps: [LedgerStep]
 Ledger.updated | var updated: Date
 Ledger.version | var version: Int

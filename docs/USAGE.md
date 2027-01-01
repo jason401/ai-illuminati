@@ -49,7 +49,13 @@ The title stays centered over the chat whether the sidebar is pinned, hidden or 
 
 **Working** lists chats answering now. **Unread** lists answers, finished work and ordinary failures you have not opened (**Mark all read** clears it). **Inbox** holds what needs you: approval cards, TODO decisions and reviews, and requests the answering AI marked as needing your answer. An AI's request leaves the Inbox when you reply. (Beta: you can also take it out without replying, with hover ✓ or right-click on the Mac and a left swipe on the iPhone; this marks the chat read and can be undone once while it is the last turn. Approvals, TODO decisions and Apply/Reject cannot be taken out.) An approval that timed out can be asked again from its chat.
 
-Long sidebar lists (Unread, each project's chats, Recents, each other Mac's copies and the sidebar search) show their first 3 chats; each **Show more (n)** adds 5 more, and a lengthened list also shows **Show less**, back to the first 3. The open chat stays listed even further down, without counting. Change both numbers in Settings → Display → Sidebar (**Rows shown first**, **Rows per Show more**, 1–20 each); the iPhone page uses the same numbers. How far a list was lengthened is forgotten on restart.
+Sidebar lists start with 3 rows. **Show more (n)** shows how many are hidden and adds 5 rows per click. **Show less** returns that list to its first page. Change both numbers in Settings → Display → Sidebar (**Rows shown first**, **Rows per Show more**, 1–20 each). The iPhone page uses the same numbers. Expanded lengths reset on restart.
+
+Pinned, Working and Unread scroll with the rest of the sidebar. Working keeps its own row limit. Pinned and Unread each have their own pages, as do Projects, each folder’s chats, TODO pieces, Recents, search results, copies from each other Mac, Spaces (including separate Later and Hidden lists) and local Shared folders.
+
+**All TODOs** stays above the projects. Pinned projects come first. The open chat’s project gets an extra place. Inside a folder, chats answering now and running TODO chats fill the first places and remain visible even if they exceed the page size. Other ongoing TODOs and regular chats share the remaining places. An open chat further down stays visible too.
+
+Expand **›n** to see meetings, agents, sub-rooms, coordinator steps and rooms together. Working entries (including steps in review) come first, then the rest by latest activity. Each coordinator step shows its ID and title from the plan. Hover for the full chat title.
 
 ## Asking other AIs and meetings
 

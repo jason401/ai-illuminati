@@ -1277,7 +1277,8 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   active/shipping/shipped/dropped, `created`; written only inside the module) and `Ledger.items`, `LedgerStep.item` and
   `init(…item:)`, `LedgerDecision.item` and `init(…item:)`: AIChat's CoordinatorDock shows each open item with its own goal,
   progress and last decisions, and the scheduler names a step's item; `Ledger.anyStep(_:)`: a step's state also after its item
-  was shipped or dropped into the history, so ChatSidebar keeps showing an agent chat's finished step; `Ledger.goal` is now
+  was shipped or dropped into the history. `Ledger.stepSummary(_:)` gives ChatSidebar the title and state together for both current and archived steps.
+  `Ledger.goal` is now
   read only (the goal of the only item, for single-goal callers); `CoordinatorBrief.eventLabel` (the scheduler's wake lists
   events with the same label as the panel). `Ledger.doneWhen` was removed (each item has its own).
 - `ProjectRun` (the turn's capability: `init`, `nextAttempt`, `endAttempt`, `validate`, `checkpoint`, `setPlan`, `setAppStep`,

@@ -36,6 +36,35 @@ struct TodoPieceGroup {
     let finished: Int
 }
 
+// A single page for every kind of child, including coordinator steps from earlier work items.
+struct SidebarChild: Identifiable {
+    var id: UUID { room.id }
+    let room: Conversation
+    let title: String
+    let state: StepState?
+    let working: Bool
+
+    init(_ room: Conversation, ledger: Ledger?, working: Bool) {
+        self.room = room
+        if let id = room.coordinatorAgent?.step, let step = ledger?.stepSummary(id) {
+            title = id + " · " + step.title
+            state = step.state
+        } else {
+            title = room.title
+            state = nil
+        }
+        self.working = working || state == .running || state == .review
+    }
+
+    static func listed(_ rooms: [Conversation], ledger: Ledger?, working: Set<UUID>, limit: Int, open: UUID?) -> [SidebarChild] {
+        let sorted = rooms.map { SidebarChild($0, ledger: ledger, working: working.contains($0.id)) }.sorted {
+            if $0.working != $1.working { return $0.working }
+            return $0.room.updatedAt > $1.room.updatedAt
+        }
+        return SidebarFold.listed(sorted, limit: limit, open: open)
+    }
+}
+
 public enum SidebarProjects {
     private static let finishedStates: Set<TodoItem.State> = [.done, .cancelled]
 
@@ -195,7 +224,7 @@ public enum SidebarProjects {
     }
 }
 
-// Sidebar folds, project pins and project chat page size are kept on this Mac (UserDefaults.app).
+// Sidebar folds, project pins and page sizes are kept on this Mac (UserDefaults.app).
 public final class SidebarFold: ObservableObject {
     public static let shared = SidebarFold(defaults: .app)
     private let defaults: UserDefaults
@@ -240,6 +269,25 @@ public final class SidebarFold: ObservableObject {
     static func listedChats(_ chats: [Conversation], limit: Int, open: UUID?) -> (rows: [Conversation], total: Int, listed: Int) {
         let rows = Self.listed(chats, limit: limit, open: open)
         return (rows, chats.count, rows.count)
+    }
+
+    // The open project has its own place, even when it is among the first folders.
+    func listedProjects(_ projects: [ProjectGroup], open: UUID?) -> [ProjectGroup] {
+        let count = limit("projects")
+        var taken = 0
+        return projects.filter { project in
+            if let open, project.chats.contains(where: { $0.id == open }) || project.todoRooms.contains(where: { $0.id == open }) {
+                return true
+            }
+            taken += 1
+            return taken <= count
+        }
+    }
+
+    // Running rows fill the first page, even if there are more than fit. Each tap still adds a full page.
+    func projectChats(_ key: String, running: [Conversation], rest: [Conversation], open: UUID?) -> [Conversation] {
+        let available = limit(key) - min(firstPage, running.count)
+        return running + Self.listed(rest, limit: available, open: open)
     }
 
     func piecesShown(_ parent: UUID, automatically: Bool) -> Bool { pieceVisibility[parent] ?? automatically }

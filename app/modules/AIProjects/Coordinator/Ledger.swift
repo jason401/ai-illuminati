@@ -92,10 +92,11 @@ public struct Ledger: Codable, Equatable {
     }
 
     public func step(_ id: String) -> LedgerStep? { steps.first { $0.id == id } }
-    public func anyStep(_ id: String) -> StepState? {
-        if let current = step(id) { return current.state }
+    public func anyStep(_ id: String) -> StepState? { stepSummary(id)?.state }
+    public func stepSummary(_ id: String) -> (title: String, state: StepState)? {
+        if let current = step(id) { return (current.title, current.state) }
         for item in history.reversed() {
-            if let archived = item.steps.first(where: { $0.id == id }) { return archived.state }
+            if let archived = item.steps.first(where: { $0.id == id }) { return (archived.title, archived.state) }
         }
         return nil
     }

@@ -373,7 +373,9 @@ import AIWorkspace
                 ProjectCenter.shared.requests = [request]
             }
         }
-        if CommandLine.arguments.contains("--coordinator") { try coordinatorScene(chat: chat) }
+        if CommandLine.arguments.contains("--coordinator") || CommandLine.arguments.contains("--sidebar-pages") {
+            try coordinatorScene(chat: chat)
+        }
         if CommandLine.arguments.contains("--rooms") { try roomsScene(chat: chat) }
         if let scene = ProcessInfo.processInfo.environment["CHAT_TODO_GOAL"] {
             try todoGoal(scene, chat: chat)
@@ -890,5 +892,20 @@ private func coordinatorScene(chat: Discussion) throws {
     var other = Conversation(title: "사이드바 정렬 고치기"); other.workspace = WorkspaceBinding(roots: [], project: repo)
     other.turns = [ChatTurn(question: "사이드바 정렬이 깨져")]; other.updatedAt = Date()
     chat.conversations = [other, coordinator] + linked; chat.currentID = coordinator.id
-    if env["CHAT_COORDINATOR_OPEN"] == "1" { chat.toggleChildren(coordinator.id) }
+    if CommandLine.arguments.contains("--sidebar-pages") {
+        // Same brief on every step, with older active steps and enough pins and folders to page.
+        for i in chat.conversations.indices where chat.conversations[i].coordinatorAgent != nil {
+            chat.conversations[i].title = "Goal of the plan: Sync Mendeley"
+        }
+        chat.navigation.childrenOpen.insert(coordinator.id)
+        for n in 1...6 {
+            let root = "/tmp/preview/Project \(n)"
+            let project = ProjectBinding(root: root, common: root + "/.git", remote: "origin", remoteURL: "")
+            let pin = Conversation(title: "Pinned chat \(n)", updatedAt: coordinator.updatedAt.addingTimeInterval(Double(-n)),
+                                   turns: [ChatTurn(question: "Preview")], workspace: WorkspaceBinding(roots: [], project: project), pinned: true)
+            chat.conversations.append(pin)
+            SidebarFold.shared.toggle("project." + project.groupKey)
+        }
+        SidebarFold.shared.togglePin(repo.groupKey)
+    } else if env["CHAT_COORDINATOR_OPEN"] == "1" { chat.toggleChildren(coordinator.id) }
 }

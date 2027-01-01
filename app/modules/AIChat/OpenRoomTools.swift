@@ -13,7 +13,7 @@ public final class OpenRoomTools: ToolProvider {
     weak var host: Discussion?
     public var active: Bool { CoordinatorCenter.openRooms || !SeatRuns.shared.isEmpty }
     public func tools() -> [[String: Any]] { [] }
-    static let lead: Set<String> = ["agents", "rooms", "room_open", "order", "order_tell", "order_stop", "room_read", "room_diff", "plan_write", "mistake_note"]
+    static let lead: Set<String> = ["reply_to", "agents", "rooms", "room_open", "order", "order_tell", "order_stop", "room_read", "room_diff", "plan_write", "mistake_note"]
     static let agent: Set<String> = ["room_read", "room_post", "push"]
     static let limit = 20_000
 
@@ -43,6 +43,7 @@ public final class OpenRoomTools: ToolProvider {
         if leads(context) {
             main { host?.openRooms.trace(context.room, "blank room tools listed") }
             return [
+                tool("reply_to", "Select the supplied user question IDs this answer addresses. Empty suppresses automatic quotes.", ["question_ids": strings], ["question_ids"]),
                 tool("agents", "The AIs you can order: usage left, their models, what they work on now, and which ones the automatic pick may take."),
                 tool("rooms", "Your blank rooms: subject, who worked there, the last answer, whether someone works now."),
                 tool("room_open", "Open a new blank room.", ["title": string], ["title"]),
@@ -50,6 +51,7 @@ public final class OpenRoomTools: ToolProvider {
                      ["room": ["type": "string", "description": "R1, R2, …"], "new_room": ["type": "string", "description": "A title: opens this room and gives the order there"],
                       "text": ["type": "string", "description": "What to do, how far to go and what to answer. The agent never saw this chat."],
                       "to": ["type": "array", "items": string, "description": "Who, by name (an AI, its kind or a model) or \"auto\"; one entry per agent. Left out: one, picked by usage"],
+                      "origin_questions": strings,
                       "except": ["type": "array", "items": string, "description": "AIs an automatic pick leaves out"],
                       "model": ["type": "string", "description": "A model id from agents, for the AIs named in to"], "effort": string,
                       "where": ["type": "string", "description": "main (default): the project's main folder. copy: a new copy (work tree) for each agent. own: the copy that agent already has in this room. #N: the folder order N's agent worked in"],
@@ -111,7 +113,21 @@ public final class OpenRoomTools: ToolProvider {
                 }
                 return found
             }
+            guard leads(context), let current = host.conversation(chat).turns.last else { throw MaterialReader.error("Turn ended.") }
+            func selected(_ key: String) throws -> [UUID] {
+                let allowed = Set(current.origins + (current.isWake ? [] : [current.id]))
+                guard let raw = arguments[key] as? [String], raw.count <= allowed.count else { throw MaterialReader.error("Expected question IDs from this turn.") }
+                let ids = raw.compactMap(UUID.init(uuidString:))
+                guard Set(ids).count == raw.count, ids.allSatisfy({ id in
+                    allowed.contains(id) && host.conversation(chat).turns.contains { $0.id == id && !$0.isWake }
+                }) else { throw MaterialReader.error("Unknown or duplicate question ID.") }
+                return ids
+            }
             switch name {
+            case "reply_to":
+                let ids = try selected("question_ids")
+                host.changeTurn(chat, host.conversation(chat).turns.count - 1, save: true) { $0.answerReplyTo = ids }
+                return "Saved."
             case "agents": return agents(host, chat, store.book)
             case "rooms":
                 let list = rooms.rooms(chat).map(rooms.roomLine)
@@ -119,6 +135,7 @@ public final class OpenRoomTools: ToolProvider {
             case "room_open": return "Opened " + OpenRooms.name(host.conversation(try rooms.openRoom(coordinator: chat, title: Self.text(arguments, "title")))) + "."
             case "order":
                 var ask = OpenRooms.Ask()
+                if arguments["origin_questions"] != nil { ask.originRefs = try selected("origin_questions") }
                 ask.text = Self.text(arguments, "text"); ask.to = Self.list(arguments["to"]); ask.except = Self.list(arguments["except"])
                 ask.model = Self.text(arguments, "model").isEmpty ? nil : Self.text(arguments, "model")
                 ask.effort = Self.text(arguments, "effort").isEmpty ? nil : Self.text(arguments, "effort")

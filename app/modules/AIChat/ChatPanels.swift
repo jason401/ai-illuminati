@@ -118,7 +118,7 @@ struct AnswersPanel: View {
                 .padding(.horizontal, 14).padding(.vertical, 10)
             ScrollViewReader { proxy in
                 ScrollView {
-                    AnswerColumnView(turn: turn, column: target.selected, highlight: highlight, answeredTime: target.answeredTime,
+                    AnswerColumnView(discussion: discussion, turn: turn, column: target.selected, highlight: highlight, answeredTime: target.answeredTime,
                                      reload: discussion.pictureReload(turn.id), allowsColorMenu: false)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 14).padding(.bottom, 12)
@@ -626,6 +626,7 @@ struct EntryRow: View {
                         Text(L("대표의 논점: ", "Moderator focus: ") + focus).font(.caption).foregroundColor(.secondary)
                     }
                     MarkdownText(text: entry.text).textSelection(.enabled)
+                    ReplyButton()
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)

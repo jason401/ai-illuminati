@@ -91,12 +91,16 @@ struct TurnView: View, Equatable {
     let language: AppLanguage
     let askedTime: String?       // "오후 3:12" under the message
     let answeredTime: String?    // the same next to the answer's Copy
+    var wakeDetails: [String] = []
+    var quote: QuoteLine?
+    var questions: [QuoteLine] = []
+    var flash: String?
     var last = false             // the chat's newest turn: it may be run again in the other mode
     var diffTurns: [TurnDiff] = []
     var highlight = FindHighlight()   // ⌘F words, for turns that have them
 
     static func == (a: TurnView, b: TurnView) -> Bool {
-        a.turn == b.turn && a.busy == b.busy && a.openEntries == b.openEntries && a.last == b.last && a.highlight == b.highlight
+        a.wakeDetails == b.wakeDetails && a.quote == b.quote && a.questions == b.questions && a.flash == b.flash && a.turn == b.turn && a.busy == b.busy && a.openEntries == b.openEntries && a.last == b.last && a.highlight == b.highlight
             && a.accountLabels == b.accountLabels && a.chatFolder == b.chatFolder && a.language == b.language
             && a.askedTime == b.askedTime && a.answeredTime == b.answeredTime && a.diffTurns == b.diffTurns
     }
@@ -116,6 +120,20 @@ struct TurnView: View, Equatable {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let line = turn.wakeLine, discussion.current.coordinatorOf != nil {
+                HStack(spacing: 10) {
+                    Text(line).font(.system(size: 12, weight: .medium)).foregroundColor(line.hasPrefix("✓") ? .mint : .secondary)
+                    Rectangle().fill(Color.secondary.opacity(0.25)).frame(height: 1)
+                }
+                .help(wakeDetails.joined(separator: "\n"))
+                if wakeDetails.count > 1 {
+                    DisclosureGroup(L("작업별 질문 보기", "Questions by task")) {
+                        ForEach(wakeDetails, id: \.self) { detail in
+                            Text(detail).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }.font(.caption).foregroundColor(.secondary)
+                }
+            } else {
             // The user's side, all on the right like the desktop apps: attached pictures, the message,
             // who was called with @, and Copy.
             VStack(alignment: .trailing, spacing: 6) {
@@ -126,6 +144,9 @@ struct TurnView: View, Equatable {
                         ScrollView(.horizontal, showsIndicators: false) { attachedImages(images) }
                     }
                     .padding(.bottom, 2)
+                }
+                if let quote {
+                    QuoteBar(title: quote.title, text: quote.text, jump: quote.turn == nil ? nil : { discussion.visit(quote, from: turn.id) })
                 }
                 HStack {
                     Spacer(minLength: 120)
@@ -160,6 +181,9 @@ struct TurnView: View, Equatable {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
+            .background(Color.blue.opacity(flash == turn.id.uuidString + ".q" ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 12))
+            .id(turn.id.uuidString + ".q")
+            }
             if !turn.status.isEmpty {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -311,7 +335,7 @@ struct TurnView: View, Equatable {
                 DigestedAnswers(turn: turn, order: order, digest: digest, discussion: discussion, highlight: highlight, answeredTime: answeredTime)
             } else if turn.mode == 0, let order = turn.answerOrder, order.count > 1 {
                 // Several AIs answered at once: side by side (or one under the other), each reply as it is written.
-                ParallelAnswers(turn: turn, order: order, highlight: highlight, answeredTime: answeredTime, reload: discussion.pictureReload(turn.id))
+                ParallelAnswers(discussion: discussion, turn: turn, order: order, highlight: highlight, answeredTime: answeredTime, reload: discussion.pictureReload(turn.id))
             } else if turn.mode == 0, let final = turn.final {
                 // Plain chat: the answer reads like the desktop apps, without a card, under who wrote it.
                 VStack(alignment: .leading, spacing: 8) {
@@ -322,6 +346,7 @@ struct TurnView: View, Equatable {
                         }
                         .aiColorMenu(Account.Provider.of(speaker: by))
                     }
+                    AnswerQuotes(lines: questions, discussion: discussion, turn: turn.id)
                     let pictures = Self.finalPictures(turn, final: final)
                     MarkdownText(text: final, size: 15, highlight: highlight, pictures: pictures, reload: discussion.pictureReload(turn.id))
                         .font(.system(size: 15))
@@ -332,11 +357,14 @@ struct TurnView: View, Equatable {
                     HStack(spacing: 6) {
                         CopyButton(text: final, key: "final-\(turn.id)")
                         if let answeredTime { timeText(answeredTime) }
+                        ReplyButton()
                         if let stats = turn.finalStats { Self.statsText(stats) }
                     }
                 }
+                .replyable(turn, "final", discussion)
             } else if let final = turn.final {
                 VStack(alignment: .leading, spacing: 6) {
+                    AnswerQuotes(lines: questions, discussion: discussion, turn: turn.id)
                     let pictures = Self.finalPictures(turn, final: final)
                     MarkdownText(text: final, highlight: highlight, pictures: pictures, reload: discussion.pictureReload(turn.id))
                         .textSelection(.enabled)
@@ -351,8 +379,10 @@ struct TurnView: View, Equatable {
                         }
                         CopyButton(text: final, key: "final-\(turn.id)")
                         if let answeredTime { timeText(answeredTime) }
+                        ReplyButton()
                     }
                 }
+                .replyable(turn, "final", discussion)
                 .padding(12)
                 .background(Color(nsColor: .controlBackgroundColor))
                 .cornerRadius(10)
@@ -385,10 +415,12 @@ struct TurnView: View, Equatable {
                     if !answer.failed {
                         HStack(spacing: 6) {
                             CopyButton(text: answer.text, key: "answer-\(answer.id)")
+                            ReplyButton()
                             if let stats = answer.stats { Self.statsText(stats) }
                         }
                     }
                 }
+                .replyable(turn, answer.id.uuidString, discussion)
                 .padding(.top, 6)
             }
             if turn.mode == 0, let partial = turn.partial, !partial.isEmpty {
@@ -401,6 +433,7 @@ struct TurnView: View, Equatable {
                         }
                         .aiColorMenu(Account.Provider.of(speaker: by))
                     }
+                    AnswerQuotes(lines: questions, discussion: discussion, turn: turn.id)
                     MarkdownText(text: partial, size: 15, writing: true)
                         .font(.system(size: 15))
                         .lineSpacing(5)
@@ -448,7 +481,8 @@ struct TurnView: View, Equatable {
                 Text(localizedNotice(note)).font(.caption).foregroundColor(.secondary)
             }
             if !turn.entries.isEmpty {
-                if turn.modeVersion == 2 && turn.mode == 3 {
+                if turn.entries.contains(where: { openEntries.contains($0.id) }) { entriesView }
+                else if turn.modeVersion == 2 && turn.mode == 3 {
                     DisclosureGroup(L("작업 발언 보기 (\(turn.entries.count))", "View task messages (\(turn.entries.count))")) { entriesView }
                 } else if turn.modeVersion == 2 || (turn.mode ?? 1) >= 2 {
                     entriesView
@@ -538,6 +572,7 @@ struct TurnView: View, Equatable {
                          isOpen: Binding(get: { openEntries.contains(entry.id) },
                                          set: { if $0 { discussion.navigation.openEntries.insert(entry.id) } else { discussion.navigation.openEntries.remove(entry.id) } }),
                          label: (turn.modeVersion == 2 || (turn.mode ?? 1) >= 2) ? entry.speaker : "\(entry.round == 1 ? L("각자 답", "Initial answer") : L("검토 후", "After review")) · \(entry.speaker)")
+                    .replyable(turn, entry.id.uuidString, discussion)
             }
         }
         .padding(.top, 6)

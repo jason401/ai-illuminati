@@ -138,12 +138,14 @@ RoomPost.Kind.user | case user
 RoomPost.account | var account: String?
 RoomPost.at | var at: Date
 RoomPost.by | var by: String
+RoomPost.excerpt | var excerpt: String?
 RoomPost.failed | var failed: Bool?
 RoomPost.id | var id: Int
 RoomPost.init(from:) | init(from decoder: any Decoder) throws
 RoomPost.init(id:at:kind:by:account:text:order:to:seat:failed:) | init(id: Int = 0, at: Date = Date(), kind: RoomPost.Kind, by: String, account: String? = nil, text: String, order: Int? = nil, to: String? = nil, seat: UUID? = nil, failed: Bool? = nil)
 RoomPost.kind | var kind: RoomPost.Kind
 RoomPost.order | var order: Int?
+RoomPost.replyTo | var replyTo: Int?
 RoomPost.seat | var seat: UUID?
 RoomPost.text | var text: String
 RoomPost.to | var to: String?

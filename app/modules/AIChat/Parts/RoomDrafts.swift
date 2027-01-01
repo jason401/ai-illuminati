@@ -5,8 +5,9 @@ struct RoomDraft: Codable, Equatable {
     var text = ""
     var mentions: [String] = []
     var images: [ChatImage] = []
+    var replyTo: AnswerReply?
     var blank: Bool?   // its chat had nothing saved yet (a new chat): it comes back after a restart
-    var isEmpty: Bool { text.isEmpty && images.isEmpty }
+    var isEmpty: Bool { text.isEmpty && images.isEmpty && replyTo == nil }
 }
 
 struct RoomDraftsDeps {

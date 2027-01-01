@@ -106,6 +106,40 @@ struct FindHighlight: Equatable {
 }
 
 extension Discussion {
+    func line(_ reply: AnswerReply, in chat: Conversation) -> QuoteLine {
+        guard reply.turn == nil, openRooms.original(reply, coordinator: chat.id) != nil else { return chat.quote(reply) }
+        return QuoteLine(turn: nil, id: reply.key, title: reply.name, text: reply.preview)
+    }
+
+    func visit(_ line: QuoteLine, from: UUID?, part: String = "q") {
+        guard let id = line.turn else { return }
+        let origin = from ?? current.turns.last?.id ?? id
+        navigation.replyBack = ReplyLocation(turn: origin, key: origin.uuidString + "." + part, composing: from == nil)
+        locate(ReplyLocation(turn: id, key: line.id))
+    }
+
+    func locate(_ location: ReplyLocation) {
+        navigation.replyTarget = location
+        if let entry = location.key.split(separator: ".").last.flatMap({ UUID(uuidString: String($0)) }) {
+            navigation.openEntries.insert(entry)
+        }
+        jump(to: location.turn, reply: true)
+        if location.composing { navigation.focusRequest += 1 }
+        let count = navigation.jumpCount
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.7) { [weak self] in
+            if self?.navigation.jumpCount == count { self?.navigation.replyTarget = nil }
+        }
+    }
+
+    func chooseReply(_ source: AnswerSource, selection: String?) {
+        guard currentID == source.room else { return }
+        guard let reply = source.reply(selection) else {
+            attachmentError = L("인용할 문장을 800자 이내로 다시 선택해 주세요.", "Select up to 800 characters from this answer."); return
+        }
+        draftReply = reply
+        navigation.focusRequest += 1
+    }
+
     // Opens a chat at one of its messages (Project info's memory notes link to where they were written); false when
     // the chat is gone.
     @discardableResult public func openTurn(_ room: UUID, turn: UUID?) -> Bool {
@@ -116,7 +150,8 @@ extension Discussion {
     }
 
     // Shows a turn of the open chat: draws enough earlier turns, then the transcript scrolls to it.
-    func jump(to turn: UUID) {
+    func jump(to turn: UUID, reply: Bool = false) {
+        if !reply { navigation.replyTarget = nil; navigation.replyBack = nil }
         guard let index = current.turns.firstIndex(where: { $0.id == turn }) else { return }
         navigation.shownTurns = max(navigation.shownTurns, current.turns.count - index)
         navigation.jumpTurn = turn

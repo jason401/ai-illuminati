@@ -10,6 +10,10 @@ final class OpenRoomDrafts: ObservableObject {
     static let shared = OpenRoomDrafts()
     @Published var text: [UUID: String] = [:]
     @Published var to: [UUID: String] = [:]     // an account; none: the coordinator
+    @Published var reply: [UUID: AnswerReply] = [:]
+    @Published var earlier: Set<UUID> = []
+    @Published var target: [UUID: Int] = [:]
+    @Published var back: [UUID: Int] = [:]
     @Published var error: [UUID: String] = [:]
 }
 
@@ -20,10 +24,12 @@ struct OpenRoomView: View {
     @ObservedObject var rooms: OpenRooms
     let room: Conversation
     @ObservedObject private var drafts = OpenRoomDrafts.shared
+    @FocusState private var writing: Bool
     static let shownPosts = 200
 
     var body: some View {
         let posts = OpenRooms.log(room.id).posts
+        let limit = drafts.earlier.contains(room.id) ? posts.count : Self.shownPosts
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -32,10 +38,16 @@ struct OpenRoomView: View {
                             Text(L("아직 아무 글도 없어요. Coordinator가 지시를 내리면 여기에 쌓여요.", "Nothing here yet. The coordinator's orders and the answers appear here."))
                                 .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 60)
                         }
-                        if posts.count > Self.shownPosts {
+                        if posts.count > limit {
+                            Button { drafts.earlier.insert(room.id) } label: {
                             Text(L("앞의 글 \(posts.count - Self.shownPosts)개는 접었어요.", "\(posts.count - Self.shownPosts) earlier posts are not shown.")).font(.caption).foregroundStyle(.secondary)
+                            }.buttonStyle(.link)
                         }
-                        ForEach(posts.suffix(Self.shownPosts)) { row($0).id($0.id) }
+                        ForEach(posts.suffix(limit)) { post in
+                            row(post)
+                                .background(Color.blue.opacity(drafts.target[room.id] == post.id ? 0.15 : 0))
+                                .id(post.id)
+                        }
                         ForEach(working) { run in
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
@@ -48,7 +60,21 @@ struct OpenRoomView: View {
                     .frame(maxWidth: 760).padding(.horizontal, 28).padding(.vertical, 20).frame(maxWidth: .infinity)
                 }
                 .onAppear { if let last = posts.last { proxy.scrollTo(last.id, anchor: .bottom) } }
-                .onChange(of: posts.last?.id) { id in if let id { proxy.scrollTo(id, anchor: .bottom) } }
+                .onChange(of: posts.last?.id) { id in if let id, drafts.back[room.id] == nil { proxy.scrollTo(id, anchor: .bottom) } }
+                .onChange(of: drafts.target[room.id]) { value in
+                    guard let value else { return }
+                    DispatchQueue.main.async { proxy.scrollTo(value, anchor: .center) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        if drafts.target[room.id] == value { drafts.target[room.id] = nil }
+                    }
+                }
+                .overlay(alignment: .bottom) {
+                    if let back = drafts.back[room.id] {
+                        Button(L("답장으로 돌아가기", "Back to reply")) {
+                            drafts.target[room.id] = back; drafts.back[room.id] = nil
+                        }.buttonStyle(.borderedProminent)
+                    }
+                }
             }
             box.frame(maxWidth: 760).padding(.horizontal, 28).padding(.bottom, 16).frame(maxWidth: .infinity)
         }
@@ -75,7 +101,23 @@ struct OpenRoomView: View {
                 if let seat = post.seat { openWork(seat) }
                 Text(ChatTime.stamp(post.at)).font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            if post.kind == .answer && post.failed != true { MarkdownText(text: post.text, size: 14).textSelection(.enabled) }
+            if let ref = post.replyTo {
+                let original = OpenRooms.log(room.id).posts.first { $0.id == ref }
+                QuoteBar(title: original?.by ?? "AI", text: original == nil ? AnswerReply.unavailable : post.excerpt ?? "",
+                         jump: original == nil ? nil : { visit(ref, from: post.id) })
+            }
+            if let source = AnswerSource.post(post, in: room.id) {
+                VStack(alignment: .leading, spacing: 5) {
+                    MarkdownText(text: post.text, size: 14).textSelection(.enabled)
+                    ReplyButton()
+                }
+                .postReply(source) { selection in
+                    guard let reply = source.reply(selection) else {
+                        drafts.error[room.id] = L("800자 이내로 다시 선택해 주세요.", "Select up to 800 characters."); return
+                    }
+                    drafts.reply[room.id] = reply; writing = true
+                }
+            }
             else { Text(post.text).font(.system(size: order ? 13 : 14)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
             if post.kind == .order, let number = post.order,
                let item = rooms.books.values.lazy.compactMap({ $0.order(number) }).first(where: { $0.room == room.id }) {
@@ -98,8 +140,13 @@ struct OpenRoomView: View {
         let text = Binding(get: { drafts.text[room.id] ?? "" }, set: { drafts.text[room.id] = $0 })
         return VStack(alignment: .leading, spacing: 8) {
             if let error = drafts.error[room.id] { Text(error).font(.caption).foregroundStyle(.red) }
+            if let reply = drafts.reply[room.id], let ref = Int(reply.part) {
+                QuoteBar(title: L("\(reply.name) 답변 인용", "Quoting \(reply.name)"), text: reply.preview,
+                         jump: { visit(ref, from: OpenRooms.log(room.id).posts.last?.id ?? ref) },
+                         cancel: { drafts.reply[room.id] = nil })
+            }
             TextField(to == nil ? L("Coordinator에게 말하기", "Write to the coordinator") : L("\(discussion.label(to!))에게 바로 지시하기", "Give \(discussion.label(to!)) an order"), text: text, axis: .vertical)
-                .textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...8).onSubmit(send)
+                .focused($writing).textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...8).onSubmit(send)
             HStack {
                 Menu(to.map(discussion.label) ?? "Coordinator") {
                     Button("Coordinator") { drafts.to[room.id] = nil }
@@ -120,11 +167,15 @@ struct OpenRoomView: View {
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.primary.opacity(0.10)))
     }
 
+    private func visit(_ id: Int, from: Int) {
+        drafts.earlier.insert(room.id); drafts.back[room.id] = from; drafts.target[room.id] = id
+    }
+
     private func send() {
         let text = (drafts.text[room.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        drafts.error[room.id] = rooms.userSays(text, to: drafts.to[room.id], room: room.id)
-        if drafts.error[room.id] == nil { drafts.text[room.id] = "" }
+        drafts.error[room.id] = rooms.userSays(text, to: drafts.to[room.id], room: room.id, replyTo: drafts.reply[room.id])
+        if drafts.error[room.id] == nil { drafts.text[room.id] = ""; drafts.reply[room.id] = nil }
     }
 }
 

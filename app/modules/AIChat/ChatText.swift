@@ -46,9 +46,10 @@ enum ChatText {
     // Full transcript, without summarizing or dropping earlier turns.
     static func transcript(_ turns: [ChatTurn]) -> String {
         turns.map { turn in
+            let input = turn.replyTo?.prompt(turn.question) ?? turn.question
             // Plain chat: the message, then each reply under the name of the AI that wrote it.
             if turn.mode == 0 && turn.modeVersion == 2 {
-                var parts = ["[User]\n" + turn.question]
+                var parts = ["[User]\n" + input]
                 parts += (turn.followUps ?? []).map { "[User, while it answered]\n" + $0 }
                 if let images = turn.images, !images.isEmpty { parts.append("[Images: " + images.map { $0.id.uuidString }.joined(separator: ", ") + "]") }
                 // Views summed up (Route.swift, OpinionDigest): the summary stands for every answer, which saves the next AIs' tokens.
@@ -66,7 +67,7 @@ enum ChatText {
             if let raw = turn.sessionTranscript {
                 return raw + (turn.final.map { "\n\n[최종 답]\n" + $0 } ?? "")
             }
-            var parts = ["[사용자]\n" + turn.question]
+            var parts = ["[사용자]\n" + input]
             if let images = turn.images, !images.isEmpty { parts.append("[Images: " + images.map { $0.id.uuidString }.joined(separator: ", ") + "]") }
             parts += turn.entries.filter { !$0.failed }.map {
                 ($0.focus.map { "[Moderator focus]\n" + $0 + "\n" } ?? "") + "[" + $0.speaker + "]\n" + $0.text

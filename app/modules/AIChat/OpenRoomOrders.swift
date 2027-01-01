@@ -44,6 +44,8 @@ struct RoomOrder: Codable, Equatable, Identifiable {
     var after: [Int] = []
     var state = State.waiting
     var runs: [Run] = []
+    var originRefs: [UUID]?
+    var replyTo: AnswerReply?
     var batch: UUID?              // the coordinator's answer that sent it: those sent together wake it once
     var told = false              // the coordinator read its result (or need not)
     var at = Date()

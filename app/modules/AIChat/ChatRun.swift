@@ -138,6 +138,8 @@ struct AnswerRun {
 
     func run(_ context: TurnContext, question: String, history: [ChatTurn], rules: String,
              cancellation: DebateCancellation, worker: any AnswerHost, openMeeting: () -> UUID?) {
+        // Inject the reference only after slash commands, mentions and route selection.
+        let input = context.replyTo?.prompt(question) ?? question
         let team = plan.team, project = plan.project
         let debateLeader = !team.isEmpty && !team.contains(where: { $0.provider == config.leader }) ? team[0].provider : config.leader
         // Only work that may write takes the repository lock, once its route is known: meetings, opinions and
@@ -155,7 +157,7 @@ struct AnswerRun {
         switch choice {
         case .meeting:
             MeetingRun(team: plan.meetingTeam, room: meetingID, id: id, index: index)
-                .run(context, question: question, history: history, rules: rules, host: worker)
+                .run(context, question: input, history: history, rules: rules, host: worker)
         case .opinion:
             // Two or more picked with @ in a project chat: each gives an opinion, read only. "Run as work" sends it again without the @.
             let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
@@ -166,7 +168,7 @@ struct AnswerRun {
             turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
             SoloRun(config: config, mentions: plan.sorting.opinionMembers, id: id, index: index,
                     extra: coordinator ? extra : Route.opinionNote(project: binding.project?.root ?? "", alone: false), peer: ([], turn.workspace ?? binding))
-                .run(turn, question: question, history: history, rules: rules, solo: worker)
+                .run(turn, question: input, history: history, rules: rules, solo: worker)
         case .sorted:
             let options = plan.sorting
             var judged = forced ?? (options.autoViews ? .all : .one), by: String? = options.autoViews ? L("규칙", "rule") : nil, waited = false
@@ -186,7 +188,7 @@ struct AnswerRun {
             guard case .route(let sorted) = Discussion.meetingOrRoute(judged, forced: forced, canMeet: !plan.meetingTeam.isEmpty) else {
                 guard let room = openMeeting() else { return worker.finish(context, id, index) }
                 return MeetingRun(team: plan.meetingTeam, room: room, id: id, index: index, by: by)
-                    .run(context, question: question, history: history, rules: rules, host: worker)
+                    .run(context, question: input, history: history, rules: rules, host: worker)
             }
             if sorted == .work && seat {
                 do {
@@ -203,7 +205,7 @@ struct AnswerRun {
                     return BusyPlanRun(config: config, holder: holder, note: Discussion.routeNote(.work, by: by, names: lead.map(name), forced: forced != nil),
                                        planned: by == L("규칙", "rule") || (forced == .work && history.last?.question == question),
                                        answering: lead, id: id, index: index)
-                        .run(context, question: question, history: history, rules: rules, host: worker)
+                        .run(context, question: input, history: history, rules: rules, host: worker)
                 } catch { return worker.finish(context, id, index, error: error.localizedDescription) }
             }
             // Who answers (sortedPlan); after members dropped out (none of them standing), whoever answers this chat now.
@@ -233,12 +235,12 @@ struct AnswerRun {
                 SoloRun(config: config, mentions: mentions,
                         id: id, index: index, extra: coordinator ? extra : Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1),
                         peer: ([], turn.workspace ?? binding))
-                    .run(turn, question: question, history: history, rules: rules, solo: worker)
+                    .run(turn, question: input, history: history, rules: rules, solo: worker)
             } else {
                 SoloRun(config: config, mentions: options.doers, pickedBy: plan.pickedBy, reviewers: options.checkers,
                         id: id, index: index, extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra,
                         peer: (options.checkers, binding))
-                    .run(context, question: question, history: history, rules: rules, solo: worker)
+                    .run(context, question: input, history: history, rules: rules, solo: worker)
             }
         case .solo:
             var waited = false
@@ -250,7 +252,7 @@ struct AnswerRun {
                 let name = { (accountID: String) in worker.model.accounts.first { $0.id == accountID }.map(worker.label) ?? accountID }
                 return BusyPlanRun(config: config, holder: holder, note: plan.localNote ?? Discussion.routeNote(.work, by: nil, names: plan.called.prefix(1).map(name), forced: true),
                                    planned: false, answering: Array(plan.called.prefix(1)), id: id, index: index)
-                    .run(context, question: question, history: history, rules: rules, host: worker)
+                    .run(context, question: input, history: history, rules: rules, host: worker)
             } catch { return worker.finish(context, id, index, error: error.localizedDescription) }
             // ask_ai during the answer (Peer.swift); with reviewers (a project chat with two or more members, or none checked) also
             // a review of what changed, and the lead fixes what is right.
@@ -258,16 +260,16 @@ struct AnswerRun {
             if let localNote = plan.localNote { worker.changeTurn(id, index, save: true) { $0.route = RouteChoice.work.route; $0.routeNote = localNote } }
             SoloRun(config: config, mentions: plan.called, pickedBy: plan.pickedBy, reviewers: plan.reviewers,
                     id: id, index: index, extra: (waited ? Route.waitedNote : "") + extra, peer: (plan.reviewers, binding))
-                .run(context, question: question, history: history, rules: rules, solo: worker)
+                .run(context, question: input, history: history, rules: rules, solo: worker)
         case .vote:
             VoteRun(team: team, leader: team.first { $0.id == config.leaderAccountID } ?? team.first { $0.provider == config.leader } ?? team[0],
-                    id: id, index: index).run(context, question: question, history: history, rules: rules, host: worker)
+                    id: id, index: index).run(context, question: input, history: history, rules: rules, host: worker)
         case .collaboration:
             CollaborationRun(team: team, leader: config.leaderAccountID, fallbackLeader: config.leader, id: id, index: index)
-                .run(context, question: question, history: history, rules: rules, host: worker)
+                .run(context, question: input, history: history, rules: rules, host: worker)
         case .debate:
             DebateRun(team: team, leader: debateLeader, perAI: perAI, id: id, index: index)
-                .run(context, question: question, history: history, rules: rules, host: worker)
+                .run(context, question: input, history: history, rules: rules, host: worker)
         }
     }
 }

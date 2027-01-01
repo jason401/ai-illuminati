@@ -63,9 +63,14 @@ extension ChatView {
                                      accountLabels: accountLabels, chatFolder: chatFolder, language: AppLanguage.current,
                                      askedTime: turn.askedAt.map { ChatTime.stamp($0) },
                                      answeredTime: (turn.answeredAt ?? (last && turn.askedAt == nil && turn.final != nil ? conversation.updatedAt : nil)).map { ChatTime.stamp($0) },
+                                     wakeDetails: turn.isWake ? turn.wakeDetails(in: conversation.turns) : [],
+                                     quote: turn.replyTo.map { discussion.line($0, in: conversation) },
+                                     questions: turn.questions(in: conversation.turns),
+                                     flash: discussion.navigation.replyTarget?.turn == turn.id ? discussion.navigation.replyTarget?.key : nil,
                                      last: last, diffTurns: turn.backupPath == nil ? [] : discussion.navigation.turnDiffs,
                                      highlight: found.contains(turn.id) ? discussion.findHighlight(turn: turn.id) : FindHighlight())
                                 .equatable()
+                                .environment(\.replyHighlight, discussion.navigation.replyTarget?.key)
                         }
                         .id(turn.id)
                     }
@@ -100,7 +105,13 @@ extension ChatView {
         // instead of keeping the last chat's offset and landing in empty space.
         .onAppear { openAtLatestTurn(proxy) }
         .overlay(alignment: .bottom) {
-            if discussion.navigation.awayFromBottom {
+            if let back = discussion.navigation.replyBack {
+                Button(back.composing ? L("작성으로 돌아가기", "Back to composing") : L("답장으로 돌아가기", "Back to reply")) {
+                    discussion.navigation.replyBack = nil
+                    discussion.locate(back)
+                }
+                .buttonStyle(.borderedProminent).padding(.bottom, 10)
+            } else if discussion.navigation.awayFromBottom {
                 Button(action: { withAnimation { proxy.scrollTo(ChatViewSize.bottomID, anchor: .bottom) } }) {
                     Image(systemName: "arrow.down")
                         .font(.system(size: 13, weight: .semibold))
@@ -121,7 +132,7 @@ extension ChatView {
         // to a turn it knew only by estimate could stop in empty space until the next scroll.
         .onChange(of: discussion.navigation.jumpCount) { _ in scrollToJump(proxy) }
         .onChange(of: discussion.current.turns.count) { _ in
-            guard let last = discussion.current.turns.last?.id else { return }
+            guard discussion.navigation.replyBack == nil, let last = discussion.current.turns.last?.id else { return }
             proxy.scrollTo(last, anchor: .top)
             DispatchQueue.main.async { if discussion.current.turns.last?.id == last { proxy.scrollTo(last, anchor: .top) } }
         }
@@ -167,7 +178,12 @@ extension ChatView {
         let chat = discussion.currentID
         for delay in [0.0, 0.05, 0.2] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                if discussion.currentID == chat, discussion.navigation.jumpTurn == target { proxy.scrollTo(target, anchor: .top) }
+                if discussion.currentID == chat, discussion.navigation.jumpTurn == target {
+                    if delay > 0, let location = discussion.navigation.replyTarget, location.turn == target {
+                        if location.composing { proxy.scrollTo(ChatViewSize.bottomID, anchor: .bottom) }
+                        else { proxy.scrollTo(location.key, anchor: .center) }
+                    } else { proxy.scrollTo(target, anchor: .top) }
+                }
             }
         }
         // Earlier pages load only after the user scrolls up from here.

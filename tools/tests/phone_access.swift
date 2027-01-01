@@ -221,9 +221,9 @@ private func testRemoteReconcile(_ chat: Discussion, call: (String, String, [Str
            "phone coordinator: a step merged by hand is done from the phone's read alone, one not on main stays in review: \(after)")
 }
 
-// Coordinator open orders and read-only blank rooms on the phone (RemoteChats.chat "orders", RemoteChats.list "subtitle",
+// Coordinator open orders and blank rooms on the phone (RemoteChats.chat "orders", RemoteChats.list "subtitle",
 // RemoteChats.openRoom, RemoteOrders.swift): API JSON shape, subtitle, empty/truncated/unknown room API checks, collapsed bar,
-// scrollable ~60vh orders sheet, tapping an order row -> read-only Markdown room sheet (newest at bottom, polling refresh,
+// scrollable ~60vh orders sheet, tapping an order row -> Markdown room sheet (newest at bottom, polling refresh,
 // no writing / no stop buttons), iPhone 15 Pro width.
 private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: String,
                               call: (String, String, [String: Any]?) -> (Int, [String: Any])) {
@@ -350,6 +350,11 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     let exactPost = r9Posts[r9Posts.count - 3]
     let cutPost = r9Posts[r9Posts.count - 2]
     let mdPost = r9Posts[r9Posts.count - 1]
+    let full = RemoteChats.openRoom(chat, coordinator: coordinator.id, room: "R9", postID: 25)?["posts"] as? [Row]
+    expect(full?.count == 1 && full?.first?["text"] as? String == longText, "fetch one full room post for a reply jump")
+    let roomRef = mdPost["answer"] as? [String: String] ?? [:]
+    let wrongRoom = call("POST", roomPath + r14.id.uuidString + "/send", ["text": "check", "to": "", "replyTo": roomRef])
+    expect(!roomRef.isEmpty && wrongRoom.0 == 409, "a quote in a different room is refused")
     let cutText = cutPost["text"] as? String ?? ""
     expect(exactPost["more"] == nil && (exactPost["text"] as? String)?.count == RemoteChats.openRoomPostLimit,
            "phone room: post at exact limit is not truncated")
@@ -472,7 +477,7 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
         draw(refreshedData);
         const keptScroll = $('sheetBody').querySelector('.osheet .olist').scrollTop === 60;
 
-        // Tapping an order row opens the read-only Markdown room sheet for R9, newest at bottom, no writing or stop controls.
+        // Tapping an order row opens the Markdown room sheet for R9, newest at bottom, a text composer without stop or approval controls.
         draw(sixData);
         const r9Row = $('sheetBody').querySelector('button.orow[data-open-room="R9"]');
         r9Row.click();
@@ -489,7 +494,8 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
           && rlist.scrollHeight > rlist.clientHeight
           && Math.abs((rlist.scrollHeight - rlist.clientHeight) - rlist.scrollTop) < 4
           && rlist.scrollWidth <= rlist.clientWidth && sheet.scrollWidth <= sheet.clientWidth;
-        const readOnlyOnly = !rsheet.querySelector('textarea, input, #stepStop, [data-stop], .allow, .deny');
+        const roomComposer = !!rsheet.querySelector('.rinput textarea') && !!rsheet.querySelector('.rinput select') &&
+          !!lastPost.querySelector('.replyStart') && !rsheet.querySelector('#stepStop, [data-stop], .allow, .deny');
 
         // Polling cycle (loadChat) refreshes the open room sheet and brings in the new post at the bottom.
         await loadChat();
@@ -533,12 +539,12 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
 
         window.webkit.messageHandlers.testPage.postMessage([
           listSub, hiddenForRegular, barShown, sheetOk && deletedNonTappable, capped, keptScroll,
-          roomOpened, readOnlyOnly, pollRefreshed, backToOrders && emptyRoomOk, errRoomOk, closedRoom && closedOnEmpty, switched && catsOnly
+          roomOpened, roomComposer, pollRefreshed, backToOrders && emptyRoomOk, errRoomOk, closedRoom && closedOnEmpty, switched && catsOnly
         ]);
         })();
         """, width: 393, height: 852)
     expect(results == Array(repeating: true, count: 13),
-           "phone orders/room page: list subtitle, hidden, bar, rows, 60vh scroll, keep scroll, room md+bottom, read-only, poll refresh, back+empty, 404 error, close, project switch: \(String(describing: results))")
+           "phone orders/room page: list subtitle, hidden, bar, rows, 60vh scroll, keep scroll, room md+bottom, composer, poll refresh, back+empty, 404 error, close, project switch: \(String(describing: results))")
 }
 
 private func testRemoteComposerKeys(_ html: String) {
@@ -575,6 +581,11 @@ private func testRemoteDigest(_ chat: Discussion, _ room: UUID, _ html: String) 
         return RemoteChats.chat(chat, room, opened: false)?["turns"] as? [[String: Any]] ?? []
     }
     let plain = snapshot()
+    let ref = plain.last?["answer"] as? [String: String]
+    expect(ref?["key"] == turn.id.uuidString + "." + turn.moreAnswers![1].id.uuidString && plain[2]["answer"] == nil,
+           "phone targets completed answers by stable entry ID, never failed rows")
+    var forged = ref ?? [:]; forged["selection"] = "not in the answer"
+    expect(RemoteChats.send(chat, room: room, text: "ask", photos: [], replyTo: forged) != nil, "reject fabricated phone selection")
     expect(plain.count == 4 && plain.allSatisfy { $0["digest"] == nil }, "phone: no digest keeps separate answers")
     turn.digest = "**Summary**"; turn.digestBy = "Claude"; turn.digestModel = "Writer"
     turn.digestStances = ["Claude": "Yes <ok>", "Other": "No"]
@@ -612,6 +623,8 @@ private func testRemoteDigest(_ chat: Discussion, _ room: UUID, _ html: String) 
           && panel.querySelector('.opinionQuestion')?.textContent.includes('Which one?');
         panel.querySelector('[data-answer-tab="0"]')?.click();
         const switched = panel.querySelector('.md b')?.textContent === 'First';
+        const selected = panel.querySelector('.turn')._answer;
+        const exactTarget = selected?.key === plainRows[3].answer.key && !!panel.querySelector('.replyStart');
         digestRows[1].answers[2].text += ' More text.'.repeat(1000);
         drawRows(digestRows);
         $('sheet').scrollTop = 120;
@@ -621,7 +634,7 @@ private func testRemoteDigest(_ chat: Discussion, _ room: UUID, _ html: String) 
         panel.querySelector('[data-answer-tab="2"]')?.click();
         const failedReply = panel.querySelector('.error')?.textContent === 'Unavailable';
         panel.querySelector('.opinionClose')?.click();
-        window.webkit.messageHandlers.testPage.postMessage([flat, summary, labels, !!answerOpened, switched, failedReply, !sheetOpen, refreshed]);
+        window.webkit.messageHandlers.testPage.postMessage([flat, summary, labels, !!answerOpened, switched && exactTarget, failedReply, !sheetOpen, refreshed]);
         """)
     expect(results == Array(repeating: true, count: 8), "phone: flat → summary, chips, answer sheet, tabs, failure, close, stance refresh: \(String(describing: results))")
 }
@@ -940,7 +953,7 @@ func testPhoneServer() {
     model.accounts.removeLast()
     if let at = chat.conversations.firstIndex(where: { $0.id == room }), chat.conversation(room).turns.count > 1 { chat.conversations[at].turns.removeLast() }
     let page = String(decoding: RemotePage.html(), as: UTF8.self)
-    expect(page.contains("id=\"picker\"") && page.contains("function menuFind()") && page.contains("setPicks(data)") && page.contains("{ text, images, mentions }")
+    expect(page.contains("id=\"picker\"") && page.contains("function menuFind()") && page.contains("setPicks(data)") && page.contains("{ text, images, mentions, replyTo:replyPayload(ref) }")
            && page.contains("function loadComposer(key, refreshModels)"), "phone page: the @ and / lists above the message box, picks sent with the message")
     // "/draw": the Mac's parser reads the phone's line (a phone dash counts as "--"), the panel and the line under a picture.
     let check = call("POST", "/api/draw/check", ["text": "/draw 16:9 a cat —steps 80", "room": room.uuidString])

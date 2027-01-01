@@ -126,6 +126,7 @@ struct BusyChoiceCard: View {
 }
 
 struct ParallelAnswers: View {
+    var discussion: Discussion? = nil
     let turn: ChatTurn
     let order: [String]
     let highlight: FindHighlight
@@ -186,11 +187,12 @@ struct ParallelAnswers: View {
     }
 
     private func content(_ column: Column) -> some View {
-        AnswerColumnView(turn: turn, column: column, highlight: highlight, answeredTime: answeredTime, reload: reload)
+        AnswerColumnView(discussion: discussion, turn: turn, column: column, highlight: highlight, answeredTime: answeredTime, reload: reload)
     }
 }
 
 struct AnswerColumnView: View {
+    var discussion: Discussion? = nil
     let turn: ChatTurn
     let column: ChatTurn.Column
     let highlight: FindHighlight
@@ -220,6 +222,7 @@ struct AnswerColumnView: View {
                     HStack(spacing: 6) {
                         CopyButton(text: text, key: "answer-\(turn.id)-\(column.id)")
                         if let answeredTime { Text(answeredTime).font(.system(size: 11)).foregroundColor(.secondary) }
+                        ReplyButton()
                         if let stats = column.stats { TurnView.statsText(stats) }
                     }
                 }
@@ -228,6 +231,7 @@ struct AnswerColumnView: View {
                     .font(.system(size: 13)).foregroundColor(.secondary)
             }
         }
+        .replyable(turn, column.final ? "final" : column.entryID?.uuidString ?? "", discussion)
     }
 }
 
@@ -244,6 +248,12 @@ struct DigestedAnswers: View {
     let highlight: FindHighlight
     let answeredTime: String?
     @StateObject private var fold = DigestFold()
+
+    private func revealQuotedAnswer() {
+        guard let target = discussion.navigation.replyTarget, target.turn == turn.id,
+              !target.key.hasSuffix(".digest"), !target.key.hasSuffix(".q") else { return }
+        fold.open = true
+    }
 
     var body: some View {
         let words = highlight.words.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -265,13 +275,17 @@ struct DigestedAnswers: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 HStack(spacing: 6) {
+                    ReplyButton()
                     CopyButton(text: digest, key: "digest-\(turn.id)")
                     if let answeredTime { Text(answeredTime).font(.system(size: 11)).foregroundColor(.secondary) }
                 }
             }
+            .replyable(turn, "digest", discussion)
             DigestChips(turn: turn, order: order, discussion: discussion, open: open, matching: Set(matches.answers.compactMap(\.speaker)))
+                .onAppear { revealQuotedAnswer() }
+                .onChange(of: discussion.navigation.replyTarget) { _ in revealQuotedAnswer() }
             if open.wrappedValue {
-                ParallelAnswers(turn: turn, order: order, highlight: highlight, answeredTime: answeredTime, reload: discussion.pictureReload(turn.id))
+                ParallelAnswers(discussion: discussion, turn: turn, order: order, highlight: highlight, answeredTime: answeredTime, reload: discussion.pictureReload(turn.id))
             }
         }
     }

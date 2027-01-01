@@ -14,6 +14,8 @@ public struct RoomPost: Codable, Equatable, Identifiable {
     public var order: Int?        // the order it gives or answers
     public var to: String?        // who an order or a word goes to
     public var seat: UUID?        // the hidden chat with the work behind an answer
+    public var replyTo: Int?     // earlier answer in this append-only log
+    public var excerpt: String?
     public var failed: Bool?
     public init(id: Int = 0, at: Date = Date(), kind: Kind, by: String, account: String? = nil, text: String, order: Int? = nil,
                 to: String? = nil, seat: UUID? = nil, failed: Bool? = nil) {

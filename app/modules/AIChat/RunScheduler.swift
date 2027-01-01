@@ -20,7 +20,7 @@ protocol RunSchedulerHost: RunHost {
     func workerCopy(room: UUID) -> Discussion
     func prepare(_ message: QueuedMessage, room: UUID, forced: Bool) -> PendingInputs.Ready
     func sendToTodo(_ ready: PendingInputs.Ready, room: UUID) -> Discussion.TodoSend
-    func startTurn(room id: UUID, question: String, mentioned: [String], images: [ChatImage], forced: RouteChoice?, extra: String) -> String?
+    func startMessage(room id: UUID, question: String, mentioned: [String], images: [ChatImage], forced: RouteChoice?, extra: String, replyTo: AnswerReply?, wake: Bool) -> String?
     func selectImageLeader(room: UUID)
     // A run ended: the goal, hidden meetings, unread mark, splits and job wakes (each where it lives now).
     var goals: GoalScheduler { get }   // the chats' goals (GoalScheduler.swift)
@@ -173,6 +173,10 @@ final class RunScheduler {
     // else at the end of the queue.
     func enqueue(_ message: QueuedMessage, room: UUID) {
         guard let host else { return }
+        if message.replyTo != nil || host.conversation(room).queued?.contains(where: { $0.replyTo != nil }) == true {
+            host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [message] }
+            return
+        }
         // Every CLI gets a fresh brief. Queue first so cancellation cannot lose the message. An explicit
         // Stop already in progress must still hold the queue and stop the orders.
         if CoordinatorCenter.openRooms, host.conversation(room).coordinatorOf != nil {
@@ -223,11 +227,11 @@ final class RunScheduler {
         // Pictures added while answering could not switch the leader then (addImage).
         if batch.contains(where: { !$0.images.isEmpty }) { host.selectImageLeader(room: room) }
         var note: String?
-        switch host.sendToTodo(.init(question: merged, mentioned: batch[0].mentioned, picked: batch[0].picked, images: batch.flatMap(\.images)), room: room) {
+        switch host.sendToTodo(.init(question: merged, mentioned: batch[0].mentioned, picked: batch[0].picked, images: batch.flatMap(\.images), replyTo: batch[0].replyTo), room: room) {
         case .failed(let reason): return reason
         case .sent(let why): note = why
         case .notTodo:
-            if let reason = host.startTurn(room: room, question: merged, mentioned: batch[0].mentioned, images: batch.flatMap(\.images), forced: batch[0].picked, extra: "") { return reason }
+            if let reason = host.startMessage(room: room, question: merged, mentioned: batch[0].mentioned, images: batch.flatMap(\.images), forced: batch[0].picked, extra: "", replyTo: batch[0].replyTo, wake: false) { return reason }
         }
         host.change(room, save: true) { c in
             c.queued = (c.queued ?? []).filter { !sent.contains($0.id) }

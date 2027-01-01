@@ -30,6 +30,8 @@ final class ChatNavigation: ObservableObject {
     @Published var findFocus = 0
     var findFresh = true
     var findSpeaker: String?
+    @Published var replyBack: ReplyLocation?
+    @Published var replyTarget: ReplyLocation?
     @Published var jumpTurn: UUID?
     @Published var jumpCount = 0
 
@@ -113,7 +115,7 @@ final class ChatNavigation: ObservableObject {
     // Coming back to a chat (or reopening the window) starts again from its latest turns.
     func showLatestTurns() {
         shownTurns = Self.turnPage; reachedBottom = false; loadingEarlier = false; earlierRowInView = false
-        jumpTurn = nil
+        jumpTurn = nil; replyBack = nil; replyTarget = nil
         transcriptGeneration += 1
     }
 

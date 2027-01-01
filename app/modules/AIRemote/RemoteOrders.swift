@@ -3,7 +3,7 @@ import AILocalization
 
 // A coordinator chat's open orders on the phone page, matching the Mac dock (OrderDockRows / OpenRoomDock):
 // a collapsed one-line bar above the message box ("지시 6 · 실행 2 · 대기 4 ▾"), opening a scrollable bottom sheet
-// capped at ~60% of the viewport height. Tapping an order row opens a read-only sheet with that blank room's posts
+// capped at ~60% of the viewport height. Tapping an order row opens a sheet with that blank room's posts
 // rendered through the page's existing Markdown renderer, newest at the bottom, refreshed on the chat's polling cycle.
 // Injected into RemotePage's template alongside RemoteGoal; RemotePage calls ordersFrom(data) in renderChat
 // (null when leaving a chat), roomReset() when the sheet closes, and loadOpenRoom() on each chat poll.
@@ -19,7 +19,8 @@ enum RemoteOrders {
             "minutes": L("{m}분", "{m} min"),
             "backOrders": L("지시", "Orders"),
             "close": L("닫기", "Close"),
-            "readOnly": L("읽기 전용", "Read only"),
+            "coordinator": L("코디네이터", "Coordinator"),
+            "direct": L("바로 지시 · ", "Direct order · "),
             "working": L("{who} 작업 중", "{who} working"),
             "emptyRoom": L("아직 글이 없어요.", "No posts yet."),
             "loadingRoom": L("불러오는 중…", "Loading…"),
@@ -66,6 +67,10 @@ enum RemoteOrders {
     .rsheet .rbtn { flex:none; border:0; background:none; color:var(--accent); font-size:15px; padding:4px 4px; min-height:34px; cursor:pointer; }
     .rsheet .rbtn:active { opacity:.6; }
     .rsheet .rsub { display:flex; align-items:center; gap:6px; margin-top:3px; font-size:12px; color:var(--dim); overflow-wrap:anywhere; word-break:keep-all; }
+    .rinput {border-top:1px solid var(--fill);padding-top:6px}
+    .rinput textarea {display:block;box-sizing:border-box;width:100%;background:var(--fill);border:0;color:var(--text);font:inherit;border-radius:12px;padding:8px;resize:none}
+    .rinput select {max-width:70%;font:inherit;color:var(--text);background:var(--box)}
+    .rinput form {display:flex;align-items:center;justify-content:space-between}
     .rsheet .rlist { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-y:contain; padding:10px 0 4px; }
     .rsheet .rnote { color:var(--dim); text-align:center; padding:28px 12px; font-size:14px; line-height:1.5; }
     .rsheet .rnote.rerr { color:var(--red); }
@@ -85,7 +90,7 @@ enum RemoteOrders {
     """
 
     static let script = #"""
-    // Coordinator open orders and read-only blank room sheet (RemoteOrders.swift).
+    // Coordinator open orders and blank room sheet (RemoteOrders.swift).
     const ORDER_S = __ORDER_STRINGS__;
     let ordersNow = [], ordersSig = '', roomOpen = null, roomSig = '', roomReq = 0;
     function roomReset() { roomOpen = null; roomSig = ''; roomReq++; }
@@ -164,7 +169,7 @@ enum RemoteOrders {
       $('sheet').scrollTop = 0;
       sheetShow(true);
     }
-    // Read-only blank room sheet: posts rendered as Markdown, newest at bottom, refreshed on loadChat()'s poll cycle.
+    // Blank room sheet: posts rendered as Markdown, newest at bottom, refreshed on loadChat()'s poll cycle.
     function roomPostHtml(p) {
       const box = p.kind === 'order' || p.kind === 'tell' || p.kind === 'user';
       const tag = p.order != null ? (p.kind === 'order' ? ORDER_S.orderTag.replace('{n}', p.order) : '#' + p.order) : '';
@@ -176,10 +181,80 @@ enum RemoteOrders {
         (tag ? '<span>' + esc(tag) + '</span>' : '') +
         (p.failed ? '<span class="rfail">' + esc(ORDER_S.failed) + '</span>' : '') +
         (p.time ? '<span class="rtime">' + esc(p.time) + '</span>' : '') +
-        '</div>' +
-        '<div class="md">' + markdown(p.text || '') + '</div>' +
-        (p.more ? '<div class="rmore">' + esc(ORDER_S.postMore) + '</div>' : '') +
+        '</div>' + quoteHTML(p.quotes) +
+        '<div class="md">' + markdown(p.text || '') + '</div>' + replyButton(p.answer) +
+        (p.more ? '<button class="rmore">' + esc(ORDER_S.postMore) + '</button>' : '') +
         '</div>';
+    }
+    const roomDrafts = new Map();
+    function roomReply(ref) {
+      if (!roomOpen?.draft) return;
+      roomOpen.draft.ref = ref;
+      const box = $('sheetBody').querySelector('.rinput');
+      box.querySelector('.rquote').innerHTML = ref ? barHTML(ref, ref.key.split('.')[1]) : '';
+      box.querySelector('textarea').focus();
+    }
+    function roomInput(data, box) {
+      const target = roomOpen, id = data.id;
+      if (target.draft) return;
+      target.id = id;
+      const draft = target.draft = roomDrafts.get(id) || {text:'',to:''};
+      roomDrafts.set(id, draft);
+      const input = document.createElement('div'); input.className = 'rinput';
+      input.innerHTML = '<div class="rquote">' + (draft.ref ? barHTML(draft.ref, draft.ref.key.split('.')[1]) : '') +
+        '</div><textarea rows="1" maxlength="20000" placeholder="' + esc(S.message) + '"></textarea>' +
+        '<form><select><option value="">' + esc(ORDER_S.coordinator) + '</option>' +
+        (data.recipients || []).map(r => '<option value="' + esc(r.id) + '">' + esc(ORDER_S.direct + r.name) + '</option>').join('') +
+        '</select><button class="rbtn" type="submit">' + esc(S.send) + '</button></form>';
+      box.append(input);
+      const text = input.querySelector('textarea'), to = input.querySelector('select'), send = input.querySelector('button[type=submit]');
+      text.value = draft.text; to.value = draft.to;
+      text.oninput = () => draft.text = text.value;
+      to.onchange = () => draft.to = to.value;
+      input.querySelector('form').onsubmit = async e => {
+        e.preventDefault();
+        const value = draft.text, ref = draft.ref;
+        if (!value.trim() || draft.busy || target !== roomOpen || chatId !== target.chat || to.selectedIndex < 0) return;
+        send.disabled = draft.busy = true;
+        try {
+          await api('/api/chat/' + encodeURIComponent(target.chat) + '/room/' + encodeURIComponent(id) + '/send',
+                    {text:value, to:draft.to, replyTo:replyPayload(ref)});
+          if (draft.text === value) draft.text = '';
+          if (draft.ref === ref) draft.ref = null;
+          if (roomOpen?.draft === draft) {
+            $('sheetBody').querySelector('.rinput textarea').value = draft.text;
+            roomReply(draft.ref); loadOpenRoom(true);
+          }
+        } catch (err) { alert(err.message); }
+        finally { send.disabled = draft.busy = false; }
+      };
+    }
+    function bindPosts(list, posts) {
+      list.querySelectorAll('.rpost').forEach(el => {
+        const p = posts.find(p => String(p.id) === el.dataset.postId);
+        if (p) { el._answer = p.answer; el._text = p.text; }
+      });
+    }
+    async function visitPost(id) {
+      const target = roomOpen, list = $('sheetBody').querySelector('.rlist');
+      if (!target || !list) return;
+      let el = [...list.querySelectorAll('.rpost')].find(e => e.dataset.postId === id);
+      const top = list.scrollTop;
+      if (!el || el.querySelector('.rmore')) {
+        try {
+          const data = await api('/api/chat/' + encodeURIComponent(target.chat) + '/room/' + encodeURIComponent(target.id) + '?post=' + encodeURIComponent(id));
+          if (roomOpen !== target || !data.posts.length) return;
+          target.full = data.posts[0]; roomSig = '';
+          if (el) el.outerHTML = roomPostHtml(target.full); else list.insertAdjacentHTML('afterbegin', roomPostHtml(target.full));
+          bindPosts(list, data.posts);
+          el = [...list.querySelectorAll('.rpost')].find(e => e.dataset.postId === id);
+        } catch (error) { alert(error.message); return; }
+      }
+      const b = document.createElement('button'); b.className = 'rbtn replyReturn'; b.textContent = S.replyBack;
+      list.parentNode.querySelector('.replyReturn')?.remove();
+      list.after(b);
+      b.onclick = () => { b.remove(); list.scrollTop = top + (target.addedHeight || 0); };
+      flashReply(el);
     }
     function openRoomSheet(roomKey, fallbackTitle) {
       if (!chatId || !roomKey) return;
@@ -190,7 +265,7 @@ enum RemoteOrders {
       $('sheetBody').innerHTML = '<div class="rsheet" data-room="' + esc(roomKey) + '">' +
         '<div class="rhead"><div class="rbar">' + back + '<h3 class="rtitle">' + esc(roomOpen.title) + '</h3>' +
         '<button type="button" class="rbtn" data-room-close="1">' + esc(ORDER_S.close) + '</button></div>' +
-        '<div class="rsub">' + esc(ORDER_S.readOnly) + '</div></div>' +
+        '<div class="rsub"></div></div>' +
         '<div class="rlist"><div class="rnote">' + esc(ORDER_S.loadingRoom) + '</div></div></div>';
       $('sheet').scrollTop = 0;
       sheetShow(true);
@@ -199,6 +274,7 @@ enum RemoteOrders {
     function renderOpenRoom(data, first) {
       const box = $('sheetBody').querySelector('.rsheet');
       if (!sheetOpen || !roomOpen || !box) return;
+      roomInput(data, box);
       const sig = stable(data);
       if (!first && sig === roomSig) return;
       const list = box.querySelector('.rlist');
@@ -210,15 +286,19 @@ enum RemoteOrders {
       if (title) title.textContent = data.name || data.title || roomOpen.title;
       if (sub) {
         const workText = working.length ? ORDER_S.working.replace('{who}', working.join(', ')) : '';
-        sub.innerHTML = (workText ? '<span class="spin" aria-hidden="true"></span><span>' + esc(workText + ' · ' + ORDER_S.readOnly) + '</span>' : esc(ORDER_S.readOnly));
+        sub.innerHTML = (workText ? '<span class="spin" aria-hidden="true"></span><span>' + esc(workText) + '</span>' : '');
       }
-      const posts = Array.isArray(data.posts) ? data.posts : [];
+      const posts = Array.isArray(data.posts) ? data.posts.slice() : [];
+      if (roomOpen.full) {
+        const i = posts.findIndex(p => p.id === roomOpen.full.id);
+        if (i < 0) posts.unshift(roomOpen.full); else posts[i] = roomOpen.full;
+      }
       let html = '';
       if (data.omitted > 0) html += '<div class="romit">' + esc(ORDER_S.omitted.replace('{n}', data.omitted)) + '</div>';
       if (posts.length) html += posts.map(roomPostHtml).join('');
       else html += '<div class="rnote">' + esc(ORDER_S.emptyRoom) + '</div>';
       if (working.length) html += '<div class="rwork"><span class="spin" aria-hidden="true"></span><span>' + esc(ORDER_S.working.replace('{who}', working.join(', '))) + '</span></div>';
-      list.innerHTML = html;
+      list.innerHTML = html; bindPosts(list, posts);
       list.scrollTop = atEnd ? list.scrollHeight : prevTop;
     }
     function renderOpenRoomError(msg) {
@@ -240,6 +320,7 @@ enum RemoteOrders {
       });
     }
     $('sheet').addEventListener('click', e => {
+      if (e.target.closest('.rmore')) { visitPost(e.target.closest('.rpost').dataset.postId); return; }
       const row = e.target.closest('button.orow[data-open-room]');
       if (row) { e.preventDefault(); openRoomSheet(row.dataset.openRoom, row.dataset.roomTitle); return; }
       if (e.target.closest('[data-room-back]')) { e.preventDefault(); if (ordersNow.length) ordersSheet(); else sheetShow(false); return; }

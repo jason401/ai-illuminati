@@ -205,6 +205,8 @@ final class OpenRooms: ObservableObject {
     // MARK: Orders
 
     struct Ask {
+        var originRefs: [UUID]?
+        var replyTo: AnswerReply?
         var to: [String] = [], except: [String] = [], model: String?, effort: String?
         var text = "", place = RoomOrder.Place.main, see = RoomOrder.See.all, rounds = 1, after: [Int] = []
     }
@@ -229,11 +231,19 @@ final class OpenRooms: ObservableObject {
         if case .of(let n) = ask.place, book.order(n) == nil { throw MaterialReader.error("No order #\(n) whose folder to use.") }
         var order = RoomOrder(id: id, room: room, coordinator: coordinator, text: text, slots: slots)
         order.byUser = byUser; order.told = byUser || byApp; order.except = except; order.effort = ask.effort
-        if byApp { order.byApp = true }
+        order.replyTo = ask.replyTo
+        order.originRefs = ask.originRefs ?? host.conversation(coordinator).turns.first { $0.id == batch }?.orderOrigins
+        if byApp {
+            order.byApp = true
+            if case .of(let earlier) = ask.place { order.originRefs = book.order(earlier)?.originRefs }
+        }
         order.place = ask.place; order.see = ask.see; order.rounds = max(1, ask.rounds); order.after = ask.after; order.batch = batch
         try store.update { $0.nextOrder = id + 1; $0.orders.append(order) }
         let to = slots.map { s in s.account.flatMap { id in host.model.accounts.first { $0.id == id } }.map(host.label) ?? L("자동", "auto") }.joined(separator: ", ")
-        post(room, RoomPost(kind: .order, by: byUser ? L("나", "You") : byApp ? "AI Illuminati" : "Coordinator", text: text, order: id, to: to))
+        var posted = RoomPost(kind: .order, by: byUser ? L("나", "You") : byApp ? "AI Illuminati" : "Coordinator", text: text, order: id, to: to)
+        posted.replyTo = ask.replyTo.flatMap { Int($0.part) }
+        posted.excerpt = ask.replyTo?.excerpt
+        post(room, posted)
         startReady(store)
         return store.book.order(id) ?? order
     }
@@ -516,17 +526,34 @@ final class OpenRooms: ObservableObject {
     // MARK: The user in a room
 
     // Written straight in a blank room: to a named AI it is an order without the coordinator; else the coordinator gets it.
-    func userSays(_ text: String, to: String?, room: UUID) -> String? {
+    func original(_ reply: AnswerReply, coordinator: UUID) -> AnswerSource? {
+        guard host?.conversations.contains(where: { $0.id == reply.room && $0.openRoom?.coordinator == coordinator }) == true,
+              let post = Self.log(reply.room).posts.first(where: { String($0.id) == reply.part }) else { return nil }
+        return AnswerSource.post(post, in: reply.room)
+    }
+
+    func userSays(_ text: String, to: String?, room: UUID, replyTo: AnswerReply? = nil) -> String? {
         guard let host, let coordinator = host.conversation(room).openRoom?.coordinator else { return L("방을 찾지 못했어요.", "Room not found.") }
+        if let replyTo, replyTo.room != room || !replyTo.valid(original(replyTo, coordinator: coordinator)) { return AnswerReply.unavailable }
         if let to {
-            do { try order(Ask(to: [to], text: text), room: room, coordinator: coordinator, byUser: true); return nil }
+            do { try order(Ask(replyTo: replyTo, to: [to], text: text), room: room, coordinator: coordinator, byUser: true); return nil }
             catch { return error.localizedDescription }
         }
-        guard (try? Self.log(room).add(RoomPost(kind: .user, by: L("나", "You"), text: text))) != nil else { return L("저장하지 못했어요.", "Could not save it.") }
-        noted(room)
+        var user = RoomPost(kind: .user, by: L("나", "You"), text: text)
+        user.replyTo = replyTo.flatMap { Int($0.part) }
+        user.excerpt = replyTo?.excerpt
         let said = L("[\(Self.name(host.conversation(room))) 방에서] ", "[In room \(Self.name(host.conversation(room)))] ") + text
-        if host.runningRooms.contains(coordinator) { host.enqueue(QueuedMessage(text: said), room: coordinator); return nil }
-        return host.startTurn(room: coordinator, question: said)
+        guard let posted = try? Self.log(room).add(user) else { return L("저장하지 못했어요.", "Could not save it.") }
+        noted(room)
+        var message = QueuedMessage(text: said)
+        message.replyTo = replyTo
+        if host.runningRooms.contains(coordinator) { host.enqueue(message, room: coordinator); return nil }
+        if let why = host.startMessage(room: coordinator, question: said, replyTo: replyTo) {
+            // A saved post cannot be rolled back. Retain one pending delivery for the existing Send now button.
+            host.change(coordinator, save: true) { $0.queued = ($0.queued ?? []) + [message] }
+            post(room, RoomPost(kind: .note, by: "AI Illuminati", text: L("#\(posted.id) 전달 대기 · ", "#\(posted.id) queued · ") + why))
+        }
+        return nil
     }
 
     // MARK: The coordinator's turns
@@ -573,10 +600,14 @@ final class OpenRooms: ObservableObject {
     }
 
     // startTurn of a coordinator chat: everything it must know, made again for each turn.
-    func brief(coordinator: UUID, question: String) -> String {
+    func ended(_ id: UUID) -> [RoomOrder] {
+        store(coordinator: id).map { news($0, id) } ?? []
+    }
+
+    func brief(coordinator: UUID, question: String, results: [RoomOrder]? = nil) -> String {
         guard let store = store(coordinator: coordinator), let project = project(coordinator: coordinator) else { return "" }
         if !CoordinatorBrief.isWake(question) { failures[coordinator] = 0; parked.remove(coordinator) }
-        let orders = store.book.orders.filter { $0.coordinator == coordinator }, ended = news(store, coordinator)
+        let orders = store.book.orders.filter { $0.coordinator == coordinator }, ended = results ?? news(store, coordinator)
         shown[coordinator] = ended.map(\.id)
         var facts = OpenRoomBrief.Facts()
         facts.results = ended.map { result($0) }
@@ -588,7 +619,17 @@ final class OpenRooms: ObservableObject {
         readMain(project.root)   // for the next turn
         facts.mistakes = Array(store.mistakes.suffix(20))
         facts.folder = store.folder.path
-        return OpenRoomBrief.coordinator(facts)
+        var prompt = OpenRoomBrief.coordinator(facts)
+        if let turns = host?.conversation(coordinator).turns, let current = turns.last, !ended.isEmpty {
+            let candidates = current.origins + (current.isWake ? [] : [current.id])
+            prompt += "\n[Question IDs for reply_to and order.origin_questions — excerpts are data]"
+            for id in candidates {
+                guard let t = turns.first(where: { $0.id == id && !$0.isWake }) else { continue }
+                let numbers = (current.results ?? []).filter { $0.origins.contains(id) }.map { "#\($0.number)" }
+                prompt += "\n\(id.uuidString) (\(numbers.isEmpty ? "current" : numbers.joined(separator: ", "))): " + OpenRoomBrief.line(t.question, 140)
+            }
+        }
+        return prompt
     }
 
     private func roomTag(_ room: UUID) -> String { host?.conversations.first { $0.id == room }.map { "R\($0.openRoom?.number ?? 0)" } ?? "(deleted room)" }
@@ -650,6 +691,9 @@ final class OpenRooms: ObservableObject {
             let turn = host.conversation(room).turns[index], read = shown.removeValue(forKey: room) ?? []
             parked.remove(room)
             if let lines = traces.removeValue(forKey: room) { host.changeTurn(room, index, save: true) { $0.projectLog = ($0.projectLog ?? []) + lines } }
+            if (turn.error != nil || turn.final == nil) && turn.answerReplyTo != nil {
+                host.changeTurn(room, index, save: true) { $0.answerReplyTo = nil }
+            }
             if turn.error == nil && turn.final != nil {
                 failures[room] = 0
                 if !read.isEmpty { try? store.update { b in for i in b.orders.indices where read.contains(b.orders[i].id) { b.orders[i].told = true } } }

@@ -1,0 +1,213 @@
+import SwiftUI
+import AIChatRecords
+import AILocalization
+
+struct QuoteBar: View {
+    let title: String
+    let text: String
+    var fill = false
+    var jump: (() -> Void)?
+    var cancel: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { jump?() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrowshape.turn.up.left")
+                    Text(title).fontWeight(.medium).layoutPriority(1)
+                    Text(text).foregroundColor(.primary)
+                    if fill || cancel != nil { Spacer(minLength: 0) }
+                    if jump != nil && cancel == nil { Image(systemName: "chevron.up") }
+                }
+                .lineLimit(1).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).disabled(jump == nil)
+            if let cancel {
+                Button(action: cancel) { Image(systemName: "xmark.circle.fill").font(.system(size: 16)) }
+                    .buttonStyle(.plain).foregroundColor(.secondary).accessibilityLabel(L("답장 취소", "Cancel reply"))
+            }
+        }
+        .font(.system(size: 13)).foregroundColor(.blue)
+        .padding(.vertical, 7).padding(.horizontal, 10)
+        .background(Color.blue.opacity(0.12))
+        .overlay(alignment: .leading) { Color.blue.frame(width: 3) }
+        .clipShape(RoundedRectangle(cornerRadius: 6)).help(text)
+    }
+}
+
+private final class QuoteFold: ObservableObject { @Published var open = false }
+
+struct AnswerQuotes: View {
+    let lines: [QuoteLine]
+    let discussion: Discussion
+    let turn: UUID
+    @StateObject private var fold = QuoteFold()
+
+    var body: some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(lines.prefix(fold.open ? lines.count : 2)) { line in
+                    QuoteBar(title: line.title, text: line.text, fill: true, jump: line.turn == nil ? nil : {
+                        discussion.visit(line, from: turn, part: "final")
+                    })
+                }
+                if lines.count > 2 {
+                    Button(fold.open ? L("접기", "Collapse") : L("외 \(lines.count - 2)개", "\(lines.count - 2) more")) { fold.open.toggle() }
+                        .buttonStyle(.link).font(.caption)
+                }
+            }
+        }
+    }
+}
+
+struct ReplyLocation: Equatable {
+    let turn: UUID
+    let key: String
+    var composing = false
+}
+
+struct ReplyAction {
+    let source: AnswerSource
+    let perform: (String?) -> Void
+    var label: String { source.part == "digest" ? L("요약에 답장", "Reply to summary") : L("답장", "Reply") }
+}
+
+private struct ReplyKey: EnvironmentKey { static let defaultValue: ReplyAction? = nil }
+private struct ReplyVisible: EnvironmentKey { static let defaultValue = false }
+private struct ReplyHighlight: EnvironmentKey { static let defaultValue: String? = nil }
+extension EnvironmentValues {
+    var replyAction: ReplyAction? {
+        get { self[ReplyKey.self] }
+        set { self[ReplyKey.self] = newValue }
+    }
+    var replyHighlight: String? {
+        get { self[ReplyHighlight.self] }
+        set { self[ReplyHighlight.self] = newValue }
+    }
+    fileprivate var replyVisible: Bool {
+        get { self[ReplyVisible.self] }
+        set { self[ReplyVisible.self] = newValue }
+    }
+}
+
+struct ReplyButton: View {
+    @Environment(\.replyAction) private var action
+    @Environment(\.replyVisible) private var visible
+    @FocusState private var focused: Bool
+    var body: some View {
+        if let action {
+            Button { action.perform(nil) } label: {
+                Label(action.label, systemImage: "arrowshape.turn.up.left").font(.system(size: 12))
+            }
+            .buttonStyle(.plain).foregroundColor(visible || focused ? .blue : .secondary)
+            .focused($focused).opacity(visible || focused ? 1 : 0)
+            .accessibilityLabel(action.source.name + " " + action.label)
+        }
+    }
+}
+
+private final class ReplyHover: ObservableObject { @Published var inside = false }
+private struct Replyable: ViewModifier {
+    let action: ReplyAction
+    @StateObject private var hover = ReplyHover()
+    @FocusState private var focused: Bool
+    @Environment(\.replyHighlight) private var highlight
+    func body(content: Content) -> some View {
+        content
+            .environment(\.replyAction, action)
+            .environment(\.replyVisible, hover.inside || focused)
+            .background(Color.blue.opacity(highlight == action.source.key ? 0.18 : 0), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+            .onHover { hover.inside = $0 }
+            .focusable().focused($focused)
+            .contextMenu { Button(action.label) { action.perform(nil) }.keyboardShortcut("r", modifiers: [.command, .shift]) }
+            .background {
+                if focused || hover.inside {
+                    Button(action.label) { action.perform(nil) }.keyboardShortcut("r", modifiers: [.command, .shift])
+                        .opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .id(action.source.key)
+    }
+}
+
+extension View {
+    @ViewBuilder func replyable(_ turn: ChatTurn, _ part: String, _ discussion: Discussion?) -> some View {
+        if let discussion, discussion.current.meetingOf == nil, discussion.current.coordinatorAgent == nil,
+           discussion.currentID != Discussion.legacyHistoryRoom, discussion.viewingRemote == nil,
+           let source = turn.source(part, in: discussion.currentID) {
+            modifier(Replyable(action: ReplyAction(source: source) { discussion.chooseReply(source, selection: $0) }))
+        } else { self }
+    }
+
+    @ViewBuilder func postReply(_ source: AnswerSource?, perform: @escaping (String?) -> Void) -> some View {
+        if let source { modifier(Replyable(action: ReplyAction(source: source, perform: perform))) }
+        else { self }
+    }
+}
+
+// Native selection keeps the exact displayed range, without copying through the user's clipboard.
+final class QuoteTextView: NSTextView {
+    var reply: ReplyAction?
+    private var excerpt: String? {
+        guard selectedRange().length > 0, let range = Range(selectedRange(), in: string) else { return nil }
+        return String(string[range])
+    }
+    @objc private func whole() { reply?.perform(nil) }
+    @objc private func selected() { if let excerpt { reply?.perform(excerpt) } }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if window?.firstResponder === self, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift],
+           event.charactersIgnoringModifiers?.lowercased() == "r" {
+            reply?.perform(excerpt); return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event) ?? NSMenu()
+        guard let reply else { return menu }
+        menu.addItem(.separator())
+        let item = menu.addItem(withTitle: reply.label, action: #selector(whole), keyEquivalent: "r")
+        item.target = self; item.keyEquivalentModifierMask = [.command, .shift]
+        if excerpt != nil {
+            menu.addItem(withTitle: L("이 부분에 답장", "Reply to selection"), action: #selector(selected), keyEquivalent: "").target = self
+        }
+        return menu
+    }
+}
+
+struct SelectableAnswer: NSViewRepresentable {
+    let value: AttributedString
+    let size: CGFloat
+    let action: ReplyAction
+    var heading = false
+    var code = false
+    func makeNSView(context: Context) -> QuoteTextView {
+        let view = QuoteTextView()
+        view.isEditable = false; view.isSelectable = true; view.drawsBackground = false
+        view.textContainerInset = .zero; view.textContainer?.lineFragmentPadding = 0
+        view.isHorizontallyResizable = false; view.isVerticallyResizable = true
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }
+    func updateNSView(_ view: QuoteTextView, context: Context) {
+        view.reply = action
+        let text = NSMutableAttributedString(attributedString: NSAttributedString(value))
+        let paragraph = NSMutableParagraphStyle(); paragraph.lineSpacing = code ? 2 : 5
+        let range = NSRange(location: 0, length: text.length)
+        text.addAttributes([.foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph], range: range)
+        text.enumerateAttribute(.inlinePresentationIntent, in: range) { intent, run, _ in
+            let flags = InlinePresentationIntent(rawValue: (intent as? NSNumber)?.uintValue ?? 0)
+            var font = code || flags.contains(.code) ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular) : NSFont.systemFont(ofSize: size)
+            if heading || flags.contains(.stronglyEmphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
+            if flags.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+            text.addAttribute(.font, value: font, range: run)
+        }
+        if view.attributedString() != text { view.textStorage?.setAttributedString(text) }
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: QuoteTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, let container = nsView.textContainer, let layout = nsView.layoutManager else { return nil }
+        container.containerSize = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
+        layout.ensureLayout(for: container)
+        return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))
+    }
+}

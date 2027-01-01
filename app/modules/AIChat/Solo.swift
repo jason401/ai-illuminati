@@ -149,6 +149,7 @@ extension ChatTurn {
         let name: String
         var text: String?
         var images: [ChatImage] = []
+        var entryID: UUID?
         var final = false    // the main answer (its pictures include those it names)
         var failed = false
         var writing = false
@@ -165,7 +166,7 @@ extension ChatTurn {
             if let final, finalAccountID == accountID || (finalAccountID == nil && finalBy == name) {
                 column.text = final; column.images = finalImages ?? []; column.final = true; column.done = true; column.model = finalModel; column.stats = finalStats
             } else if let entry = (moreAnswers ?? []).first(where: { $0.accountID == accountID || ($0.accountID == nil && $0.speaker == name) }) {
-                column.text = entry.text; column.images = entry.images ?? []; column.failed = entry.failed; column.done = true; column.model = entry.model; column.stats = entry.stats
+                column.entryID = entry.id; column.text = entry.text; column.images = entry.images ?? []; column.failed = entry.failed; column.done = true; column.model = entry.model; column.stats = entry.stats
             } else if let partial = partials?[accountID], !partial.isEmpty {
                 column.text = partial; column.writing = true
             } else {
@@ -651,7 +652,7 @@ struct SoloRun {
         // A turn without a reply is left out: templates expect user and assistant to alternate.
         let turns = history.suffix(ModelHub.localBudget(tier).turns).compactMap { turn -> (user: String, assistant: String)? in
             guard let reply = turn.final ?? turn.entries.last(where: { !$0.failed })?.text, !reply.isEmpty else { return nil }
-            return (cut(turn.question), cut(reply))
+            return (cut(turn.replyTo?.prompt(turn.question) ?? turn.question), cut(reply))
         }.flatMap { [ModelTurn(role: "user", text: $0.user), ModelTurn(role: "assistant", text: $0.assistant)] }
         let fixed = facts?.fixed ?? [], related = facts?.related ?? []
         let system = "You are \(name), a local AI model running on the user's Mac inside a chat app. "

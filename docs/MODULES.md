@@ -2006,3 +2006,13 @@ steps): `docs/modules-history.md`, section "Moved from docs/MODULES.md (2026-11-
 - AIProjects adds `shared: Bool = false` to `ProjectWork.acquire(_:shared:)` so multiple main-folder blank-room agents can run concurrently in one folder while still staying mutually exclusive with exclusive writers (TODOs and chats).
 - CoordinatorChats.attach now takes an inspected ProjectBinding. AIProjects checks the work tree and branch before crossing to AIChat on the main queue. The agent always needs a separate writable checkout.
 - The synchronous CoordinatorShip.ship entry is internal for module tests. App callers use the live chat checks in the asynchronous gate.
+
+### Reply quotes (R20)
+
+- AIChatRecords exposes optional `RoomPost.replyTo` (the earlier post number within this log) and
+  `RoomPost.excerpt` so AIChat can restore the user's quote after relaunch. Existing logs decode unchanged.
+- AIChat exposes `RemoteChats.send(..., replyTo:)` so PhoneAccess can pass a reference for validation against the
+  current conversation. `RemoteChats.openRoom(..., postID:)` fetches one older or truncated post for a jump.
+  `RemoteChats.sendInRoom` checks room ownership, recipient and the source answer before using the same path as Mac.
+  ChatTurn, queued replies, order origins and prompt generation stay internal. Tests cover the room log, order round,
+  queue, reply prompt and phone payloads (testRoomLog, testOpenRoomRound, testPhoneAccess).

@@ -9,6 +9,10 @@ import AILocalization
 public enum RemotePage {
     public static func html() -> Data {
         let strings: [String: String] = [
+            "reply": L("답장", "Reply"), "replyPart": L("이 부분에 답장", "Reply to selection"),
+            "replyTo": L("{name}에게 답장", "Reply to {name}"), "replyCancel": L("답장 취소", "Cancel reply"),
+            "replyBack": L("답장으로 돌아가기", "Back to reply"), "replyMore": L("외 {n}개", "{n} more"),
+            "replyLimit": L("800자 이내로 다시 선택해 주세요.", "Select up to 800 characters."),
             "stopStep": L("이 단계의 에이전트를 멈출까요?", "Stop this step’s agent?"),
             "stepRunning": L("진행 중", "running"), "childChats": L("하위 채팅", "Child chats"),
             "stepReport": L("결과 보고", "Report"), "stepReadOnly": L("단계 채팅 · 읽기 전용", "Step chat · read only"),
@@ -346,6 +350,25 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 /* The chat: the Mac transcript at phone size. */
 #chatScroll { padding-bottom:12px; overflow-x:hidden; }   /* wide code and tables scroll in their own box, never the page */
 #turns { padding:6px 16px 0; } .turn { display:flex; flex-direction:column; align-items:flex-start; margin:0 0 26px; }
+.quoteLine,.replyBar {display:flex;align-items:center;gap:6px;max-width:100%;border:0;border-left:3px solid var(--accent);border-radius:7px;background:rgba(55,153,255,.13);padding:8px 10px;margin:5px 0;text-align:left;color:var(--accent);font-size:14px}
+.quoteLine span,.quoteLine b,.replyBar span,.replyBar b {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.turn:not(.mine) > .quoteLine {width:100%}
+.quoteLine b {max-width:46%;flex-shrink:0}
+.quoteLine span,.replyBar span {color:var(--text);font-weight:400}
+.quoteLine:disabled {opacity:.78}
+.replyBar button {border:0;background:none;color:inherit;padding:0;font:inherit;text-align:left;min-width:0}
+.replyBar b,.replyBar span {display:block}
+.replyBar button:first-child {flex:1}
+.replyBar button:last-child {font-size:22px;width:36px;height:36px}
+.replyStart,.replyMore,.replyPart,.replyReturn {font-size:13px;border:0;background:none;color:var(--accent);padding:6px}
+.replyReturn {background:var(--box);display:block;margin:auto;border-radius:14px}
+.replyFlash {animation:replyFlash 1.6s ease-out}
+@keyframes replyFlash {0%,45% {background:rgba(57,151,255,.25)} 100% {background:transparent}}
+.wakeLine {display:flex;align-items:center;gap:10px;color:var(--dim);font-size:14px;width:100%}
+.wakeLine:after {content:"";height:1px;background:var(--fill);flex:1}
+.replyDrag:before {content:"↩";position:absolute;left:-40px;top:40%;background:var(--accent);color:white;border-radius:50%;padding:6px 9px}
+.replyMenu {display:flex;gap:12px;position:fixed;z-index:9999;top:40%;left:50%;transform:translateX(-50%);padding:10px 14px;border-radius:16px;background:var(--box);box-shadow:0 4px 24px #0006}
+.replyMenu button {border:0;background:none;color:var(--accent);font-size:16px;padding:10px;white-space:nowrap}
 .turn.mine { align-items:flex-end; margin-bottom:22px; } .turn.mine.queued { opacity:.6; }
 .day { align-self:stretch; text-align:center; color:var(--dim); font-size:12px; font-weight:500; margin:4px 0 18px; }
 .bubble { max-width:84%; padding:9px 14px; border-radius:18px; background:var(--fill); line-height:1.45; overflow-wrap:anywhere; font-size:16px; }
@@ -703,6 +726,7 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
     <div class="queuebar hidden" id="queueBar"><span id="queueText"></span><button id="sendNow"></button></div>
     <div class="box" id="box">
       <div id="thumbs"></div>
+      <div id="replyBar"></div>
       <textarea id="text" rows="1"></textarea>
       <div class="boxrow">
         <button class="round" id="pick" aria-label="photo"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -1009,7 +1033,8 @@ function route() {
       $('chatTitle').textContent = projects[info] || ''; $('chatSub').textContent = chatSub(S.projectInfo); $('chatScroll').scrollTop = 0;
     }
   }
-  current = key;
+  if (key !== current) { clearReturn(); clearGesture(); }
+  current = key; drawReplyBar();
   if (!key) { chatId = null; document.activeElement && document.activeElement.blur && document.activeElement.blur(); }
   setOpen(!!key, animate);
   poll();
@@ -2065,27 +2090,163 @@ function showOpinion(el, index, refresh = false) {
 
 // The chat: each message is drawn once and redrawn only when it changes (answers being written, a new status),
 // so pictures do not reload and the page does not flicker while an answer comes in.
+const replyDrafts = new Map();
+let returnPoint = null, replyGesture = null, replyTimer = null;
+function quoteHTML(lines) {
+  if (!lines || !lines.length) return '';
+  const line = q => '<button type="button" class="quoteLine" ' + (q.target ? 'data-jump-reply="' + esc(q.target) + '"' : 'disabled') +
+    '>↩ <b>' + esc(q.title) + '</b><span>' + esc(q.text) + '</span>' + (q.target ? '⌃' : '') + '</button>';
+  return line(lines[0]) + (lines.length === 1 ? '' : '<details class="extraQuotes"><summary class="replyMore">' +
+    esc(S.replyMore.replace('{n}', lines.length - 1)) + '</summary>' + lines.slice(1).map(line).join('') + '</details>');
+}
+function replyButton(answer) {
+  return answer ? '<button type="button" class="replyStart">↩ ' + esc(S.reply) + '</button>' : '';
+}
+function replyPayload(ref) {
+  return ref ? {key:ref.key, version:ref.version, selection:ref.selection} : undefined;
+}
+function drawReplyBar() {
+  const bar = $('replyBar'), ref = replyDrafts.get(current);
+  bar.innerHTML = ref ? barHTML(ref, ref.key) : '';
+}
+function barHTML(ref, key) {
+  return '<div class="replyBar"><button type="button" data-jump-reply="' + esc(key) + '"><b>↩ ' +
+    esc(S.replyTo.replace('{name}', ref.name)) + '</b><span>' + esc(ref.selection || ref.preview) +
+    '</span></button><button type="button" class="replyCancel" aria-label="' + esc(S.replyCancel) + '">×</button></div>';
+}
+function chooseAnswer(el, selection) {
+  if (!el || !el.isConnected || !el._answer || !chatId) return;
+  if (selection && Array.from(selection).length > 800) { alert(S.replyLimit); return; }
+  const ref = {...el._answer, selection};
+  if (el.closest('.rsheet')) { roomReply(ref); return; }
+  if (opinion) sheetShow(false);
+  replyDrafts.set(current, ref); drawReplyBar(); $('text').focus();
+}
+function flashReply(el) {
+  if (!el) return;
+  el.scrollIntoView({block:'center'});
+  el.classList.remove('replyFlash'); void el.offsetWidth; el.classList.add('replyFlash');
+}
+function clearReturn() {
+  returnPoint = null;
+  const b = $('replyReturn'); if (b) b.remove();
+}
+function visitReply(key, source) {
+  const list = [...$('turns').children];
+  let dest = list.find(e => e.dataset.key === key || e._answer?.key === key);
+  if (!dest) {
+    const parent = list.find(e => e._answers?.some(a => a.answer?.key === key));
+    if (!parent) return;
+    showOpinion(parent, parent._answers.findIndex(a => a.answer?.key === key));
+    dest = $('sheetBody').querySelector('.turn');
+  }
+  if (!dest) return;
+  clearReturn();
+  const scroll = $('chatScroll'), origin = source.closest('.turn');
+  returnPoint = {top:scroll.scrollTop, key:origin?.dataset.key, offset:origin?.getBoundingClientRect().top};
+  const b = document.createElement('button');
+  b.id = 'replyReturn'; b.className = 'replyReturn'; b.textContent = S.replyBack;
+  b.onclick = () => {
+    const point = returnPoint; clearReturn();
+    if (opinion) sheetShow(false);
+    const old = [...$('turns').children].find(e => e.dataset.key === point.key);
+    if (old && point.key) scroll.scrollTop += old.getBoundingClientRect().top - point.offset;
+    else { scroll.scrollTop = point.top; $('text').focus(); }
+  };
+  $('footer').prepend(b); flashReply(dest);
+}
+document.addEventListener('click', e => {
+  const el = e.target.closest('.turn,.rpost'), room = e.target.closest('.rsheet');
+  if (e.target.closest('.replyStart')) chooseAnswer(el);
+  if (e.target.closest('.replyPart')) chooseAnswer(el, e.target.closest('.replyPart')._selection);
+  if (e.target.closest('.replyCancel')) {
+    if (room) roomReply(null);
+    else { replyDrafts.delete(current); drawReplyBar(); }
+  }
+  const jump = e.target.closest('[data-jump-reply]');
+  if (jump) {
+    if (room) visitPost(jump.dataset.jumpReply);
+    else visitReply(jump.dataset.jumpReply, jump);
+  }
+});
+document.addEventListener('selectionchange', () => {
+  const sel = getSelection(), old = document.querySelector('.replyPart');
+  const md = sel?.anchorNode?.parentElement?.closest('.md'), el = md?.closest('.turn,.rpost');
+  if (!sel || sel.isCollapsed || !el?._answer || !md.contains(sel.focusNode) || !sel.toString().trim()) {
+    if (old) setTimeout(() => { if (getSelection()?.isCollapsed) old.remove(); }, 300);
+    return;
+  }
+  if (old) old.remove();
+  const b = document.createElement('button'); b.className = 'replyPart'; b.textContent = S.replyPart;
+  b._selection = sel.toString().trim(); b.onmousedown = e => e.preventDefault();
+  el.querySelector('.replyStart')?.after(b);
+});
+function clearGesture() {
+  clearTimeout(replyTimer);
+  if (replyGesture) {
+    replyGesture.el.style.transform = ''; replyGesture.el.classList.remove('replyDrag');
+  }
+  replyGesture = null;
+}
+function replyMenu(el) {
+  clearGesture(); drag = null;
+  const menu = document.createElement('div'); menu.className = 'replyMenu';
+  menu.innerHTML = '<button>' + esc(S.reply) + '</button><button>' + esc(S.copy) + '</button>';
+  menu.children[0].onclick = () => chooseAnswer(el);
+  menu.children[1].onclick = () => copyText(el._text, menu.children[1]);
+  document.body.append(menu);
+  setTimeout(() => document.addEventListener('click', () => menu.remove(), {once:true}), 300);
+}
+document.addEventListener('touchstart', e => {
+  clearGesture();
+  const el = e.target.closest('.turn,.rpost'), t = e.touches[0];
+  if (e.touches.length !== 1 || !el?._answer || t.clientX < 32 || t.clientX > innerWidth - 24 ||
+      e.target.closest('button,a,.code,.tablewrap,.pics,img,input,textarea,summary') || !getSelection().isCollapsed) return;
+  replyGesture = {el,x:t.clientX,y:t.clientY,dx:0};
+  if (e.target.closest('.who,.meta,.rphead')) replyTimer = setTimeout(() => replyMenu(el), 520);
+}, {passive:true,capture:true});
+document.addEventListener('touchmove', e => {
+  const g = replyGesture; if (!g) return;
+  const dx = e.touches[0].clientX - g.x, dy = e.touches[0].clientY - g.y;
+  if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && !g.on) return;
+  clearTimeout(replyTimer);
+  if (e.touches.length > 1 || !getSelection().isCollapsed || (!g.on && dx <= Math.abs(dy) * 1.4)) { clearGesture(); return; }
+  drag = null; g.on = true; g.dx = Math.max(0, dx); e.preventDefault();
+  g.el.style.transform = 'translateX(' + Math.min(74, g.dx) + 'px)'; g.el.classList.toggle('replyDrag', g.dx > 36);
+}, {passive:false,capture:true});
+document.addEventListener('touchend', () => {
+  const g = replyGesture; clearGesture();
+  if (g?.on && g.dx >= 58) chooseAnswer(g.el);
+}, {passive:true,capture:true});
+document.addEventListener('touchcancel', clearGesture, {passive:true,capture:true});
+
 function renderTurn(t) {
   if (t.digest) return renderOpinion(t);
   const el = document.createElement('div');
   el.className = 'turn' + (t.mine ? ' mine' : '') + (t.mine && t.waiting ? ' queued' : '');
   el.dataset.key = t.key || '';
-  el._text = t.text || '';
+  el._text = t.text || ''; el._answer = t.answer;
   const pics = (t.images || []).map(u => '<img src="' + esc(picSrc(u)) + '" loading="lazy" alt="">').join('');
   const copy = '<button class="copy">' + ICON_COPY + '<span>' + esc(S.copy) + '</span></button>';
   let h = t.day ? '<div class="day">' + esc(t.day) + '</div>' : '';
+  if (t.wake) {
+    const line = '<span class="wakeLine">' + esc(t.wake) + '</span>';
+    el.innerHTML = h + (t.details?.length > 1 ? '<details style="width:100%"><summary>' + line + '</summary>' + t.details.map(esc).join('<br>') + '</details>' : line);
+    return el;
+  }
   if (t.mine) {
     if (pics) h += '<div class="pics">' + pics + '</div>';
+    h += quoteHTML(t.quotes);
     if (t.text) h += '<div class="bubble">' + esc(t.text).replace(/\n/g, '<br>') + '</div>';
     h += '<div class="meta">' + (t.waiting ? '<span>' + esc(S.queued) + '</span>' : '') + (t.time ? '<span>' + esc(t.time) + '</span>' : '') + (t.text ? copy : '') + '</div>';
   } else {
-    h += '<div class="who"><span class="aidot"' + colorStyle(t.color) + '></span>' + esc(t.name || 'AI') + (t.model ? ' <span class="model">' + esc(t.model) + '</span>' : '') + '</div>' + stepsHtml(t);
+    h += '<div class="who"><span class="aidot"' + colorStyle(t.color) + '></span>' + esc(t.name || 'AI') + (t.model ? ' <span class="model">' + esc(t.model) + '</span>' : '') + '</div>' + quoteHTML(t.quotes) + stepsHtml(t);
     if (t.text) h += '<div class="md">' + markdown(t.text, t.places, !!t.waiting, t.made) + '</div>';
     if (pics) h += '<div class="pics">' + pics + '</div>' + (t.images || []).map(u => madeLine(t.made, u)).join('');
     if (t.status || (t.waiting && !t.text)) h += '<div class="status' + (t.approval ? ' warn' : '') + '"><span class="spin"></span><span>' + esc(t.status || S.working) +
       (t.since ? ' <span class="elapsed" data-since="' + t.since + '"></span>' : '') + '</span></div>';
     if (t.error) h += '<div class="error">' + esc(t.error) + '</div>';
-    if (t.text && !t.waiting) h += '<div class="meta">' + copy + (t.time ? '<span>' + esc(t.time) + '</span>' : '') + '</div>';
+    if ((t.text || t.answer) && !t.waiting) h += '<div class="meta">' + copy + (t.time ? '<span>' + esc(t.time) + '</span>' : '') + replyButton(t.answer) + '</div>';
   }
   el.innerHTML = h;
   return el;
@@ -2165,7 +2326,7 @@ function renderChat(data, first) {
     for (const t of data.turns) {
       const sig = stable(t);
       let el = old.get(t.key);
-      if (!el || el._sig !== sig) { const fresh = renderTurn(t); fresh._sig = sig; if (el) { keepPictures(el, fresh); el.replaceWith(fresh); } el = fresh; }
+      if (!el || el._sig !== sig) { const fresh = renderTurn(t); fresh._sig = sig; if (el) { if (el.querySelector('.extraQuotes[open]') && fresh.querySelector('.extraQuotes')) fresh.querySelector('.extraQuotes').open = true; keepPictures(el, fresh); el.replaceWith(fresh); } el = fresh; }
       old.delete(t.key);
       const want = prev ? prev.nextSibling : list.firstChild;
       if (el !== want) list.insertBefore(el, want);
@@ -2186,7 +2347,7 @@ function renderChat(data, first) {
   tick();
   if (jump && showFound()) return;
   // Only when the height changed: a redraw of the same height leaves the place alone.
-  if (atEnd && (first || box.scrollHeight !== height)) box.scrollTop = box.scrollHeight;
+  if (!returnPoint && atEnd && (first || box.scrollHeight !== height)) box.scrollTop = box.scrollHeight;
   bottomButton();
 }
 // A redrawn message takes over the old one's pictures, so they do not load again from zero height (and one still
@@ -2411,7 +2572,7 @@ function barLine(scroll, bar) { $(bar).classList.toggle('under', $(scroll).scrol
 // Whether the user is at the end, kept from their last scroll: a picture that loads later (or a released height)
 // changes the height without a scroll, and the view then stays at the end instead of being left above it.
 let pinned = true;
-function holdEnd() { const box = $('chatScroll'); if (pinned) box.scrollTop = box.scrollHeight; }
+function holdEnd() { const box = $('chatScroll'); if (pinned && !returnPoint) box.scrollTop = box.scrollHeight; }
 $('turns').addEventListener('load', e => { if (e.target.tagName === 'IMG') holdEnd(); }, true);
 $('chatScroll').addEventListener('scroll', () => {
   const box = $('chatScroll'); pinned = box.scrollHeight - box.scrollTop - box.clientHeight < 90;
@@ -3269,20 +3430,24 @@ $('send').addEventListener('click', async () => {
   const key = current, text = $('text').value.trim();
   if (!key || sending || (!text && !photos.length)) return;
   sending = true; canSend();
+  const ref = replyDrafts.get(key); let created = null;
   const sent = photos.slice(), images = sent.map(p => p.split(',')[1]);
   const mentions = picked.filter(id => { const m = picks.mentions.find(x => x.id === id); return m && text.includes('@' + m.label); });
   try {
     if (key === 'assistant') await api('/api/assistant/send', { text, images });
-    else if (chatId) await api('/api/chat/' + encodeURIComponent(chatId) + '/send', { text, images, mentions });
+    else if (chatId) await api('/api/chat/' + encodeURIComponent(chatId) + '/send', { text, images, mentions, replyTo:replyPayload(ref) });
     else {
       const made = await api('/api/chat/new', { text, images, project: newProject || undefined, mentions, config: newPicks[key] || undefined });
       if (current === key) {
         drafts[key] = ''; delete newPicks[key];
-        chatId = made.id; current = made.id; opened = false;
+        created = made.id; chatId = made.id; current = made.id; opened = false;
         history.replaceState(null, '', location.pathname + location.search + '#c=' + encodeURIComponent(made.id));
       }
     }
-    if (current === key || current === chatId) {
+    if (replyDrafts.get(key) === ref) replyDrafts.delete(key);
+    if (current !== key && drafts[key]?.trim() === text) drafts[key] = '';
+    if (current === key || (created && current === created)) {
+      drawReplyBar(); clearReturn();
       // Photos added and words typed while it was sending (the keyboard stays up) stay for the next message.
       if ($('text').value.trim() === text) $('text').value = '';
       drafts[current] = $('text').value; photos = photos.filter(p => !sent.includes(p)); picked = []; draftPicked[current] = []; drawReset(); menuClose(); renderThumbs(); grow();
@@ -3317,7 +3482,7 @@ $('chatView').addEventListener('touchstart', e => {
   if (!current || e.touches.length !== 1 || !$('viewer').classList.contains('hidden')) return;
   const t = e.touches[0];
   if (!standalone && t.clientX < 24) return;
-  if (e.target.closest('.code, .tablewrap, #thumbs, textarea')) return;
+  if (e.target.closest('.code, .tablewrap, #thumbs, textarea, a, .pics, button') || !getSelection().isCollapsed) return;
   drag = { x: t.clientX, y: t.clientY, on: false, dx: 0, lastX: t.clientX, lastT: e.timeStamp, v: 0, notes: false,
            edge: !standalone && t.clientX > innerWidth - 24 };
 }, { passive: true });

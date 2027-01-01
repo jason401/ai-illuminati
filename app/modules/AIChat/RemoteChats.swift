@@ -475,6 +475,7 @@ public enum RemoteChats {
             if !made.isEmpty { out["made"] = made }
             return out
         }
+        let writable = chat.meetingOf == nil && room != Discussion.legacyHistoryRoom && chat.coordinatorAgent == nil && chat.seatOf == nil
         var turns: [[String: Any]] = []
         var lastDay: Date?
         for (index, turn) in chat.turns.enumerated() {
@@ -487,17 +488,26 @@ public enum RemoteChats {
             }
             if !turn.question.isEmpty || !(turn.images ?? []).isEmpty {
                 var mine: [String: Any] = ["key": turn.id.uuidString + ".q", "mine": true, "text": turn.question, "images": links(turn.images)]
+                if let line = turn.wakeLine, chat.coordinatorOf != nil {
+                    mine["wake"] = line; mine["text"] = ""; mine["mine"] = false
+                    mine["details"] = turn.wakeDetails(in: chat.turns)
+                }
+                if let reply = turn.replyTo { mine["quotes"] = [d.line(reply, in: chat).remote] }
                 if let asked = turn.askedAt { mine["time"] = ChatTime.stamp(asked) }
                 if let line = day { mine["day"] = line; day = nil }
                 turns.append(mine)
             }
+            var parts: [String] = []
             var answers: [[String: Any]] = []
             if let final = turn.final {
+                parts.append("final")
                 answers.append(pictures(ChatMarkdown.finalPictures(turn, final: final), final).merging(["name": turn.finalBy ?? "AI", "text": final]) { a, _ in a })
             } else if turn.mode != 0, let last = turn.entries.last(where: { !$0.failed }) {
+                parts.append(last.id.uuidString)
                 answers.append(pictures(last.images, last.text).merging(["name": last.speaker, "text": last.text]) { a, _ in a })
             }
             for more in turn.mode == 0 ? turn.moreAnswers ?? [] : [] {
+                parts.append(more.id.uuidString)
                 answers.append(pictures(more.images, more.text).merging(["name": more.speaker, "text": more.text, "error": more.failed ? more.text : NSNull()]) { a, _ in a })
             }
             if let partials = turn.partials, turn.final == nil {
@@ -523,8 +533,14 @@ public enum RemoteChats {
                 if turn.waitingApproval == true { row["approval"] = true }
                 if let asked = turn.askedAt { row["since"] = Int(asked.timeIntervalSince1970) }
             }
+            let lines = turn.questions(in: chat.turns)
+            let questionQuotes = lines.isEmpty ? nil : lines.map(\.remote)
             var rows = answers.enumerated().map { n, answer in
                 var row = answer.merging(["mine": false, "key": turn.id.uuidString + ".a\(n)"]) { a, _ in a }
+                if writable, parts.indices.contains(n), let source = turn.source(parts[n], in: room) {
+                    row["answer"] = source.remote
+                }
+                if n == 0, summary == nil, let quotes = questionQuotes { row["quotes"] = quotes }
                 if let name = answer["name"] as? String, let c = colors(name) { row["color"] = c }
                 if n == 0, turn.final != nil, case let model = [turn.finalModel, turn.finalStats?.line].compactMap({ $0 }).joined(separator: " · "), !model.isEmpty { row["model"] = model }
                 if n == answers.count - 1 {
@@ -544,6 +560,8 @@ public enum RemoteChats {
             if let text = summary {
                 let name = turn.digestBy ?? "AI"
                 var digest: [String: Any] = ["name": name, "text": text, "stances": turn.digestStances ?? [:]]
+                if writable { digest["answer"] = turn.source("digest", in: room)?.remote }
+                digest["quotes"] = questionQuotes
                 digest["model"] = turn.digestModel
                 digest["color"] = colors(name)
                 var row: [String: Any] = ["key": turn.id.uuidString + ".digest", "mine": false, "digest": digest, "answers": rows]
@@ -570,7 +588,9 @@ public enum RemoteChats {
         }
         for (n, queued) in (chat.queued ?? []).enumerated() {
             let text = queued.includingReview(queued.text)
-            turns.append(["key": "queued.\(n).\(text.hashValue)", "mine": true, "text": text, "images": links(queued.images), "waiting": true])
+            var row: [String: Any] = ["key": "queued.\(n).\(text.hashValue)", "mine": true, "text": text, "images": links(queued.images), "waiting": true]
+            if let ref = queued.replyTo { row["quotes"] = [d.line(ref, in: chat).remote] }
+            turns.append(row)
         }
         // A sub-room's requests wait in its main room (its own chat is hidden), as on the Mac (SubRoomCards).
         let approvals = ProjectCenter.shared.requests.filter { $0.room == room || d.subLink($0.room)?.room == room }.map { r -> [String: Any] in
@@ -640,7 +660,7 @@ public enum RemoteChats {
     // One coordinator blank room, read-only (GET /api/chat/<coordinator>/room/<room>[?last=N]): title, who is working now,
     // and its last N posts (oldest → newest so the newest sits at the bottom), long posts cut with a "more" marker like
     // the coordinator's room_read. nil when the coordinator or room is unknown, or the room does not belong to it.
-    public static func openRoom(_ d: Discussion, coordinator: UUID, room key: String, last: Int? = nil) -> [String: Any]? {
+    public static func openRoom(_ d: Discussion, coordinator: UUID, room key: String, last: Int? = nil, postID: Int? = nil) -> [String: Any]? {
         guard let coord = d.conversations.first(where: { $0.id == coordinator }), let projectKey = coord.coordinatorOf else { return nil }
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -656,13 +676,19 @@ public enum RemoteChats {
         }
         let count = min(max(last ?? Self.openRoomDefaultLast, 1), Self.openRoomMaxLast)
         let all = OpenRooms.log(target.id).posts
-        let slice = Array(all.suffix(count))
+        let slice = postID.map { id in all.filter { $0.id == id } } ?? Array(all.suffix(count))
         let moreMarker = "\n… (" + L("더 있음", "more") + ")"
         let posts: [[String: Any]] = slice.map { post in
-            let cut = post.text.count > Self.openRoomPostLimit
+            let cut = postID == nil && post.text.count > Self.openRoomPostLimit
             let text = cut ? String(post.text.prefix(Self.openRoomPostLimit)) + moreMarker : post.text
             var row: [String: Any] = ["id": post.id, "kind": post.kind.rawValue, "by": post.by, "text": text,
                                       "time": ChatTime.stamp(post.at)]
+            row["answer"] = AnswerSource.post(post, in: target.id)?.remote
+            if let ref = post.replyTo {
+                let original = all.first { $0.id == ref && $0.kind == .answer }
+                row["quotes"] = [["target": original == nil ? "" : String(ref), "title": original?.by ?? "AI",
+                                  "text": original == nil ? AnswerReply.unavailable : post.excerpt ?? ""]]
+            }
             if let to = post.to, !to.isEmpty { row["to"] = to }
             if let order = post.order { row["order"] = order }
             if post.failed == true { row["failed"] = true }
@@ -671,6 +697,7 @@ public enum RemoteChats {
             return row
         }
         return ["id": target.id.uuidString, "room": "R\(link.number)", "title": target.title, "name": OpenRooms.name(target),
+                "recipients": d.openRooms.agents(coordinator).map { ["id": $0.id, "name": d.label($0)] },
                 "working": working, "total": all.count, "omitted": max(0, all.count - slice.count), "posts": posts]
     }
 
@@ -1040,12 +1067,41 @@ public enum RemoteChats {
     // or a new turn. Photos are imported into the chat (at most 4, like addImage). `mentions`: the accounts picked from
     // the page's @ list, in order; prepare keeps only those this chat may call whose "@name" is still in the text.
     // Returns why it was not sent.
-    public static func send(_ d: Discussion, room: UUID, text: String, photos: [Data], mentions: [String] = []) -> String? {
+    public static func sendInRoom(_ d: Discussion, coordinator: UUID, room: UUID, body: [String: Any]) -> String? {
+        guard d.isHost, CoordinatorCenter.openRooms,
+              d.conversations.contains(where: { $0.id == coordinator && $0.coordinatorOf != nil }),
+              d.conversations.contains(where: { $0.id == room && $0.openRoom?.coordinator == coordinator }),
+              let text = (body["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+              text.count <= 20_000, let to = body["to"] as? String,
+              to.isEmpty || d.openRooms.agents(coordinator).contains(where: { $0.id == to })
+        else { return L("방과 받는 사람, 메시지를 확인해 주세요.", "Check the room, recipient and message.") }
+        var reply: AnswerReply?
+        if let raw = body["replyTo"] {
+            guard let ref = raw as? [String: String], let key = ref["key"],
+                  let post = OpenRooms.log(room).posts.first(where: { room.uuidString + "." + String($0.id) == key }),
+                  let source = AnswerSource.post(post, in: room), let verified = source.resolve(ref) else { return AnswerReply.unavailable }
+            reply = verified
+        }
+        return d.openRooms.userSays(text, to: to.isEmpty ? nil : to, room: room, replyTo: reply)
+    }
+
+    public static func send(_ d: Discussion, room: UUID, text: String, photos: [Data], mentions: [String] = [], replyTo: [String: String]? = nil) -> String? {
         guard d.isHost, let chat = d.conversations.first(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
         guard room != Discussion.legacyHistoryRoom else { return L("이전 기록은 읽기 전용이에요.", "Archived history is read only.") }
         guard chat.meetingOf == nil else { return L("회의 기록에는 보낼 수 없어요.", "A meeting record cannot take messages.") }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !photos.isEmpty else { return L("보낼 내용이 없어요.", "Nothing to send.") }
+        var reply: AnswerReply?
+        if let replyTo {
+            let key = (replyTo["key"] ?? "").split(separator: ".")
+            guard chat.coordinatorAgent == nil, chat.openRoom == nil, chat.seatOf == nil, key.count == 2,
+                  let turn = chat.turns.first(where: { $0.id.uuidString == key[0] }),
+                  let source = turn.source(String(key[1]), in: room), let verified = source.resolve(replyTo) else { return AnswerReply.changed }
+            reply = verified
+            var check = QueuedMessage(text: text, mentions: mentions)
+            check.replyTo = reply
+            if let error = d.replyError(verified, room: room, ready: d.prepare(check, room: room)) { return error }
+        }
         guard photos.count <= 4, chat.turns.flatMap({ $0.images ?? [] }).count + photos.count < 200 else {
             return L("한 메시지에 4장, 한 대화에 200장까지 첨부할 수 있습니다.", "Attach up to 4 images per message and 200 per chat.")
         }
@@ -1063,14 +1119,15 @@ public enum RemoteChats {
         }
         // While answering, flushQueue switches the leader.
         if !images.isEmpty, !running { d.selectImageLeader(room: room) }
-        let message = QueuedMessage(text: text, images: images.isEmpty ? nil : images, mentions: mentions.isEmpty ? nil : mentions, route: nil)
+        var message = QueuedMessage(text: text, images: images.isEmpty ? nil : images, mentions: mentions.isEmpty ? nil : mentions, route: nil)
+        message.replyTo = reply
         if running { d.enqueue(message, room: room); return nil }
         let ready = d.prepare(message, room: room)
         switch d.sendToTodo(ready, room: room) {
         case .failed(let reason): for image in images { try? ImageStore.remove(image) }; return reason
         case .sent: return nil
         case .notTodo:
-            if let reason = d.startTurn(room: room, question: ready.question, mentioned: ready.mentioned, images: ready.images, forced: ready.picked) {
+            if let reason = d.startMessage(room: room, question: ready.question, mentioned: ready.mentioned, images: ready.images, forced: ready.picked, replyTo: ready.replyTo) {
                 for image in images { try? ImageStore.remove(image) }
                 return reason
             }

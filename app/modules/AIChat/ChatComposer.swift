@@ -91,6 +91,12 @@ struct ChatComposer<Model: ChatSettings>: View {
                         }
                     }
                 }
+                if let reply = discussion.draftReply {
+                    let line = discussion.current.quote(reply)
+                    QuoteBar(title: L("\(reply.name)에게 답장", "Reply to \(reply.name)"), text: line.text,
+                             jump: line.turn == nil ? nil : { discussion.visit(line, from: nil) },
+                             cancel: { discussion.draftReply = nil })
+                }
                 ZStack(alignment: .topLeading) {
                     if discussion.draft.isEmpty {
                         Text(discussion.configuration.mode == 0 ? L("무엇이든 물어보세요", "How can I help you today?") : L("메시지를 입력하세요…", "Write a message…"))
@@ -470,7 +476,7 @@ struct ChatComposer<Model: ChatSettings>: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "tray.full").foregroundColor(.secondary)
-                Text(queued.isEmpty ? L("답에 전달 중 \(steering.count)개", "\(steering.count) passing into the answer")
+                Text(queued.contains { $0.replyTo != nil } ? L("대기 중 \(queued.count)개 · 답변이 끝나면 순서대로 전송", "\(queued.count) waiting · sent in order when the answer ends") : queued.isEmpty ? L("답에 전달 중 \(steering.count)개", "\(steering.count) passing into the answer")
                      : L("대기 중 \(queued.count)개 · 답이 끝나면 한 번에 보내요", "\(queued.count) waiting · sent together when the answer ends"))
                     .font(.system(size: 12, weight: .medium)).foregroundColor(.secondary)
                 Spacer()
@@ -492,7 +498,7 @@ struct ChatComposer<Model: ChatSettings>: View {
                 HStack(spacing: 6) {
                     Text("\(n + 1).").font(.system(size: 12)).foregroundColor(.secondary)
                     if !(message.images ?? []).isEmpty { Image(systemName: "photo").font(.system(size: 11)).foregroundColor(.secondary) }
-                    Text(message.includingReview(message.text)).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
+                    Text((message.replyTo.map { "↩ " + $0.name + " · " + $0.preview + " — " } ?? "") + message.includingReview(message.text)).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
                     Spacer()
                     Button(action: { discussion.editQueued(message.id) }) { Image(systemName: "pencil") }
                         .buttonStyle(.plainHit).foregroundColor(.secondary)

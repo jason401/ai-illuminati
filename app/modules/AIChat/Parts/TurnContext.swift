@@ -9,6 +9,7 @@ import AIWorkspace
 // mid-answer for later closures (TurnShared, list (2) in the plan) are boxes shared by every copy of one answer's value.
 struct TurnContext {
     let room: UUID?                      // nil: a chat's own values outside an answer
+    var replyTo: AnswerReply?
     var sessionRoom: UUID?
     var documentText = "", materials: [RoomDocument] = []
     var workspace: WorkspaceBinding?

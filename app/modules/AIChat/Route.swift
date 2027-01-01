@@ -591,12 +591,12 @@ extension Discussion {
                                    project: current.workspace?.project != nil, members: picks.memberIDs(room: currentID).count)
         }
         // What the user is writing now (text, @ names, attached pictures) stays in the message box.
-        let saved = draft, savedMentions = draftMentions, savedImages = pendingImages
-        draft = turn.question; draftMentions = []; pendingImages = turn.images ?? []
+        let savedReply = draftReply, saved = draft, savedMentions = draftMentions, savedImages = pendingImages
+        draftReply = turn.replyTo; draft = turn.question; draftMentions = []; pendingImages = turn.images ?? []
         forcedRoute = route
         send()
         forcedRoute = nil
-        draft = saved; draftMentions = savedMentions; pendingImages = savedImages
+        draftReply = savedReply; draft = saved; draftMentions = savedMentions; pendingImages = savedImages
     }
 
     // Try again after a failure: the same message, the same @ names and pictures, the same way it was answered. Not in a
@@ -623,7 +623,7 @@ extension Discussion {
         let mentioned = (turn.mentions ?? []).filter { id in
             model.accounts.first { $0.id == id }.map { Enterprise.permits($0, lock: chat.enterpriseLock) } ?? false
         }
-        if let reason = startTurn(room: room, question: turn.question, mentioned: mentioned, images: turn.images ?? [], forced: turn.routeChoice) { return reason }
+        if let reason = startMessage(room: room, question: turn.question, mentioned: mentioned, images: turn.images ?? [], forced: turn.routeChoice, replyTo: turn.replyTo, wake: turn.isWake) { return reason }
         markSeen(room)
         return nil
     }

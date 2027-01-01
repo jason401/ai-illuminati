@@ -10,7 +10,45 @@ import AIWorkspace
 
 // Blank rooms (docs/OPEN_ROOM_PLAN.md): the coordinator only orders, agents do exactly their order in rooms they share.
 
+private func testReplyRecords() {
+    let room = UUID(), second = ChatTurn.Entry(round: 1, speaker: "Two", text: "Only **this** part", failed: false)
+    var first = ChatTurn(question: "Search?", final: "one", finalBy: "One", mode: 0, moreAnswers: [second], answeredAt: Date())
+    let answer = first.source(second.id.uuidString, in: room)!
+    let ref = answer.reply("this")!
+    var next = ChatTurn(question: "And now?", mode: 0, modeVersion: 2)
+    next.replyTo = ref
+    let loaded = try! JSONDecoder().decode(ChatTurn.self, from: JSONEncoder().encode(next))
+    expect(loaded.replyTo == ref && loaded.question == "And now?", "reply survives save without changing the typed question")
+    let prompt = ChatText.transcript([loaded])
+    expect(prompt.contains(answer.key) && prompt.contains("Two") && prompt.contains("this") && !prompt.contains("Only")
+           && prompt.contains("reference data") && prompt.hasSuffix("And now?"), "stable ID, author and just the selected passage before the question")
+    expect(answer.resolve(answer.remote.merging(["selection": "invented"]) { _, b in b }) == nil,
+           "a phone cannot supply an invented excerpt")
+    let chat = Conversation(id: room, turns: [first, next])
+    expect(chat.quote(ref).turn == first.id && chat.quote(ref).text == "this" && ref.valid(chat.source(ref)), "reply resolves the correct parallel answer")
+    first.moreAnswers?[0].text = "changed"
+    expect(!ref.valid(first.source(second.id.uuidString, in: room)) && Conversation(id: room).quote(ref).turn == nil, "edited and deleted answers")
+    first.cutOff = true
+    expect(first.source("final", in: room) == nil, "unfinished replies are not targets")
+    var order = RoomOrder(id: 31, room: UUID(), coordinator: room, text: "job", slots: [], state: .done, originRefs: [first.id])
+    var wake = ChatTurn(question: CoordinatorBrief.wakeMark + " #31 done (AI)")
+    wake.results = [OrderResult(order, turns: chat.turns)]
+    expect(wake.wakeLine == L("✓ #31 끝남", "✓ #31 done") && wake.orderOrigins == [first.id], "compact wake inherits its source")
+    order.id = 32
+    wake.results?.append(OrderResult(order, turns: chat.turns))
+    expect(wake.wakeLine == L("✓ 작업 2개 끝남", "✓ 2 tasks done") && wake.questions(in: chat.turns).count == 1, "two jobs, one question")
+    order.id = 33; order.originRefs = [next.id]
+    wake.results?.append(OrderResult(order, turns: chat.turns))
+    expect(wake.orderOrigins.isEmpty && wake.questions(in: chat.turns).count == 2, "no guessed follow-up order for mixed origins")
+    wake.answerReplyTo = [next.id]
+    expect(wake.questions(in: chat.turns).map(\.turn) == [next.id], "explicit question overrides default")
+    let plain = PendingInputs.Ready(question: "plain", mentioned: [], images: [])
+    var quoted = plain; quoted.replyTo = ref
+    expect(PendingInputs.batchSize([plain, quoted, plain]) == 1 && PendingInputs.batchSize([quoted, plain]) == 1, "quoted inputs never merge")
+}
+
 func testRoomLog() {
+    testReplyRecords()
     let folder = coordinatorFolder("room-log")
     let log = RoomLog.at(folder)
     expect(RoomLog.at(folder) === log, "one record object per room")
@@ -153,6 +191,12 @@ func testOpenRoomRound() {
     }
     expect(r.chat.startTurn(room: r.f.room, question: "Please edit a.txt") == nil, "the user's message starts the coordinator")
     r.wait { turn == 3 }; r.quiet()
+    let saved = r.chat.conversation(r.f.room).turns
+    expect(saved.count == 3 && r.book.order(1)?.originRefs == [saved[0].id] && r.book.order(2)?.originRefs == [saved[0].id]
+           && saved[2].questions(in: saved).first?.text == "Please edit a.txt", "follow-up order from a wake keeps the user's turn")
+    let rows = RemoteChats.chat(r.chat, r.f.room, opened: false)?["turns"] as? [[String: Any]] ?? []
+    expect(rows.contains { $0["wake"] as? String == L("✓ #1 끝남", "✓ #1 done") }
+           && rows.last?["quotes"] != nil && rows.last?["answer"] != nil, "phone gets wake, quote and answer reference")
     expect(seen == OpenRoomTools.lead, "the coordinator's tools: \(seen)")
     expect(CoordinatorLink.shared.tools(context: r.f.context()).isEmpty, "the old ledger's tools are off")
     expect(r.leadReadOnly, "the coordinator only reads")

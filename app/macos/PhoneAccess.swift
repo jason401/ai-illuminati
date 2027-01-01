@@ -538,7 +538,7 @@ final class PhoneServer: ObservableObject {
         case ("GET", "chat", 5) where parts[3] == "room":
             let last = request.query["last"].flatMap(Int.init)
             guard let coordinator = UUID(uuidString: parts[2]),
-                  let room = RemoteChats.openRoom(discussion, coordinator: coordinator, room: parts[4], last: last) else {
+                  let room = RemoteChats.openRoom(discussion, coordinator: coordinator, room: parts[4], last: last, postID: request.query["post"].flatMap(Int.init)) else {
                 return .error(404, L("방을 찾지 못했어요.", "Room not found."))
             }
             return .json(room)
@@ -546,11 +546,16 @@ final class PhoneServer: ObservableObject {
             guard let room = UUID(uuidString: parts[2]), let id = UUID(uuidString: parts[3]),
                   let url = RemoteChats.image(discussion, room, id: id), let data = try? Data(contentsOf: url) else { return .error(404, "no picture") }
             return RemoteResponse(type: "image/png", body: data)
+        case ("POST", "chat", 6) where parts[3] == "room" && parts[5] == "send":
+            guard let coordinator = UUID(uuidString: parts[2]), let room = UUID(uuidString: parts[4]), let body = request.json else { return .error(400, "bad request") }
+            if let reason = RemoteChats.sendInRoom(discussion, coordinator: coordinator, room: room, body: body) { return .error(409, reason) }
+            return .json(["ok": true])
         case ("POST", "chat", 4) where parts[3] == "send":
             guard let room = UUID(uuidString: parts[2]), let body = request.json else { return .error(400, "bad request") }
             let photos = ((body["images"] as? [String]) ?? []).compactMap { Data(base64Encoded: $0) }
+            if let ref = body["replyTo"], !(ref is [String: String]) { return .error(400, "bad reply") }
             if let reason = RemoteChats.send(discussion, room: room, text: (body["text"] as? String) ?? "", photos: photos,
-                                             mentions: (body["mentions"] as? [String]) ?? []) { return .error(409, reason) }
+                                             mentions: (body["mentions"] as? [String]) ?? [], replyTo: body["replyTo"] as? [String: String]) { return .error(409, reason) }
             return .json(["ok": true])
         case ("POST", "chat", 4) where ["stop", "flush"].contains(parts[3]):
             guard let room = UUID(uuidString: parts[2]) else { return .error(400, "bad request") }

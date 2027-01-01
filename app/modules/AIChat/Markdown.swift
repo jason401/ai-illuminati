@@ -308,6 +308,7 @@ enum ChatMarkdown {
 
 // A reply drawn from its Markdown blocks. Font, line spacing and selection come from the caller.
 public struct MarkdownText: View {
+    @Environment(\.replyAction) private var replyAction
     let text: String
     var size: CGFloat = 13
     var highlight = FindHighlight()   // ⌘F words
@@ -321,10 +322,20 @@ public struct MarkdownText: View {
             ForEach(blocks.indices.map { ChatMarkdown.BlockID(offset: $0) }, id: \.self) { id in
                 switch blocks[id.offset] {
                 case .text(let body):
-                    Text(highlight.apply(ChatMarkdown.inline(body))).frame(maxWidth: .infinity, alignment: .leading)
+                    if let replyAction {
+                        SelectableAnswer(value: highlight.apply(ChatMarkdown.inline(body)), size: size, action: replyAction)
+                    } else {
+                        Text(highlight.apply(ChatMarkdown.inline(body))).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 case .heading(let level, let body):
-                    Text(highlight.apply(ChatMarkdown.inline(body)))
-                        .font(.system(size: size + CGFloat(max(0, 4 - level) * 2), weight: level <= 2 ? .bold : .semibold))
+                    let points = size + CGFloat(max(0, 4 - level) * 2)
+                    Group {
+                        if let replyAction {
+                            SelectableAnswer(value: highlight.apply(ChatMarkdown.inline(body)), size: points, action: replyAction, heading: true)
+                        } else {
+                            Text(highlight.apply(ChatMarkdown.inline(body))).font(.system(size: points, weight: level <= 2 ? .bold : .semibold))
+                        }
+                    }
                         .padding(.top, level <= 2 ? 6 : 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .table(let header, let rows):
@@ -391,6 +402,7 @@ extension MarkdownText {
 // A fenced block as a card: its label and a Copy button on top, the text below. Copies only the inside, as written.
 // Prose (```text) keeps the chat's font; code is monospaced. Long blocks fold, but Copy still takes all of it.
 struct CodeCard: View {
+    @Environment(\.replyAction) private var replyAction
     let kind: String
     let label: String
     let code: String
@@ -432,9 +444,15 @@ struct CodeCard: View {
             }
             .padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 5)
             .background(Color.primary.opacity(0.05))
-            Text(highlight.apply(AttributedString(folded ? lines.prefix(Self.shownLines).joined(separator: "\n") : code)))
-                .font(prose ? .system(size: size) : .system(size: max(11, size - 2), design: .monospaced))
-                .lineSpacing(prose ? 4 : 2)
+            let content = highlight.apply(AttributedString(folded ? lines.prefix(Self.shownLines).joined(separator: "\n") : code))
+            Group {
+                if let replyAction, ready {
+                    SelectableAnswer(value: content, size: prose ? size : max(11, size - 2), action: replyAction, code: !prose)
+                } else {
+                    Text(content).font(prose ? .system(size: size) : .system(size: max(11, size - 2), design: .monospaced))
+                        .lineSpacing(prose ? 4 : 2)
+                }
+            }
                 .padding(.horizontal, 12).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if lines.count > Self.foldLines && highlight.words.isEmpty {

@@ -12,7 +12,12 @@ done
 zsh tools/build_modules.sh "$PREVIEW_DIR/modules" -enable-testing -target "$(uname -m)-apple-macos13.0" -module-cache-path "$PREVIEW_DIR/cache"
 xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos13.0" -module-cache-path "$PREVIEW_DIR/cache" -I "$PREVIEW_DIR/modules" -o "$PREVIEW_DIR/render" \
   "$PREVIEW_DIR/modules"/lib*.a "${SOURCES[@]}" tools/tests/render_chat.swift tools/tests/search_fixtures.swift
-if [[ ${2-} == --answers-panel ]]; then
+if [[ ${2-} == --replies ]]; then
+  for SCENE in late sent; do
+    AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/$SCENE" CHAT_WIDTH=820 CHAT_HEIGHT=820 CHAT_SIDEBAR=0 CHAT_LANGUAGE=ko \
+      "$PREVIEW_DIR/render" "$OUTPUT_DIR/$SCENE" --replies "--$SCENE"
+  done
+elif [[ ${2-} == --answers-panel ]]; then
   for WIDTH in 1400 1000; do
     AI_ILLUMINATI_TEST_HOME="$PREVIEW_DIR/answers-$WIDTH" CHAT_WIDTH="$WIDTH" CHAT_SIDEBAR=0 CHAT_LANGUAGE=ko \
       "$PREVIEW_DIR/render" "$OUTPUT_DIR/answers-$WIDTH" --digest --answers-panel

@@ -1,6 +1,7 @@
 import Cocoa
 import SwiftUI
 import AIChatRecords
+import AIRemote
 import AILocalization
 import AIAccounts
 import AIWorkspace
@@ -374,6 +375,35 @@ import AIWorkspace
         }
         if CommandLine.arguments.contains("--coordinator") || CommandLine.arguments.contains("--sidebar-pages") {
             try coordinatorScene(chat: chat)
+        }
+        if CommandLine.arguments.contains("--replies") {
+            let name = "ChatGPT (개인)"
+            let room = UUID(), now = Date()
+            func sample(_ question: String, _ answer: String, _ minutes: Double) -> ChatTurn {
+                let at = now.addingTimeInterval(-60 * minutes)
+                return ChatTurn(question: question, final: answer, finalBy: name, mode: 0, modeVersion: 2, askedAt: at, answeredAt: at.addingTimeInterval(10))
+            }
+            let first = sample("검색 오류 고쳐줘", "확인해 볼게.", 10)
+            let second = sample("백업은 어디에 있어?", "설정에서 확인할 수 있어.", 6)
+            var late = sample(CoordinatorBrief.wakeMark + " #31 done (Claude)", "검색 오류를 고쳤어. 이제 한글도 바로 찾아져.", 3)
+            late.wake = true
+            let order = RoomOrder(id: 31, room: UUID(), coordinator: room, text: "검색", slots: [], state: .done, originRefs: [first.id])
+            late.results = [OrderResult(order, turns: [first, second])]
+            var last = sample("어느 메뉴야?", "백업 메뉴를 열어 봐. 자동 저장도 켤 수 있어.", 1)
+            last.replyTo = second.source("final", in: room)?.reply()
+            let sent = CommandLine.arguments.contains("--sent")
+            let turns = sent ? [second, last] : [first, second, late]
+            var demo = Conversation(id: room, title: "코디네이터", turns: turns, configuration: ChatConfiguration(mode: 0))
+            demo.coordinatorOf = "preview"
+            chat.conversations = [demo]; chat.currentID = room
+            if sent {
+                chat.draft = "저장 간격도 바꿀 수 있어?"
+                chat.draftReply = last.source("final", in: room)?.reply("자동 저장도 켤 수 있어.")
+            }
+            try RemotePage.html().write(to: output.appendingPathComponent("phone.html"))
+            if let payload = RemoteChats.chat(chat, room, opened: false) {
+                try JSONSerialization.data(withJSONObject: payload).write(to: output.appendingPathComponent("phone.json"))
+            }
         }
         if CommandLine.arguments.contains("--rooms") { try roomsScene(chat: chat) }
         if let scene = ProcessInfo.processInfo.environment["CHAT_TODO_GOAL"] {

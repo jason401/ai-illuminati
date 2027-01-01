@@ -113,6 +113,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // Every model call of this chat (ChatModelAccess.swift); tests set a fake.
     var models: ChatModelAccess = ChatModels()
     // The open chat's message box; every other chat's unsent box waits in roomDrafts (RoomDrafts below).
+    @Published var draftReply: AnswerReply? { didSet { draftsChanged() } }
     @Published var draft = "" { didSet { if draft != oldValue { draftsChanged() } } }
     @Published var pendingImages: [ChatImage] = [] { didSet { if pendingImages != oldValue { draftsChanged() } } }
     @Published var attachmentError: String?
@@ -545,7 +546,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
                 file: { isHost ? Self.draftsFile : nil },
                 openBox: { [weak self] in
                     guard let self else { return nil }
-                    return (self.currentID, RoomDraft(text: self.draft, mentions: self.draftMentions, images: self.pendingImages))
+                    return (self.currentID, RoomDraft(text: self.draft, mentions: self.draftMentions, images: self.pendingImages, replyTo: self.draftReply))
                 },
                 chat: chat),
             unread: UnreadRoomsDeps(
@@ -630,7 +631,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     func prepare(_ message: QueuedMessage, room: UUID, forced: Bool = false) -> PendingInputs.Ready {
         // "/draw …" goes to the picture model as typed: no @ names or ways taken out of it.
         if Pictures.direct(message.text) != nil {
-            return .init(question: message.includingReview(message.text.trimmingCharacters(in: .whitespacesAndNewlines)), mentioned: [], picked: nil, images: message.images ?? [])
+            return .init(question: message.includingReview(message.text.trimmingCharacters(in: .whitespacesAndNewlines)), mentioned: [], picked: nil, images: message.images ?? [], replyTo: message.replyTo)
         }
         let chat = conversation(room)
         let plain = configuration(of: room).mode == 0
@@ -652,7 +653,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let images = message.images ?? []
         let question = !typed.isEmpty || message.reviewText != nil ? message.includingReview(typed) : !mentioned.isEmpty || picked != nil ? L("지금까지의 대화에 대해 네 의견을 말해 줘.", "What do you think about this conversation so far?")
             : images.isEmpty ? "" : L("첨부한 이미지를 설명해줘.", "Describe the attached images.")
-        return .init(question: question, mentioned: mentioned, picked: picked, images: images)
+        return .init(question: question, mentioned: mentioned, picked: picked, images: images, replyTo: message.replyTo)
     }
 
     // Sent while the chat answers (RunScheduler.enqueue; a worker's goes to its host).
@@ -704,7 +705,23 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // a change request or a note, and its next attempt starts here with it, so work done for it ends in task_done/task_ask
     // and the TODO never stays ready after the chat finished it. A read-only way picked (one, all, meeting) is a plain answer.
     enum TodoSend: Equatable { case notTodo, sent(String?), failed(String) }
+    func replyError(_ reply: AnswerReply, room: UUID, ready: PendingInputs.Ready) -> String? {
+        let original = reply.turn == nil ? openRooms.original(reply, coordinator: room) : conversation(room).source(reply)
+        guard reply.valid(original) else { return original == nil ? AnswerReply.unavailable : AnswerReply.changed }
+        if ready.direct || (ready.mentioned.isEmpty && picks.picturePick(room) != nil) {
+            return L("그림 생성 전 인용을 빼 주세요.", "Remove the quote before drawing.")
+        }
+        if (ready.picked == nil || ready.picked == .work), TodoStore.shared.current.items.contains(where: { $0.room == room && $0.state != .done && $0.state != .cancelled }) {
+            return L("TODO로 보내려면 인용을 빼 주세요.", "Remove the quote to send this to the TODO.")
+        }
+        return nil
+    }
+
     func sendToTodo(_ ready: PendingInputs.Ready, room: UUID) -> TodoSend {
+        if let reply = ready.replyTo {
+            if let error = replyError(reply, room: room, ready: ready) { return .failed(error) }
+            return .notTodo
+        }
         guard !isWorker, ready.picked == nil || ready.picked == .work, !ready.direct, let todos = TodoScheduler.shared else { return .notTodo }
         do {
             guard try todos.chatMessage(room: room, text: ready.question, files: ready.images.map(\.url)) else { return .notTodo }
@@ -745,6 +762,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // A queued message back into the message box (to change it), or away.
     func editQueued(_ id: UUID) {
         guard let message = current.queued?.first(where: { $0.id == id }) else { return }
+        draftReply = message.replyTo
         let text = message.reviewIDs == nil ? message.includingReview(message.text) : message.text
         if !text.isEmpty { draft = draft.isEmpty ? text : text + "\n" + draft }
         if let ids = message.reviewIDs {
@@ -1322,6 +1340,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // "/work " at the start picks the way for this message, like the chip in the message box (prepare).
         var message = QueuedMessage(text: draft, images: pendingImages.isEmpty ? nil : pendingImages,
                                     mentions: draftMentions.isEmpty ? nil : draftMentions, route: (forcedRoute ?? pickedRoute)?.rawValue)
+        message.replyTo = draftReply
+        if let reply = draftReply, let reason = replyError(reply, room: currentID, ready: prepare(message, room: currentID)) {
+            attachmentError = reason; return
+        }
         let reviews = current.attachedReviews
         if !reviews.isEmpty {
             message.reviewIDs = reviews.map(\.id)
@@ -1335,7 +1357,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
             case .failed(let reason): attachmentError = reason; return
             case .sent(let note): clearDraft(); attachmentError = note; return
             case .notTodo:
-                if let reason = startTurn(room: currentID, question: ready.question, mentioned: ready.mentioned, images: ready.images, forced: ready.picked) {
+                if let reason = startMessage(room: currentID, question: ready.question, mentioned: ready.mentioned, images: ready.images, forced: ready.picked, replyTo: ready.replyTo) {
                     attachmentError = reason
                     return
                 }
@@ -1345,6 +1367,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         attachmentError = nil
     }
     private func clearDraft() {
+        draftReply = nil
         let reviews = current.attachedReviews
         if !reviews.isEmpty {
             let now = Date()
@@ -1372,6 +1395,13 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     @discardableResult
     func startTurn(room id: UUID, question: String, mentioned: [String] = [], images: [ChatImage] = [],
                    forced: RouteChoice? = nil, extra: String = "") -> String? {
+        startMessage(room: id, question: question, mentioned: mentioned, images: images, forced: forced, extra: extra,
+                     replyTo: nil, wake: conversation(id).coordinatorOf != nil && CoordinatorBrief.isWake(question))
+    }
+
+    @discardableResult
+    func startMessage(room id: UUID, question: String, mentioned: [String] = [], images: [ChatImage] = [],
+                      forced: RouteChoice? = nil, extra: String = "", replyTo: AnswerReply?, wake: Bool = false) -> String? {
         guard !isWorker, conversations.contains(where: { $0.id == id }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
         guard id != Self.legacyHistoryRoom else { return L("이전 기록은 읽기 전용이에요.", "Archived history is read only.") }
         if runningRooms.contains(id) { return L("이 대화는 아직 답하는 중이에요.", "This chat is still answering.") }
@@ -1379,6 +1409,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
             return L("동시에 \(Self.maxRunning)개 대화까지 답할 수 있어요. 하나가 끝나면 보낼 수 있어요.",
                      "Up to \(Self.maxRunning) chats can answer at once. Send when one finishes.")
         }
+        if let replyTo, let reason = replyError(replyTo, room: id, ready: .init(question: question, mentioned: mentioned, picked: forced, images: images)) { return reason }
         if extra.isEmpty, let typed = Pictures.direct(question) { return startDirectPicture(room: id, question: question, typed: typed, images: images) }
         // A picture model picked as the chat's model: every message is drawn as written (no @ to another AI).
         if extra.isEmpty, mentioned.isEmpty, let repo = picks.picturePick(id) {
@@ -1418,6 +1449,10 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let team = plan.team, project = plan.project, meeting = plan.choice == .meeting
         let holder = project && !appWork ? busyHolder(room: id) : ""
         var turn = ChatTurn(question: question)
+        turn.replyTo = replyTo
+        turn.wake = wake
+        let ended = coordinator && CoordinatorCenter.openRooms ? openRooms.ended(id) : []
+        if !ended.isEmpty { turn.results = ended.map { OrderResult($0, turns: conversation(id).turns) } }
         if case .coordinatorAgent(let run) = policy.origin { turn.coordinatorRunID = run }
         if let seat { turn.coordinatorRunID = seat }
         turn.askedAt = Date()
@@ -1472,7 +1507,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         // A blank room's agent too: the coordinator may say something to it while it works (order_tell).
         let steer = plain && !meeting && (!appWork || seat != nil) ? scheduler.steerChannel(room: id, index: index) : nil
         // The values prepared above, its pictures in a new box (TurnPictures.copy).
-        let context = self.turn.forWorker(room: id, cancellation: cancellation, steer: steer, models: models)
+        var context = self.turn.forWorker(room: id, cancellation: cancellation, steer: steer, models: models)
+        context.replyTo = replyTo
         let rules = model.chatRules.trimmingCharacters(in: .whitespacesAndNewlines)
         // Work in a project chat while another chat or TODO is changing the project does not wait: the plan is answered read
         // only and a card asks the user (BusyPlanRun). Only the chat's goal, a loop the user set going, waits for its turn
@@ -1480,7 +1516,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         let waitBusy = project && !appWork && chat.goal?.live == true
         // Steps merged into main by hand are done before the coordinator reads its plan again (CoordinatorCenter.reconcile).
         if coordinator, let key = chat.coordinatorOf, let root = chat.workspace?.project?.root { CoordinatorCenter.shared.reconcile(project: key, root: root) }
-        let extra = coordinator ? (CoordinatorCenter.openRooms ? openRooms.brief(coordinator: id, question: question) : coordinators.brief(room: id, question: question)) + (extra.isEmpty ? "" : "\n" + extra) : extra
+        let extra = coordinator ? (CoordinatorCenter.openRooms ? openRooms.brief(coordinator: id, question: question, results: ended) : coordinators.brief(room: id, question: question)) + (extra.isEmpty ? "" : "\n" + extra) : extra
         let answer = AnswerRun(plan: plan, id: id, index: index, config: config, forced: forced, appWork: appWork,
                                waitBusy: waitBusy, holder: holder, meetingID: meetingID, perAI: perAI, extra: extra, seat: seat != nil, coordinator: coordinator)
         let turnID = turn.id
@@ -1938,7 +1974,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
 
     func stashDraft() {
         commitComposing()
-        let box = RoomDraft(text: draft, mentions: draftMentions, images: pendingImages)
+        let box = RoomDraft(text: draft, mentions: draftMentions, images: pendingImages, replyTo: draftReply)
         // A meeting chat has no message box: nothing is kept for it.
         if box.isEmpty || current.meetingOf != nil {
             for item in box.images { try? ImageStore.remove(item) }
@@ -1946,13 +1982,13 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         } else {
             roomDrafts[currentID] = box
         }
-        draft = ""; draftMentions = []; pendingImages = []
+        draft = ""; draftMentions = []; pendingImages = []; draftReply = nil
         attachmentError = nil; navigation.mentionQuery = nil; navigation.slashMenu = nil; navigation.drawSlash = nil; navigation.drawText = nil; navigation.drawClosed = false
     }
 
     func restoreDraft() {
         let box = roomDrafts.removeValue(forKey: currentID) ?? RoomDraft()
-        draft = box.text; draftMentions = box.mentions; pendingImages = box.images
+        draft = box.text; draftMentions = box.mentions; pendingImages = box.images; draftReply = box.replyTo
     }
 
     // A Korean (or other) character still being composed is not in `draft` yet, and the box would not take the next

@@ -53,6 +53,10 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
         }
     }
     public var id = UUID()
+    var replyTo: AnswerReply?
+    var wake: Bool?
+    var results: [OrderResult]?
+    var answerReplyTo: [UUID]?
     public var question: String
     public var images: [ChatImage]?
     public var status = ""
@@ -438,6 +442,7 @@ public struct QueuedMessage: Identifiable, Codable, Equatable {
     public var route: String?        // the way picked with the chip (RouteChoice raw value)
     public var sentAt = Date()
     // Kept apart from typed text so slash commands, @ names and whitespace cleanup skip code.
+    var replyTo: AnswerReply?
     var reviewText: String?
     var reviewIDs: [UUID]?
     static func review(_ text: String) -> Self {

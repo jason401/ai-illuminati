@@ -51,7 +51,7 @@ enum OpenRoomBrief {
 
     // An agent's message: the order, where it works and what it may see of the room.
     static func agent(_ order: RoomOrder, room: String, posts: [RoomPost], seen: Int, seat: UUID, run: RoomOrder.Run) -> String {
-        var text = "[Order #\(order.id) · \(room) · from the \(order.byUser ? "user" : "coordinator")]\n" + order.text
+        var text = "[Order #\(order.id) · \(room) · from the \(order.byUser ? "user" : "coordinator")]\n" + (order.replyTo?.prompt(order.text) ?? order.text)
         if let branch = run.branch, let root = run.root {
             text += "\n\n[Where] A copy of the project (a Git work tree): \(root), branch \(branch). Uncommitted changes of the main folder are not in it; the main folder is read only for you."
                 + " When the order ends, the app runs the project's test in the copy and merges what you committed into main by itself; do not merge into main yourself."
@@ -105,7 +105,8 @@ enum OpenRoomBrief {
             [Project coordinator]
             You lead this project for the user. Decide what to do, dispatch orders to agents in blank rooms and summarize their results.
             You have no file, shell or web access. Decide who works where and whether to test, commit or push.
-            Your tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note.
+            Your tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note, reply_to.
+            When results mix questions, call reply_to(question_ids) with only the supplied IDs you answer. For follow-up orders use origin_questions to identify their source.
             """]
         func part(_ title: String, _ list: [String]) { if !list.isEmpty { lines += ["", title] + list } }
         part("New results (read them, then decide what is next):", f.results)

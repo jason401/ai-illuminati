@@ -1140,6 +1140,15 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
   backup and Undo (Solo, ProjectChat, Collaboration, Attachments), project review (`stamps`), the Settings backup section.
   `stamps(_:skip:)` (2026-12-05): project_run's check after approval leaves .git's insides unread, since other work trees'
   git adds and removes lock files there while it is read.
+  Turn checkpoints (2026-12-31, R10 P1): each answer's backup also commits the whole work tree of every linked Git folder
+  (tracked and untracked, .gitignore respected) through a temporary index at its start and end, refs
+  `refs/ai-illuminati/<run>/start` and `/end` (the user's index, stash and HEAD never change; an older single
+  `refs/ai-illuminati/<run>` stash ref reads as the start and goes in the same sweep). Undo leaves `.git/objects` alone.
+  `Checkpoint` (`root`, `start`, `end`, `untracked`), `CheckpointRun` (`runID`, `created`, `checkpoints`),
+  `checkpoints(runID:)` and `checkpointRuns(room:)`: the refs the diff panel compares. `restorePreview(runID:)` and
+  `restoreFiles(runID:paths:)`: the turn menu's "Restore files to before this turn…" (Discussion
+  `restoreFilesBeforeTurn`, after the user confirms the listed files), `git restore --source <start> --worktree` on a
+  copy of the index after a fresh backup of the current state; no AI tool calls them.
 - `FullAutoGuard.credentialsOff`: RunConditionsApp strips inherited Git/GitHub credentials from Claude and Codex card
   shells while leaving their Git and rm commands available under the CLI's approval rules. It also puts the Keychain shim
   on PATH. `FullAutoGuard.environment` adds the Git and rm shims to that same environment for full auto and guarded app

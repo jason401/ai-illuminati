@@ -30,7 +30,7 @@ public struct WorkspaceBackup: Codable {
     static var chats: String { AccountStore.supportDir + "/chats" }
 
     // Deleting a chat removes its backups: the copies under workspace-backups/<room> and the
-    // refs/ai-illuminati/<run> markers this app added to linked git folders. Linked folders themselves
+    // refs/ai-illuminati/<run>/… checkpoints this app added to linked git folders. Linked folders themselves
     // and any other git refs are left alone.
     public static func purgeRoom(_ room: UUID) throws {
         let fm = FileManager.default
@@ -41,7 +41,7 @@ public struct WorkspaceBackup: Codable {
                   let data = try? Data(contentsOf: folder.appendingPathComponent(run).appendingPathComponent("complete.json")),
                   let backup = try? JSONDecoder().decode(WorkspaceBackup.self, from: data) else { continue }
             for root in backup.roots where root.directory {
-                _ = try? WorkspaceBackup.run("/usr/bin/git", ["-C", root.path, "update-ref", "-d", "refs/ai-illuminati/" + runID.uuidString])
+                for ref in refNames(runID.uuidString) { _ = try? WorkspaceBackup.run("/usr/bin/git", ["-C", root.path, "update-ref", "-d", ref]) }
             }
         }
         try fm.removeItem(at: folder)
@@ -77,7 +77,14 @@ public struct WorkspaceBackup: Codable {
         let rest = key[key.index(after: slash)...]
         return rest == ".git/refs/ai-illuminati" || rest.hasPrefix(".git/refs/ai-illuminati/")
     }
-    static func comparable(_ stamps: [String: Stamp]) -> [String: Stamp] { stamps.filter { !isAppRef($0.key) } }
+    // Git's object store only grows by content-addressed files (a checkpoint writes some, and `git add` freshens their times):
+    // Undo neither removes nor puts back objects, so it keeps the checkpoints' commits and a later answer's objects do not block it.
+    static func isGitObject(_ key: String) -> Bool {
+        guard let slash = key.firstIndex(of: "/") else { return false }
+        let rest = key[key.index(after: slash)...]
+        return rest == ".git/objects" || rest.hasPrefix(".git/objects/")
+    }
+    static func comparable(_ stamps: [String: Stamp]) -> [String: Stamp] { stamps.filter { !isAppRef($0.key) && !isGitObject($0.key) } }
     /// Every entry under the roots ("<root index>/<relative path>") and the files that are only in the cloud.
     static func survey(_ roots: [WorkspaceRoot], skip: (String) -> Bool = { _ in false }) throws -> (stamps: [String: Stamp], cloud: Set<String>) {
         var result: [String: Stamp] = [:], cloud: Set<String> = []
@@ -132,13 +139,151 @@ public struct WorkspaceBackup: Codable {
             try copyOne(file, destination.appendingPathComponent(relative), stamp)
         }
     }
-    @discardableResult static func run(_ executable: String, _ arguments: [String]) throws -> String {
+    @discardableResult static func run(_ executable: String, _ arguments: [String], environment: [String: String] = [:]) throws -> String {
+        String(decoding: try output(executable, arguments, environment: environment), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    static func output(_ executable: String, _ arguments: [String], environment: [String: String] = [:]) throws -> Data {
         let process = Process(), out = Pipe()
         process.executableURL = URL(fileURLWithPath: executable); process.arguments = arguments
+        if !environment.isEmpty { process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 } }
         process.standardOutput = out; process.standardError = FileHandle.nullDevice
         try process.run(); let data = out.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw WorkspaceError.make("작업 실패: " + URL(fileURLWithPath: executable).lastPathComponent) }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return data
+    }
+    // `git … -z`: one path per NUL, kept exactly (no trimming, no quoting of other letters).
+    static func gitPaths(_ root: String, _ arguments: [String]) throws -> [String] {
+        try output("/usr/bin/git", ["-C", root] + arguments, environment: ["GIT_LITERAL_PATHSPECS": "1"]).split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    // Turn checkpoints (as T3 Code): a commit of the whole work tree, tracked and untracked files (.gitignore respected),
+    // at the answer's start and end, refs/ai-illuminati/<run>/start and …/end. Made through a temporary index outside
+    // the folder, so the user's index, stash and HEAD never change. Until 2026-12-31 one refs/ai-illuminati/<run>
+    // (`git stash create`: no untracked files, nothing in a clean folder), still read as the start.
+    static let refPrefix = "refs/ai-illuminati/"
+    static func refNames(_ run: String) -> [String] { [refPrefix + run, refPrefix + run + "/start", refPrefix + run + "/end"] }
+    static func snapshot(_ root: String, scratch: URL) throws -> String {
+        let index = scratch.appendingPathComponent("checkpoint-index-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: index) }
+        let who = "AI Illuminati", mail = "checkpoint@ai-illuminati.invalid"
+        let env = ["GIT_INDEX_FILE": index.path, "GIT_OPTIONAL_LOCKS": "0", "GIT_AUTHOR_NAME": who, "GIT_AUTHOR_EMAIL": mail,
+                   "GIT_COMMITTER_NAME": who, "GIT_COMMITTER_EMAIL": mail]
+        func git(_ arguments: [String]) throws -> String { try run("/usr/bin/git", ["-C", root, "-c", "core.fsmonitor=false"] + arguments, environment: env) }
+        let head = try? git(["rev-parse", "--verify", "-q", "HEAD^{commit}"])
+        _ = try git(["read-tree"] + (head.map { [$0] } ?? ["--empty"]))
+        _ = try git(["add", "-A"])
+        let tree = try git(["write-tree"])
+        return try git(["commit-tree", "--no-gpg-sign", tree] + (head.map { ["-p", $0] } ?? []) + ["-m", "AI Illuminati checkpoint"])
+    }
+    // The linked folders a backup took checkpoints in (Git top levels; older backups: every linked folder).
+    var gitRoots: [String] { gitHeads.map { Array($0.keys).sorted() } ?? roots.filter(\.directory).map(\.path) }
+
+    /// One linked Git folder's checkpoints of an answer: ref names for `git diff <start> <end>` (nil end: still running,
+    /// stopped before its end, or an older backup, whose single ref is the start).
+    public struct Checkpoint: Equatable {
+        public var root: String
+        public var start: String
+        public var end: String?
+        public var untracked: Bool { start.hasSuffix("/start") }   // false: an older stash ref, without untracked files
+    }
+    public struct CheckpointRun: Equatable {
+        public var runID: UUID
+        public var created: Date?
+        public var checkpoints: [Checkpoint]
+    }
+    private static func checkpoints(_ backup: WorkspaceBackup, run: String, refs: (String) -> Set<String>) -> [Checkpoint] {
+        backup.gitRoots.compactMap { root in
+            let names = refs(root)
+            let start = refPrefix + run + "/start", end = refPrefix + run + "/end", old = refPrefix + run
+            guard let first = names.contains(start) ? start : names.contains(old) ? old : nil else { return nil }
+            return Checkpoint(root: root, start: first, end: names.contains(end) ? end : nil)
+        }
+    }
+    private static func appRefs(_ root: String) -> Set<String> {
+        Set(((try? run("/usr/bin/git", ["-C", root, "for-each-ref", "--format=%(refname)", refPrefix])) ?? "").split(separator: "\n").map(String.init))
+    }
+    // A run's backup folder, in whichever chat it is (run IDs are UUIDs).
+    private static func runFolder(_ runID: UUID) -> URL? {
+        let rooms = ((try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? []).filter { UUID(uuidString: $0.lastPathComponent) != nil }
+        return rooms.map { $0.appendingPathComponent(runID.uuidString) }.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("complete.json").path) }
+    }
+    /// The checkpoints of one answer (its backup's run ID: the last part of the turn's `backupPath`).
+    public static func checkpoints(runID: UUID) -> [Checkpoint] {
+        guard let folder = runFolder(runID), let backup = try? load(folder.path) else { return [] }
+        return checkpoints(backup, run: runID.uuidString, refs: appRefs)
+    }
+    /// Every answer of a chat that has checkpoints, newest first.
+    public static func checkpointRuns(room: UUID) -> [CheckpointRun] {
+        var cache: [String: Set<String>] = [:]
+        func refs(_ root: String) -> Set<String> { if let known = cache[root] { return known }; let found = appRefs(root); cache[root] = found; return found }
+        return runs(in: base.appendingPathComponent(room.uuidString)).compactMap { run in
+            guard let backup = run.backup, let id = UUID(uuidString: run.url.lastPathComponent) else { return nil }
+            let found = checkpoints(backup, run: id.uuidString, refs: refs)
+            return found.isEmpty ? nil : CheckpointRun(runID: id, created: backup.created, checkpoints: found)
+        }
+    }
+    /// What "Restore files to before this turn" would put back: the files the answer changed, from its start to its end
+    /// checkpoint (no end yet: its backup's list). Only what Git tracks or could track; ignored files are not in a checkpoint.
+    public static func restorePreview(runID: UUID) -> [WorkspaceChange] {
+        guard let folder = runFolder(runID), let backup = try? load(folder.path) else { return [] }
+        return checkpoints(backup, run: runID.uuidString, refs: appRefs).flatMap { point -> [WorkspaceChange] in
+            if let end = point.end, let fields = try? gitPaths(point.root, ["diff", "--name-status", "--no-renames", "-z", point.start, end, "--"]) {
+                return stride(from: 0, to: fields.count - 1, by: 2).map { i in
+                    let kind = fields[i] == "A" ? "added" : fields[i] == "D" ? "deleted" : "modified"
+                    return WorkspaceChange(path: point.root + "/" + fields[i + 1], kind: kind)
+                }
+            }
+            let inside = backup.changes.filter { $0.path.hasPrefix(point.root + "/") && !$0.kind.hasPrefix("cloud-") }
+            let ignored = Set((try? gitPaths(point.root, ["check-ignore", "-z", "--"] + inside.map { String($0.path.dropFirst(point.root.count + 1)) })) ?? [])
+            return inside.filter { !ignored.contains(String($0.path.dropFirst(point.root.count + 1))) }
+        }
+    }
+    /// The user's "Restore files to before this turn…" only: never an AI tool (AIs never reset or stash either).
+    /// Puts `paths` (absolute, inside the answer's linked Git folders) back as they were at its start checkpoint with
+    /// `git restore --source <start> --worktree`, so HEAD and the index stay; a file the start did not have is removed
+    /// (not with an older stash ref, which lacks untracked files). First a fresh backup of the current state is made
+    /// and finished after: it is returned, and its Undo takes the restore back.
+    @discardableResult public static func restoreFiles(runID: UUID, paths: [String]) throws -> WorkspaceBackup {
+        guard let folder = runFolder(runID), let room = UUID(uuidString: folder.deletingLastPathComponent().lastPathComponent) else { throw WorkspaceError.make("이 답의 백업을 찾지 못했습니다.") }
+        let backup = try load(folder.path)
+        let points = checkpoints(backup, run: runID.uuidString, refs: appRefs)
+        var plan: [(Checkpoint, [String])] = []
+        for path in Set(paths) {
+            let clean = URL(fileURLWithPath: path).standardizedFileURL.path
+            guard clean == path, let point = points.first(where: { clean.hasPrefix($0.root + "/") }) else { throw WorkspaceError.make("이 답의 체크포인트 밖에 있는 파일입니다: " + path) }
+            let relative = String(clean.dropFirst(point.root.count + 1))
+            guard !relative.isEmpty, relative != ".git", !relative.hasPrefix(".git/") else { throw WorkspaceError.make("Git 폴더 안은 되돌리지 않습니다: " + path) }
+            if let i = plan.firstIndex(where: { $0.0 == point }) { plan[i].1.append(relative) } else { plan.append((point, [relative])) }
+        }
+        guard !plan.isEmpty else { throw WorkspaceError.make("되돌릴 파일이 없습니다.") }
+        var fresh = try begin(WorkspaceBinding(roots: backup.roots, level: .write), room: room, runID: UUID())
+        var failure: Error?
+        for (point, relatives) in plan {
+            do {
+                let start = try run("/usr/bin/git", ["-C", point.root, "rev-parse", "--verify", "-q", point.start + "^{commit}"])
+                let kept = Set(try gitPaths(point.root, ["ls-tree", "-r", "-z", "--name-only", start, "--"] + relatives))
+                let present = relatives.filter { kept.contains($0) }
+                if !present.isEmpty {
+                    // On a copy of the index: git restore may write back refreshed stat data, and the user's index stays as it was.
+                    let index = URL(fileURLWithPath: fresh.directory).appendingPathComponent("restore-index-" + UUID().uuidString)
+                    defer { try? FileManager.default.removeItem(at: index) }
+                    let real = try run("/usr/bin/git", ["-C", point.root, "rev-parse", "--path-format=absolute", "--git-path", "index"])
+                    if FileManager.default.fileExists(atPath: real) { try FileManager.default.copyItem(atPath: real, toPath: index.path) }
+                    try run("/usr/bin/git", ["-C", point.root, "restore", "--source", start, "--worktree", "--"] + present,
+                            environment: ["GIT_LITERAL_PATHSPECS": "1", "GIT_INDEX_FILE": index.path, "GIT_OPTIONAL_LOCKS": "0"])
+                }
+                let absent = relatives.filter { !kept.contains($0) }
+                guard point.untracked, !absent.isEmpty else { continue }
+                let ignored = Set((try? gitPaths(point.root, ["check-ignore", "-z", "--"] + absent)) ?? [])
+                for relative in absent where !ignored.contains(relative) {
+                    let target = point.root + "/" + relative
+                    if (try? entry(URL(fileURLWithPath: target)).0.kind).map({ $0 != "directory" }) == true { try FileManager.default.removeItem(atPath: target) }
+                }
+            } catch { failure = failure ?? error }
+        }
+        try fresh.finish()
+        if let failure { throw failure }
+        return fresh
     }
     public static func begin(_ binding: WorkspaceBinding, room: UUID, runID: UUID) throws -> WorkspaceBackup {
         // A backup must not be placed inside its own source, and roots may not overlap.
@@ -183,8 +328,8 @@ public struct WorkspaceBackup: Codable {
                 let head = (try? run("/usr/bin/git", ["-C", root.path, "rev-parse", "HEAD"])) ?? "unborn"
                 if backup.gitHeads == nil { backup.gitHeads = [:] }
                 backup.gitHeads?[root.path] = head
-                if let commit = try? run("/usr/bin/git", ["-C", root.path, "stash", "create", "AI Illuminati backup"]), !commit.isEmpty {
-                    try run("/usr/bin/git", ["-C", root.path, "update-ref", "refs/ai-illuminati/" + runID.uuidString, commit])
+                if let commit = try? snapshot(root.path, scratch: folder) {
+                    try run("/usr/bin/git", ["-C", root.path, "update-ref", refPrefix + runID.uuidString + "/start", commit])
                     backup.gitStates.append(root.path + ": " + commit)
                 } else { backup.gitStates.append(root.path + ": " + head) }
             }
@@ -264,7 +409,7 @@ public struct WorkspaceBackup: Codable {
             }
             .sorted { $0.created > $1.created }
     }
-    // Removes one backup and its refs/ai-illuminati/<run> markers; never one in use.
+    // Removes one backup and its refs/ai-illuminati/<run>/… checkpoints; never one in use.
     private static func remove(_ run: Run, into result: inout CleanUpResult) {
         guard claim(run.url.path) else { return }
         defer { unclaim(run.url.path) }
@@ -276,16 +421,19 @@ public struct WorkspaceBackup: Codable {
     // deleting it rewrites .git/packed-refs, a change that would block Undo of the folder's other backups:
     // such a ref waits (pending-refs.json) until the folder has no backups left (sweepRefs).
     static var pendingRefs: URL { base.appendingPathComponent("pending-refs.json") }
+    // Each of the run's refs: the start and end checkpoints and an older single ref.
     private static func deleteRef(_ root: String, _ run: String) {
         let git = URL(fileURLWithPath: root).appendingPathComponent(".git")
-        let loose = git.appendingPathComponent("refs/ai-illuminati/" + run)
         var isDirectory: ObjCBool = false
         let inside = FileManager.default.fileExists(atPath: git.path, isDirectory: &isDirectory) && isDirectory.boolValue
-        if inside, !FileManager.default.fileExists(atPath: loose.path),
-           (try? WorkspaceBackup.run("/usr/bin/git", ["-C", root, "rev-parse", "--verify", "-q", "refs/ai-illuminati/" + run])) == nil { return }   // none was made (clean folder)
-        if !inside || FileManager.default.fileExists(atPath: loose.path) {
-            _ = try? WorkspaceBackup.run("/usr/bin/git", ["-C", root, "update-ref", "-d", "refs/ai-illuminati/" + run])
-        } else {
+        var waits = false
+        for ref in refNames(run) {
+            // In the new layout refs/ai-illuminati/<run> is the folder of its two refs, not a loose ref.
+            let loose = FileManager.default.fileExists(atPath: git.appendingPathComponent(ref).path, isDirectory: &isDirectory) && !isDirectory.boolValue
+            if inside, !loose, (try? WorkspaceBackup.run("/usr/bin/git", ["-C", root, "rev-parse", "--verify", "-q", ref])) == nil { continue }   // none was made
+            if !inside || loose { _ = try? WorkspaceBackup.run("/usr/bin/git", ["-C", root, "update-ref", "-d", ref]) } else { waits = true }
+        }
+        if waits {
             var pending = (try? JSONDecoder().decode(Set<String>.self, from: Data(contentsOf: pendingRefs))) ?? []
             if pending.insert(root).inserted { try? JSONEncoder().encode(pending).write(to: pendingRefs, options: .atomic) }
         }
@@ -297,7 +445,9 @@ public struct WorkspaceBackup: Codable {
         let kept = Set(remaining.map { $0.url.lastPathComponent })
         for root in pending where !used.contains(root) {
             let names = (try? WorkspaceBackup.run("/usr/bin/git", ["-C", root, "for-each-ref", "--format=%(refname)", "refs/ai-illuminati/"])) ?? ""
-            for ref in names.split(separator: "\n").map(String.init) where !kept.contains(String(ref.dropFirst("refs/ai-illuminati/".count))) && !isProtected(String(ref.dropFirst("refs/ai-illuminati/".count))) {
+            for ref in names.split(separator: "\n").map(String.init) {
+                let run = String(ref.dropFirst(refPrefix.count).prefix { $0 != "/" })   // <run>, <run>/start, <run>/end
+                guard !kept.contains(run), !isProtected(run) else { continue }
                 _ = try? WorkspaceBackup.run("/usr/bin/git", ["-C", root, "update-ref", "-d", ref])
             }
             pending.remove(root)
@@ -431,6 +581,16 @@ public struct WorkspaceBackup: Codable {
     }
     public mutating func finish() throws {
         defer { Self.release(directory) }
+        // The end checkpoint before the stamps: the objects it writes count as this answer's, so Undo of the next
+        // answer still leaves the folder as this one's `after`.
+        if !gitStates.isEmpty {
+            let run = URL(fileURLWithPath: directory).lastPathComponent
+            for root in gitRoots {
+                if let commit = try? Self.snapshot(root, scratch: URL(fileURLWithPath: directory)) {
+                    _ = try? Self.run("/usr/bin/git", ["-C", root, "update-ref", Self.refPrefix + run + "/end", commit])
+                }
+            }
+        }
         after = try Self.stamps(roots)
         changes = Set(before.keys).union(after!.keys).sorted().compactMap { key in
             guard before[key] != after![key], !key.contains("/.git/") && !key.hasSuffix("/.git") else { return nil }

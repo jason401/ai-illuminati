@@ -273,4 +273,38 @@ extension Discussion {
             } catch { DispatchQueue.main.async { self.runningRooms.remove(room); self.attachmentError = error.localizedDescription } }
         }
     }
+
+    // The turn menu's "Restore files to before this turn…": the user's click and confirmation only (no AI tool calls
+    // restoreFiles). Lists what the answer changed, then puts those files back from its start checkpoint after a fresh backup.
+    func restoreFilesBeforeTurn(_ turn: ChatTurn) {
+        guard !running, !importingMaterials, let path = turn.backupPath, let runID = UUID(uuidString: URL(fileURLWithPath: path).lastPathComponent) else { return }
+        let room = currentID
+        DispatchQueue.global(qos: .userInitiated).async {
+            let files = WorkspaceBackup.restorePreview(runID: runID)
+            DispatchQueue.main.async {
+                guard !files.isEmpty else {
+                    self.sessionNote = L("이 답의 Git 체크포인트에 되돌릴 파일이 없어요.", "This answer's Git checkpoint has no files to restore.")
+                    return
+                }
+                let alert = NSAlert()
+                alert.messageText = L("이 답 이전 상태로 파일 \(files.count)개를 되돌릴까요?", "Restore \(files.count) files to before this turn?")
+                let shown = files.prefix(20).map { "• " + $0.kind + " · " + $0.path }.joined(separator: "\n") + (files.count > 20 ? "\n…" : "")
+                alert.informativeText = shown + L("\n\n지금 상태를 먼저 백업해요. Git HEAD와 스테이징(index)은 그대로예요.",
+                                                  "\n\nThe current state is backed up first. Git HEAD and the staging area (index) stay as they are.")
+                alert.addButton(withTitle: L("되돌리기", "Restore"))
+                alert.addButton(withTitle: L("취소", "Cancel"))
+                guard alert.runModal() == .alertFirstButtonReturn, !self.running, !self.importingMaterials, self.currentID == room else { return }
+                self.runningRooms.insert(room)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        try WorkspaceBackup.restoreFiles(runID: runID, paths: files.map(\.path))
+                        DispatchQueue.main.async {
+                            self.runningRooms.remove(room)
+                            self.sessionNote = L("파일 \(files.count)개를 이 답 이전 상태로 되돌렸어요 (되돌리기 전 상태는 백업됨).", "Restored \(files.count) files to before this turn (the state before is backed up).")
+                        }
+                    } catch { DispatchQueue.main.async { self.runningRooms.remove(room); self.attachmentError = error.localizedDescription } }
+                }
+            }
+        }
+    }
 }

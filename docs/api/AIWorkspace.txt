@@ -70,6 +70,15 @@ ToolProvider.call(_:_:context:) | func call(_ name: String, _ arguments: [String
 ToolProvider.tools() | func tools() -> [[String : Any]]
 ToolProvider.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
 WorkspaceBackup | struct WorkspaceBackup
+WorkspaceBackup.Checkpoint | struct Checkpoint
+WorkspaceBackup.Checkpoint.end | var end: String?
+WorkspaceBackup.Checkpoint.root | var root: String
+WorkspaceBackup.Checkpoint.start | var start: String
+WorkspaceBackup.Checkpoint.untracked | var untracked: Bool { get }
+WorkspaceBackup.CheckpointRun | struct CheckpointRun
+WorkspaceBackup.CheckpointRun.checkpoints | var checkpoints: [WorkspaceBackup.Checkpoint]
+WorkspaceBackup.CheckpointRun.created | var created: Date?
+WorkspaceBackup.CheckpointRun.runID | var runID: UUID
 WorkspaceBackup.CleanUpResult | struct CleanUpResult
 WorkspaceBackup.CleanUpResult.bytes | var bytes: Int64
 WorkspaceBackup.CleanUpResult.removed | var removed: Int
@@ -87,6 +96,8 @@ WorkspaceBackup.base | static var base: URL { get }
 WorkspaceBackup.before | var before: [String : WorkspaceBackup.Stamp]
 WorkspaceBackup.begin(_:room:runID:) | static func begin(_ binding: WorkspaceBinding, room: UUID, runID: UUID) throws -> WorkspaceBackup
 WorkspaceBackup.changes | var changes: [WorkspaceChange]
+WorkspaceBackup.checkpointRuns(room:) | static func checkpointRuns(room: UUID) -> [WorkspaceBackup.CheckpointRun]
+WorkspaceBackup.checkpoints(runID:) | static func checkpoints(runID: UUID) -> [WorkspaceBackup.Checkpoint]
 WorkspaceBackup.cleanUp(_:now:) | @discardableResult static func cleanUp(_ policy: WorkspaceBackup.Policy = .current, now: Date = Date()) -> WorkspaceBackup.CleanUpResult
 WorkspaceBackup.cloud | var cloud: [String]?
 WorkspaceBackup.digest(_:) | static func digest(_ url: URL) throws -> String
@@ -97,6 +108,8 @@ WorkspaceBackup.init(from:) | init(from decoder: any Decoder) throws
 WorkspaceBackup.load(_:) | static func load(_ path: String) throws -> WorkspaceBackup
 WorkspaceBackup.purgeRoom(_:) | static func purgeRoom(_ room: UUID) throws
 WorkspaceBackup.restore() | mutating func restore() throws
+WorkspaceBackup.restoreFiles(runID:paths:) | @discardableResult static func restoreFiles(runID: UUID, paths: [String]) throws -> WorkspaceBackup
+WorkspaceBackup.restorePreview(runID:) | static func restorePreview(runID: UUID) -> [WorkspaceChange]
 WorkspaceBackup.roots | var roots: [WorkspaceRoot]
 WorkspaceBackup.stamps(_:skip:) | static func stamps(_ roots: [WorkspaceRoot], skip: (String) -> Bool = { _ in false }) throws -> [String : WorkspaceBackup.Stamp]
 WorkspaceBackup.startAutomaticCleanUp() | static func startAutomaticCleanUp()

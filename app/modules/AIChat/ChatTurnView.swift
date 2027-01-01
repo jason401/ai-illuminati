@@ -226,6 +226,15 @@ struct TurnView: View, Equatable {
                 Button(turn.undone == true ? L("되돌림 완료", "Restored") : L("되돌리기", "Undo file changes")) { discussion.undoWorkspace(turn) }
                     .disabled(turn.undone == true || busy)
             }
+            // The turn menu: files back from the answer's start Git checkpoint (the user's click only; it asks first).
+            if turn.status.isEmpty, let backupPath = turn.backupPath, FileManager.default.fileExists(atPath: backupPath) {
+                Menu {
+                    Button(L("이 답 이전으로 파일 되돌리기…", "Restore files to before this turn…")) { discussion.restoreFilesBeforeTurn(turn) }
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .disabled(busy)
+                    .help(L("이 답의 메뉴", "This turn's menu"))
+            }
             if let tasks = turn.tasks {
                 DisclosureGroup(L("작업 \(tasks.filter { $0.state == "done" }.count)/\(tasks.count) 완료 · 진행 \(tasks.filter { $0.state == "running" }.count)", "Tasks \(tasks.filter { $0.state == "done" }.count)/\(tasks.count) complete · \(tasks.filter { $0.state == "running" }.count) running")) {
                 ForEach(tasks) { task in

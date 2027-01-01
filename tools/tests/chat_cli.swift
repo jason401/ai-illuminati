@@ -187,8 +187,6 @@ func testChatThroughCLI() {
 
     // The coordinator chat (docs/COORDINATOR.md): its read-only turn's CLI gets the coordinator tools from the app's tool socket
     // (the real launch, manifest and session) and its plan_update reaches the ledger; the turn's record lists both.
-    UserDefaults.app.set(true, forKey: CoordinatorCenter.enabledKey)
-    defer { UserDefaults.app.removeObject(forKey: CoordinatorCenter.enabledKey) }
     let coordinator = Discussion(model: model)
     let coordinatorRoom = coordinator.openCoordinator(project: try! ProjectProcess.inspect(root.path))
     coordinator.configure { $0.soloAccountID = claude.id }

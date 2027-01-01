@@ -9,7 +9,7 @@ import AIWorkspace
 @testable import AIChat
 
 // Sub-rooms (docs/SUBROOM_PLAN.md, P2) with fake AIs: the main room's AI splits, the sub-rooms' AIs commit and report,
-// the main room merges and pushes and the app cleans up; approval by card or by full auto; refusals; the join turn once;
+// the user merges, then the main room pushes and the app cleans up; approval by card or by full auto; refusals; the join turn once;
 // Stop going down to the sub-rooms; what a restart finds; project_run one at a time per repository.
 func testDelegate() {
     testJoinRetry()
@@ -98,7 +98,7 @@ func testDelegate() {
     let plan: [String: Any] = ["parts": [["goal": "Change a.txt", "owned": ["a.txt"], "forbidden": ["shared.txt"], "interfaces": "none", "done": "a.txt says part 1"],
                                          ["goal": "Add src/new.txt", "owned": ["src/"], "done": "src/new.txt exists"]], "why": "two independent files"]
 
-    // 1) Full auto: split into two, both report, the main room merges both and pushes; the app removes the work trees.
+    // 1) Full auto: split into two, both report, the user merges both and the main room pushes; the app removes the work trees.
     let auto = fixture("auto")
     let autoRoom = mainRoom(auto, fullAuto: true)
     var seen: [String: String] = [:], subTools: [[String]] = [], subGit: [[String]] = [], subPlan: [String] = []
@@ -115,18 +115,17 @@ func testDelegate() {
         let twice = DelegateLink.shared.call("delegate_plan", plan, context: context)
         var result = ""
         for _ in 0..<6 { result = text(DelegateLink.shared.call("delegate_result", ["wait_seconds": 20], context: context)); if !result.contains("Still running") { break } }
-        let m1 = text(DelegateLink.shared.call("git_merge_sub", ["n": 1], context: context)), m2 = text(DelegateLink.shared.call("git_merge_sub", ["n": 2], context: context))
-        let pushed = text(GitLink.shared.call("git_push", [:], context: context))
+        let denied = failed(DelegateLink.shared.call("git_merge_sub", ["n": 1], context: context))
         lock.lock()
         seen = ["tools": tools.joined(separator: ","), "overlap": failed(overlap) ? text(overlap) : "ALLOWED", "opened": text(opened), "twice": failed(twice) ? text(twice) : "ALLOWED",
-                "result": result, "m1": m1, "m2": m2, "push": pushed]
+                "result": result, "denied": String(denied)]
         lock.unlock()
-        return .success("merged")
+        return .success("ready for review")
     }
     expect(chat.startTurn(room: autoRoom, question: "split it", forced: .work) == nil, "the main room's turn starts")
     expect(spin(120) { !chat.anyRunning && chat.conversation(autoRoom).turns.last?.answeredAt != nil }, "the full auto flow ends within 120 s")
     lock.lock(); let a = seen, subsSaw = subTools, subsGit = subGit, subsPlan = subPlan; lock.unlock()
-    expect(a["tools"] == "delegate_plan,delegate_status,delegate_result,delegate_message,delegate_cancel,delegate_resync,git_merge_sub", "the main room's tools: \(a["tools"] ?? "")")
+    expect(a["tools"] == "delegate_plan,delegate_status,delegate_result,delegate_message,delegate_cancel,delegate_resync", "the main room's tools: \(a["tools"] ?? "")")
     expect(a["overlap"]?.contains("both own") == true, "overlapping owned files are refused: \(a["overlap"] ?? "")")
     expect(a["opened"]?.contains("approved automatically") == true && a["twice"]?.contains("one split at a time") == true, "full auto approves at once; one split at a time: \(a)")
     expect(subsSaw.count == 2 && subsSaw.allSatisfy { $0 == ["sub_report", "sub_blocked"] }, "sub-rooms get only sub_report and sub_blocked: \(subsSaw)")
@@ -135,13 +134,24 @@ func testDelegate() {
     expect(subsPlan.count == 2 && subsPlan.allSatisfy { $0.contains("cannot split again") }, "a sub-room's delegate_plan is refused: \(subsPlan)")
     expect(a["result"]?.contains("[reported]") == true && a["result"]?.contains("did part 1") == true && a["result"]?.contains("quick tests pass") == true,
            "delegate_result brings the reports: \(a["result"] ?? "")")
-    expect(a["m1"]?.contains("Merged sub-room 1") == true && a["m2"]?.contains("Merged sub-room 2") == true, "both merge: \(a["m1"] ?? "") / \(a["m2"] ?? "")")
+    expect(a["denied"] == "true", "direct calls to the retired merge tool fail even in full auto")
+    if let split = SplitStore.shared.splits(autoRoom).first {
+        for part in split.parts {
+            let tree = part.tree!, link = SubRoomLink(room: autoRoom, split: split.id, n: part.n)
+            let result = try! SubWork.mergeReviewed(auto, tree, review: SubWork.review(auto, tree), owned: part.owned)
+            try! CopyReviewRecord(discussion: chat).record(.merged(result.merged!), for: .copy(tree, sub: link), merge: result)
+            expect(SplitStore.shared.split(autoRoom, split.id)?.parts.first(where: { $0.n == part.n })?.review == .merged(result.merged!),
+                   "the sub-room card saves the merge commit")
+        }
+        _ = git(["push", "-q", "origin", "main"], at: auto.root)
+        SplitScheduler.cleanupSplits(autoRoom, binding: auto)
+    }
     let autoSplit = SplitStore.shared.splits(autoRoom).first
     let log = git(["log", "--format=%s", "-5"], at: auto.root)
     expect(log.contains("Merge sub/\(autoSplit?.id ?? "?")/1") && log.contains("Merge sub/\(autoSplit?.id ?? "?")/2")
            && (try! String(contentsOfFile: auto.root + "/a.txt", encoding: .utf8)) == "part 1\n" && FileManager.default.fileExists(atPath: auto.root + "/src/new.txt"),
            "main has both parts as merge commits: \(log)")
-    expect(git(["rev-parse", "HEAD"], at: auto.root) == git(["rev-parse", "refs/heads/main"], at: base.path + "/auto.git"), "pushed once at the turn's end")
+    expect(git(["rev-parse", "HEAD"], at: auto.root) == git(["rev-parse", "refs/heads/main"], at: base.path + "/auto.git"), "pushed after the user merged")
     expect(autoSplit?.closed == true && autoSplit?.parts.allSatisfy { $0.removed && $0.state == .merged } == true && autoSplit?.auto == true
            && git(["worktree", "list", "--porcelain"], at: auto.root).components(separatedBy: "worktree ").count == 2
            && git(["for-each-ref", "refs/heads/sub/"], at: auto.root).isEmpty, "after the push the work trees and branches are gone, the split closed")
@@ -159,9 +169,7 @@ func testDelegate() {
     var refused = "", approved = "", joined = ""
     scripts[card.root] = { _, prompt, context, _ in
         if prompt.contains("[Sub-rooms ended]") {
-            let merged = [1, 2].map { text(DelegateLink.shared.call("git_merge_sub", ["n": $0], context: context)) }
-            _ = GitLink.shared.call("git_push", [:], context: context)
-            lock.lock(); joined = merged.joined(separator: " | "); lock.unlock()
+            lock.lock(); joined = prompt; lock.unlock()
             return .success("joined")
         }
         let first = DelegateLink.shared.call("delegate_plan", plan, context: context)
@@ -183,10 +191,10 @@ func testDelegate() {
     lock.lock(); let r = refused, ok = approved, j = joined; lock.unlock()
     expect(r.contains("refused") && ok.contains("approved by the user"), "refused, then approved: \(r) / \(ok)")
     let cardTurns = chat.conversation(cardRoom).turns
-    expect(cardTurns.count == 2 && cardTurns[1].question == L("하위 작업 결과가 도착했어요. 합쳐 주세요.", "The sub-rooms' results have arrived. Please merge them.")
-           && j.contains("Merged sub-room 1") && j.contains("Merged sub-room 2"), "the join turn merged both: \(j)")
+    expect(cardTurns.count == 2 && cardTurns[1].question == L("하위 작업 결과가 도착했어요. 검토해 주세요.", "The sub-rooms' results have arrived. Please review them.")
+           && j.contains("leave the copies for the user"), "the join turn leaves both parts for review")
     let cardSplit = SplitStore.shared.splits(cardRoom).first
-    expect(cardSplit?.joinAdded == true && cardSplit?.auto == false && cardSplit?.closed == true, "join turn marked, approved by the user, cleaned up after the push")
+    expect(cardSplit?.joinAdded == true && cardSplit?.auto == false && cardSplit?.closed == false && cardSplit?.parts.allSatisfy { $0.state == .reported } == true, "join turn marked, awaiting user merge")
     cardRoomCheck: do {
         guard let subRoom = cardSplit?.parts.first?.room else { break cardRoomCheck }
         chat.splits.splitTurnEnded(subRoom, stopped: false); chat.splits.checkJoin(cardRoom)
@@ -390,6 +398,22 @@ func testDelegate() {
 // Sub-room screens (docs/SUBROOM_PLAN.md 1, 7; P3): "the same command" for an approval given for a split, a sub-room's
 // requests gathered in its main room and allowed for the split, the sidebar's badge and fold, messages kept on the card.
 func testSubRoomScreens() {
+    expect(CopyActions.available(decision: nil, running: false, dirty: false, commits: false).isEmpty, "no changes, no buttons")
+    expect(CopyActions.available(decision: nil, running: true, dirty: false, commits: true) == [.view, .request], "live copies are read and steered")
+    expect(CopyActions.available(decision: nil, running: false, dirty: true, commits: true) == [.view, .request, .discard], "dirty copy cannot merge")
+    expect(CopyActions.available(decision: .requested, running: false, dirty: false, commits: true) == [.view, .request, .merge, .discard], "idle committed copy can be reviewed again")
+    for decision in [CopyDecision.merged("abc"), .discarded] {
+        expect(CopyActions.available(decision: decision, running: false, dirty: false, commits: true).isEmpty, "no actions after a terminal decision")
+    }
+    do {
+        let start = TurnDiff(id: UUID(), number: 1, root: "one", start: "a", end: "b", summary: "")
+        let end = TurnDiff(id: UUID(), number: 2, root: "one", start: "c", end: "d", summary: "")
+        let other = TurnDiff(id: UUID(), number: 3, root: "two", start: "e", end: "f", summary: "")
+        let comparison = TurnDiffMenu.latest(from: start.id, turns: [start, end, other])
+        expect(comparison.first?.source == .twoTurns("b", "d") && comparison.first?.turns == [start.id, end.id]
+               && TurnDiffMenu.latest(from: end.id, turns: [start, end, other]).isEmpty, "compare with the latest checkpoint of this root only")
+    }
+
     func text(_ reply: [String: Any]) -> String { ((reply["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "" }
     @discardableResult func spin(_ seconds: TimeInterval, until done: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(seconds)

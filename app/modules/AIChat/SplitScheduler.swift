@@ -139,8 +139,8 @@ final class SplitScheduler {
             guard split.parts.contains(where: { $0.state != .merged }),
                   !split.parts.contains(where: { part in host.runningRooms.contains(part.room) || subWaiting.contains { $0.room == part.room } }) else { continue }
             SplitStore.shared.change(main, split.id) { $0.joinAdded = true }
-            let question = L("하위 작업 결과가 도착했어요. 합쳐 주세요.", "The sub-rooms' results have arrived. Please merge them.")
-            let extra = "[Sub-rooms ended]\n" + split.report() + "\nMerge each reported part with git_merge_sub, run the full test, then git_push. delegate_result gives the same."
+            let question = L("하위 작업 결과가 도착했어요. 검토해 주세요.", "The sub-rooms' results have arrived. Please review them.")
+            let extra = "[Sub-rooms ended]\n" + split.report() + "\nSummarize the results and leave the copies for the user to merge or discard on their cards. delegate_result gives the same."
             if host.startTurn(room: main, question: question, mentioned: [], images: [], forced: .work, extra: extra) != nil {
                 SplitStore.shared.change(main, split.id) { $0.joinAdded = false }
                 joinWaiting.insert(main)

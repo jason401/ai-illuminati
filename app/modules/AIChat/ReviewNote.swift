@@ -59,7 +59,7 @@ extension DiffTarget {
         case .orderRun where order != nil, .subRoom where order != nil:
             guard let state else { return nil }
             return state.ended ? .coordinator : .order
-        case .orderRun: return nil
+        case .orderRun: return sub == nil ? nil : .subRoom
         case .subRoom: return sub == nil ? nil : .subRoom
         case .turn, .twoTurns, .commit, .range, .workingTree: return .chat
         }
@@ -95,32 +95,43 @@ struct ReviewDelivery {
         }
         guard !notes.isEmpty else { return nil }
         let ids = Set(notes.map(\.id))
-        switch target {
-        case .chat:
-            // The chip is still editable. Stamp it only when the composer accepts the message.
+        if target == .chat {
+            // Stamp the chip only when the composer accepts the message.
             discussion.change(room, save: true) { $0.updateReviews(ids) { $0.attached = true } }
             discussion.navigation.focusRequest += 1
             return nil
+        }
+        if let error = request(ReviewNote.message(notes)) { return error }
+        let now = Date()
+        discussion.change(room, save: true) { chat in
+            chat.updateReviews(ids) { $0.sentAt = now; $0.target = target }
+        }
+        return nil
+    }
+
+    func request(_ message: String) -> String? {
+        let unavailable = L("보낼 대상을 찾을 수 없어요.", "Review recipient unavailable.")
+        guard let target = destination else { return unavailable }
+        switch target {
+        case .chat: return unavailable
         case .order:
             guard let order = diff.order else { return unavailable }
             do {
-                _ = try discussion.openRooms.tell(order.id, ReviewNote.message(notes), coordinator: order.coordinator, byUser: true)
+                _ = try discussion.openRooms.tell(order.id, message, coordinator: order.coordinator, byUser: true)
             } catch { return error.localizedDescription }
         case .coordinator:
             guard let order = diff.order else { return unavailable }
-            let text = L("지시 #\(order.id) 검토", "Review of order #\(order.id)") + "\n\n" + ReviewNote.message(notes)
+            let text = L("지시 #\(order.id) 검토", "Review of order #\(order.id)") + "\n\n" + message
             if discussion.runningRooms.contains(order.coordinator) {
                 discussion.enqueue(.review(text), room: order.coordinator)
             } else if let error = discussion.startTurn(room: order.coordinator, question: text) { return error }
         case .subRoom:
             guard let link = diff.sub,
-                  discussion.splits.messageSub(link, ReviewNote.message(notes), from: L("[사용자가 보냄] ", "[From the user] "), review: true) != nil
+                  discussion.splits.messageSub(link, message, from: L("[사용자가 보냄] ", "[From the user] "), review: true) != nil
             else { return unavailable }
         }
-        let now = Date()
-        discussion.change(room, save: true) { chat in
-            chat.updateReviews(ids) { $0.sentAt = now; $0.target = target }
-        }
+        do { try CopyReviewRecord(discussion: discussion).record(.requested, for: diff) }
+        catch { return L("전송했지만 카드 저장 실패", "Sent, but could not save the card") + " · " + error.localizedDescription }
         return nil
     }
 }

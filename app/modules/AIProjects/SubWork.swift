@@ -60,7 +60,7 @@ public enum SubWork {
         catch { if (try? merging(root, nil)) == true { _ = try? git(["merge", "--abort"], root, nil) }; throw error }
     }
     private static func clean(_ root: String, _ token: DebateCancellation?, _ korean: String, _ english: String) throws {
-        guard try git(["status", "--porcelain"], root, token).isEmpty, try !merging(root, token) else { throw fail(korean, english) }
+        guard try git(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], root, token).isEmpty, try !merging(root, token) else { throw fail(korean, english) }
     }
     private static func project(_ binding: ProjectBinding) throws -> String {
         guard !binding.isDocuments, !binding.isFolderless, let common = ProjectWork.commonDir(binding.root) else { throw ProjectError.make("A Git project is required.") }
@@ -127,16 +127,51 @@ public enum SubWork {
         }
     }
 
+    // A card is a snapshot. Recheck the selected copy under both locks before acting on it.
+    public struct Review: Equatable {
+        public let tip: String, commits: String, dirty: Bool
+        fileprivate let main: String, status: String
+    }
+
+    public static func review(_ binding: ProjectBinding, _ tree: Tree) throws -> Review {
+        let main = try git(["rev-parse", "--verify", "refs/heads/main"], binding.root, nil)
+        let tip = try git(["rev-parse", "--verify", "refs/heads/" + tree.branch], binding.root, nil)
+        let status = try git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], tree.path, nil)
+        let commits = try git(["log", "--oneline", "--no-color", main + ".." + tip, "--"], binding.root, nil)
+        return Review(tip: tip, commits: commits, dirty: !status.isEmpty, main: main, status: status)
+    }
+
+    private static func verify(_ binding: ProjectBinding, _ tree: Tree, _ review: Review) throws {
+        guard tree.branch.hasPrefix("sub/"), tree.path != binding.root,
+              ProjectWork.commonDir(tree.path) == (try project(binding)),
+              try git(["branch", "--show-current"], tree.path, nil) == tree.branch,
+              try self.review(binding, tree) == review else {
+            throw fail("사본이나 main이 바뀌었어요. 다시 검토해 주세요.", "The copy or main changed. Review again.")
+        }
+        if JobLink.shared.working(in: tree.path) { throw fail("사본에서 작업 중이에요.", "A job is running in the copy.") }
+    }
+
+    // A user click has no project turn holding the main work tree. Acquire it exclusively, including
+    // against blank-room seats that share the main folder with each other.
+    public static func mergeReviewed(_ binding: ProjectBinding, _ tree: Tree, review: Review, owned: [String]) throws -> Merge {
+        let held = try ProjectWork.acquire(WorkspaceBinding(roots: binding.linkedRoots, level: .execute))
+        defer { ProjectWork.release(held) }
+        return try merge(binding, tree, sha: review.tip, owned: owned, reported: true, strict: false, token: nil, review: review)
+    }
+
     // Merges what a sub-room reported (`sha`, recorded at sub_report) into the main work tree. `reported`: the split record
     // says the sub-room reported and its turn ended. Refuses an SHA that does not descend from the tree's start or is not on
     // its branch, a sub-room still writing, a main work tree that is not clean. Checks conflicts against the main HEAD as it
     // is now (`merge-tree --write-tree`, nothing touched), so a second sub-room is checked after the first was merged; with
     // conflicts nothing is merged and the files are returned. Files changed outside `owned` (paths, folders or globs) are
-    // only reported; `strict` (a coordinator's step) refuses them instead, before anything is merged. The caller holds the
-    // main work tree (its turn). `allowDirty` (a blank room): main may have uncommitted changes; Git itself still refuses to
-    // overwrite one of them.
+    // only reported; `strict` (a coordinator's step) refuses them instead, before anything is merged. The caller holds the main work tree.
     public static func merge(_ binding: ProjectBinding, _ tree: Tree, sha asked: String, owned: [String], reported: Bool,
-                             strict: Bool = false, allowDirty: Bool = false, token: DebateCancellation? = nil) throws -> Merge {
+                             strict: Bool = false, token: DebateCancellation? = nil) throws -> Merge {
+        try merge(binding, tree, sha: asked, owned: owned, reported: reported, strict: strict, token: token, review: nil)
+    }
+
+    private static func merge(_ binding: ProjectBinding, _ tree: Tree, sha asked: String, owned: [String], reported: Bool,
+                              strict: Bool, token: DebateCancellation?, review: Review?) throws -> Merge {
         _ = try project(binding)
         guard reported else { throw fail("하위방이 아직 보고하지 않았어요.", "The sub-room has not reported yet.") }
         guard asked.range(of: "^[0-9a-f]{7,64}$", options: .regularExpression) != nil else { throw ProjectError.make("Give the reported commit SHA.") }
@@ -149,10 +184,16 @@ public enum SubWork {
                 guard try isAncestor(sha, "refs/heads/" + tree.branch, binding.root, token) else {
                     throw fail("보고한 커밋이 하위방 브랜치에 없어 합치지 않았어요.", "The reported commit is not on the sub-room's branch; not merged.")
                 }
-                if !allowDirty {
-                    try clean(binding.root, token, "메인 작업 폴더에 커밋하지 않은 변경이 있어 합치지 않았어요. 먼저 커밋해 주세요.",
-                              "The main work tree has uncommitted changes; commit them before merging.")
+                if let review {
+                    try verify(binding, tree, review)
+                    guard !review.dirty, !review.commits.isEmpty, sha == review.tip,
+                          try git(["branch", "--show-current"], binding.root, token) == "main",
+                          !JobLink.shared.working(in: binding.root) else {
+                        throw fail("main과 사본의 작업 상태를 확인해 주세요.", "Check the main branch, running jobs and uncommitted copy changes.")
+                    }
                 }
+                try clean(binding.root, token, "메인 작업 폴더에 커밋하지 않은 변경이 있어 합치지 않았어요. 먼저 커밋해 주세요.",
+                          "The main work tree has uncommitted changes; commit them before merging.")
                 let head = try git(["rev-parse", "HEAD"], binding.root, token)
                 // Only the sub-room's own changes: from where it meets the main HEAD (after a resync, the main it took in).
                 let changed = paths(try git(["diff", "-z", "--name-only", "--no-renames", head + "..." + sha], binding.root, token))
@@ -231,16 +272,24 @@ public enum SubWork {
     public static func halfMerged(_ binding: ProjectBinding) -> Bool { (try? merging(binding.root, nil)) == true }
 
     // "Discard" on the user's card: the sub-room's work tree and branch go, also with work never merged (only when it is
-    // not being written). Its last commit is returned, so it can still be found (git branch <name> <sha>) until Git cleans up.
-    public static func discard(_ binding: ProjectBinding, _ tree: Tree, token: DebateCancellation? = nil) throws -> String? {
+    // not being written). Back up the branch before touching the work tree, including during restart cleanup.
+    public static func discard(_ binding: ProjectBinding, _ tree: Tree, token: DebateCancellation? = nil, review: Review? = nil) throws -> String? {
         _ = try project(binding)
         guard tree.branch.hasPrefix("sub/") else { throw ProjectError.make("Not a sub-room branch: " + tree.branch) }
         return try holding(tree) {
             try ProjectWork.withRefs(binding.root, token: token) {
-                let tip = try? git(["rev-parse", "--verify", "refs/heads/" + tree.branch + "^{commit}"], binding.root, token)
+                if let review { try verify(binding, tree, review) }
+                let ref = "refs/heads/" + tree.branch
+                let check = try reply(["rev-parse", "-q", "--verify", ref], binding.root, token)
+                guard check.status == 0 || (check.status == 1 && review == nil) else { throw fail("브랜치를 확인할 수 없어요.", "Could not verify the branch.") }
+                let tip = check.status == 0 ? check.output.trimmingCharacters(in: .newlines) : nil
+                if let tip {
+                    let backup = "refs/ai-illuminati/discard/" + UUID().uuidString
+                    _ = try git(["update-ref", backup, tip, ""], binding.root, token)
+                }
                 if FileManager.default.fileExists(atPath: tree.path) { _ = try git(["worktree", "remove", "--force", tree.path], binding.root, token) }
                 else { _ = try git(["worktree", "prune"], binding.root, token) }
-                if tip != nil { _ = try git(["branch", "-D", tree.branch], binding.root, token) }
+                if let tip { _ = try git(["update-ref", "-d", ref, tip], binding.root, token) }
                 _ = rmdir((tree.path as NSString).deletingLastPathComponent)
                 return tip
             }

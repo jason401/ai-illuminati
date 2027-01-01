@@ -409,6 +409,7 @@ struct OpenRoomLink: Codable, Equatable {
 struct SeatLink: Codable, Equatable {
     var room: UUID
     var tree: SubWork.Tree? // its own copy (work tree); nil: the project's main folder
+    var discarded: Bool?
     var seen = 0            // the newest post it was given
 }
 

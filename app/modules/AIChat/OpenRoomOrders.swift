@@ -24,6 +24,7 @@ struct RoomOrder: Codable, Equatable, Identifiable {
         var root: String?, branch: String?   // the folder it worked in; the copy's branch
         var post: Int?            // its answer in the room
         var error: String?
+        var review: CopyDecision?
         var begun: Bool?          // its turn was started
     }
     var id: Int

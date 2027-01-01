@@ -3337,7 +3337,18 @@ func testSubTrees() {
     write("main dirty\n", "b.txt", in: main)
     expect(failure { try SubWork.merge(binding, one, sha: sha1, owned: ["a.txt"], reported: true) } != nil && git(["rev-parse", "HEAD"], at: main) == start, "a dirty main is not merged into")
     _ = git(["checkout", "--", "b.txt"], at: main)
-    let m1 = try! SubWork.merge(binding, one, sha: sha1, owned: ["a.txt"], reported: true)
+    let review = try! SubWork.review(binding, one)
+    expect(review.commits.contains("Sub 1") && !review.dirty, "the card lists unmerged commits")
+    for shared in [true, false] {
+        let locks = try! ProjectWork.acquire(WorkspaceBinding(roots: binding.linkedRoots, level: .execute), shared: shared)
+        expect(failure { try SubWork.mergeReviewed(binding, one, review: review, owned: []) } != nil, "a running main writer blocks the user merge")
+        ProjectWork.release(locks, notify: false)
+    }
+    write("untracked", "dirty", in: main)
+    expect(failure { try SubWork.mergeReviewed(binding, one, review: review, owned: []) } != nil && git(["rev-parse", "HEAD"], at: main) == start,
+           "an untracked file in main blocks a card merge")
+    try! FileManager.default.removeItem(atPath: main + "/dirty")
+    let m1 = try! SubWork.mergeReviewed(binding, one, review: review, owned: ["a.txt"])
     let after1 = git(["rev-parse", "HEAD"], at: main)
     expect(m1.merged == after1 && m1.head == start && m1.conflicts.isEmpty && m1.outside.isEmpty, "merged without warnings: \(m1)")
     expect(git(["rev-list", "--parents", "-n", "1", "HEAD"], at: main).split(separator: " ").count == 3 && git(["log", "-1", "--format=%s"], at: main).contains("sub/S1/1"), "a --no-ff merge commit")
@@ -3350,13 +3361,25 @@ func testSubTrees() {
     let three = try! SubWork.create(binding, split: "S2", n: 1), four = try! SubWork.create(binding, split: "S2", n: 2)
     write("one\nTWO by three\nthree\n", "shared.txt", in: three.path); commit(three.path, "Sub 3")
     write("one\ntwo by four\nthree\n", "shared.txt", in: four.path); write("four\n", "src-four.txt", in: four.path); commit(four.path, "Sub 4")
-    let sha3 = git(["rev-parse", "HEAD"], at: three.path), sha4 = git(["rev-parse", "HEAD"], at: four.path)
+    let sha3 = git(["rev-parse", "HEAD"], at: three.path)
     expect(try! SubWork.merge(binding, three, sha: sha3, owned: ["shared.txt"], reported: true).merged != nil, "the first of the two merges")
     let before4 = git(["rev-parse", "HEAD"], at: main)
-    let m4 = try! SubWork.merge(binding, four, sha: sha4, owned: ["shared.txt", "src-*"], reported: true)
+    let m4 = try! SubWork.mergeReviewed(binding, four, review: SubWork.review(binding, four), owned: ["shared.txt", "src-*"])
     expect(m4.merged == nil && m4.conflicts == ["shared.txt"] && m4.head == before4 && m4.outside.isEmpty, "conflict: nothing merged, the files listed: \(m4)")
     expect(git(["rev-parse", "HEAD"], at: main) == before4 && git(["status", "--porcelain"], at: main).isEmpty
            && (try? ProjectProcess.git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], root: main)) == nil, "main untouched by the check")
+
+    let drop = try! SubWork.create(binding, split: "discard", n: 1)
+    let before = try! SubWork.review(binding, drop)
+    write("keep", "save.txt", in: drop.path); commit(drop.path, "Keep in backup")
+    expect(failure { _ = try SubWork.discard(binding, drop, review: before) } != nil, "stale confirmation cannot delete a new tip")
+    let confirmed = try! SubWork.review(binding, drop)
+    expect(confirmed.commits.contains("Keep in backup") && !confirmed.commits.contains("Sub 3"), "only unmerged commits are listed")
+    let saved = try! SubWork.discard(binding, drop, review: confirmed)
+    expect(saved == confirmed.tip && !FileManager.default.fileExists(atPath: drop.path)
+           && git(["for-each-ref", "refs/heads/" + drop.branch], at: main).isEmpty
+           && git(["for-each-ref", "--format=%(objectname)", "refs/ai-illuminati/discard"], at: main).contains(confirmed.tip),
+           "discard keeps a durable ref to the unmerged tip after removing worktree and branch")
 
     // delegate_resync: main goes into the sub-room's branch, the conflict markers stay for the sub-room.
     let resync = try! SubWork.resync(binding, four)

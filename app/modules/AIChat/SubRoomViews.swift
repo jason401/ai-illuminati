@@ -129,6 +129,13 @@ struct SubRoomCards: View {
         let plans = center.requests.filter { discussion.splitPlans[$0.id]?.room == room }
         let gathered = discussion.gatheredApprovals(room, center.requests)
         let splits = discussion.openSplits(room)
+        if splits.isEmpty, let last = discussion.splitRecords[room]?.last, last.closed {
+            ForEach(last.parts, id: \.n) { part in
+                if let decision = part.review {
+                    Text(L("작업 \(part.n)", "Part \(part.n)") + " · " + decision.label).font(.caption)
+                }
+            }
+        }
         if !plans.isEmpty || !gathered.isEmpty || !splits.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(plans) { request in
@@ -251,7 +258,9 @@ struct SplitProgressCard: View {
                              : L("하위 작업이 멈췄어요. 작업 폴더와 브랜치는 남아 있어요.", "The sub-rooms stopped. Their work trees and branches stay."))
                             .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
                         Spacer()
-                        Button(L("버리기", "Discard")) { state.discarding = true }
+                        if split.parts.allSatisfy({ $0.removed || $0.tree == nil }) {
+                            Button(L("버리기", "Discard")) { state.discarding = true }
+                        }
                         Button(L("이어하기", "Continue")) { discussion.splits.resumeSplit(split.room, split.id) }.buttonStyle(.borderedProminent)
                             .disabled(!discussion.splits.canResume(split))
                             .help(discussion.splits.canResume(split) ? "" : L("작업 폴더가 만들어지지 않아 이어할 수 없어요. 버리기로 정리해 주세요.", "Its work tree was never made, so it cannot go on. Discard clears it."))
@@ -276,11 +285,6 @@ struct SplitProgressCard: View {
                 Text(L("작업 \(part.n)", "Part \(part.n)")).font(.system(size: 12, weight: .semibold))
                 Text(part.goal).font(.system(size: 12)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 4)
-                if let tree = part.tree, !part.removed {
-                    Button { discussion.navigation.showDiff(.copy(tree, sub: link)) } label: {
-                        Image(systemName: "doc.text.magnifyingglass").frame(width: 24, height: 24)
-                    }.buttonStyle(.plainHit).help(L("사본 브랜치 변경 보기", "View copy branch diff"))
-                }
                 Button(action: { discussion.open(part.room) }) { Image(systemName: "arrow.up.forward.square").frame(width: 24, height: 24) }
                     .buttonStyle(.plainHit).help(L("하위방 열기", "Open the sub-room"))
                     .disabled(!discussion.conversations.contains { $0.id == part.room })
@@ -305,7 +309,13 @@ struct SplitProgressCard: View {
             Text(facts.joined(separator: " · ")).font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1).truncationMode(.tail)
                 .padding(.leading, 14)
             Group {
-                if part.state == .merged { line("checkmark.circle", L("합쳐짐", "Merged"), .green) }
+                if let tree = part.tree, !part.removed, part.state != .merged,
+                   let project = discussion.current.workspace?.project, project.root == split.repo {
+                    CopyReview(discussion: discussion, project: project, tree: tree, target: .copy(tree, sub: link),
+                               decision: part.review, running: !part.ended || part.live, owned: part.owned)
+                } else if let decision = part.review {
+                    Text(decision.label).font(.caption).textSelection(.enabled)
+                } else if part.state == .merged { line("checkmark.circle", L("합쳐짐", "Merged"), .green) }
                 if let conflicts = part.conflicts, !conflicts.isEmpty {
                     line("exclamationmark.triangle", L("충돌 파일: ", "Conflicting files: ") + conflicts.joined(separator: ", "), .red)
                 }

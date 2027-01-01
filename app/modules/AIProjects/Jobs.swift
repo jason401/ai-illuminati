@@ -398,6 +398,12 @@ public final class JobLink: ToolProvider {
     }
 
     private func job(_ id: String, room: UUID) -> Job? { lock.lock(); defer { lock.unlock() }; return jobs[id].flatMap { $0.room == room ? $0 : nil } }
+    func working(in root: String) -> Bool {
+        resume()
+        lock.lock(); defer { lock.unlock() }
+        return jobs.values.contains { $0.state == .running && ($0.folder == root || $0.folder.hasPrefix(root + "/")) }
+    }
+
     private func list(_ room: UUID) -> [Job] { lock.lock(); defer { lock.unlock() }; return jobs.values.filter { $0.room == room }.sorted { $0.started < $1.started } }
     private func running(_ room: UUID) -> [Job] { list(room).filter { $0.state == .running } }
 

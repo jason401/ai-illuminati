@@ -604,6 +604,9 @@ OpenRoomTools.call(_:_:context:) | func call(_ name: String, _ arguments: [Strin
 OpenRoomTools.shared | static let shared: OpenRoomTools
 OpenRoomTools.tools() | func tools() -> [[String : Any]]
 OpenRoomTools.tools(context:) | func tools(context: ToolContext) -> [[String : Any]]
+OrderTierSettings | @MainActor struct OrderTierSettings
+OrderTierSettings.body | @MainActor var body: some View { get }
+OrderTierSettings.init(accounts:) | @MainActor init(accounts: [Account])
 PeerLink | final class PeerLink
 PeerLink.active | var active: Bool { get }
 PeerLink.call(_:_:context:) | func call(_ name: String, _ arguments: [String : Any], context: ToolContext) -> [String : Any]

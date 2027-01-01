@@ -21,6 +21,8 @@ enum RemoteOrders {
             "close": L("닫기", "Close"),
             "coordinator": L("코디네이터", "Coordinator"),
             "direct": L("바로 지시 · ", "Direct order · "),
+            "tier": L("단계 변경", "Change tier"),
+            "autoTier": L("난이도 자동", "Auto tier"),
             "working": L("{who} 작업 중", "{who} working"),
             "emptyRoom": L("아직 글이 없어요.", "No posts yet."),
             "loadingRoom": L("불러오는 중…", "Loading…"),
@@ -69,7 +71,7 @@ enum RemoteOrders {
     .rsheet .rsub { display:flex; align-items:center; gap:6px; margin-top:3px; font-size:12px; color:var(--dim); overflow-wrap:anywhere; word-break:keep-all; }
     .rinput {border-top:1px solid var(--fill);padding-top:6px}
     .rinput textarea {display:block;box-sizing:border-box;width:100%;background:var(--fill);border:0;color:var(--text);font:inherit;border-radius:12px;padding:8px;resize:none}
-    .rinput select {max-width:70%;font:inherit;color:var(--text);background:var(--box)}
+    .rinput select {min-width:0;max-width:70%;font:inherit;color:var(--text);background:var(--box)}
     .rinput form {display:flex;align-items:center;justify-content:space-between}
     .rsheet .rlist { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-y:contain; padding:10px 0 4px; }
     .rsheet .rnote { color:var(--dim); text-align:center; padding:28px 12px; font-size:14px; line-height:1.5; }
@@ -118,6 +120,7 @@ enum RemoteOrders {
       const cls = r.state === 'waiting' ? 'o-waiting' : 'o-running';
       const inner = '<span class="odot" aria-hidden="true"></span><div class="obody">' +
         '<div class="otitle">' + esc(orderHead(r)) + '</div>' +
+        (r.tierLabel ? '<div class="ometa">' + esc(r.tierLabel) + '</div>' : '') +
         (detail ? '<div class="ometa">' + esc(detail) + '</div>' : '') +
         (prompt ? '<div class="oprompt">' + esc(prompt) + '</div>' : '') + '</div>';
       if (r.room) {
@@ -152,7 +155,7 @@ enum RemoteOrders {
       const running = rows.filter(r => r.state === 'running').length;
       bar.className = '';
       bar.innerHTML = '<span class="odot' + (running ? ' running' : '') + '" aria-hidden="true"></span>' +
-        '<span class="oline">' + esc(ordersSummary(rows)) + '</span> <span class="ochev" aria-hidden="true">▾</span>';
+        '<span class="oline">' + esc(ordersSummary(rows) + (rows.length === 1 && rows[0].tierLabel ? ' · ' + rows[0].tierLabel : '')) + '</span> <span class="ochev" aria-hidden="true">▾</span>';
       if (mine) ordersSheet();
     }
     // Bottom sheet listing every open order (running first, then waiting in dependency order).
@@ -170,6 +173,10 @@ enum RemoteOrders {
       sheetShow(true);
     }
     // Blank room sheet: posts rendered as Markdown, newest at bottom, refreshed on loadChat()'s poll cycle.
+    function tierOptions(min) {
+      return '<option value="">' + esc(ORDER_S.autoTier) + '</option>' +
+        [1,2,3,4].map(n => '<option' + (n < min ? ' disabled' : '') + '>T' + n + '</option>').join('');
+    }
     function roomPostHtml(p) {
       const box = p.kind === 'order' || p.kind === 'tell' || p.kind === 'user';
       const tag = p.order != null ? (p.kind === 'order' ? ORDER_S.orderTag.replace('{n}', p.order) : '#' + p.order) : '';
@@ -181,7 +188,10 @@ enum RemoteOrders {
         (tag ? '<span>' + esc(tag) + '</span>' : '') +
         (p.failed ? '<span class="rfail">' + esc(ORDER_S.failed) + '</span>' : '') +
         (p.time ? '<span class="rtime">' + esc(p.time) + '</span>' : '') +
-        '</div>' + quoteHTML(p.quotes) +
+        '</div>' + (p.tierLabel ? '<details><summary>' + esc(p.tierLabel) + '</summary><div style="white-space:pre-wrap">' +
+        esc(p.tierDetails || '') + '</div></details>' : '') +
+        (p.tierFloor ? '<select class="rtier"><option selected disabled>' + esc(ORDER_S.tier) + '</option>' + tierOptions(p.tierFloor) + '</select>' : '') +
+        quoteHTML(p.quotes) +
         '<div class="md">' + markdown(p.text || '') + '</div>' + replyButton(p.answer) +
         (p.more ? '<button class="rmore">' + esc(ORDER_S.postMore) + '</button>' : '') +
         '</div>';
@@ -205,12 +215,17 @@ enum RemoteOrders {
         '</div><textarea rows="1" maxlength="20000" placeholder="' + esc(S.message) + '"></textarea>' +
         '<form><select><option value="">' + esc(ORDER_S.coordinator) + '</option>' +
         (data.recipients || []).map(r => '<option value="' + esc(r.id) + '">' + esc(ORDER_S.direct + r.name) + '</option>').join('') +
-        '</select><button class="rbtn" type="submit">' + esc(S.send) + '</button></form>';
+        '</select>' + (data.tiers ? '<select class="draftTier">' + tierOptions(1) + '</select>' : '') + '<button class="rbtn" type="submit">' + esc(S.send) + '</button></form>';
       box.append(input);
       const text = input.querySelector('textarea'), to = input.querySelector('select'), send = input.querySelector('button[type=submit]');
       text.value = draft.text; to.value = draft.to;
       text.oninput = () => draft.text = text.value;
-      to.onchange = () => draft.to = to.value;
+      const tier = input.querySelector('.draftTier');
+      if (tier) {
+        tier.hidden = !draft.to; tier.value = draft.tier || '';
+        tier.onchange = () => draft.tier = tier.value;
+      }
+      to.onchange = () => { draft.to = to.value; if (tier) tier.hidden = !draft.to; };
       input.querySelector('form').onsubmit = async e => {
         e.preventDefault();
         const value = draft.text, ref = draft.ref;
@@ -218,7 +233,8 @@ enum RemoteOrders {
         send.disabled = draft.busy = true;
         try {
           await api('/api/chat/' + encodeURIComponent(target.chat) + '/room/' + encodeURIComponent(id) + '/send',
-                    {text:value, to:draft.to, replyTo:replyPayload(ref)});
+                    {text:value, to:draft.to, tier:draft.to ? draft.tier || '' : '', replyTo:replyPayload(ref)});
+          draft.tier = ''; if (tier) tier.value = '';
           if (draft.text === value) draft.text = '';
           if (draft.ref === ref) draft.ref = null;
           if (roomOpen?.draft === draft) {
@@ -233,6 +249,17 @@ enum RemoteOrders {
       list.querySelectorAll('.rpost').forEach(el => {
         const p = posts.find(p => String(p.id) === el.dataset.postId);
         if (p) { el._answer = p.answer; el._text = p.text; }
+        const tier = el.querySelector('.rtier'), target = roomOpen;
+        if (tier && p && target) tier.onchange = async () => {
+          if (roomOpen !== target || target.chat !== chatId) return;
+          tier.disabled = true;
+          try {
+            await api('/api/chat/' + encodeURIComponent(target.chat) + '/room/' + encodeURIComponent(target.id) + '/send',
+                      {changeTier:p.order, tier:tier.value});
+            if (roomOpen === target) { target.full = null; roomSig = ''; loadOpenRoom(true); }
+          } catch (err) { alert(err.message); }
+          finally { tier.disabled = false; tier.selectedIndex = 0; }
+        };
       });
     }
     async function visitPost(id) {

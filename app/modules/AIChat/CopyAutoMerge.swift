@@ -31,7 +31,7 @@ final class CopyAutoMerge {
     func orderEnded(_ store: OrderStore, _ id: Int) {
         guard enabled, let host, let rooms, let order = store.book.order(id), order.state.ended,
               let project = rooms.project(coordinator: order.coordinator) else { return }
-        for run in order.runs where run.state == .done && run.review == nil && run.held == nil {
+        for run in order.runs where run.state == .done && order.state == .done && run.rejection == nil && run.review == nil && run.held == nil {
             guard let root = run.root, let branch = run.branch, !working(root),
                   let tree = run.seat.flatMap({ seat in host.conversations.first { $0.id == seat } })?.seatOf?.tree,
                   tree.path == root, tree.branch == branch else { continue }
@@ -160,7 +160,7 @@ final class CopyAutoMerge {
         case .order(let coordinator, let id, let runID):
             guard let store = rooms.store(coordinator: coordinator), let order = store.book.order(id),
                   order.runs.first?.id == runID, let account = order.runs.first?.account else { return false }
-            do { try rooms.order(OpenRooms.Ask(to: [account], text: ask, place: .of(id)), room: order.room, coordinator: coordinator, byApp: true) }
+            do { try rooms.order(OpenRooms.Ask(kind: .merge, to: [account], text: ask, place: .of(id)), room: order.room, coordinator: coordinator, byApp: true) }
             catch { return false }
             try? store.update { book in
                 guard let i = book.orders.firstIndex(where: { $0.id == id }), let j = book.orders[i].runs.firstIndex(where: { $0.id == runID }) else { return }

@@ -132,6 +132,7 @@ final class RoomsFixture {
     var orders: [Int: (Account, String, ToolContext, URL) -> String] = [:]
     var lead: ((String) -> String)?
     var leadPrompts: [String] = [], tools: [String: Set<String>] = [:], reviews = 0, leadReadOnly = true
+    var agentError: ((Int, Account, String) -> String?)?
     var leadError: String?   // the coordinator's turns fail with it
     private let saved = (OpenRooms.gatherDelay, OpenRooms.retryDelay)
     var chat: Discussion { f.chat }
@@ -148,6 +149,7 @@ final class RoomsFixture {
                 guard let (seat, run) = found.first(where: { $0.1.allowed.contains(account.id) && ProjectWork.run(for: ToolContext(room: $0.0, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)) != nil }) else { return .failure(.failed("no seat")) }
                 let context = ToolContext(room: seat, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration)
                 self.lock.lock(); self.agentPrompts.append((run.order, account.id, prompt)); let act = self.orders[run.order]; self.lock.unlock()
+                if let error = self.agentError?(run.order, account, prompt) { return .failure(.failed(error)) }
                 return .success(act?(account, prompt, context, URL(fileURLWithPath: binding.project?.root ?? "/")) ?? "done \(run.order) by \(account.name)")
             }
             guard prompt.contains("[Project coordinator]") else { return .success("ok") }
@@ -452,7 +454,91 @@ func testCopyAutoMerge() {
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.
+private func orderTierChecks() {
+    let saved = OrderTierTable.current
+    defer { OrderTierTable.current = saved }
+    var table = OrderTierTable()
+    let claude = Account(id: "t-claude", provider: .claude, name: "Claude")
+    let codex = Account(id: "t-gpt", provider: .codex, name: "ChatGPT")
+    let gemini = Account(id: "t-gem", provider: .gemini, name: "Gemini")
+    expect(table[.codex, .highest] == OrderChoice("gpt-6.3-astra", "ultra") && table[.claude, .highest] == OrderChoice("fable", "max"), "T4 defaults")
+    expect(table.resolve(.normal, account: codex, model: nil, effort: nil, listed: ["gpt-6-luna", "gpt-6.1-sol"]) == OrderChoice("gpt-6.1-sol", "medium"), "Terra to Sol")
+    expect(table.resolve(.highest, account: claude, model: nil, effort: nil, listed: ["opus", "sonnet"]) == OrderChoice("opus", "max"), "Fable to Opus")
+    expect(table.resolve(.hard, account: claude, model: nil, effort: nil, listed: ["haiku"]) == nil, "risky work held")
+    expect(table.resolve(.hard, account: gemini, model: nil, effort: nil, listed: []) == OrderChoice("gemini-4-neon-high"), "no duplicate thinking flag")
+    expect(table.resolve(.hard, account: claude, model: "sonnet", effort: "medium", listed: []) == OrderChoice("sonnet", "medium"), "explicit wins")
+    expect(OrderTier.floor("List paths. Do not edit, commit or push.") == .light, "negative constraints are not commands")
+    expect(OrderTier.floor("review, merge and push") == .hard && OrderTier.floor("large rewrite") == .highest && OrderTier.floor("데이터 손실 위험") == .highest, "minimums")
+    expect(["permission denied", "429", "network error", "사용량 부족", "cancelled", "connection reset"].allSatisfy { !OrderTier.qualityFailure($0) }, "no environment escalation")
+    let legacy = RoomOrder(id: 1, room: UUID(), coordinator: UUID(), text: "push", slots: [])
+    expect((try! JSONDecoder().decode(RoomOrder.self, from: JSONEncoder().encode(legacy))).tier == nil, "no migration of older orders")
+    table[.claude, .light] = OrderChoice("sonnet", "low"); OrderTierTable.current = table
+    expect(OrderTierTable.current == table, "settings saved")
+    OrderTierTable.current = OrderTierTable()
+    let r = RoomsFixture("rooms-tiers")
+    defer { r.done() }
+    let lead = r.f.room, room = try! r.rooms.openRoom(coordinator: lead, title: "Tiers")
+    r.agentError = { id, _, prompt in
+        if id == 1 && !prompt.contains("[Retry once]") { return "failed assertion" }
+        if id == 3 { return "permission denied" }
+        if id == 4 { return "failed assertion" }
+        return nil
+    }
+    let ask = OpenRooms.Ask(tier: .light, to: ["Lead"], text: "List paths")
+    try! r.rooms.order(ask, room: room, coordinator: lead)
+    var then = OpenRooms.Ask(tier: .light, to: ["Reviewer"], text: "ship", after: [1])
+    try! r.rooms.order(then, room: room, coordinator: lead)
+    expect(RemoteChats.sendInRoom(r.chat, coordinator: lead, room: room, body: ["changeTier": 2, "tier": "T1"]) != nil, "phone cannot lower a ship")
+    expect(RemoteChats.sendInRoom(r.chat, coordinator: lead, room: room, body: ["changeTier": 2, "tier": "T4"]) == nil, "phone changes waiting order")
+    r.quiet()
+    expect(r.prompts(1).count == 2 && r.book.order(1)?.tier == .normal && r.book.order(1)?.runs.first?.model == "sonnet", "one retry up in the same seat")
+    expect(r.prompts(2).count == 1 && r.book.order(2)?.tier == .highest, "dependent starts once after retry")
+    try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
+    expect(r.prompts(3).count == 1 && r.book.order(3)?.state == .failed, "permission error stays put")
+    try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
+    expect(r.prompts(4).count == 2 && r.book.order(4)?.state == .failed, "no second retry")
+    var work = ask; work.tier = .hard
+    try! r.rooms.order(work, room: room, coordinator: lead); r.quiet()
+    r.orders[6] = { _, _, _, _ in "Verified defect\n[REJECT #5]" }
+    then.kind = .review; then.sourceOrder = 5; then.text = "Check result"; then.after = [5]
+    try! r.rooms.order(then, room: room, coordinator: lead); r.quiet()
+    expect(r.book.order(6)?.state == .failed && r.book.order(7)?.sourceOrder == 5 && r.book.order(7)?.tier == .highest && r.prompts(7).count == 1, "review rejection creates one linked correction")
+    let phone = RemoteChats.openRoom(r.chat, coordinator: lead, room: "R1")?["posts"] as? [[String: Any]]
+    expect(phone?.contains { ($0["tierLabel"] as? String)?.hasPrefix("T3 · opus · high") == true } == true, "phone shows resolved order")
+    table.enabled = false; OrderTierTable.current = table
+    try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
+    expect(r.book.order(8)?.tier == nil && r.book.order(8)?.runs.first?.model == nil, "disabled orders keep old defaults")
+    OrderTierTable.current = OrderTierTable()
+    r.f.model.autoMergeCopies = false
+    defer { r.f.model.autoMergeCopies = true }
+    work.place = .copy
+    try! r.rooms.order(work, room: room, coordinator: lead); r.quiet()
+    if let copy = r.book.order(9)?.runs.first {
+        let ref = DiffTarget.Order(coordinator: lead, id: 9, run: copy.id)
+        expect(try! r.rooms.correctCopy(ref, feedback: "Fix contrast"), "copy rejection")
+        r.quiet()
+        expect(r.book.order(10)?.tier == .highest && r.book.order(10)?.runs.first?.root == copy.root, "same copy at T4")
+        expect(!(try! r.rooms.correctCopy(ref, feedback: "Twice")), "no duplicate correction")
+    } else { expect(false, "copy did not start") }
+    r.agentError = { id, account, _ in id == 11 && account.id == "co-lead" ? "usage limit" : nil }
+    let automatic = OpenRooms.Ask(tier: .normal, text: "Research")
+    try! r.rooms.order(automatic, room: room, coordinator: lead); r.quiet()
+    let picked = r.book.order(11)?.runs.first
+    expect(picked?.account == "co-reviewer" && picked?.tier == .normal && picked?.model == "gpt-6.1-terra", "usage fallback keeps tier and remaps model")
+    r.agentError = { id, _, prompt in
+        if id == 12 && !prompt.contains("[Retry once]") { return "unknown model" }
+        return id == 13 ? "failed assertion" : nil
+    }
+    var highest = ask; highest.tier = .highest
+    try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
+    expect(r.book.order(12)?.runs.first?.model == "opus" && r.book.order(12)?.runs.first?.effort == "max", "refused Fable stays at T4 with Opus")
+    try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
+    expect(r.prompts(13).count == 1 && r.book.order(13)?.state == .failed, "T4 stops after a quality failure")
+    print("PASS: order tiers, per-provider choices, waiting edit, retry and review rejection")
+}
+
 func testOpenRoomSteering() {
+    orderTierChecks()
     let r = RoomsFixture("rooms-steer")
     defer { r.done() }
     let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Talk")

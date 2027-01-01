@@ -9,6 +9,7 @@ import AIProjects
 final class OpenRoomDrafts: ObservableObject {
     static let shared = OpenRoomDrafts()
     @Published var text: [UUID: String] = [:]
+    @Published var tier: [UUID: OrderTier] = [:]
     @Published var to: [UUID: String] = [:]     // an account; none: the coordinator
     @Published var reply: [UUID: AnswerReply] = [:]
     @Published var earlier: Set<UUID> = []
@@ -121,6 +122,7 @@ struct OpenRoomView: View {
             else { Text(post.text).font(.system(size: order ? 13 : 14)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
             if post.kind == .order, let number = post.order,
                let item = rooms.books.values.lazy.compactMap({ $0.order(number) }).first(where: { $0.room == room.id }) {
+                OrderTierMenu(rooms: rooms, order: item)
                 OrderReviews(discussion: discussion, order: item)
             }
         }
@@ -153,6 +155,12 @@ struct OpenRoomView: View {
                     ForEach(able, id: \.id) { account in Button(discussion.label(account)) { drafts.to[room.id] = account.id } }
                 }
                 .menuStyle(.borderlessButton).fixedSize()
+                if to != nil && OrderTierTable.current.enabled {
+                    Menu(drafts.tier[room.id]?.label ?? L("난이도 자동", "Auto tier")) {
+                        Button(L("자동", "Auto")) { drafts.tier[room.id] = nil }
+                        ForEach(OrderTier.allCases, id: \.self) { t in Button(t.label) { drafts.tier[room.id] = t } }
+                    }.menuStyle(.borderlessButton).fixedSize()
+                }
                 Spacer()
                 if let coordinator = room.openRoom?.coordinator, discussion.conversations.contains(where: { $0.id == coordinator }) {
                     Button(L("← Coordinator 채팅", "← Coordinator chat")) { discussion.open(coordinator) }.buttonStyle(.link).font(.system(size: 12))
@@ -174,8 +182,8 @@ struct OpenRoomView: View {
     private func send() {
         let text = (drafts.text[room.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        drafts.error[room.id] = rooms.userSays(text, to: drafts.to[room.id], room: room.id, replyTo: drafts.reply[room.id])
-        if drafts.error[room.id] == nil { drafts.text[room.id] = ""; drafts.reply[room.id] = nil }
+        drafts.error[room.id] = rooms.userSays(text, to: drafts.to[room.id], room: room.id, replyTo: drafts.reply[room.id], tier: drafts.tier[room.id])
+        if drafts.error[room.id] == nil { drafts.text[room.id] = ""; drafts.reply[room.id] = nil; drafts.tier[room.id] = nil }
     }
 }
 
@@ -354,6 +362,32 @@ final class OrderDockFold: ObservableObject {
     func toggle(_ chat: UUID) { if open.contains(chat) { open.remove(chat) } else { open.insert(chat) } }
 }
 
+private struct OrderTierMenu: View {
+    let rooms: OpenRooms
+    let order: RoomOrder
+    var body: some View {
+        if let label = order.tierLabel {
+            Menu(label) {
+                ForEach(Array(order.tierDetails.components(separatedBy: "\n").enumerated()), id: \.offset) { entry in
+                    if !entry.element.isEmpty { Text(entry.element) }
+                }
+                if !order.state.ended {
+                    Divider()
+                    if order.state == .running { Text(L("다음 시도부터 적용", "Applies on the next attempt")) }
+                    Button(L("자동", "Auto")) { set(nil) }
+                    ForEach(OrderTier.allCases, id: \.self) { tier in
+                        Button(tier.label) { set(tier) }.disabled(tier < order.minimum)
+                    }
+                }
+            }.menuStyle(.borderlessButton).fixedSize().font(.system(size: 11, weight: .medium)).help(order.tierDetails)
+        }
+    }
+    private func set(_ tier: OrderTier?) {
+        do { try rooms.changeTier(order.id, room: order.room, coordinator: order.coordinator, tier: tier) }
+        catch { OpenRoomDrafts.shared.error[order.room] = error.localizedDescription }
+    }
+}
+
 struct OrderDockCard: View {
     let discussion: Discussion
     let coordinator: UUID
@@ -420,7 +454,10 @@ struct OrderDockCard: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help(row.prompt)
-                if let order { OrderDiffMenu(discussion: discussion, order: order) }
+                if let order {
+                    OrderTierMenu(rooms: discussion.openRooms, order: order)
+                    OrderDiffMenu(discussion: discussion, order: order)
+                }
                 Menu {
                     Button(L("이 지시 멈추기", "Stop this order")) { try? discussion.openRooms.stop(row.id, coordinator: coordinator, byUser: true) }
                     Button(L("방 열기", "Open room")) { if let room { discussion.open(room.id) } }.disabled(room == nil)

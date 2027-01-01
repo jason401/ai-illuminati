@@ -14,6 +14,7 @@ struct OrderDockRow: Codable, Equatable, Identifiable {
     var minutes: Int?         // how long that one has worked
     var after: [Int]          // open orders it still waits for
     var prompt: String
+    var tierLabel: String?
 }
 
 // Made from the order book and the chats alone, so the Mac dock and the iPhone show the same rows.
@@ -44,7 +45,7 @@ enum OrderDockRows {
                                 who: waiting ? "" : (live.isEmpty ? order.runs : live).map(\.name).filter { !$0.isEmpty }.joined(separator: ", "),
                                 tool: waiting ? nil : seat?.activity.flatMap(tool),
                                 minutes: waiting ? nil : seat?.since.map { max(0, Int(now.timeIntervalSince($0) / 60)) },
-                                after: order.after.filter { ids.contains($0) }, prompt: order.text)
+                                after: order.after.filter { ids.contains($0) }, prompt: order.text, tierLabel: order.tierLabel)
         }
         let running = made.filter { $0.state == .running }.sorted { $0.id < $1.id }
         var left = made.filter { $0.state == .waiting }.sorted { $0.id < $1.id }, waiting: [OrderDockRow] = []

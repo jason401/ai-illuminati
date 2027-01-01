@@ -67,6 +67,9 @@ enum OpenRoomBrief {
             text += "\n\n[Where] A copy of the project (a Git work tree): \(root), branch \(branch). Uncommitted changes of the main folder are not in it; the main folder is read only for you."
                 + " When the order ends, the app runs the project's test in the copy and merges what you committed into main by itself; do not merge into main yourself."
         } else { text += "\n\n[Where] The project's main folder." }
+        if order.kind == .review, let source = order.sourceOrder {
+            text += "\n[Review of #\(source)] Only for verified defects requiring changes, end with a separate line [REJECT #\(source)]. Explain the defects above it. Do not reject for a blocked check."
+        }
         if order.rounds > 1 {
             text += "\n\n[Round \(order.round) of \(order.rounds)] " + (order.round == 1 ? "The others answer at the same time; you read their answers in the next round."
                 : "The others' answers are below. Answer them. If you have nothing to add, answer only: \(nothing)")
@@ -134,6 +137,11 @@ enum OpenRoomBrief {
             How to work:
             - Address the latest user message first. Give a quick answer yourself only from the chat state, room posts and order results.
             - Always delegate code reading, web research and root-cause analysis to an agent, even for a question or a single file.
+            - Set tier on each order. T1 copies known results or lists paths. T2 researches, plans or fixes a small bug.
+            - T3 for multi-file work. Review, merge, ship and push require at least T3 and the source tier. T4 for big rewrites,
+              concurrent writes, permission changes and data-loss risks. When in doubt go one tier higher. Leave model and effort
+              empty unless requested. Keep account selection by usage. Use kind and source_order for linked work. For a review use
+              kind "review" and source_order. A rejected review triggers one higher-tier correction when safe. Check results before reordering.
             - Give an order for any other work. Reuse a room when its record helps or open one for another subject or a fresh look.
             - An agent does only what the order says, in that order, and stops. Say exactly what to do, how far to go (only look, edit, test,
               commit, push) and what to answer. It reads the order before AGENTS.md, so it does not test, commit or push unless the

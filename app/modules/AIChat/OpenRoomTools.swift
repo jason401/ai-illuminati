@@ -52,6 +52,9 @@ public final class OpenRoomTools: ToolProvider {
                       "text": ["type": "string", "description": "What to do, how far to go and what to answer. The agent never saw this chat."],
                       "to": ["type": "array", "items": string, "description": "Who, by name (an AI, its kind or a model) or \"auto\"; one entry per agent. Left out: one, picked by usage"],
                       "origin_questions": strings,
+                      "tier": ["type": "string", "enum": OrderTier.allCases.map(\.label)],
+                      "kind": ["type": "string", "enum": RoomOrder.Kind.allCases.filter { $0 != .correction }.map(\.rawValue)],
+                      "source_order": ["type": "integer", "description": "Original work order number for review, merge, ship or push"],
                       "except": ["type": "array", "items": string, "description": "AIs an automatic pick leaves out"],
                       "model": ["type": "string", "description": "A model id from agents, for the AIs named in to"], "effort": string,
                       "where": ["type": "string", "description": "main (default): the project's main folder. copy: a new copy (work tree) for each agent. own: the copy that agent already has in this room. #N: the folder order N's agent worked in"],
@@ -135,6 +138,18 @@ public final class OpenRoomTools: ToolProvider {
             case "room_open": return "Opened " + OpenRooms.name(host.conversation(try rooms.openRoom(coordinator: chat, title: Self.text(arguments, "title")))) + "."
             case "order":
                 var ask = OpenRooms.Ask()
+                if let raw = arguments["tier"] {
+                    guard let tier = OrderTier.parse(String(describing: raw)) else { throw MaterialReader.error("tier must be T1–T4.") }
+                    ask.tier = tier
+                }
+                if arguments["kind"] != nil {
+                    guard let kind = RoomOrder.Kind(rawValue: Self.text(arguments, "kind")), kind != .correction else { throw MaterialReader.error("Unknown order kind.") }
+                    ask.kind = kind
+                }
+                ask.sourceOrder = Self.int(arguments["source_order"])
+                if arguments["source_order"] != nil, ask.sourceOrder.flatMap({ store.book.order($0) })?.coordinator != chat {
+                    throw MaterialReader.error("Unknown source order.")
+                }
                 if arguments["origin_questions"] != nil { ask.originRefs = try selected("origin_questions") }
                 ask.text = Self.text(arguments, "text"); ask.to = Self.list(arguments["to"]); ask.except = Self.list(arguments["except"])
                 ask.model = Self.text(arguments, "model").isEmpty ? nil : Self.text(arguments, "model")
@@ -249,6 +264,10 @@ public final class OpenRoomTools: ToolProvider {
                 guard let host, let room = host.conversations.first(where: { $0.id == run.room })?.openRoom else { return nil }
                 return host.openRooms.project(coordinator: room.coordinator)
             }) else { throw MaterialReader.error("The room is gone.") }
+            try main {
+                guard let rooms = host?.openRooms else { throw MaterialReader.error("The room is gone.") }
+                try rooms.markPush(run)
+            }
             let pushed = try GitLink.pushCurrent(project, token: live.attempt)
             DispatchQueue.main.async { NotificationCenter.default.post(name: .projectPushed, object: nil, userInfo: ["project": project]) }
             return "Pushed \(pushed.branch) at \(pushed.sha)."

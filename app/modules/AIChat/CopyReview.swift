@@ -183,7 +183,7 @@ struct CopyReview: View {
             TextField(L("수정할 내용", "Requested changes"), text: $state.draft, axis: .vertical).lineLimit(1...5)
             Button(L("보내기", "Send")) {
                 let delivery = ReviewDelivery(discussion: discussion, room: discussion.currentID, diff: target)
-                state.error = delivery.request(tree.branch + "\n" + state.draft)
+                state.error = delivery.request(tree.branch + "\n" + state.draft, rejectedCopy: true)
                 if state.error == nil { state.writing = false; state.draft = "" }
             }.disabled(state.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }

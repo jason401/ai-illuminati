@@ -689,6 +689,7 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   and status to the Mac and phone. `refreshCatalog` starts an account lookup from a picker, `catalogChanged` redraws
   the Mac pickers, and `loginChanged` lets the app invalidate a replaced login and refresh its catalog.
   `CloudModelPicker` and its initializer share the Mac picker between AIChat and the app’s AI settings.
+  `OrderTierSettings`, its `init(accounts:)` and SwiftUI `body` let the app embed AIChat’s coordinator tier editor with per-account catalog status.
   `RemoteChats.composer` accepts a refresh request from the phone’s new-chat picker.
   2026-12-15: `RemoteChats.drawCheck` takes `attached` (photos in the phone's box), so its /draw reading checks the starting
   picture the same way the Mac's panel does.

@@ -1276,7 +1276,18 @@ private struct AccountDropDelegate: DropDelegate {
     }
 }
 
+struct OrderTierPanel: View {
+    let accounts: [Account]
+    var body: some View {
+        SettingsCard(title: L("코디네이터 · 지시 난이도", "Coordinator · Order difficulty")) {
+            OrderTierSettings(accounts: accounts)
+        }.frame(width: 606).padding(20).background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
 struct ChatSettingsTab: View {
+    private final class Panels: ObservableObject { @Published var tiers = false }
+    @StateObject private var panels = Panels()
     @ObservedObject var model: AppModel
     let discussion: Discussion
 
@@ -1311,6 +1322,12 @@ struct ChatSettingsTab: View {
                     .padding(.horizontal, 10).padding(.vertical, 6)
             }
             MemorySettingsCard(discussion: discussion)
+            SettingsCard(title: L("코디네이터", "Coordinator")) {
+                SettingsRow(title: L("지시 난이도", "Order difficulty")) {
+                    SettingsAction(title: L("단계표 편집…", "Edit tiers…")) { panels.tiers = true }
+                        .popover(isPresented: $panels.tiers) { OrderTierPanel(accounts: model.accounts) }
+                }
+            }
             SettingsCard(title: L("main 자동으로 받기", "Pull main by itself"),
                          help: L("연결된 Git 프로젝트마다 앱을 켤 때, Mac이 잠에서 깰 때, 그리고 10분마다 origin/main의 새 커밋을 받아요. main이 체크아웃되어 있고, 커밋하지 않은 변경과 올리지 않은 커밋이 없을 때만 받아요(fast-forward). AI가 그 프로젝트에서 작업 중이면 다음에 받아요.",
                                  "For each linked Git project, pulls new commits of origin/main when the app starts, when the Mac wakes and every 10 minutes. Only when main is checked out with no uncommitted changes and nothing unpushed (fast-forward). If an AI is working in the project, it waits for the next round.")) {

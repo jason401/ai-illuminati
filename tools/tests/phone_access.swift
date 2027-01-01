@@ -272,6 +272,7 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     func makeOrder(_ id: Int, _ text: String, room: UUID, _ state: RoomOrder.State, after: [Int] = [], runs: [RoomOrder.Run] = [], told: Bool = false) -> RoomOrder {
         var o = RoomOrder(id: id, room: room, coordinator: coordinator.id, text: text, slots: [])
         o.state = state; o.after = after; o.runs = runs; o.told = told
+        if id == 12 { o.tier = .hard; o.runs[0].tier = .hard; o.runs[0].model = "opus"; o.runs[0].effort = "high" }
         return o
     }
     var run1 = RoomOrder.Run(); run1.name = "ChatGPT (개인)"; run1.seat = s1.id
@@ -457,7 +458,7 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
         const wantWait17 = ORDER_S.waitingAfter.replace('{id}', 17).replace('{after}', '#14, #16');
         const wantMin128 = ORDER_S.minutes.replace('{m}', 128);
         const sheetOk = sheetOpen && rows.length === 6 && rows[0].classList.contains('o-running') && rows[1].classList.contains('o-running')
-          && rows[2].classList.contains('o-waiting') && rows[1].textContent.includes('#13 R9 Diff panel · STEP P2')
+          && rows[0].textContent.includes('T3 · opus · high') && rows[2].classList.contains('o-waiting') && rows[1].textContent.includes('#13 R9 Diff panel · STEP P2')
           && rows[1].textContent.includes('ChatGPT (개인) · Bash · ' + wantMin128)
           && rows[5].textContent.includes(wantWait17)
           && rows.every(r => r.tagName === 'BUTTON' && !!r.dataset.openRoom);

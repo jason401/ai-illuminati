@@ -695,14 +695,20 @@ public enum RemoteChats {
                                   "text": original == nil ? AnswerReply.unavailable : post.excerpt ?? ""]]
             }
             if let to = post.to, !to.isEmpty { row["to"] = to }
-            if let order = post.order { row["order"] = order }
+            if let number = post.order {
+                row["order"] = number
+                if post.kind == .order, let order = book?.order(number), order.room == target.id, order.coordinator == coordinator, let label = order.tierLabel {
+                    row["tierLabel"] = label; row["tierDetails"] = order.tierDetails
+                    if order.state == .waiting { row["tierFloor"] = order.minimum.rawValue }
+                }
+            }
             if post.failed == true { row["failed"] = true }
             if cut { row["more"] = true }
             if let c = colors(post.by) { row["color"] = c }
             return row
         }
         return ["id": target.id.uuidString, "room": "R\(link.number)", "title": target.title, "name": OpenRooms.name(target),
-                "recipients": d.openRooms.agents(coordinator).map { ["id": $0.id, "name": d.label($0)] },
+                "tiers": OrderTierTable.current.enabled, "recipients": d.openRooms.agents(coordinator).map { ["id": $0.id, "name": d.label($0)] },
                 "working": working, "total": all.count, "omitted": max(0, all.count - slice.count), "posts": posts]
     }
 
@@ -1075,8 +1081,16 @@ public enum RemoteChats {
     public static func sendInRoom(_ d: Discussion, coordinator: UUID, room: UUID, body: [String: Any]) -> String? {
         guard d.isHost, CoordinatorCenter.openRooms,
               d.conversations.contains(where: { $0.id == coordinator && $0.coordinatorOf != nil }),
-              d.conversations.contains(where: { $0.id == room && $0.openRoom?.coordinator == coordinator }),
-              let text = (body["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+              d.conversations.contains(where: { $0.id == room && $0.openRoom?.coordinator == coordinator })
+        else { return L("방을 찾지 못했어요.", "Room not found.") }
+        let value = body["tier"] as? String ?? ""
+        let tier = OrderTier.parse(value)
+        guard value.isEmpty || tier != nil else { return L("단계를 확인해 주세요.", "Check the tier.") }
+        if let id = body["changeTier"] as? Int, body["tier"] is String {
+            do { try d.openRooms.changeTier(id, room: room, coordinator: coordinator, tier: tier, waitingOnly: true); return nil }
+            catch { return error.localizedDescription }
+        }
+        guard let text = (body["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
               text.count <= 20_000, let to = body["to"] as? String,
               to.isEmpty || d.openRooms.agents(coordinator).contains(where: { $0.id == to })
         else { return L("방과 받는 사람, 메시지를 확인해 주세요.", "Check the room, recipient and message.") }
@@ -1087,7 +1101,7 @@ public enum RemoteChats {
                   let source = AnswerSource.post(post, in: room), let verified = source.resolve(ref) else { return AnswerReply.unavailable }
             reply = verified
         }
-        return d.openRooms.userSays(text, to: to.isEmpty ? nil : to, room: room, replyTo: reply)
+        return d.openRooms.userSays(text, to: to.isEmpty ? nil : to, room: room, replyTo: reply, tier: tier)
     }
 
     public static func send(_ d: Discussion, room: UUID, text: String, photos: [Data], mentions: [String] = [], replyTo: [String: String]? = nil) -> String? {

@@ -20,6 +20,8 @@ struct RoomOrder: Codable, Equatable, Identifiable {
         var id = UUID()
         var seat: UUID?
         var account: String?, model: String?
+        var effort: String?, actual: String?, tier: OrderTier?
+        var reason: String?, retried: Bool?, pushAttempted: Bool?, rejection: String?
         var name = ""
         var state = State.running
         var base: String?         // the folder's HEAD when it started (room_diff)
@@ -40,6 +42,9 @@ struct RoomOrder: Codable, Equatable, Identifiable {
     var slots: [Slot]
     var except: [String] = []     // accounts an automatic pick leaves out
     var effort: String?
+    enum Kind: String, Codable, CaseIterable { case work, research, review, merge, ship, push, risk, correction }
+    var tier: OrderTier?, floor: OrderTier?, nextTier: OrderTier?
+    var kind: Kind?, sourceOrder: Int?, cancelled: Bool?
     var place = Place.main
     var see = See.all
     var rounds = 1, round = 1
@@ -144,6 +149,11 @@ final class SeatRuns {
     private var runs: [UUID: Run] = [:]
     var isEmpty: Bool { lock.lock(); defer { lock.unlock() }; return runs.isEmpty }
     func run(seat: UUID) -> Run? { lock.lock(); defer { lock.unlock() }; return runs[seat] }
-    func begin(_ run: Run, seat: UUID) { lock.lock(); runs[seat] = run; lock.unlock() }
-    func end(seat: UUID, run: UUID) { lock.lock(); if runs[seat]?.id == run { runs[seat] = nil }; lock.unlock() }
+    typealias Pick = (Account) -> OrderChoice?
+    private var picks: [UUID: Pick] = [:]
+    func begin(_ run: Run, seat: UUID, pick: Pick? = nil) {
+        lock.lock(); runs[seat] = run; picks[run.id] = pick; lock.unlock()
+    }
+    func picker(_ id: UUID) -> Pick? { lock.lock(); defer { lock.unlock() }; return picks[id] }
+    func end(seat: UUID, run: UUID) { lock.lock(); if runs[seat]?.id == run { runs[seat] = nil; picks[run] = nil }; lock.unlock() }
 }

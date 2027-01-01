@@ -432,6 +432,14 @@ import AIWorkspace
             let theme = appearance == .darkAqua ? "dark" : "light"
             try writeBitmap(window.contentView!.superview ?? host.view, to: output.appendingPathComponent("chat-\(theme).png"))
             window.contentView = nil
+            if CommandLine.arguments.contains("--tiers") {
+                let panel = NSHostingView(rootView: OrderTierPanel(accounts: [])
+                    .environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
+                panel.appearance = NSAppearance(named: appearance)
+                panel.frame.size = panel.fittingSize
+                panel.layoutSubtreeIfNeeded()
+                try writeBitmap(panel, to: output.appendingPathComponent("tiers-\(theme).png"))
+            }
             if previewPermissions {
                 // The native Menu and its popover open in separate windows. Render the popover's actual SwiftUI content.
                 let panel = NSHostingView(rootView: ChatPermissionList(room: conversation.id)
@@ -1149,6 +1157,12 @@ private func roomsScene(chat: Discussion) throws {
     var order = RoomOrder(id: 3, room: room.id, coordinator: lead.id, text: "표 3과 캡션이 results.csv와 맞는지 확인하세요.", slots: [.init(account: nil)])
     order.state = .running; order.runs = [.init(seat: seat.id, name: "Gemini")]
     var next = RoomOrder(id: 4, room: room.id, coordinator: lead.id, text: "확인이 끝나면 commit하세요.", slots: [.init(account: nil)]); next.after = [3]
+    if CommandLine.arguments.contains("--tiers") {
+        order.tier = .hard
+        order.runs = [.init(seat: seat.id, model: "opus", effort: "high", tier: .hard, name: "Claude")]
+        next.tier = .normal
+        OrderDockFold.shared.toggle(lead.id)
+    }
     try chat.openRooms.store(repo.groupKey).update { $0.nextOrder = 5; $0.orders = [order, next] }
     if env["CHAT_ROOMS"] == "lead" { chat.toggleChildren(lead.id) }
 }

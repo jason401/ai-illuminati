@@ -109,7 +109,7 @@ struct ReviewDelivery {
         return nil
     }
 
-    func request(_ message: String) -> String? {
+    func request(_ message: String, rejectedCopy: Bool = false) -> String? {
         let unavailable = L("보낼 대상을 찾을 수 없어요.", "Review recipient unavailable.")
         guard let target = destination else { return unavailable }
         switch target {
@@ -121,6 +121,11 @@ struct ReviewDelivery {
             } catch { return error.localizedDescription }
         case .coordinator:
             guard let order = diff.order else { return unavailable }
+            if rejectedCopy {
+                do {
+                    if try discussion.openRooms.correctCopy(order, feedback: message) { break }
+                } catch { return error.localizedDescription }
+            }
             let text = L("지시 #\(order.id) 검토", "Review of order #\(order.id)") + "\n\n" + message
             if discussion.runningRooms.contains(order.coordinator) {
                 discussion.enqueue(.review(text), room: order.coordinator)

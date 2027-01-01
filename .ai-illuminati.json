@@ -1,6 +1,8 @@
 {
   "version": 1,
   "commands": {
+    "test-order-tiers": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_ONLY=testRoomLog,testOrderDockRows,testOpenRoomSteering,testOpenRoomRound,testOpenRoomRestart,testCopyAutoMerge,testPhoneServer,testInstructionSize,testInstructionLayers,testCoordinatorGuards", "/bin/zsh", "tools/tests/run_mode2.sh"]},
+    "render-order-tiers": {"executable": "/usr/bin/env", "args": ["CHAT_ROOMS=lead", "CHAT_LANGUAGE=ko", "CHAT_SIDEBAR=0", "CHAT_WIDTH=760", "/bin/zsh", "tools/tests/render_chat.sh", "dist/order-tiers", "--rooms", "--tiers"]},
     "test-only-run-conditions-golden": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testRunConditions", "AI_ILLUMINATI_WRITE_GOLDEN=tools/tests/run_conditions.golden", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-only-solo-prompts-golden": {"executable": "/usr/bin/env", "args": ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=testSoloPrompts", "AI_ILLUMINATI_WRITE_SOLO_GOLDEN=tools/tests/solo_prompts.golden", "/bin/zsh", "tools/tests/run_mode2.sh"]},
     "test-quick": {"executable": "/usr/bin/python3", "args": ["-B", "tools/tests/pre_review.py"]},

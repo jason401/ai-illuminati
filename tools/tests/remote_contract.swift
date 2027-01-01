@@ -71,6 +71,7 @@ expect(page.contains("'If-None-Match'") && page.contains("r.status === 304") && 
        && page.contains("#chatScroll { padding-bottom:12px; overflow-x:hidden; }") && page.contains(".achips > div > span {"), "the page polls and redraws lightly")
 // Coordinator open orders & read-only blank room sheet: collapsed bar above the input, ~60vh orders sheet, and Markdown room sheet.
 expect(page.contains("function ordersFrom(data)") && page.contains("function ordersSheet()") && page.contains("max-height:60vh")
+       && page.contains("esc(r.tierLabel)") && page.contains("tierOptions(p.tierFloor)") && page.contains("changeTier:p.order")
        && page.contains("function openRoomSheet(") && page.contains("function loadOpenRoom(") && page.contains("'/room/'")
        && !page.contains("__ORDER_STRINGS__"), "the page includes the coordinator orders bar, orders sheet and room sheet")
 

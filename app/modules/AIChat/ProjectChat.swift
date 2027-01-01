@@ -876,7 +876,12 @@ struct ProjectSoloRun {
                     }
                 }
                 guard host.permits(account, room: id) else { return .failure(Enterprise.blocked(account)) }
-                let picks = host.chatPicks(account, room: id)
+                var picks = host.chatPicks(account, room: id)
+                if let seat, let pick = SeatRuns.shared.picker(seat.id) {
+                    let choice = Thread.isMainThread ? pick(account) : DispatchQueue.main.sync { pick(account) }
+                    guard let choice else { return .failure(.failed(OrderTier.unavailable)) }
+                    picks = (choice.model, choice.effort)
+                }
                 let callTurn = turn, callWorkspace = workspace
                 let conditions = { [steer = callTurn.steer, shared = callTurn.shared] in
                     let invocation = WorkspaceInvocation(binding: callWorkspace, room: id, readOnly: false, backupPath: shared.workspaceBackupPath)

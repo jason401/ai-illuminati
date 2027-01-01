@@ -394,6 +394,29 @@ func testLedgerReconcile() {
     expect(after.step("S6")?.state == .review, "a main step's commit is on main from the start: only merge (its review) makes it done")
     expect(after.events.contains { $0.step == "S1" && $0.kind == .gate } && after.decisions.contains { $0.what.hasPrefix("S3 done") }, "the plan says why")
     expect(center.reconcileNow(project: "reconcile-key", root: root.path).isEmpty, "a second run finds nothing to do")
+
+    // A load reconciles too (the iPhone page may be the first to read the plan), off the main thread and not every poll.
+    func wait(_ seconds: TimeInterval = 5, until done: () -> Bool = { false }) { let end = Date().addingTimeInterval(seconds); while !done() && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) } }
+    var loaded = Ledger(project: "reconcile-load", room: UUID(), goal: "Load")
+    loaded.steps = [step("S1", commit: merged, branch: "sub/a/1"), step("S2", commit: open, branch: "sub/b/1")]
+    for id in ["S1", "S2"] { try! loaded.move(id, to: .running); try! loaded.move(id, to: .review) }
+    let loadStore = center.store(project: "reconcile-load")
+    try! loadStore.update(new: loaded) { _ in }
+    center.refresh(project: "reconcile-load")
+    wait(0.3)
+    expect(loadStore.load()!.step("S1")?.state == .review, "a load without the main folder changes nothing")
+    center.refresh(project: "reconcile-load", root: root.path)
+    wait { center.ledgers["reconcile-load"]?.step("S1")?.state == .done }
+    expect(center.ledgers["reconcile-load"]?.step("S1")?.state == .done && center.ledgers["reconcile-load"]?.step("S2")?.state == .review,
+           "a load with the main folder marks the merged step done and publishes it")
+    _ = git(["switch", "-q", "main"]); _ = git(["merge", "-q", "--no-ff", "-m", "By hand", "sub/b/1"])
+    center.refresh(project: "reconcile-load", root: root.path)
+    wait(0.3)
+    expect(loadStore.load()!.step("S2")?.state == .review, "a load within reconcileGap does not run Git again")
+    center.reconcileGap = 0
+    center.refresh(project: "reconcile-load", root: root.path)
+    wait { center.ledgers["reconcile-load"]?.step("S2")?.state == .done }
+    expect(center.ledgers["reconcile-load"]?.step("S2")?.state == .done, "after reconcileGap the next load reconciles again")
 }
 
 // The chat side: an agent chat folded under the coordinator, its turn started as the coordinator's run (commit only,

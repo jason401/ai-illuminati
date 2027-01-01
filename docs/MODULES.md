@@ -1300,8 +1300,9 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   `Ledger.goal` is now
   read only (the goal of the only item, for single-goal callers); `CoordinatorBrief.eventLabel` (the scheduler's wake lists
   events with the same label as the panel). `Ledger.doneWhen` was removed (each item has its own).
-  Merged by hand (2026-12-31): `CoordinatorCenter.reconcile(project:root:)` and `refresh(project:root:)` (AIChat's startTurn and
-  plan panel pass the main folder, so a step in review whose commit is already on main's HEAD, merged with plain git, is done).
+  Merged by hand (2026-12-31): `CoordinatorCenter.reconcile(project:root:)` and `refresh(project:root:)` (AIChat's startTurn,
+  plan panel, sidebar and iPhone page pass the main folder, so a step in review whose commit is already on main's HEAD, merged
+  with plain git, is done; a load reconciles at most once per `reconcileGap`).
 - `ProjectRun` (the turn's capability: `init`, `nextAttempt`, `endAttempt`, `validate`, `checkpoint`, `setPlan`, `setAppStep`,
   `note`, `log`, the `on…` callbacks, `generation`, `attempt`, `deadline`, `committed`/`pushed`; `bigWork`: a retried, helped or hour-long split TODO, which the chat runs at a higher thinking level; `deferPush`/`pushWanted`: a project chat (plain or TODO) sets `deferPush`, git_push only asks, and the chat reads `pushWanted` at the turn's end; `reviewPending`: the chat says whether this turn's review was not requested yet, so git_push reminds the AI to call request_review first), `ProjectProcess` (`run`,
   `git`, `inspect`, `documents`, `Reply`), `ProjectCenter`, `ProjectApproval`, `ProjectRules` (`read`, `Part`),

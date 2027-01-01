@@ -10,11 +10,12 @@ import AIRuntime
 // JSON (strings, numbers, arrays), so the page and the server need no chat type.
 public enum RemoteChats {
     // CoordinatorCenter publishes each save and lazily reads a plan after launch. A retained
-    // plan belongs to its original chat until the Mac explicitly attaches it again.
+    // plan belongs to its original chat until the Mac explicitly attaches it again. The project's main folder lets the load
+    // mark steps merged by hand as done (CoordinatorCenter.reconcile), so the phone needs no Mac screen opened first.
     private static func ledger(_ chat: Conversation) -> Ledger? {
         guard let key = chat.coordinatorOf else { return nil }
         let center = CoordinatorCenter.shared
-        center.refresh(project: key)
+        center.refresh(project: key, root: chat.workspace?.project?.root)
         guard let ledger = center.ledgers[key], ledger.room == chat.id else { return nil }
         return ledger
     }

@@ -176,6 +176,51 @@ private func testRemoteCoordinator(_ chat: Discussion, _ project: ProjectBinding
     expect(results == Array(repeating: true, count: 12), "phone coordinator: child fold, plan, step, stop, report, return: \(String(describing: results))")
 }
 
+// A step merged into main with plain git turns done when only the phone reads the plan (no Mac screen opened first).
+private func testRemoteReconcile(_ chat: Discussion, call: (String, String, [String: Any]?) -> (Int, [String: Any])) {
+    typealias Row = [String: Any]
+    let repo = FileManager.default.temporaryDirectory.appendingPathComponent("phone-reconcile-\(UUID().uuidString)").path
+    try? FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+    func git(_ args: [String]) -> String { try! ProjectProcess.git(args, root: repo) }
+    func commit(_ name: String) -> String {
+        try! name.write(toFile: repo + "/" + name, atomically: true, encoding: .utf8)
+        _ = git(["add", "."]); _ = git(["commit", "-q", "-m", name]); return git(["rev-parse", "HEAD"])
+    }
+    _ = git(["init", "-q", "-b", "main"]); _ = git(["config", "user.name", "Fixture"]); _ = git(["config", "user.email", "fixture@example.invalid"])
+    let base = commit("README.md")
+    _ = git(["switch", "-q", "-c", "sub/a/1"]); let merged = commit("a.txt")
+    _ = git(["switch", "-q", "-c", "sub/b/1", "main"]); let open = commit("b.txt")
+    _ = git(["switch", "-q", "main"]); _ = git(["merge", "-q", "--no-ff", "-m", "By hand", "sub/a/1"])
+
+    let saved = chat.conversations
+    let project = ProjectBinding(root: repo, common: repo + "/.git", remote: "", remoteURL: "")
+    let key = project.groupKey, store = CoordinatorCenter.shared.store(project: key)
+    var parent = Conversation(title: "Coordinator", workspace: WorkspaceBinding(roots: [], project: project))
+    parent.coordinatorOf = key
+    chat.conversations.append(parent)
+    defer { chat.conversations = saved; try? FileManager.default.removeItem(at: store.url); try? FileManager.default.removeItem(atPath: repo) }
+    try! store.update(new: Ledger(project: key, room: parent.id)) { plan in
+        plan.addItem(goal: "Photo")
+        for (id, sha, branch) in [("S25", merged, "sub/a/1"), ("S26", open, "sub/b/1")] {
+            var step = LedgerStep(id: id, item: "W1", title: id, brief: "", scope: [])
+            step.base = base; step.commit = sha; step.tree = SubWork.Tree(path: repo + "-" + id, branch: branch, base: base)
+            plan.steps.append(step)
+            try plan.move(id, to: .running); try plan.move(id, to: .review)
+        }
+    }
+    func states() -> [String: String] {
+        let steps = ((call("GET", "/api/chat/\(parent.id)", nil).1["plan"] as? [Row])?.first?["steps"] as? [Row]) ?? []
+        return Dictionary(uniqueKeysWithValues: steps.compactMap { row in (row["id"] as? String).map { ($0, row["state"] as? String ?? "") } })
+    }
+    _ = states()   // the phone's first read starts the reconcile off the main thread
+    let end = Date().addingTimeInterval(5)
+    while store.load()?.step("S25")?.state != .done && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    let after = states()
+    expect(after["S25"] == "done" && after["S26"] == "review" && store.load()?.step("S25")?.merged == git(["rev-parse", "HEAD"]),
+           "phone coordinator: a step merged by hand is done from the phone's read alone, one not on main stays in review: \(after)")
+}
+
 // Coordinator open orders and read-only blank rooms on the phone (RemoteChats.chat "orders", RemoteChats.list "subtitle",
 // RemoteChats.openRoom, RemoteOrders.swift): API JSON shape, subtitle, empty/truncated/unknown room API checks, collapsed bar,
 // scrollable ~60vh orders sheet, tapping an order row -> read-only Markdown room sheet (newest at bottom, polling refresh,
@@ -1023,6 +1068,7 @@ func testPhoneServer() {
                "phone server: \(path) returns \(count) rows in recency order, the page, step and hidden count, with the older pin still in Pinned")
     }
     testRemoteCoordinator(chat, projectChats[0].workspace!.project!, markdown, call: call)
+    testRemoteReconcile(chat, call: call)
     testRemoteOrders(chat, room, markdown, call: call)
     expectProject("/api/chats", count: 3, page: 3)
     expectProject("/api/chats?n.\(folderKey)=8", count: 8, page: 3)

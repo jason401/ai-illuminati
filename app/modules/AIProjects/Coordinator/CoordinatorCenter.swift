@@ -144,14 +144,17 @@ public final class CoordinatorCenter: ObservableObject {
         return true
     }
 
-    // `root`: the project's main folder, when the caller knows it; the first load with it also reconciles the plan with Git.
+    // `root`: the project's main folder, when the caller knows it. Every load with it (the plan panel, the sidebar, the iPhone
+    // page, which polls) also reconciles the plan with Git, when a step waits in review and at most once per reconcileGap.
     public func refresh(project: String, root: String? = nil) {
-        if let root {
-            lock.lock(); let first = loadedWithRoot.insert(project).inserted; lock.unlock()
-            if first { reconcile(project: project, root: root) }
-        }
-        guard ledgers[project] == nil, let ledger = store(project: project).load() else { return }
-        ledgers[project] = ledger
+        if ledgers[project] == nil, let ledger = store(project: project).load() { ledgers[project] = ledger }
+        guard let root, ledgers[project]?.steps.contains(where: { $0.state == .review && !$0.onMain }) == true else { return }
+        let now = Date()
+        lock.lock()
+        let due = lastReconciled[project].map { now.timeIntervalSince($0) >= reconcileGap } ?? true
+        if due { lastReconciled[project] = now }
+        lock.unlock()
+        if due { reconcile(project: project, root: root) }
     }
 
     // A step merged into main outside the app (plain git) stays in review, since only `merge` or plan_update moves it. At load
@@ -159,7 +162,8 @@ public final class CoordinatorCenter: ObservableObject {
     // folder's HEAD is done, as `merge` would have left it. Only review steps with their own branch, one Git call each; a Git
     // error changes nothing.
     // Off the main thread, one run at a time per project.
-    private var loadedWithRoot: Set<String> = []
+    var reconcileGap: TimeInterval = 10
+    private var lastReconciled: [String: Date] = [:]
     private var reconciling: Set<String> = []
     public func reconcile(project: String, root: String) {
         lock.lock(); let start = reconciling.insert(project).inserted; lock.unlock()

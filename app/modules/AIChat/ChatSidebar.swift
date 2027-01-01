@@ -652,7 +652,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             let key = "children." + conversation.id.uuidString
             let active = working.union(state.runningRooms)
             if let project = conversation.coordinatorOf, !steps.isEmpty {
-                CoordinatorChildren(project: project) { ledger in
+                CoordinatorChildren(project: project, root: conversation.workspace?.project?.root) { ledger in
                     childRows(attached, key: key, shown: shown, working: active, ledger: ledger, depth: depth)
                 }
             } else {
@@ -1025,12 +1025,13 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
 // Observe ledger saves at the list, so even a step outside the page can move to the top.
 private struct CoordinatorChildren<Rows: View>: View {
     let project: String
+    let root: String?
     let rows: (Ledger?) -> Rows
     @ObservedObject private var coordinators = CoordinatorCenter.shared
 
     var body: some View {
         rows(coordinators.ledgers[project])
-            .onAppear { coordinators.refresh(project: project) }
+            .onAppear { coordinators.refresh(project: project, root: root) }
     }
 }
 

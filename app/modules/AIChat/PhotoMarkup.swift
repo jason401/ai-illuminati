@@ -101,6 +101,13 @@ struct PhotoEditState: Equatable {
 
     mutating func remove(_ id: PhotoMark.ID) { change { $0.marks.removeAll { $0.id == id } } }
 
+    // The mark with the same id, changed in place (a moved or retyped label); an empty one is not taken (false).
+    @discardableResult mutating func replace(_ mark: PhotoMark) -> Bool {
+        guard !mark.isEmpty, marks.contains(where: { $0.id == mark.id }) else { return false }
+        change { snapshot in snapshot.marks = snapshot.marks.map { $0.id == mark.id ? mark : $0 } }
+        return true
+    }
+
     // Kept inside the picture; the whole picture is no crop (nil). A crop thinner than minCrop is refused (false).
     @discardableResult mutating func setCrop(_ rect: CGRect?) -> Bool {
         guard let rect else { change { $0.crop = nil }; return true }
@@ -247,20 +254,30 @@ enum PhotoMarkupRenderer {
         }
     }
 
-    // One line per "\n", on a rounded pill so the words stay readable on any picture.
-    private static func drawLabel(_ text: String, at corner: CGPoint, fontSize: CGFloat, ink: PhotoMark.Ink, in ctx: CGContext) {
+    // Where a label's pill lies, in the same units as `corner` and `fontSize` (for picking a label to move).
+    static func labelBox(_ text: String, at corner: CGPoint, fontSize: CGFloat) -> CGRect {
+        label(text, at: corner, fontSize: fontSize, ink: .white).box
+    }
+
+    private static func label(_ text: String, at corner: CGPoint, fontSize: CGFloat, ink: PhotoMark.Ink)
+        -> (font: CTFont, lines: [CTLine], box: CGRect, pad: CGFloat, step: CGFloat) {
         let font = CTFontCreateUIFontForLanguage(.emphasizedSystem, fontSize, nil) ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
         let attributes: [NSAttributedString.Key: Any] = [kCTFontAttributeName as NSAttributedString.Key: font,
                                                          kCTForegroundColorAttributeName as NSAttributedString.Key: ink.color]
         let lines = text.components(separatedBy: "\n").map {
             CTLineCreateWithAttributedString(NSAttributedString(string: $0, attributes: attributes))
         }
-        let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font), leading = CTFontGetLeading(font)
-        let step = ascent + descent + leading
+        let step = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
         let width = lines.map { CGFloat(CTLineGetTypographicBounds($0, nil, nil, nil)) }.max() ?? 0
         let pad = fontSize * 0.35
         let box = CGRect(x: corner.x, y: corner.y, width: width + pad * 2,
-                         height: step * CGFloat(lines.count) - leading + pad * 2)
+                         height: step * CGFloat(lines.count) - CTFontGetLeading(font) + pad * 2)
+        return (font, lines, box, pad, step)
+    }
+
+    // One line per "\n", on a rounded pill so the words stay readable on any picture.
+    private static func drawLabel(_ text: String, at corner: CGPoint, fontSize: CGFloat, ink: PhotoMark.Ink, in ctx: CGContext) {
+        let (font, lines, box, pad, step) = label(text, at: corner, fontSize: fontSize, ink: ink)
         ctx.addPath(CGPath(roundedRect: box, cornerWidth: min(box.height / 2, fontSize * 0.6),
                            cornerHeight: min(box.height / 2, fontSize * 0.6), transform: nil))
         ctx.setFillColor(ink.pill)
@@ -268,9 +285,46 @@ enum PhotoMarkupRenderer {
         // y-down context: flip the glyphs back upright.
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
         for (i, line) in lines.enumerated() {
-            ctx.textPosition = CGPoint(x: box.minX + pad, y: box.minY + pad + ascent + step * CGFloat(i))
+            ctx.textPosition = CGPoint(x: box.minX + pad, y: box.minY + pad + CTFontGetAscent(font) + step * CGFloat(i))
             CTLineDraw(line, ctx)
         }
+    }
+}
+
+// The crop tool's eight handles, in normalized picture coordinates like the crop itself.
+enum PhotoCropHandle: CaseIterable {
+    case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left
+
+    // Its place on a rect: 0 the min edge, 0.5 the middle, 1 the max edge.
+    var unit: CGPoint {
+        switch self {
+        case .topLeft: return CGPoint(x: 0, y: 0)
+        case .top: return CGPoint(x: 0.5, y: 0)
+        case .topRight: return CGPoint(x: 1, y: 0)
+        case .right: return CGPoint(x: 1, y: 0.5)
+        case .bottomRight: return CGPoint(x: 1, y: 1)
+        case .bottom: return CGPoint(x: 0.5, y: 1)
+        case .bottomLeft: return CGPoint(x: 0, y: 1)
+        case .left: return CGPoint(x: 0, y: 0.5)
+        }
+    }
+
+    func point(on rect: CGRect) -> CGPoint { CGPoint(x: rect.minX + unit.x * rect.width, y: rect.minY + unit.y * rect.height) }
+
+    // This handle dragged to `p`: its edges follow, the opposite ones stay, never past them (minCrop apart) nor out of the picture.
+    func drag(_ rect: CGRect, to p: CGPoint) -> CGRect {
+        let m = PhotoEditState.minCrop
+        let x = min(max(p.x, 0), 1), y = min(max(p.y, 0), 1)
+        var (x0, y0, x1, y1) = (rect.minX, rect.minY, rect.maxX, rect.maxY)
+        if unit.x == 0 { x0 = min(x, x1 - m) } else if unit.x == 1 { x1 = max(x, x0 + m) }
+        if unit.y == 0 { y0 = min(y, y1 - m) } else if unit.y == 1 { y1 = max(y, y0 + m) }
+        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+    }
+
+    // The whole crop moved, kept inside the picture at its size.
+    static func moved(_ rect: CGRect, by d: CGSize) -> CGRect {
+        let x = min(max(rect.minX + d.width, 0), 1 - rect.width), y = min(max(rect.minY + d.height, 0), 1 - rect.height)
+        return CGRect(x: x, y: y, width: rect.width, height: rect.height)
     }
 }
 

@@ -179,6 +179,38 @@ struct PhotoMarkupCheck {
         expect(abs(rBack.minX - r.minX) < 1e-9 && abs(rBack.maxY - r.maxY) < 1e-9, "rect round trip")
         expect(PhotoFit.normalized(CGRect(x: 400, y: 400, width: -200, height: -100), shown: shown).width == 0.25, "a drag in either direction")
         expect(PhotoFit.normalized(p, shown: .zero) == .zero && PhotoFit.fitted(.zero, in: bounds) == .zero, "no size gives zero")
+        // A moved or retyped label changes in place, as one step; an unknown or empty one is refused.
+        var labels = PhotoEditState()
+        let placed = PhotoMark(shape: .text(at: CGPoint(x: 0.1, y: 0.1), "hi", size: 0.05))
+        labels.add(placed)
+        var movedLabel = placed
+        movedLabel.shape = .text(at: CGPoint(x: 0.5, y: 0.5), "hi", size: 0.05)
+        expect(labels.replace(movedLabel) && labels.marks == [movedLabel], "replace keeps the mark's place and id")
+        labels.undo()
+        expect(labels.marks == [placed], "a replace is one undo step")
+        expect(!labels.replace(PhotoMark(shape: .arrow(from: .zero, to: CGPoint(x: 1, y: 1)))), "an unknown mark is not replaced")
+        var blank = placed
+        blank.shape = .text(at: .zero, " ", size: 0.05)
+        expect(!labels.replace(blank) && labels.marks == [placed], "a blank label does not replace")
+        // The label's pill, for picking it up: at its corner, wider for longer words, taller for two lines.
+        let labelPill = PhotoMarkupRenderer.labelBox("hi", at: CGPoint(x: 10, y: 20), fontSize: 20)
+        expect(labelPill.minX == 10 && labelPill.minY == 20 && labelPill.width > 20 && labelPill.height > 20, "label box (\(labelPill))")
+        expect(PhotoMarkupRenderer.labelBox("hi there", at: .zero, fontSize: 20).width > labelPill.width
+               && PhotoMarkupRenderer.labelBox("hi\nthere", at: .zero, fontSize: 20).height > labelPill.height * 1.5, "label box grows with the words")
+
+        // Crop handles: a corner moves its two edges, a side one, never past the opposite edge nor out of the picture.
+        let frame = CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)
+        expect(PhotoCropHandle.topLeft.point(on: frame) == CGPoint(x: 0.2, y: 0.2) && PhotoCropHandle.bottom.point(on: frame) == CGPoint(x: 0.5, y: 0.8),
+               "handle places")
+        let corner = PhotoCropHandle.topLeft.drag(frame, to: CGPoint(x: 0.1, y: 0.3))
+        expect(corner.minX == 0.1 && corner.minY == 0.3 && abs(corner.maxX - 0.8) < 1e-9 && abs(corner.maxY - 0.8) < 1e-9, "corner drag (\(corner))")
+        let side = PhotoCropHandle.right.drag(frame, to: CGPoint(x: 0.5, y: 0.9))
+        expect(abs(side.maxX - 0.5) < 1e-9 && side.minY == 0.2 && abs(side.height - 0.6) < 1e-9, "a side handle moves only its edge")
+        let crossed = PhotoCropHandle.left.drag(frame, to: CGPoint(x: 0.95, y: 0.5))
+        expect(abs(crossed.width - PhotoEditState.minCrop) < 1e-9 && abs(crossed.maxX - 0.8) < 1e-9, "never past the opposite edge (\(crossed))")
+        expect(PhotoCropHandle.bottomRight.drag(frame, to: CGPoint(x: 1.4, y: 1.2)).maxX == 1, "never out of the picture")
+        let slid = PhotoCropHandle.moved(frame, by: CGSize(width: 0.5, height: -0.5))
+        expect(abs(slid.minX - 0.4) < 1e-9 && slid.minY == 0 && abs(slid.width - 0.6) < 1e-9, "a moved crop stays inside at its size (\(slid))")
         print("ok: photo markup")
     }
 }

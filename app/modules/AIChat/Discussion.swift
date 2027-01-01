@@ -25,6 +25,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         didSet {
             if currentID != oldValue {
                 navigation.notesPanelOpened = false; navigation.answersPanel = nil
+                navigation.diffPanel = nil; navigation.turnDiffs = []
                 closeFind(); navigation.showLatestTurns(); pickedRoute = nil; splitSeen(currentID)
             }
         }

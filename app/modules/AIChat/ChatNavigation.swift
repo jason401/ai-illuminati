@@ -39,7 +39,19 @@ final class ChatNavigation: ObservableObject {
         var speaker: String
         var openedByFind = false
     }
-    @Published var answersPanel: AnswersPanelTarget?
+    @Published var answersPanel: AnswersPanelTarget? {
+        didSet { if answersPanel != nil { diffPanel = nil } }
+    }
+    @Published var diffPanel: DiffPanelModel?
+    @Published var turnDiffs: [TurnDiff] = []
+
+    func showDiff(_ target: DiffTarget) {
+        inboxShown = false
+        MacConnect.shared.shown = nil
+        answersPanel = nil
+        diffPanel = DiffPanelModel(target)
+    }
+
     @Published var viewingSpace: String?           // a Space in place of the chat (SpaceView.swift)
     @Published var boardTab: BoardTab = .todo       // a project's folder: its Project info (ProjectInfoView.swift) or its whole TODO board
     @Published var splitPlanShown: Set<String> = []   // approved split cards unfolded by the user
@@ -90,6 +102,7 @@ final class ChatNavigation: ObservableObject {
     // The notes panel's latest choice per chat is remembered: opened again by hand, it opens by itself again too.
     func noteNotesPanel(_ shown: Bool, room: UUID) {
         if shown {
+            diffPanel = nil
             if notesPanelClosedRooms.remove(room) != nil { ChatNotes.closedPanels = notesPanelClosedRooms }
         } else if notesPanelClosedRooms.insert(room).inserted {
             ChatNotes.closedPanels = notesPanelClosedRooms

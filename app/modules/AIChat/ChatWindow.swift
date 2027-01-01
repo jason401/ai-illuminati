@@ -27,6 +27,7 @@ enum ChatViewSize {
     // The notes sit beside a chat that keeps at least this much.
     static let wide: CGFloat = 700
     static let panelWidth: CGFloat = 340
+    static let diffWidth: CGFloat = 680
     static let infoBeside: CGFloat = 440   // Project info keeps this much beside the TODO panel (its sections wrap), else the panel slides over it
     static let bottomSlack: CGFloat = 80
     static let bottomID = "transcript-bottom"
@@ -41,12 +42,16 @@ enum ChatPanelVisibility {
         manuallyOpened || (automatic && fits && !wasClosed)
     }
 
-    enum ChatPanel { case none, notes, answers }
+    enum ChatPanel { case none, notes, answers, diff }
 
     // The toolbar toggle and the content must agree even when another panel covers notes.
     static func current(_ d: Discussion) -> (panel: ChatPanel, answer: PanelAnswer?, inline: Bool) {
         let layout = ChatLayout.shared
-        let fits = layout.wide && SidebarPin.shared.pinned ? layout.notesFit : layout.notesFitAlone
+        let pinned = layout.wide && SidebarPin.shared.pinned
+        if d.navigation.diffPanel != nil, d.showingChat, !d.navigation.inboxShown, shownMac == nil {
+            return (.diff, nil, pinned ? layout.diffFit : layout.diffFitAlone)
+        }
+        let fits = pinned ? layout.notesFit : layout.notesFitAlone
         let answer = d.navigation.answersPanel.flatMap { PanelAnswer($0, in: d.current) }
         let panel = chat(available: !d.navigation.inboxShown && shownMac == nil, showingChat: d.showingChat, hasAnswer: answer != nil,
                          notesOpened: d.navigation.notesPanelOpened, fits: fits, notesClosed: d.navigation.notesPanelClosedRooms.contains(d.currentID))
@@ -210,7 +215,7 @@ struct ChatView<Model: ChatSettings>: View {
         }
         .environment(\.answersAvailable, answersAvailable)
         .onChange(of: answersAvailable) { available in
-            if !available { discussion.navigation.answersPanel = nil }
+            if !available { discussion.navigation.answersPanel = nil; discussion.navigation.diffPanel = nil }
             discussion.findPanelChanged()
         }
         .task(id: stale) {
@@ -263,7 +268,12 @@ struct ChatView<Model: ChatSettings>: View {
     }
 
     @ViewBuilder private func chatPanel(room: UUID, answer: PanelAnswer?) -> some View {
-        if let answer {
+        if let model = discussion.navigation.diffPanel {
+            DiffPanel(model: model) { discussion.navigation.diffPanel = nil }
+                .id(ObjectIdentifier(model))
+                .frame(minWidth: 0, idealWidth: ChatViewSize.diffWidth, maxWidth: ChatViewSize.diffWidth)
+                .layoutPriority(1)
+        } else if let answer {
             AnswersPanel(discussion: discussion, target: answer) { discussion.navigation.answersPanel = nil }
         } else {
             NotesPanel(room: room) { discussion.showNotesPanel(false, room: room) }
@@ -467,6 +477,8 @@ public final class ChatWindow {
 final class ChatLayout: ObservableObject {
     static let shared = ChatLayout()
     @Published private(set) var wide = true
+    @Published private(set) var diffFit = false
+    @Published private(set) var diffFitAlone = false
     @Published private(set) var notesFit = true
     @Published private(set) var notesFitAlone = true
     @Published private(set) var macFit = true
@@ -485,6 +497,10 @@ final class ChatLayout: ObservableObject {
         if isWide != wide { wide = isWide }
         if fit != notesFit { notesFit = fit }
         if fitAlone != notesFitAlone { notesFitAlone = fitAlone }
+        let diff = width - ChatViewSize.diffWidth - ChatViewSize.sidebarWidth - 1 >= ChatViewSize.wide
+        let diffAlone = width - ChatViewSize.diffWidth >= ChatViewSize.wide
+        if diff != diffFit { diffFit = diff }
+        if diffAlone != diffFitAlone { diffFitAlone = diffAlone }
         let mac = besideWithSidebar >= ChatViewSize.minSize.width
         let macAlone = beside >= ChatViewSize.minSize.width
         if mac != macFit { macFit = mac }

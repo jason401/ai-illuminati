@@ -170,6 +170,7 @@ DiffFile.Status.modified | case modified
 DiffFile.Status.renamed | case renamed
 DiffFile.added | let added: Int
 DiffFile.binary | let binary: Bool
+DiffFile.context(root:oldStart:newStart:count:) | func context(root: String, oldStart: Int, newStart: Int, count: Int) throws -> [DiffLine]
 DiffFile.hunks | var hunks: [DiffHunk] { get }
 DiffFile.oldPath | let oldPath: String?
 DiffFile.path | let path: String

@@ -92,12 +92,13 @@ struct TurnView: View, Equatable {
     let askedTime: String?       // "오후 3:12" under the message
     let answeredTime: String?    // the same next to the answer's Copy
     var last = false             // the chat's newest turn: it may be run again in the other mode
+    var diffTurns: [TurnDiff] = []
     var highlight = FindHighlight()   // ⌘F words, for turns that have them
 
     static func == (a: TurnView, b: TurnView) -> Bool {
         a.turn == b.turn && a.busy == b.busy && a.openEntries == b.openEntries && a.last == b.last && a.highlight == b.highlight
             && a.accountLabels == b.accountLabels && a.chatFolder == b.chatFolder && a.language == b.language
-            && a.askedTime == b.askedTime && a.answeredTime == b.answeredTime
+            && a.askedTime == b.askedTime && a.answeredTime == b.answeredTime && a.diffTurns == b.diffTurns
     }
 
     // "· 7분째" and, with no news for 2 minutes or more, "· 마지막 활동 3분 전".
@@ -155,6 +156,7 @@ struct TurnView: View, Equatable {
                             .font(.system(size: 11)).foregroundColor(.secondary)
                     }
                     if let askedTime { timeText(askedTime) }
+                    TurnDiffMenu(turn: turn.id, navigation: discussion.navigation, turns: diffTurns, compare: true)
                     CopyButton(text: turn.question, key: "question-\(turn.id)")
                 }
             }
@@ -472,7 +474,7 @@ struct TurnView: View, Equatable {
 
     // Files an answer created or changed, each with Open and Finder.
     private func changesView(_ changes: [WorkspaceChange], title: String) -> some View {
-        DisclosureGroup(title) {
+        DisclosureGroup {
             ForEach(changes) { change in
                 HStack {
                     Text(change.kind + " · " + change.path).font(.caption).textSelection(.enabled)
@@ -487,6 +489,11 @@ struct TurnView: View, Equatable {
                     if !change.kind.hasSuffix("deleted") { Button(L("파일 열기", "Open file")) { openArtifact(change.path) } }
                     Button("Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: change.path)]) }
                 }
+            }
+        } label: {
+            HStack {
+                Text(title)
+                TurnDiffMenu(turn: turn.id, navigation: discussion.navigation, turns: diffTurns)
             }
         }
     }

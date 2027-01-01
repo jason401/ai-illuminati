@@ -1412,6 +1412,9 @@ private func checkReviewDiff() {
     let peer = start.changes(root: root.path) ?? ""
     expect(peer.contains("+untracked text") && !peer.contains("+unstaged"), "peer sees only files touched during the answer")
     let live = load(.turn(start: legacy))
+    let context = try! live.files.first { $0.path == "file" }!.context(root: root.path, oldStart: 1, newStart: 7, count: 2)
+    expect(context.map(\.text) == ["base"] && context.first?.oldLine == 1 && context.first?.newLine == 7,
+           "folds read the original blob and preserve both line numbers despite later edits")
     expect(live.files.count == 2 && live.patch(limit: 5000).contains("+unstaged") && live.files.contains { $0.path == "새 파일" },
            "legacy turn includes working and untracked content")
     for source in [DiffSource.turn(start: run + "/start", end: run + "/end"), .twoTurns(legacy, run + "/end"),
@@ -1430,6 +1433,18 @@ private func checkReviewDiff() {
            && bounded.files.first { $0.path == "z" }?.hunks.first?.lines.first?.text == "after cap", "per-file cap drops partial lines and resumes at next file")
     expect((try! Data(contentsOf: index)) == saved && git(["show", ":file"]) == "staged" && git(["stash", "list"]).isEmpty,
            "review leaves the actual index byte-for-byte identical and the stash empty")
+    let room = UUID(), directory = WorkspaceBackup.base.appendingPathComponent(room.uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let backup = directory.appendingPathComponent(UUID().uuidString)
+    try! FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+    let metadata = ["gitStates": [root.path + ": " + base, "/unlinked: " + base]]
+    try! JSONEncoder().encode(metadata).write(to: backup.appendingPathComponent("complete.json"))
+    let turn = ChatTurn(question: "First turn", backupPath: backup.path)
+    var chat = Conversation(id: room, turns: [turn], workspace: WorkspaceBinding(roots: [WorkspaceRoot(path: root.path, directory: true)]))
+    let points = TurnDiff.Input(chat).read()
+    expect(points.count == 1 && points.first?.start == base && points.first?.id == turn.id, "turn menu reads the linked project's saved object")
+    chat.id = UUID()
+    expect(TurnDiff.Input(chat).read().isEmpty, "another chat's backup cannot supply a turn diff")
     print("PASS: review diff fixtures and private Git index")
 }
 

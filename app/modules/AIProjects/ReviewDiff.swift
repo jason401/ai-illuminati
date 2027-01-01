@@ -34,6 +34,42 @@ public struct DiffFile: Sendable {
     public internal(set) var truncated = false
     public internal(set) var hunks: [DiffHunk] = []
     var patch = ""
+    var oldObject = ""
+
+    // Git omits unchanged runs. Read only the requested page from the original blob, even after
+    // a rename, branch move or another working-tree edit. Never read the current file for context.
+    public func context(root: String, oldStart: Int, newStart: Int, count: Int) throws -> [DiffLine] {
+        guard !binary, oldStart > 0, newStart > 0, count > 0, !oldObject.isEmpty else { return [] }
+        var number = 1, bytes = 0, partial = Data(), result: [DiffLine] = []
+        func finishLine() {
+            if number >= oldStart {
+                if partial.last == 13 { partial.removeLast() }
+                result.append(DiffLine(kind: .context, oldLine: number, newLine: newStart + result.count,
+                                       text: String(decoding: partial, as: UTF8.self)))
+                partial.removeAll(keepingCapacity: true)
+            }
+            number += 1
+        }
+        let reply = try ProjectProcess.gitReply(["cat-file", "blob", oldObject], root: root, stdout: { chunk in
+            var rest = chunk[...]
+            while !rest.isEmpty && result.count < count && bytes <= ReviewDiffParser.limit {
+                let end = rest.firstIndex(of: 10) ?? rest.endIndex
+                if number >= oldStart {
+                    bytes += end - rest.startIndex + 1
+                    if bytes > ReviewDiffParser.limit { return }
+                    partial.append(contentsOf: rest[..<end])
+                }
+                if end == rest.endIndex { return }
+                finishLine()
+                rest = rest[(end + 1)...]
+            }
+        })
+        guard reply.status == 0, bytes <= ReviewDiffParser.limit else {
+            throw ProjectError.make(L("이전 파일의 줄을 읽지 못했어요.", "Could not load the original lines."))
+        }
+        if !partial.isEmpty { finishLine() }
+        return result
+    }
 }
 
 public struct ReviewDiff: Sendable {
@@ -103,7 +139,7 @@ public struct ReviewDiff: Sendable {
         }
 
         var args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--submodule=short",
-                    "--raw", "--numstat", "-z", "--patch", "--unified=3"]
+                    "--raw", "--no-abbrev", "--numstat", "-z", "--patch", "--unified=3"]
         defer { if tip == nil { try? manager.removeItem(at: temp) } }
         if let tip, let base {
             args += [base, tip]
@@ -176,17 +212,18 @@ final class ReviewDiffParser {
     }
 
     private func parseRecords() {
-        var raw: [(String, String?, String)] = []
+        var raw: [(String, String?, String, String)] = []
         var fields = records.makeIterator()
         var next = fields.next()
         while let header = next, header.hasPrefix(":") {
-            guard let code = header.split(separator: " ").last?.first, let first = fields.next() else { invalid = true; return }
+            let columns = header.split(separator: " ")
+            guard columns.count == 5, let code = columns.last?.first, let first = fields.next() else { invalid = true; return }
             let rename = code == "R"
             guard let path = rename ? fields.next() : first else { invalid = true; return }
-            raw.append((String(code), rename ? first : nil, path))
+            raw.append((String(code), rename ? first : nil, path, String(columns[2])))
             next = fields.next()
         }
-        for (code, old, path) in raw {
+        for (code, old, path, object) in raw {
             guard let row = next else { invalid = true; return }
             let stat = row.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
             guard stat.count == 3 else { invalid = true; return }
@@ -198,7 +235,7 @@ final class ReviewDiffParser {
             // A type change has one raw entry but Git prints a deletion patch followed by an addition.
             if code == "T" { typeChanges.insert(files.count) }
             files.append(DiffFile(path: path, oldPath: old, status: DiffFile.Status(rawValue: code) ?? .modified,
-                                  binary: binary, added: added, removed: removed))
+                                  binary: binary, added: added, removed: removed, oldObject: object))
             next = fields.next()
         }
         if next != nil { invalid = true }

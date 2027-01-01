@@ -1,7 +1,7 @@
 import Cocoa
 import SwiftUI
 import AIAccounts
-import AIProjects
+@testable import AIProjects
 @testable import AIChat
 
 // Screens that hold still must not redraw themselves. A TODO report card once set its @Published flag on every
@@ -62,6 +62,52 @@ import AIProjects
     print("PASS: TODO checklist defaults and toggles independently of the result")
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
+    // Use the real parser with an in-memory fixture. No project or user data is needed.
+    func checkDiffPanel() {
+        let records = [":100644 100644 1111111 2222222 M", "file.swift",
+                       ":000000 100644 0000000 3333333 A", "large", "2\t2\tfile.swift", "5000\t0\tlarge", "", ""]
+        let patch = """
+        diff --git a/file.swift b/file.swift
+        @@ -1,2 +1,2 @@
+         unchanged
+        -before
+        +after
+        @@ -55 +55 @@
+        -old
+        +new
+        diff --git a/large b/large
+        @@ -0,0 +1,5000 @@
+
+        """ + String(repeating: "+another line\n", count: 5000)
+        let parser = ReviewDiffParser()
+        parser.consume(Data((records.joined(separator: "\0") + patch).utf8))
+        let fixture = try! parser.finish()
+        func target(_ source: DiffSource) -> DiffTarget { DiffTarget(root: "", source: source) }
+        let sources: [DiffSource] = [.turn(start: "a"), .turn(start: "a", end: "b"), .twoTurns("a", "b"),
+                                     .orderRun(base: "a"), .subRoom(base: "a", branch: "copy/1"),
+                                     .workingTree, .commit("0123456789"), .range("a", "b")]
+        precondition(Set(sources.map { target($0).title }).count == sources.count)
+        precondition(target(sources[4]).title.contains("copy/1") && target(sources[6]).title.hasSuffix("012345678"))
+        let model = DiffPanelModel(target(sources[2]), fixture: fixture)
+        precondition(model.file?.path == "file.swift" && model.rows.count == 8)
+        guard case .gap(old: 3, new: 3, count: 52) = model.rows[4] else { fatalError("Missing folded context") }
+        model.select(5)
+        precondition(model.selection == 0)
+        model.select(1)
+        precondition(model.file?.path == "large" && model.hasMore && model.rows.count == DiffPanelModel.page + 1)
+        model.more()
+        precondition(model.rows.count == DiffPanelModel.page * 2 + 1)
+        for _ in 2..<20 { model.more() }
+        precondition(!model.hasMore && model.rows.count == 5001)
+        model.select(0)
+        precondition(model.rows.count == 8 && !model.hasMore)
+        let host = NSHostingView(rootView: DiffPanel(model: model, close: {}).frame(width: 680, height: 480))
+        host.frame = NSRect(x: 0, y: 0, width: 680, height: 480)
+        host.layoutSubtreeIfNeeded()
+        precondition(host.fittingSize.width == 680 && host.fittingSize.height == 480)
+        print("PASS: Diff panel selection, 5,000-line paging, context folds, source titles and fixture layout")
+    }
+    checkDiffPanel()
     func cpu() -> Double { var u = rusage(); getrusage(RUSAGE_SELF, &u); return Double(u.ru_utime.tv_sec) + Double(u.ru_utime.tv_usec) / 1e6 }
     let discussion = Discussion(model: AppModel())
     for (state, withGoal) in [(TodoItem.State.review, false), (.needsYou, false), (.review, true), (.needsYou, true)] {

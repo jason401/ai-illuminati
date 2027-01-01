@@ -68,6 +68,10 @@ struct OpenRoomView: View {
                 if let number = post.order { Text((post.kind == .order ? L("지시 ", "Order ") : "") + "#\(number)").font(.system(size: 11)).foregroundStyle(.secondary) }
                 if post.failed == true { Text(L("실패", "failed")).font(.system(size: 11)).foregroundStyle(.red) }
                 Spacer(minLength: 4)
+                if post.kind == .order, let number = post.order,
+                   let item = rooms.books.values.lazy.compactMap({ $0.order(number) }).first(where: { $0.room == room.id }) {
+                    OrderDiffMenu(discussion: discussion, order: item)
+                }
                 if let seat = post.seat { openWork(seat) }
                 Text(ChatTime.stamp(post.at)).font(.system(size: 11)).foregroundStyle(.secondary)
             }
@@ -120,6 +124,35 @@ struct OpenRoomView: View {
     }
 }
 
+// One order may have several agents. A reused copy has a different base from the current order.
+private struct OrderDiffMenu: View {
+    let discussion: Discussion
+    let order: RoomOrder
+
+    var body: some View {
+        let runs = order.runs.filter { $0.base != nil && $0.root != nil }
+        if !runs.isEmpty {
+            Menu(L("변경 보기", "View diff")) {
+                ForEach(runs) { run in
+                    if let base = run.base, let root = run.root {
+                        let label = "#\(order.id) · " + run.name
+                        Button(label + L(" · 지시 시작부터", " · Since order start")) {
+                            discussion.navigation.showDiff(DiffTarget(root: root, source: .orderRun(base: base), label: label))
+                        }
+                        if let seat = run.seat,
+                           let tree = discussion.conversations.first(where: { $0.id == seat })?.seatOf?.tree,
+                           tree.path == root, tree.branch == run.branch {
+                            Button(label + L(" · 사본 브랜치", " · Copy branch")) {
+                                discussion.navigation.showDiff(.copy(tree))
+                            }
+                        }
+                    }
+                }
+            }.menuStyle(.borderlessButton).fixedSize()
+        }
+    }
+}
+
 // Above a coordinator chat's message box while blank rooms are on: the orders at work, each with its room, and one stop for all.
 struct OpenRoomDock: View {
     let discussion: Discussion
@@ -137,16 +170,19 @@ struct OpenRoomDock: View {
                         Button(L("모두 멈추기", "Stop all")) { rooms.stopAll(coordinator: chat.id) }.controlSize(.small)
                     }
                     ForEach(open.suffix(6)) { order in
-                        Button { discussion.open(order.room) } label: {
-                            HStack(spacing: 6) {
-                                Circle().fill(order.state == .running ? Color.blue : Color.gray).frame(width: 7, height: 7)
-                                Text("#\(order.id) " + (order.state == .waiting ? L("대기", "waiting") : order.runs.map(\.name).joined(separator: ", "))).fixedSize()
-                                Text(OpenRoomBrief.line(order.text, 120)).foregroundStyle(.secondary).lineLimit(1)
-                                Spacer(minLength: 0)
+                        HStack(spacing: 8) {
+                            Button { discussion.open(order.room) } label: {
+                                HStack(spacing: 6) {
+                                    Circle().fill(order.state == .running ? Color.blue : Color.gray).frame(width: 7, height: 7)
+                                    Text("#\(order.id) " + (order.state == .waiting ? L("대기", "waiting") : order.runs.map(\.name).joined(separator: ", "))).fixedSize()
+                                    Text(OpenRoomBrief.line(order.text, 120)).foregroundStyle(.secondary).lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                                .contentShape(Rectangle())
                             }
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain).help(order.text)
+                            OrderDiffMenu(discussion: discussion, order: order)
                         }
-                        .buttonStyle(.plain).help(order.text)
                     }
                 }
                 .font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)

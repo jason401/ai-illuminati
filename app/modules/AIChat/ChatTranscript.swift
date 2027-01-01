@@ -8,6 +8,7 @@ extension ChatView {
     var transcript: some View {
     ScrollViewReader { proxy in
       GeometryReader { viewport in
+        let diffInput = TurnDiff.Input(discussion.current)
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 let conversation = discussion.current
@@ -62,7 +63,7 @@ extension ChatView {
                                      accountLabels: accountLabels, chatFolder: chatFolder, language: AppLanguage.current,
                                      askedTime: turn.askedAt.map { ChatTime.stamp($0) },
                                      answeredTime: (turn.answeredAt ?? (last && turn.askedAt == nil && turn.final != nil ? conversation.updatedAt : nil)).map { ChatTime.stamp($0) },
-                                     last: last,
+                                     last: last, diffTurns: turn.backupPath == nil ? [] : discussion.navigation.turnDiffs,
                                      highlight: found.contains(turn.id) ? discussion.findHighlight(turn: turn.id) : FindHighlight())
                                 .equatable()
                         }
@@ -80,6 +81,12 @@ extension ChatView {
             .frame(maxWidth: .infinity)
         }
         .coordinateSpace(name: ChatViewSize.bottomID)
+        .task(id: diffInput) {
+            let turns = await Task.detached(priority: .utility) { diffInput.read() }.value
+            if !Task.isCancelled, discussion.currentID == diffInput.room, discussion.navigation.turnDiffs != turns {
+                discussion.navigation.turnDiffs = turns
+            }
+        }
         .onPreferenceChange(TranscriptBottomKey.self) { end in
             let away = end > viewport.size.height + ChatViewSize.bottomSlack
             if away != discussion.navigation.awayFromBottom { withAnimation(.easeOut(duration: 0.15)) { discussion.navigation.awayFromBottom = away } }

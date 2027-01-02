@@ -133,9 +133,25 @@ struct AISettingsGrid: View {
             Divider().padding(.vertical, 4)
             if !model.accounts.isEmpty { capabilities }
             permissionRows
+            if !model.accounts.isEmpty { orderTiers }
             Divider().padding(.vertical, 4)
             Text(L("모든 AI 공통", "For all AIs")).font(.system(size: 13, weight: .semibold))
             AICommonSettings(model: model).frame(maxWidth: 560, alignment: .leading)
+        }
+    }
+
+    // The coordinator's order tier table (also in Settings → Chat): both follow the same saved value.
+    private var orderTiers: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Divider().padding(.vertical, 4)
+            Text(L("지시 단계표", "Order tiers")).font(.system(size: 13, weight: .semibold))
+            Text(L("코디네이터가 지시를 맡길 때 단계(T1~T4)마다 쓸 모델과 thinking이에요. 새 모델이 나오면 칸을 눌러 “직접 입력…”으로 바로 넣을 수 있어요. 바꾸면 바로 저장돼요.",
+                   "The model and thinking the coordinator uses for each order tier (T1–T4). When a new model comes out, open a cell and use “Custom…” to enter it. Changes save at once."))
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            OrderTierSettings(accounts: model.accounts)
+                .background(Color(nsColor: .controlBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.07)))
         }
     }
 

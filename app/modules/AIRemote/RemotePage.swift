@@ -131,8 +131,12 @@ public enum RemotePage {
             "lockEnterprise": L("{name} Enterprise 프로젝트예요. {name} 계정과 내 Mac 모델만 써요.", "A {name} Enterprise project: only {name} accounts and models on this Mac."),
             "lockLeft": L("아직 안 잠긴 대화 {chats}개 · TODO 목록 {lists}개", "Not locked yet: {chats} chats · {lists} TODO lists"), "infoTodos": L("남은 할 일", "TODOs left"),
             "todosNone": L("남은 할 일이 없어요", "No TODOs left"), "todosYours": L("내 차례", "Your turn"), "notesDone": L("완료", "Done"),
-            "notesEmpty": L("이 대화의 메모예요. 나만 고칠 수 있고, AI는 답할 때 읽기만 해요.", "Notes for this chat. Only you edit them; the AI reads them when it answers."),
-            "notesHint": L("AI는 읽기만 해요 · Mac의 메모와 같아요", "The AI only reads these · the same as on the Mac"), "notesSaving": L("저장 중…", "Saving…"),
+            "notesEmpty": L("아직 노트가 없어요. + 로 만들거나 AI에게 \"노트에 저장해줘\"라고 해 보세요.", "No notes yet. Make one with +, or ask the AI to \"save it to a note\"."),
+            "notesHint": L("나와 AI가 함께 써요 · 파란 줄은 AI가 쓴 부분 · Mac의 노트와 같아요", "You and the AIs write here · blue lines are an AI's · the same as on the Mac"), "notesSaving": L("저장 중…", "Saving…"),
+            "notesBack": L("노트", "Notes"), "noteNew": L("새 노트", "New note"), "noteEdit": L("편집", "Edit"), "noteView": L("다 썼어요", "Done writing"),
+            "noteDone": L("완료 표시", "Mark done"), "noteUndone": L("완료 해제", "Not done"), "notePin": L("핀", "Pinned"), "noteUndo": L("되돌리기", "Undo"),
+            "noteHistory": L("변경 기록", "History"), "noteMe": L("나", "Me"), "noteJust": L("방금", "just now"), "noteMin": L("{n}분 전", "{n} min ago"),
+            "noteLast": L("마지막 수정: ", "Last change: "), "noteTitleHint": L("제목", "Title"), "noteText": L("노트 내용", "Note text"),
             "notesSaved": L("저장됨", "Saved"), "notesFailed": L("저장하지 못했어요", "Could not save"),
             "usage": L("AI 사용량", "AI Usage"), "usageClose": L("닫기", "Close"), "usageRefresh": L("새로고침", "Refresh"), "usageLoading": L("사용량 확인 중…", "Loading usage…"),
             "usageChecking": L("확인 중…", "Checking…"), "usageRefreshing": L("새 측정값을 기다리는 중…", "Waiting for new readings…"),
@@ -673,9 +677,23 @@ body.notes #notes { transform:none; } body.notes #notesShade { opacity:var(--sha
 body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #notesShade { transition:none !important; }
 .nbar { display:flex; align-items:center; gap:8px; height:48px; padding:0 6px 0 16px; flex:none; } .nbar b { font-size:17px; font-weight:600; }
 .nbar .nstate { color:var(--dim); font-size:12px; }
-#notesDone { border:0; background:none; color:var(--accent); font:600 17px -apple-system, system-ui; padding:8px 10px; }
-#notesText { flex:1; min-height:0; margin:0 12px; padding:12px; border:1px solid var(--line); border-radius:14px; background:var(--box); color:var(--text);
+#notesDone, #notesBack, #notesAdd { border:0; background:none; color:var(--accent); font:600 17px -apple-system, system-ui; padding:8px 10px; }
+#notesText { flex:1; min-height:200px; margin:4px 0 8px; padding:12px; border:1px solid var(--line); border-radius:14px; background:var(--box); color:var(--text);
   font:16px/1.45 -apple-system, system-ui; resize:none; outline:0; } #notesText::placeholder { color:var(--dim); }
+#notesList, #notesOne { flex:1; min-height:0; overflow-y:auto; padding:0 12px 8px; -webkit-overflow-scrolling:touch; }
+#notesOne { display:flex; flex-direction:column; } #notesOne.hidden, #notesList.hidden { display:none; }
+.ncard { position:relative; border-radius:14px; padding:10px 12px 9px 18px; margin:0 0 10px; border:1px solid var(--nc); background:color-mix(in srgb, var(--nc) 24%, var(--bg)); }
+.ncard::before { content:''; position:absolute; left:0; top:0; bottom:0; width:5px; border-radius:14px 0 0 14px; background:var(--nc); }
+.ncard b { display:block; font-size:16px; font-weight:600; margin-bottom:4px; } .ncard .np { font-size:14px; line-height:1.4; white-space:pre-line; overflow:hidden; max-height:2.8em; }
+.ncard small { display:block; color:var(--dim); font-size:12px; margin-top:5px; } .ncard.done { opacity:.55; }
+.nt-yellow { --nc:#e8c02e; } .nt-blue { --nc:#4d8cfa; } .nt-green { --nc:#45bd6b; } .nt-pink { --nc:#ee5c94; } .nt-gray { --nc:#8c8c8c; }
+#noteTitle { border:0; background:none; color:var(--text); font:600 22px -apple-system, system-ui; padding:4px 0; outline:0; width:100%; }
+.nmeta { color:var(--dim); font-size:12px; margin-bottom:8px; } .nrow { display:flex; gap:14px; margin:6px 0 10px; }
+.nrow button, .nhist button { border:0; background:none; color:var(--accent); font:15px -apple-system, system-ui; padding:4px 0; }
+.nline { font-size:15px; line-height:1.45; padding:3px 8px; white-space:pre-wrap; min-height:1.45em; }
+.nline.ai { background:rgba(60,120,255,.22); border-left:3px solid #4d8cfa; border-radius:6px; margin:3px 0; padding:6px 8px; }
+.nline.ai small { float:right; color:#79a6ff; font-size:11px; margin-left:8px; }
+.nhist { background:var(--box); border-radius:14px; padding:8px 12px; margin:6px 0; font-size:13px; } .nhist div { color:var(--dim); }
 .nhint { color:var(--dim); font-size:12px; padding:8px 16px 10px; flex:none; } #notesTool { color:var(--accent); }
 
 #viewer { position:fixed; inset:0; z-index:10; background:rgba(0,0,0,.92); display:flex; align-items:center; justify-content:center; }
@@ -757,8 +775,16 @@ body.ndrag #notes, body.ndrag #notesShade, body.ninstant #notes, body.ninstant #
 <div id="sheet" role="dialog" aria-modal="true" aria-hidden="true"><div class="grab"></div><div id="sheetBody"></div></div>
 <div id="notesShade"></div>
 <aside id="notes" aria-hidden="true">
-  <div class="nbar"><b id="notesTitle"></b><span class="nstate" id="notesState"></span><div class="spacer"></div><button id="notesDone"></button></div>
-  <textarea id="notesText" autocomplete="off"></textarea>
+  <div class="nbar"><button id="notesBack" class="hidden"></button><b id="notesTitle"></b><span class="nstate" id="notesState"></span><div class="spacer"></div><button id="notesAdd">+</button><button id="notesDone"></button></div>
+  <div id="notesList"></div>
+  <div id="notesOne" class="hidden">
+    <input id="noteTitle" autocomplete="off">
+    <div class="nmeta" id="noteMeta"></div>
+    <div id="noteLines"></div>
+    <textarea id="notesText" class="hidden" autocomplete="off"></textarea>
+    <div class="nrow"><button id="noteEdit"></button><button id="noteFinish"></button></div>
+    <div id="noteHistory"></div>
+  </div>
   <div class="nhint" id="notesHint"></div>
 </aside>
 <div id="viewer" class="hidden"><img alt=""><button id="viewerSave"></button></div>
@@ -3521,8 +3547,9 @@ $('stop').setAttribute('aria-label', S.stop);
 $('toBottom').setAttribute('aria-label', S.toBottom);
 $('compose').setAttribute('aria-label', S.newChat);
 $('notesTool').setAttribute('aria-label', S.notes);
-$('notesTitle').textContent = S.notes; $('notesDone').textContent = S.notesDone;
-$('notesText').placeholder = S.notesEmpty; $('notesHint').textContent = S.notesHint;
+$('notesTitle').textContent = S.notes; $('notesDone').textContent = S.notesDone; $('notesBack').textContent = '‹ ' + S.notesBack;
+$('notesAdd').setAttribute('aria-label', S.noteNew); $('noteTitle').placeholder = S.noteTitleHint; $('notesText').setAttribute('aria-label', S.noteText);
+$('noteEdit').textContent = S.noteEdit; $('notesHint').textContent = S.notesHint;
 
 // Back by swiping right anywhere on the chat: the chat follows the finger, the list comes along under it, and letting
 // go past a third of the screen (or with a flick) goes back; less springs back. Swiping left brings the notes in the
@@ -3572,31 +3599,79 @@ $('chatView').addEventListener('touchend', endDrag, { passive: true });
 $('chatView').addEventListener('touchcancel', endDrag, { passive: true });
 
 // The notes: the bar's button or a swipe to the left brings them in; Done, a tap on the shade, Esc or a swipe to the
-// right takes them away. They are the Mac's 메모 for this chat ("notes" with the chat): typing is saved on the Mac half
-// a second after the last key (POST /api/chat/<id>/notes) and right away when they close or the chat changes. A poll
-// does not replace them while they are being typed or saved.
+// right takes them away. They are the Mac's sticky notes for this chat: the list comes with the chat ("noteList"), a card
+// opens one note (GET /api/chat/<id>/notes/<n>) with the lines an AI wrote in blue and its history, each change with Undo.
+// Typing is saved on the Mac half a second after the last key (POST /api/chat/<id>/notes/<n>) and right away when the note
+// closes or the chat changes. A poll does not replace what is being typed or saved.
 let notesOpen = false, notesChat = null, notesDirty = false, notesBusy = 0, notesTimer = null, notesAt = 0;
+let notesList = [], noteId = null, noteData = null, noteWriting = false;
 const notesWidth = () => $('notes').offsetWidth || Math.min(innerWidth * 0.88, 400);
 function notesShow(on) {
   notesOpen = on;
   document.body.classList.toggle('notes', on);
   $('notes').setAttribute('aria-hidden', on ? 'false' : 'true');
-  if (!on) { if (document.activeElement === $('notesText')) $('notesText').blur(); notesSave(); }
+  if (!on) { for (const f of ['notesText', 'noteTitle']) if (document.activeElement === $(f)) $(f).blur(); notesSave(); }
+}
+function noteWhen(ms) {
+  const s = (Date.now() - ms) / 1000;
+  if (s < 60) return S.noteJust;
+  if (s < 3600) return S.noteMin.replace('{n}', Math.floor(s / 60));
+  const d = new Date(ms), now = new Date();
+  return d.toDateString() === now.toDateString() ? d.toTimeString().slice(0, 5) : (d.getMonth() + 1) + '/' + d.getDate();
 }
 function notesFrom(data) {
   $('notesTool').classList.toggle('hidden', !data.id || !!data.step);
   if (data.step) { notesChat = null; return; }
-  if (data.id !== notesChat) { notesChat = data.id; notesDirty = false; $('notesState').textContent = ''; }
-  else if (notesDirty || notesBusy || document.activeElement === $('notesText') || Date.now() - notesAt < 3000) return;
-  if ($('notesText').value !== (data.notes || '')) $('notesText').value = data.notes || '';
+  if (data.id !== notesChat) { notesChat = data.id; notesDirty = false; noteId = null; noteData = null; $('notesState').textContent = ''; notesView(); }
+  notesList = data.noteList || [];
+  if (noteId === null) { notesRender(); return; }
+  const row = notesList.find(n => n.id === noteId);
+  if (row && noteData && row.version !== noteData.version && !notesDirty && !notesBusy && !noteTyping() && Date.now() - notesAt > 3000) noteLoad(noteId);
+}
+const noteTyping = () => document.activeElement === $('notesText') || document.activeElement === $('noteTitle');
+function notesView() {
+  const one = noteId !== null;
+  $('notesList').classList.toggle('hidden', one); $('notesOne').classList.toggle('hidden', !one);
+  $('notesBack').classList.toggle('hidden', !one); $('notesTitle').classList.toggle('hidden', one); $('notesAdd').classList.toggle('hidden', one);
+}
+function notesRender() {
+  $('notesList').innerHTML = notesList.length ? notesList.map(n =>
+    '<div class="ncard nt-' + esc(n.tint) + (n.done ? ' done' : '') + '" data-note="' + n.id + '"><b>' + (n.done ? '✓ ' : '') + esc(n.title) + (n.pinned ? ' · ' + esc(S.notePin) : '') + '</b>' +
+    '<div class="np">' + esc(n.preview) + '</div><small>' + esc(noteWhen(n.at)) + ' · ' + esc(n.ai ? 'AI' : S.noteMe) + '</small></div>').join('')
+    : '<div class="nhint">' + esc(S.notesEmpty) + '</div>';
+}
+$('notesList').addEventListener('click', e => { const card = e.target.closest('[data-note]'); if (card) noteOpen(+card.dataset.note); });
+async function noteLoad(id) {
+  try { const data = await api('/api/chat/' + encodeURIComponent(notesChat) + '/notes/' + id); if (id === noteId) { noteData = data; noteRender(); } }
+  catch (_) { if (id === noteId) { noteId = null; notesView(); notesRender(); } }
+}
+function noteOpen(id, writing) { noteId = id; noteData = null; noteWriting = !!writing; notesView(); $('noteLines').innerHTML = ''; noteLoad(id); }
+function noteRender() {
+  const n = noteData; if (!n) return;
+  if (!noteTyping() && !notesDirty) { $('noteTitle').value = n.title; $('notesText').value = n.text; }
+  $('noteMeta').textContent = S.noteLast + (n.ai ? n.by : S.noteMe) + ' · ' + noteWhen(n.at);
+  $('noteLines').innerHTML = n.lines.map(l => '<div class="nline' + (l.by ? ' ai' : '') + '">' + (l.by ? '<small>AI ' + new Date(l.at).toTimeString().slice(0, 5) + '</small>' : '') + esc(l.text) + '</div>').join('');
+  $('noteLines').classList.toggle('hidden', noteWriting); $('notesText').classList.toggle('hidden', !noteWriting);
+  $('noteEdit').textContent = noteWriting ? S.noteView : S.noteEdit;
+  $('noteFinish').textContent = n.status === 'done' ? S.noteUndone : S.noteDone;
+  $('noteTitle').readOnly = $('notesText').readOnly = !!n.readOnly;
+  $('noteHistory').innerHTML = '<div class="nmeta">' + esc(S.noteHistory) + '</div>' + n.history.map(h =>
+    '<div class="nhist"><div>' + esc((h.ai ? 'AI' : S.noteMe) + ' ' + new Date(h.at).toTimeString().slice(0, 5) + ' · ' + h.summary) + '</div>' +
+    (n.readOnly ? '' : '<button data-undo="' + h.id + '">' + esc(S.noteUndo) + '</button>') + '</div>').join('');
+}
+async function notePost(body, path) {
+  const id = noteId; notesBusy++;
+  try { await api('/api/chat/' + encodeURIComponent(notesChat) + '/notes/' + id + (path || ''), body); notesAt = Date.now(); if (id === noteId) noteLoad(id); }
+  catch (e) { $('notesState').textContent = e.message || S.notesFailed; }
+  notesBusy--;
 }
 async function notesSave() {
   clearTimeout(notesTimer);
-  if (!notesDirty || !notesChat) return;
-  const id = notesChat, text = $('notesText').value;
+  if (!notesDirty || !notesChat || noteId === null) return;
+  const id = noteId, text = $('notesText').value, title = $('noteTitle').value;
   notesDirty = false; notesBusy++; $('notesState').textContent = S.notesSaving;
-  try { await api('/api/chat/' + encodeURIComponent(id) + '/notes', { text }); if (id === notesChat) $('notesState').textContent = S.notesSaved; }
-  catch (_) { if (id === notesChat) { notesDirty = true; $('notesState').textContent = S.notesFailed; } }
+  try { await api('/api/chat/' + encodeURIComponent(notesChat) + '/notes/' + id, { text, title }); if (id === noteId) $('notesState').textContent = S.notesSaved; }
+  catch (_) { if (id === noteId) { notesDirty = true; $('notesState').textContent = S.notesFailed; } }
   notesBusy--; notesAt = Date.now();
 }
 // Leaving the chat (another chat, the list or a new chat): what was typed is saved and the notes go, without sliding.
@@ -3606,8 +3681,17 @@ function notesLeave() {
     document.body.classList.add('ninstant'); notesShow(false);
     requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.remove('ninstant')));
   }
-  notesChat = null; $('notesText').value = ''; $('notesState').textContent = ''; $('notesTool').classList.add('hidden');
+  notesChat = null; noteId = null; noteData = null; notesView(); $('notesText').value = ''; $('notesState').textContent = ''; $('notesTool').classList.add('hidden');
 }
+$('notesBack').addEventListener('click', async () => { await notesSave(); noteId = null; noteData = null; notesView(); notesRender(); $('notesState').textContent = ''; });
+$('notesAdd').addEventListener('click', async () => {
+  if (!notesChat) return;
+  try { const made = await api('/api/chat/' + encodeURIComponent(notesChat) + '/notes/new', { title: S.noteNew, text: '' }); noteOpen(made.id, true); }
+  catch (e) { $('notesState').textContent = e.message || S.notesFailed; }
+});
+$('noteEdit').addEventListener('click', () => { if (noteWriting) notesSave(); noteWriting = !noteWriting; noteRender(); if (noteWriting) $('notesText').focus(); });
+$('noteFinish').addEventListener('click', () => noteData && notePost({ status: noteData.status === 'done' ? 'active' : 'done' }));
+$('noteHistory').addEventListener('click', e => { const b = e.target.closest('[data-undo]'); if (b) notePost({ undo: +b.dataset.undo }, '/undo'); });
 // While a finger drags the notes: x is how far they are from open (0 open … width closed).
 function notesFollow(d, t, time, x) {
   d.v = (t.clientX - d.lastX) / Math.max(1, time - d.lastT); d.lastX = t.clientX; d.lastT = time; d.x0 = x;
@@ -3622,7 +3706,7 @@ function notesLetGo(d, open) {
 $('notesTool').addEventListener('click', () => notesShow(!notesOpen));
 $('notesDone').addEventListener('click', () => notesShow(false));
 $('notesShade').addEventListener('click', () => notesShow(false));
-$('notesText').addEventListener('input', () => {
+for (const f of ['notesText', 'noteTitle']) $(f).addEventListener('input', () => {
   notesDirty = true; $('notesState').textContent = '';
   clearTimeout(notesTimer); notesTimer = setTimeout(notesSave, 500);
 });

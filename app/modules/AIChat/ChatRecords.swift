@@ -72,6 +72,7 @@ public struct ChatTurn: Identifiable, Codable, Equatable {
     public var orderNote: String?
     public var jobNotes: [String]?     // a job (job_start) this answer started ended: one line each, added by the app later
     var jobFailures: [String]?         // a job of this chat failed since this answer: in Inbox until the user replies or takes it out
+    var noteWrites: [NoteWrite]?       // the chat's notes this answer wrote (ChatNoteTools): one card each, added by the app
     public var endReason: String?
     public var modeVersion: Int?
     public var tasks: [CollaborationTask]?

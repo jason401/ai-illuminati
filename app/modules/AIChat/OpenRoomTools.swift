@@ -67,7 +67,7 @@ public final class OpenRoomTools: ToolProvider {
                 tool("room_read", "Read posts of a room: the newest, by number, or those containing a text.", ["room": string, "posts": numbers, "query": string, "last": number], ["room"]),
                 tool("room_diff", "What an order changed, from Git: its folder's HEAD when it started against the folder now, uncommitted changes too. Others who worked in the same folder are in it as well. mode: diff (default), stat, log. Cut at \(Self.limit) characters.",
                      ["order": number, "mode": ["type": "string", "enum": ["diff", "stat", "log"]], "paths": strings], ["order"]),
-                tool("plan_write", "Your notes for large work (goal, parts, what is done). Replaces the last ones; you get them in every turn.", ["text": string], ["text"]),
+                tool("plan_write", "Your plan for large work (goal, parts, what is done): the pinned note \"계획\" of this chat, which the user reads, edits and can undo. Replaces its text; you get it in every turn.", ["text": string], ["text"]),
                 tool("mistake_note", "One line about something that went wrong because of an order, so it is not repeated.", ["text": string], ["text"]),
             ]
         }
@@ -195,8 +195,11 @@ public final class OpenRoomTools: ToolProvider {
                 return "Order #\(id) is stopping. Its edits so far stay in the folder. An order with after: [\(id)] starts once it has stopped."
             case "room_read": return Self.read(OpenRooms.log(try room(Self.text(arguments, "room")).id).posts, arguments)
             case "plan_write":
-                try store.update { $0.plan = Self.text(arguments, "text") }
-                return "Saved."
+                // The plan is a note the user sees (ChatNoteTools.writePlan); rooms.json keeps a copy for a later coordinator chat.
+                let plan = Self.text(arguments, "text")
+                if !plan.isEmpty || NoteStore.load(chat)?.plan != nil { try ChatNoteTools.shared.writePlan(plan, context: context) }
+                try store.update { $0.plan = plan }
+                return "Saved in the pinned plan note the user sees."
             default:
                 guard !Self.text(arguments, "text").isEmpty else { throw MaterialReader.error("Give one line.") }
                 try store.noteMistake(Self.text(arguments, "text"))

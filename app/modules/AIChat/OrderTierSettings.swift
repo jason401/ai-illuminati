@@ -3,12 +3,20 @@ import AIAccounts
 import AIRuntime
 import AILocalization
 
-// The Settings window embeds this editor. Catalogs are per account, the saved choices per provider.
+// Settings → Chat and Settings by AI embed this editor. Catalogs are per account, the saved choices per provider.
+// Every copy follows UserDefaults, so an edit in one shows in the other.
 public struct OrderTierSettings: View {
     private let accounts: [Account]
     private final class Editor: ObservableObject {
-        @Published var table = OrderTierTable.current { didSet { OrderTierTable.current = table } }
+        @Published var table = OrderTierTable.current { didSet { if OrderTierTable.current != table { OrderTierTable.current = table } } }
         @Published var stats = OrderTierStats()
+        @Published var draft: Draft?
+    }
+    // A model typed by hand for one cell: a release the catalog does not list yet.
+    private struct Draft: Identifiable {
+        let provider: Account.Provider, tier: OrderTier
+        var model: String, effort: String
+        var id: String { provider.rawValue + tier.label }
     }
     @StateObject private var editor = Editor()
     public init(accounts: [Account]) { self.accounts = accounts }
@@ -44,6 +52,39 @@ public struct OrderTierSettings: View {
         .controlSize(.small).font(.system(size: 12)).padding(12)
         .onAppear { editor.stats = OrderTierStats.read() }
         .onReceive(NotificationCenter.default.publisher(for: ModelHub.modelsChanged)) { _ in editor.objectWillChange.send() }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in
+            let now = OrderTierTable.current
+            if now != editor.table { editor.table = now }
+        }
+        .sheet(item: $editor.draft) { draft in customSheet(draft) }
+    }
+
+    private func customSheet(_ draft: Draft) -> some View {
+        let catalog = draft.provider.traits.catalog
+        let model = Binding(get: { editor.draft?.model ?? "" }, set: { editor.draft?.model = $0 })
+        let effort = Binding(get: { editor.draft?.effort ?? "" }, set: { editor.draft?.effort = $0 })
+        let id = model.wrappedValue.trimmingCharacters(in: .whitespaces)
+        let valid = ModelHub.isModelName(id)
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(draft.provider.title + " · " + draft.tier.label + " — " + L("모델 직접 입력", "Custom model")).font(.system(size: 13, weight: .semibold))
+            Text(L("목록에 아직 없는 새 모델의 ID를 적어요. 저장하면 이 단계에 쓰여요.", "Type the ID of a new model the list does not have yet. Saved, it is used for this tier."))
+                .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField(catalog == .list ? "gemini-…-high" : L("모델 ID", "Model ID"), text: model).textFieldStyle(.roundedBorder)
+            if catalog != .list {
+                Picker(L("생각 깊이", "Thinking"), selection: effort) {
+                    Text(L("지정 안 함", "Not set")).tag("")
+                    ForEach(OrderChoice.levels, id: \.self) { Text($0).tag($0) }
+                }
+            }
+            HStack {
+                Spacer()
+                Button(L("취소", "Cancel")) { editor.draft = nil }.keyboardShortcut(.cancelAction)
+                Button(L("저장", "Save")) {
+                    editor.table[draft.provider, draft.tier] = OrderChoice(id, catalog == .list || effort.wrappedValue.isEmpty ? nil : effort.wrappedValue)
+                    editor.draft = nil
+                }.keyboardShortcut(.defaultAction).disabled(!valid)
+            }
+        }.controlSize(.small).padding(16).frame(width: 340)
     }
 
     private var usage: some View {
@@ -76,6 +117,10 @@ public struct OrderTierSettings: View {
                             }
                         }
                     }
+                }
+                Divider()
+                Button(L("직접 입력…", "Custom…")) {
+                    editor.draft = Draft(provider: provider, tier: tier, model: choice.model, effort: choice.effort ?? "")
                 }
                 Divider()
                 ForEach(group, id: \.id) { account in

@@ -126,7 +126,7 @@ struct ReviewDelivery {
                     if try discussion.openRooms.correctCopy(order, feedback: message) { break }
                 } catch { return error.localizedDescription }
             }
-            let text = L("지시 #\(order.id) 검토", "Review of order #\(order.id)") + "\n\n" + message
+            let text = L("지시 \(RoomOrder.tag(order.id)) 검토", "Review of order \(RoomOrder.tag(order.id))") + "\n\n" + message
             if discussion.runningRooms.contains(order.coordinator) {
                 discussion.enqueue(.review(text), room: order.coordinator)
             } else if let error = discussion.startTurn(room: order.coordinator, question: text) { return error }

@@ -6,7 +6,9 @@ import AILocalization
 struct OrderDockRow: Codable, Equatable, Identifiable {
     enum State: String, Codable { case running, waiting }
     var id: Int
-    var room: String          // "R9"; empty when the room was deleted
+    var tag: String           // "#13"; another day's "01/01 #13" (RoomOrder.displayTag)
+    var room: String          // "R9" (another day's "20270101-R9") to find the room by; empty when the room was deleted
+    var roomTag: String       // "R9"; another day's "R9 · 01/01"
     var roomTitle: String
     var title: String         // the room's title and the order's STEP marker, not the raw prompt
     var state: State
@@ -14,6 +16,7 @@ struct OrderDockRow: Codable, Equatable, Identifiable {
     var tool: String?         // what the first of them does now
     var minutes: Int?         // how long that one has worked
     var after: [Int]          // open orders it still waits for
+    var afterTags: [String]
     var prompt: String
     var tierLabel: String?
     var chip: String?         // where the merge plan puts it: "묶음1", "#3 사본 이어서" (MergePlanRows.chip)
@@ -22,7 +25,9 @@ struct OrderDockRow: Codable, Equatable, Identifiable {
 // A finished order from an active batch or not yet read by the coordinator, shown on its card as soon as it ends.
 struct OrderDockResult: Equatable, Identifiable {
     var id: Int
+    var tag: String
     var room: String          // "R9"; empty when the room was deleted
+    var roomTag: String
     var roomTitle: String
     var title: String
     var state: RoomOrder.State
@@ -35,20 +40,25 @@ struct OrderDockResult: Equatable, Identifiable {
 
 // Made from the order book and the chats alone, so the Mac dock and the iPhone show the same rows.
 enum OrderDockRows {
-    struct Room: Equatable { var number: Int; var title: String }
+    struct Room: Equatable {
+        var number: Int; var title: String; var dayKey: String? = nil
+        var link: OpenRoomLink { OpenRoomLink(coordinator: Self.anyone, number: number, dayKey: dayKey) }   // for its name and tag
+        private static let anyone = UUID()
+    }
     struct Seat: Equatable { var activity: String?; var since: Date? }   // a seat's answer in progress
 
     // A coordinator chat's open orders, running ones first, then the waiting ones each after those it waits for.
     static func rows(coordinator: UUID, book: OrderBook?, conversations: [Conversation], plan: MergePlan? = nil, now: Date = Date()) -> [OrderDockRow] {
         var rooms: [UUID: Room] = [:], seats: [UUID: Seat] = [:]
         for c in conversations {
-            if let link = c.openRoom, link.coordinator == coordinator { rooms[c.id] = Room(number: link.number, title: c.title) }
+            if let link = c.openRoom, link.coordinator == coordinator { rooms[c.id] = Room(number: link.number, title: c.title, dayKey: link.dayKey) }
             if c.seatOf != nil, let turn = c.turns.last, turn.answeredAt == nil { seats[c.id] = Seat(activity: turn.activity, since: turn.askedAt) }
         }
         return rows((book?.orders ?? []).filter { $0.coordinator == coordinator }, rooms: rooms, seats: seats, plan: plan, now: now)
     }
 
-    static func rows(_ orders: [RoomOrder], rooms: [UUID: Room], seats: [UUID: Seat], plan: MergePlan? = nil, now: Date = Date()) -> [OrderDockRow] {
+    static func rows(_ orders: [RoomOrder], rooms: [UUID: Room], seats: [UUID: Seat], plan: MergePlan? = nil, now: Date = Date(),
+                     today: String = RoomOrder.today()) -> [OrderDockRow] {
         let open = orders.filter { !$0.state.ended }
         let ids = Set(open.map(\.id))
         let made = open.map { order -> OrderDockRow in
@@ -56,12 +66,14 @@ enum OrderDockRows {
             let live = order.runs.filter { $0.state == .running }
             let seat = live.lazy.compactMap { $0.seat.flatMap { seats[$0] } }.first
             let waiting = order.state == .waiting
-            return OrderDockRow(id: order.id, room: room.map { "R\($0.number)" } ?? "", roomTitle: room?.title ?? "",
+            let after = order.after.filter { ids.contains($0) }
+            return OrderDockRow(id: order.id, tag: order.displayTag(today: today), room: room?.link.name(today: today) ?? "",
+                                roomTag: room?.link.tag(today: today) ?? "", roomTitle: room?.title ?? "",
                                 title: title(order.text, room: room?.title), state: waiting ? .waiting : .running,
                                 who: waiting ? "" : (live.isEmpty ? order.runs : live).map(\.name).filter { !$0.isEmpty }.joined(separator: ", "),
                                 tool: waiting ? nil : seat?.activity.flatMap(tool),
                                 minutes: waiting ? nil : seat?.since.map { max(0, Int(now.timeIntervalSince($0) / 60)) },
-                                after: order.after.filter { ids.contains($0) }, prompt: order.text, tierLabel: order.tierLabel,
+                                after: after, afterTags: after.map { RoomOrder.tag($0, today: today) }, prompt: order.text, tierLabel: order.tierLabel,
                                 chip: plan.flatMap { MergePlanRows.chip(order, $0) })
         }
         let running = made.filter { $0.state == .running }.sorted { $0.id < $1.id }
@@ -80,19 +92,20 @@ enum OrderDockRows {
     static func ended(coordinator: UUID, book: OrderBook?, conversations: [Conversation], plan: MergePlan? = nil) -> [OrderDockResult] {
         var rooms: [UUID: Room] = [:]
         for c in conversations {
-            if let link = c.openRoom, link.coordinator == coordinator { rooms[c.id] = Room(number: link.number, title: c.title) }
+            if let link = c.openRoom, link.coordinator == coordinator { rooms[c.id] = Room(number: link.number, title: c.title, dayKey: link.dayKey) }
         }
         return ended((book?.orders ?? []).filter { $0.coordinator == coordinator }, rooms: rooms, plan: plan)
     }
 
-    static func ended(_ orders: [RoomOrder], rooms: [UUID: Room], plan: MergePlan? = nil,
+    static func ended(_ orders: [RoomOrder], rooms: [UUID: Room], plan: MergePlan? = nil, today: String = RoomOrder.today(),
                       preview: (RoomOrder) -> String = { resultPreview($0) }) -> [OrderDockResult] {
         let activeBatches = Set(orders.filter { !$0.state.ended }.compactMap(\.batch))
         return orders.filter { order in
             order.state.ended && order.byApp != true && ((order.batch.map(activeBatches.contains) == true) || (!order.told && order.batch != nil))
         }.sorted { $0.id < $1.id }.map { order in
             let room = rooms[order.room]
-            return OrderDockResult(id: order.id, room: room.map { "R\($0.number)" } ?? "", roomTitle: room?.title ?? "",
+            return OrderDockResult(id: order.id, tag: order.displayTag(today: today), room: room?.link.name(today: today) ?? "",
+                                   roomTag: room?.link.tag(today: today) ?? "", roomTitle: room?.title ?? "",
                                    title: title(order.text, room: room?.title), state: order.state,
                                    who: order.runs.map(\.name).filter { !$0.isEmpty }.joined(separator: ", "),
                                    result: (continuedBy(order, in: orders).map { continuing($0) + " · " } ?? "") + preview(order), prompt: order.text, tierLabel: order.tierLabel,
@@ -104,7 +117,7 @@ enum OrderDockRows {
     static func continuedBy(_ order: RoomOrder, in orders: [RoomOrder]) -> Int? {
         orders.first { !$0.state.ended && $0.continues == order.id && $0.coordinator == order.coordinator }?.id
     }
-    static func continuing(_ id: Int) -> String { L("#\(id)가 이어서 작업 중", "#\(id) continues in this copy") }
+    static func continuing(_ id: Int) -> String { L("\(RoomOrder.tag(id))가 이어서 작업 중", "\(RoomOrder.tag(id)) continues in this copy") }
 
     static func resultPreview(_ order: RoomOrder, posts: [RoomPost]? = nil) -> String {
         let all = posts ?? OpenRooms.log(order.room).posts
@@ -134,9 +147,9 @@ enum OrderDockRows {
         }
     }
 
-    static func resultHead(_ item: OrderDockResult) -> String {
-        "#\(item.id) " + (item.room.isEmpty ? "" : item.room + " ") + item.title
-    }
+    // The card's first line is the title; "#1 · R1" goes on the line under it.
+    static func resultHead(_ item: OrderDockResult) -> String { item.title }
+    static func resultMeta(_ item: OrderDockResult) -> String { ([item.tag, item.roomTag] + (item.who.isEmpty ? [] : [item.who]) + [resultStatus(item.state)]).filter { !$0.isEmpty }.joined(separator: " · ") }
 
     // The room's title (the first line of the order once the room is gone), with "STEP P2" when the first line names one.
     static func title(_ prompt: String, room: String?) -> String {
@@ -181,16 +194,16 @@ enum OrderDockRows {
         if stopped > 0 { base += L(" · 중단 \(stopped)", " · stopped \(stopped)") }
         return base
     }
-    // "#13 R9 <title>" running, "#17 waiting · after #14, #16" waiting.
-    static func head(_ row: OrderDockRow) -> String {
-        guard row.state == .waiting else { return "#\(row.id) " + (row.room.isEmpty ? "" : row.room + " ") + row.title }
-        let list = row.after.map { "#\($0)" }.joined(separator: ", ")
-        return list.isEmpty ? L("#\(row.id) 대기", "#\(row.id) waiting") : L("#\(row.id) 대기 · \(list) 끝나면", "#\(row.id) waiting · after \(list)")
-    }
-    // "ChatGPT (개인) · Bash · 128 min"; a waiting row: its room and title.
+    // The card's first line: the title alone.
+    static func head(_ row: OrderDockRow) -> String { row.title }
+    // The line under it: "#13 · R9 · ChatGPT (개인) · Bash · 128 min" running, "#17 · R14 · waiting · after #16, #14" waiting.
     static func detail(_ row: OrderDockRow) -> String {
-        guard row.state == .running else { return ((row.room.isEmpty ? "" : row.room + " ") + row.title) }
-        return [row.who.isEmpty ? nil : row.who, row.tool, row.minutes.map { L("\($0)분", "\($0) min") }].compactMap { $0 }.joined(separator: " · ")
+        let place = [row.tag, row.roomTag].filter { !$0.isEmpty }
+        guard row.state == .running else {
+            let list = row.afterTags.joined(separator: ", ")
+            return (place + [list.isEmpty ? L("대기", "waiting") : L("대기 · \(list) 끝나면", "waiting · after \(list)")]).joined(separator: " · ")
+        }
+        return (place + [row.who.isEmpty ? nil : row.who, row.tool, row.minutes.map { L("\($0)분", "\($0) min") }].compactMap { $0 }).joined(separator: " · ")
     }
 }
 
@@ -288,7 +301,7 @@ enum MergePlanRows {
         guard let b = plan.batches.last(where: { ($0.state == .open || $0.state == .testing) && $0.members.contains(order.id) }),
               let chain = b.chains.first(where: { $0.contains(order.id) }), let at = chain.firstIndex(of: order.id) else { return nil }
         let name = MergePlan.name(b.id)
-        if !order.state.ended { return at > 0 ? L("#\(chain[at - 1]) 사본 이어서", "continues #\(chain[at - 1])'s copy") : name }
+        if !order.state.ended { return at > 0 ? L("\(RoomOrder.tag(chain[at - 1])) 사본 이어서", "continues \(RoomOrder.tag(chain[at - 1]))'s copy") : name }
         if b.state == .testing { return name + L(" 테스트 중", " testing") }
         guard at == chain.count - 1 else { return nil }   // the order that goes on in its copy says so itself
         return name + L(" 대기 · \(b.ready.count)/\(b.chains.count) 끝", " waiting · \(b.ready.count)/\(b.chains.count) done")

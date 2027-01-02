@@ -80,7 +80,7 @@ final class CopyAutoMerge {
                 if b.state == .failed || b.dropped != nil {
                     hold(source, L("급한 주문이라 \(MergePlan.name(on))의 임시 사본 위에서 시작했는데, 그 묶음이 \(b.state == .failed ? "실패해서" : "범인을 빼고 들어가서") 이 사본은 main에 없는 작업을 품고 있어요. 자동으로 합치지 않았어요: 카드에서 확인해 주세요.",
                                    "This urgent order started on the temporary copy of \(MergePlan.name(on)), which \(b.state == .failed ? "failed" : "landed without its culprit"), so this copy holds work that is not in main. It was not merged automatically: check the card."))
-                    plan(store).update { $0.add(L("#\(id) 급한 주문 · \(MergePlan.name(on))이 온전히 들어가지 않아 카드로 남음", "#\(id) urgent · \(MergePlan.name(on)) did not land whole; its card stays"), now: Self.clock()) }
+                    plan(store).update { $0.add(L("\(RoomOrder.tag(id)) 급한 주문 · \(MergePlan.name(on))이 온전히 들어가지 않아 카드로 남음", "\(RoomOrder.tag(id)) urgent · \(MergePlan.name(on)) did not land whole; its card stays"), now: Self.clock()) }
                     continue
                 }
             }
@@ -171,10 +171,10 @@ final class CopyAutoMerge {
     private var noted: Set<Int> = []
     func noteWait(_ store: OrderStore, _ order: RoomOrder, _ closed: (batch: MergeBatch, x: Int)) {
         guard noted.insert(order.id).inserted else { return }
-        plan(store).update { $0.add(L("#\(order.id): #\(closed.x) 묶음이 닫혀 merge 후 새 사본에서 시작", "#\(order.id): #\(closed.x)'s batch is closed; starts from a new copy after it merges"), now: Self.clock()) }
+        plan(store).update { $0.add(L("\(RoomOrder.tag(order.id)): \(RoomOrder.tag(closed.x)) 묶음이 닫혀 merge 후 새 사본에서 시작", "\(RoomOrder.tag(order.id)): \(RoomOrder.tag(closed.x))'s batch is closed; starts from a new copy after it merges"), now: Self.clock()) }
     }
     func noteUrgent(_ store: OrderStore, _ order: RoomOrder, _ closed: (batch: MergeBatch, x: Int)) {
-        plan(store).update { $0.add(L("#\(order.id): 급함 · #\(closed.x) 묶음(\(MergePlan.name(closed.batch.id)))의 임시 사본 위에서 바로 시작", "#\(order.id): urgent · starts now on the temporary copy of #\(closed.x)'s batch (\(MergePlan.name(closed.batch.id)))"), now: Self.clock()) }
+        plan(store).update { $0.add(L("\(RoomOrder.tag(order.id)): 급함 · \(RoomOrder.tag(closed.x)) 묶음(\(MergePlan.name(closed.batch.id)))의 임시 사본 위에서 바로 시작", "\(RoomOrder.tag(order.id)): urgent · starts now on the temporary copy of \(RoomOrder.tag(closed.x))'s batch (\(MergePlan.name(closed.batch.id)))"), now: Self.clock()) }
     }
 
     // A batch waiting for a slow copy with others ready: checked again every watchGap, as its end moves with the time.
@@ -710,7 +710,7 @@ final class CopyAutoMerge {
     static func target(_ source: Source, tree: SubWork.Tree) -> DiffTarget {
         switch source {
         case .order(let coordinator, let id, let run):
-            return DiffTarget(root: tree.path, source: .orderRun(base: tree.base), label: "#\(id)", order: .init(coordinator: coordinator, id: id, run: run))
+            return DiffTarget(root: tree.path, source: .orderRun(base: tree.base), label: RoomOrder.tag(id), order: .init(coordinator: coordinator, id: id, run: run))
         case .part(let link): return .copy(tree, sub: link)
         }
     }
@@ -847,7 +847,7 @@ final class CopyAutoMerge {
                       let run = order.runs.last(where: { $0.root == root && $0.state == .done }), run.review?.finished != true, run.inLine == nil,
                       let held = run.held, held.listed else { continue }
                 all.append(CopyWaiting(source: .order(coordinator: chat.id, id: order.id, run: run.id), room: chat.id,
-                                       name: chat.displayTitle() + " · #\(order.id) " + run.name, why: held.why, at: order.ended ?? order.at, error: failures[Self.cardID(chat.id, order.id, run.id)]))
+                                       name: chat.displayTitle() + " · " + order.displayTag() + " " + run.name, why: held.why, at: order.ended ?? order.at, error: failures[Self.cardID(chat.id, order.id, run.id)]))
             }
         }
         for (room, splits) in host.splitRecords where host.conversations.contains(where: { $0.id == room }) {
@@ -961,11 +961,11 @@ final class CopyAutoMerge {
     func retry(_ store: OrderStore, _ id: Int) -> String? {
         guard enabled else { return L("설정에서 자동 합치기가 꺼져 있어요. 사용자가 카드에서 합쳐요.", "Automatic merging is off in Settings; the user merges on the card.") }
         guard let order = store.book.order(id), let root = order.runs.first(where: { $0.branch != nil })?.root else {
-            return L("#\(id)은 사본에서 일한 주문이 아니에요.", "Order #\(id) did not work in a copy.")
+            return L("\(RoomOrder.tag(id))은 사본에서 일한 주문이 아니에요.", "Order \(RoomOrder.tag(id)) did not work in a copy.")
         }
         let here = store.book.orders.filter { $0.runs.contains { $0.root == root } }
         if working(root) { return L("그 사본은 이미 줄에 있거나 합치는 중이에요.", "That copy is in line or being merged already.") }
-        if let open = here.first(where: { !$0.state.ended }) { return L("#\(open.id)이 아직 그 사본에서 일해요. 끝나면 앱이 합쳐요.", "Order #\(open.id) still works in that copy; the app merges it when it ends.") }
+        if let open = here.first(where: { !$0.state.ended }) { return L("\(RoomOrder.tag(open.id))이 아직 그 사본에서 일해요. 끝나면 앱이 합쳐요.", "Order \(RoomOrder.tag(open.id)) still works in that copy; the app merges it when it ends.") }
         if let decided = here.flatMap(\.runs).first(where: { $0.root == root && $0.review?.finished == true })?.review {
             return L("그 사본은 이미 정해졌어요: ", "That copy was decided already: ") + decided.label
         }

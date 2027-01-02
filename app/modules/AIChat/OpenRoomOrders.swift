@@ -69,6 +69,39 @@ struct RoomOrder: Codable, Equatable, Identifiable {
     var told = false              // the coordinator read its result (or need not)
     var at = Date()
     var ended: Date?
+
+    // Daily numbers: an order made on a day gets YYYYMMDD * 10_000 + that day's count, so `#1` comes back each day (after an
+    // idle reset, OpenRooms.tryDailyResetIfIdle) while the id stays unique. Ids below 100_000_000 are older plain numbers.
+    static let legacyLimit = 100_000_000
+    static var now: () -> Date = Date.init      // day keys read it; tests move it
+    static func encodeOrderID(day: String, seq: Int) -> Int { (Int(day) ?? 0) * 10_000 + seq }
+    static func orderDayKey(_ id: Int) -> String? { id >= legacyLimit ? String(id / 10_000) : nil }
+    static func orderDaySeq(_ id: Int) -> Int { id >= legacyLimit ? id % 10_000 : id }
+    var orderDayKey: String? { Self.orderDayKey(id) }
+    var orderDaySeq: Int { Self.orderDaySeq(id) }
+    // "#1" today and before daily numbers, "01/01 #1" on another day, "26/12/31 #1" in another year.
+    func displayTag(today: String = RoomOrder.today()) -> String { Self.tag(id, today: today) }
+    static func tag(_ id: Int, today: String = RoomOrder.today()) -> String {
+        guard let day = orderDayKey(id), day != today else { return "#\(orderDaySeq(id))" }
+        return shortDay(day, today: today) + " #\(orderDaySeq(id))"
+    }
+    // What the coordinator reads: another day's order also by its full id, the number its tools take for it.
+    static func briefTag(_ id: Int, today: String = RoomOrder.today()) -> String {
+        orderDayKey(id).map { $0 == today ? tag(id, today: today) : tag(id, today: today) + " (id \(id))" } ?? "#\(id)"
+    }
+    // The number the coordinator's tools take for it: today's count, else the full id (resolveOrderID).
+    static func toolNumber(_ id: Int, today: String = RoomOrder.today()) -> Int { orderDayKey(id) == today ? orderDaySeq(id) : id }
+    static func shortDay(_ day: String, today: String) -> String {
+        let d = Array(day)
+        guard d.count == 8 else { return day }
+        let md = String(d[4...5]) + "/" + String(d[6...7])
+        return day.prefix(4) == today.prefix(4) ? md : String(d[2...3]) + "/" + md
+    }
+    static func dayKey(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d%02d%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+    static func today() -> String { dayKey(now()) }
 }
 
 // A project's orders, in `rooms.json` beside the coordinator's ledger. Written whole on each change, before anything it
@@ -76,7 +109,8 @@ struct RoomOrder: Codable, Equatable, Identifiable {
 struct OrderBook: Codable, Equatable {
     var version = 1
     var project: String
-    var nextOrder = 1, nextRoom = 1
+    var nextOrder = 1, nextRoom = 1   // the next count of `resetDay` (plain numbers before daily numbers)
+    var resetDay: String?             // "YYYYMMDD": the day the counts last went back to 1 (nil: never)
     var plan = ""                 // the coordinator's own notes for large work (plan_write)
     var orders: [RoomOrder] = []
     static let kept = 300

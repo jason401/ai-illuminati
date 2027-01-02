@@ -319,7 +319,7 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     expect(coordResp.0 == 200 && orders.count == 6, "phone orders: coordinator chat returns all 6 open orders: \(orders.count)")
     expect(orders.compactMap { $0["id"] as? Int } == [12, 13, 14, 15, 16, 17], "phone orders: running first, then waiting in dependency order: \(orders.compactMap { $0["id"] })")
     let p2 = orders.first { $0["id"] as? Int == 13 } ?? [:]
-    expect(Set(p2.keys) == ["id", "room", "roomTitle", "title", "state", "who", "tool", "minutes", "after", "prompt"],
+    expect(Set(p2.keys) == ["id", "tag", "room", "roomTag", "roomTitle", "title", "state", "who", "tool", "minutes", "after", "afterTags", "prompt"],
            "phone orders: running row JSON keys: \(p2.keys.sorted())")
     expect(p2["room"] as? String == "R9" && p2["roomTitle"] as? String == "Diff panel" && p2["title"] as? String == "Diff panel · STEP P2"
            && p2["state"] as? String == "running" && p2["who"] as? String == "ChatGPT (개인)" && p2["tool"] as? String == "Bash"
@@ -488,11 +488,11 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
         bar.click();
         const sheet = $('sheet');
         const rows = [...$('sheetBody').querySelectorAll('.osheet .orow')];
-        const wantWait17 = ORDER_S.waitingAfter.replace('{id}', 17).replace('{after}', '#14, #16');
+        const wantWait17 = '#17 · R14 · ' + ORDER_S.waitingAfter.replace('{after}', '#14, #16');
         const wantMin128 = ORDER_S.minutes.replace('{m}', 128);
         const sheetOk = sheetOpen && rows.length === 6 && rows[0].classList.contains('o-running') && rows[1].classList.contains('o-running')
-          && rows[0].textContent.includes('T3 · opus · high') && rows[2].classList.contains('o-waiting') && rows[1].textContent.includes('#13 R9 Diff panel · STEP P2')
-          && rows[1].textContent.includes('ChatGPT (개인) · Bash · ' + wantMin128)
+          && rows[0].textContent.includes('T3 · opus · high') && rows[2].classList.contains('o-waiting') && rows[1].querySelector('.otitle')?.textContent === 'Diff panel · STEP P2'
+          && rows[1].textContent.includes('#13 · R9 · ChatGPT (개인) · Bash · ' + wantMin128)
           && rows[5].textContent.includes(wantWait17)
           && rows.every(r => r.tagName === 'BUTTON' && !!r.dataset.openRoom);
 

@@ -107,7 +107,7 @@ enum OpenRoomBrief {
 
     // An agent's message: the order, where it works and what it may see of the room.
     static func agent(_ order: RoomOrder, room: String, posts: [RoomPost], seen: Int, seat: UUID, run: RoomOrder.Run) -> String {
-        var text = "[Order #\(order.id) · \(room) · from the \(order.byUser ? "user" : "coordinator")]\n" + (order.replyTo?.prompt(order.text) ?? order.text)
+        var text = "[Order \(RoomOrder.tag(order.id)) · \(room) · from the \(order.byUser ? "user" : "coordinator")]\n" + (order.replyTo?.prompt(order.text) ?? order.text)
         if let related = order.related, !related.isEmpty { text += "\n\n" + relatedSection(related) }
         if let branch = run.branch, let root = run.root {
             text += "\n\n[Where] A copy of the project (a Git work tree): \(root), branch \(branch). Uncommitted changes of the main folder are not in it; the main folder is read only for you."

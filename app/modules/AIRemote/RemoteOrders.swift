@@ -14,8 +14,8 @@ enum RemoteOrders {
         let strings: [String: String] = [
             "label": L("진행 중인 지시 보기", "Show running orders"),
             "summary": L("지시 {t} · 실행 {r} · 대기 {w}", "Orders {t} · running {r} · waiting {w}"),
-            "waiting": L("#{id} 대기", "#{id} waiting"),
-            "waitingAfter": L("#{id} 대기 · {after} 끝나면", "#{id} waiting · after {after}"),
+            "waiting": L("대기", "waiting"),
+            "waitingAfter": L("대기 · {after} 끝나면", "waiting · after {after}"),
             "minutes": L("{m}분", "{m} min"),
             "backOrders": L("지시", "Orders"),
             "close": L("닫기", "Close"),
@@ -104,16 +104,15 @@ enum RemoteOrders {
       const running = rows.filter(r => r.state === 'running').length;
       return ORDER_S.summary.replace('{t}', rows.length).replace('{r}', running).replace('{w}', rows.length - running);
     }
-    function orderHead(r) {
-      if (r.state === 'waiting') {
-        const after = (r.after || []).map(n => '#' + n).join(', ');
-        return (after ? ORDER_S.waitingAfter.replace('{after}', after) : ORDER_S.waiting).replace('{id}', r.id);
-      }
-      return '#' + r.id + ' ' + (r.room ? r.room + ' ' : '') + (r.title || '');
-    }
+    // As the Mac dock (OrderDockRows.head/detail): the title first, "#1 · R1" and who or what it waits for under it.
+    function orderHead(r) { return r.title || ''; }
     function orderDetail(r) {
-      if (r.state === 'waiting') return (r.room ? r.room + ' ' : '') + (r.title || '');
-      return [r.who || '', r.tool || '', r.minutes != null ? ORDER_S.minutes.replace('{m}', r.minutes) : ''].filter(Boolean).join(' · ');
+      const place = [r.tag || '#' + r.id, r.roomTag || r.room || ''];
+      if (r.state === 'waiting') {
+        const after = (r.afterTags || (r.after || []).map(n => '#' + n)).join(', ');
+        return place.concat([after ? ORDER_S.waitingAfter.replace('{after}', after) : ORDER_S.waiting]).filter(Boolean).join(' · ');
+      }
+      return place.concat([r.who || '', r.tool || '', r.minutes != null ? ORDER_S.minutes.replace('{m}', r.minutes) : '']).filter(Boolean).join(' · ');
     }
     // The merge plan (Mac: MergePlanRows.remote): one text line per batch and the newest plan change, already in the user's language.
     function planHtml(plan) {

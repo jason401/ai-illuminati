@@ -245,6 +245,8 @@ do {
 ChatLinksApp.connect()
 // Only plain chat is offered; a chat saved in a team mode opens as plain chat. Legacy engines are checked separately.
 expect(Discussion.availableModes == [0], "only plain chat should be offered")
+// The older blank-room tests count orders and rooms 1, 2, … for good; testOpenRoomDailyReset turns daily numbers on.
+OpenRooms.dailyNumbers = false
 let hiddenDefault = Discussion(model: AppModel())
 expect(hiddenDefault.configuration.mode == 0, "a new room must start as a plain chat (mode 0)")
 for old in [1, 2, 3, 4] {
@@ -5434,6 +5436,7 @@ runTest("testCoordinatorMainStep", testCoordinatorMainStep)
 runTest("testCoordinatorNudge", testCoordinatorNudge)
 runTest("testRoomLog", testRoomLog)
 runTest("testOrderDockRows", testOrderDockRows)
+runTest("testOpenRoomDailyReset", testOpenRoomDailyReset)
 runTest("testOpenRoomRound", testOpenRoomRound)
 runTest("testOpenRoomRelatedConversation", testOpenRoomRelatedConversation)
 runTest("testOpenRoomParallelAndMerge", testOpenRoomParallelAndMerge)

@@ -189,8 +189,10 @@ final class CopyAutoMerge {
             host.splits.queueSub(part.room, question: ask)
         case .order(let coordinator, let id, let runID):
             guard let store = rooms.store(coordinator: coordinator), let order = store.book.order(id),
-                  order.runs.first?.id == runID, let account = order.runs.first?.account else { return false }
-            do { try rooms.order(OpenRooms.Ask(kind: .merge, to: [account], text: ask, place: .of(id)), room: order.room, coordinator: coordinator, byApp: true) }
+                  let run = order.runs.first, run.id == runID, let account = run.account else { return false }
+            // The fix runs at the tier, model and effort of the order it fixes, not at a merge minimum (saves usage).
+            let fix = OpenRooms.Ask(tier: run.tier ?? order.tier, kind: .merge, to: [account], model: run.model, effort: run.effort, text: ask, place: .of(id))
+            do { try rooms.order(fix, room: order.room, coordinator: coordinator, byApp: true) }
             catch { return false }
             try? store.update { book in
                 guard let i = book.orders.firstIndex(where: { $0.id == id }), let j = book.orders[i].runs.firstIndex(where: { $0.id == runID }) else { return }

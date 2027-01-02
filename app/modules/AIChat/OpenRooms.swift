@@ -114,7 +114,9 @@ final class OpenRooms: ObservableObject {
         let key = name.trimmingCharacters(in: .whitespaces).uppercased()
         return rooms(coordinator).first { "R\($0.openRoom!.number)" == key || "\($0.openRoom!.number)" == key }
     }
-    static func name(_ room: Conversation) -> String { "R\(room.openRoom?.number ?? 0) \(room.title)" }
+    static func name(_ room: Conversation) -> String { "R\(room.openRoom?.number ?? 0) \(room.title)" }   // agents read it: keep
+    // The sidebar's row label: one name for a blank room everywhere.
+    static func rowLabel(_ room: Conversation) -> String { L("방 ", "Room ") + name(room) }
 
     func openRoom(coordinator: UUID, title: String) throws -> UUID {
         guard let host, let project = project(coordinator: coordinator), let store = store(coordinator: coordinator) else { throw MaterialReader.error("No coordinator chat.") }

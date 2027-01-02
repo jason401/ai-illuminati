@@ -188,7 +188,7 @@ struct OpenRoomView: View {
 // Under an answer: the agent's run, folded. It reads the agent's own chat (its turn's project steps and changed files), so
 // nothing is copied. A step is one line, whole on a click. No @State: what is unfolded lives in OpenRoomDrafts.
 private struct RunSteps: View {
-    let discussion: Discussion
+    @ObservedObject var discussion: Discussion   // the seat turn's projectLog/workspaceChanges change while it works; the store forwards each change
     let seat: UUID
     let key: String
     let at: Date?       // an answer's time picks the seat's turn it came from (a follow-up is a turn of its own); nil: the newest

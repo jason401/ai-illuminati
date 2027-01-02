@@ -309,6 +309,8 @@ enum FileTabs {
     }
 
     private static func show(_ tab: FileTab, in d: Discussion) {
+        // A second click can target the image tab already in front, without a new view appearing.
+        if tab.picture || FileLinks.Kind(tab.path) == .image { ReplyFocus.release(in: tab.room) }
         if !d.navigation.fileTabs.contains(tab) { d.navigation.fileTabs.append(tab) }
         d.navigation.showTab(.file(tab))
         d.widenForPanel()

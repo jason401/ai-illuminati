@@ -13,7 +13,7 @@ import AIProjects
 // review, push or ask for approval by itself: the coordinator orders what is to be done. Main thread, on the host Discussion.
 final class OpenRooms: ObservableObject {
     private weak var host: Discussion?
-    static var gatherDelay: TimeInterval = 1
+    static var gatherDelay: TimeInterval = 3
     static var retryDelay: TimeInterval = 60
     static var launchDelay: TimeInterval = 30
     @Published private(set) var books: [String: OrderBook] = [:]   // by project, for the screens
@@ -23,7 +23,7 @@ final class OpenRooms: ObservableObject {
     @Published private(set) var shownActivity = Shown()
     private var stores: [String: OrderStore] = [:]
     private var wanted: Set<UUID> = [] { didSet { changed() } }     // coordinator chats to wake once they are free
-    private var gathering = false
+    private var gatherTimers: [UUID: UUID] = [:] { didSet { changed() } } // per-coordinator grouping window (gatherDelay)
     private var shown: [UUID: [Int]] = [:] { didSet { changed() } } // results in the coordinator's open turn
     private var failures: [UUID: Int] = [:]       // its woken turns that failed in a row
     private var timers: [UUID: UUID] = [:] { didSet { changed() } }
@@ -131,11 +131,11 @@ final class OpenRooms: ObservableObject {
                 else if let seat = run.seat, SeatRuns.shared.run(seat: seat)?.id == run.id || host.runningRooms.contains(seat) { a.agents += 1 }
             }
         }
-        // Each order as it ends, not once its batch has (news): until the coordinator's turn has it or the user opened its room.
+        // Each order as it ends, until the coordinator's turn has it or the user opened its room.
         let reading = Set(shown[coordinator] ?? [])
         a.arrived = mine.filter { $0.state.ended && !$0.told && !reading.contains($0.id) && !opened.contains("\(store.project)#\($0.id)") }.count
         if !parked.contains(coordinator) {
-            if wanted.contains(coordinator) || timers[coordinator] != nil { a.wakes += 1 }
+            if wanted.contains(coordinator) || timers[coordinator] != nil || gatherTimers[coordinator] != nil { a.wakes += 1 }
             a.results += news(store, coordinator).count
         }
         return a
@@ -762,7 +762,7 @@ final class OpenRooms: ObservableObject {
     // The Stop button of a coordinator chat (RunScheduler.stop, the panel): everything it ordered.
     func stopAll(coordinator: UUID) {
         guard let store = store(coordinator: coordinator) else { return }
-        wanted.remove(coordinator); timers[coordinator] = nil; parked.remove(coordinator)
+        wanted.remove(coordinator); timers[coordinator] = nil; gatherTimers[coordinator] = nil; parked.remove(coordinator)
         // The waiting ones first, so none starts when the one before it stops.
         let open = store.book.orders.filter { $0.coordinator == coordinator && !$0.state.ended }
         for order in open.filter({ $0.state == .waiting }) + open.filter({ $0.state == .running }) { try? stop(order.id, coordinator: coordinator, byUser: true) }
@@ -804,32 +804,35 @@ final class OpenRooms: ObservableObject {
 
     // MARK: The coordinator's turns
 
-    // Ended orders it has not read, once every order sent with them has ended too, and their copies are no longer being
-    // merged by the app or fixed for it (CopyAutoMerge tells it then, with the merge).
+    // Ended orders the coordinator has not read yet, once their copies are no longer being merged by the app or fixed
+    // for it (CopyAutoMerge tells it then, with the merge). Each order wakes the coordinator as soon as it ends instead
+    // of waiting for slower orders from the same batch; ones ending close together are grouped by gather(_:).
     private func news(_ store: OrderStore, _ coordinator: UUID) -> [RoomOrder] {
         let mine = store.book.orders.filter { $0.coordinator == coordinator }
         return mine.filter { order in
-            order.state.ended && !order.told && !mine.contains { !$0.state.ended && $0.batch == order.batch && order.batch != nil }
+            order.state.ended && !order.told
                 && !order.runs.contains { $0.root.map(merging.contains) == true }
                 && !mine.contains { !$0.state.ended && $0.byApp == true && $0.place == .of(order.id) }
         }
     }
 
-    func wake(_ coordinator: UUID) { parked.remove(coordinator); wanted.insert(coordinator); gather() }
-    private func gather() {
-        guard !gathering else { return }
-        gathering = true
+    func wake(_ coordinator: UUID) { parked.remove(coordinator); wanted.insert(coordinator); gather(coordinator) }
+    private func gather(_ coordinator: UUID) {
+        guard gatherTimers[coordinator] == nil else { return }
+        if host?.runningRooms.contains(coordinator) == true { return }   // chatEnded wakes it right after
+        let ticket = UUID()
+        gatherTimers[coordinator] = ticket
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.gatherDelay) { [weak self] in
-            guard let self else { return }
-            self.gathering = false
-            for room in self.wanted { self.startWake(room) }
+            guard let self, self.gatherTimers[coordinator] == ticket else { return }
+            self.gatherTimers[coordinator] = nil
+            self.startWake(coordinator)
         }
     }
     private func startWake(_ coordinator: UUID) {
         guard let host, CoordinatorCenter.openRooms, let store = store(coordinator: coordinator) else { wanted.remove(coordinator); return }
         let ended = news(store, coordinator)
         guard !ended.isEmpty else { wanted.remove(coordinator); return }
-        if host.runningRooms.contains(coordinator) { return }   // chatEnded wakes it
+        if host.runningRooms.contains(coordinator) { return }   // chatEnded wakes it right after
         guard host.hasWorkSlot else { return later(coordinator, Self.retryDelay) }
         wanted.remove(coordinator); timers[coordinator] = nil
         let lines = ended.map { "#\($0.id) \($0.state.rawValue) (\($0.runs.map(\.name).joined(separator: ", ")))" }
@@ -945,8 +948,9 @@ final class OpenRooms: ObservableObject {
             if turn.error == nil && turn.final != nil {
                 failures[room] = 0
                 if !read.isEmpty { try? store.update { b in for i in b.orders.indices where read.contains(b.orders[i].id) { b.orders[i].told = true } } }
-                if !news(store, room).isEmpty { wanted.insert(room) }
+                if !news(store, room).isEmpty { wanted.insert(room) } else { wanted.remove(room); gatherTimers[room] = nil }
             } else if turn.stoppedBy == nil, !news(store, room).isEmpty {
+                wanted.remove(room); gatherTimers[room] = nil
                 // Its own usage ran out: at the reset. Another failure: once more, then it waits for the user.
                 let count = (failures[room] ?? 0) + 1
                 failures[room] = count
@@ -954,9 +958,12 @@ final class OpenRooms: ObservableObject {
                     let soon = Discussion.usableAgain(host.model.accounts.filter(\.isCloud), usage: host.model.latestUsage) ?? Date().addingTimeInterval(900)
                     later(room, max(Self.retryDelay, soon.timeIntervalSinceNow + 5)); parked.insert(room)
                 } else if count < 2 { later(room, Self.retryDelay) } else { parked.insert(room) }
-            } else if !restarting, !news(store, room).isEmpty { parked.insert(room) }   // the user stopped it: it waits for them
+            } else if !restarting, !news(store, room).isEmpty {
+                wanted.remove(room); gatherTimers[room] = nil
+                parked.insert(room)   // the user stopped it: it waits for them
+            }
         }
-        if !wanted.isEmpty { gather() }
+        for coordinator in wanted { gather(coordinator) }
     }
 
     // MARK: Finished copies (docs/WORKTREES.md "Cleanup")

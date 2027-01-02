@@ -29,7 +29,7 @@ final class OpenRooms: ObservableObject {
     private var timers: [UUID: UUID] = [:] { didSet { changed() } }
     private var parked: Set<UUID> = [] { didSet { changed() } }     // waits for a usage reset or the user: holds no update (activity)
     private var preparing: Set<UUID> = [] { didSet { changed() } }  // runs whose folder is being made
-    private var opened: Set<String> = [] { didSet { changed() } }   // "project#order": results the user saw in their room
+    private(set) var opened: Set<String> = [] { didSet { changed() } }   // "project#order": results the user saw in their room
     private var refreshing = false
     private var traces: [UUID: [String]] = [:]
     private var mains: [String: String] = [:]     // the main folder's git state by root, made off the main thread (mainState)

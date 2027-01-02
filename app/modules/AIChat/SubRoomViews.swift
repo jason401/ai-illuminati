@@ -368,7 +368,7 @@ struct GatheredApprovalCard: View {
             ScrollView { Text(request.detail).font(.system(size: 11, design: .monospaced)).foregroundColor(.secondary).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 54)
             HStack {
-                Button(L("거절", "Deny")) { ProjectCenter.shared.decide(request.id, allow: false) }
+                Button(request.denyLabel ?? L("거절", "Deny")) { ProjectCenter.shared.decide(request.id, allow: false) }
                 Spacer()
                 ApprovalScopeButtons(request: request)
                 Button(request.same == nil ? request.allowLabel ?? L("허용", "Allow") : L("한 번만", "Just once")) { ProjectCenter.shared.decide(request.id, allow: true) }

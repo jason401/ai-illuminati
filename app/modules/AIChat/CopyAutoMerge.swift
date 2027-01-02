@@ -1,6 +1,7 @@
 import Foundation
 import AILocalization
 import AIProjects
+import AIRuntime
 import AIWorkspace
 
 // Copies the app merges into main by itself (docs/WORKTREES.md "Auto merge"): a copy order's run that ended done
@@ -24,6 +25,22 @@ final class CopyAutoMerge {
 
     private var enabled: Bool { host?.model.autoMergeCopies == true }
     private func working(_ path: String) -> Bool { rooms?.merging.contains(path) == true }
+    // The tokens of the jobs in line or running, by copy path: quitting cancels them (cancelAll).
+    private var tokens: [String: DebateCancellation] = [:]
+    private static let installingWait: TimeInterval = 5
+
+    private static func coordinator(_ source: Source) -> UUID? {
+        if case .order(let coordinator, _, _) = source { return coordinator }
+        return nil
+    }
+    private func begin(_ source: Source, _ project: ProjectBinding, _ tree: SubWork.Tree) {
+        rooms?.begin(tree.path, project: project.groupKey, coordinator: Self.coordinator(source))
+    }
+    private func end(_ path: String) { tokens[path] = nil; rooms?.end(path) }
+
+    // Quitting: every copy in line or testing stops, and its test's child processes die with the token. Nothing is recorded
+    // for them (finish), so the next launch's tidy finds them as before.
+    func cancelAll() { for token in tokens.values { token.cancel() } }
 
     // MARK: Triggers
 
@@ -65,16 +82,28 @@ final class CopyAutoMerge {
 
     // MARK: The sequence
 
+    // Counted from the moment it is in line (OpenRooms.mergeJobs), so an update cannot swap in between.
     private func start(_ job: Job) {
-        rooms?.setMerging(job.tree.path, true)
+        let token = DebateCancellation()
+        tokens[job.tree.path] = token
+        begin(job.source, job.project, job.tree)
+        enqueue(job, token)
+    }
+    // A swap already installing would restart the app under the test: wait for it to end or for the quit.
+    private func enqueue(_ job: Job, _ token: DebateCancellation) {
+        if token.isCancelled { return end(job.tree.path) }
+        if host?.updateInstalling() == true {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.installingWait) { [weak self] in self?.enqueue(job, token) }
+            return
+        }
         queue.async { [weak self] in
-            let outcome = Self.steps(job)
-            DispatchQueue.main.async { self?.finish(job, outcome) }
+            let outcome = token.isCancelled ? .nothing : Self.steps(job, token: token)
+            DispatchQueue.main.async { self?.finish(job, outcome, token: token) }
         }
     }
 
     // Off the main thread. Main moved during the test: back to taking main in, once.
-    static func steps(_ job: Job) -> Outcome {
+    static func steps(_ job: Job, token: DebateCancellation? = nil) -> Outcome {
         let project = job.project, tree = job.tree
         do {
             for _ in 0..<2 {
@@ -92,7 +121,7 @@ final class CopyAutoMerge {
                         : .sendBack(conflicts)
                 }
                 let tip = try SubWork.review(project, tree).tip
-                switch SubWork.test(project, tree, timeout: testTimeout) {
+                switch SubWork.test(project, tree, token: token, timeout: testTimeout) {
                 case .none(let why): return .held(why)
                 case .failed(let tail): return .held(L("테스트가 실패했어요.", "The test failed.") + "\n" + tail)
                 case .passed: break
@@ -103,8 +132,9 @@ final class CopyAutoMerge {
         } catch { return .held(error.localizedDescription) }
     }
 
-    private func finish(_ job: Job, _ outcome: Outcome) {
-        rooms?.setMerging(job.tree.path, false)
+    private func finish(_ job: Job, _ outcome: Outcome, token: DebateCancellation) {
+        end(job.tree.path)
+        if token.isCancelled { return }   // the app is quitting: the cut test is no result
         switch outcome {
         case .merged(let sha): record(job.source, tree: job.tree, .autoMerged(sha))
         case .held(let why): hold(job.source, why)
@@ -215,6 +245,7 @@ final class CopyAutoMerge {
     func merge(_ item: CopyWaiting) -> String? {
         guard let host, let (project, tree, owned) = place(item.source) else { return L("사본을 찾지 못했어요.", "The copy was not found.") }
         guard !working(tree.path) else { return L("자동으로 합치는 중이에요.", "It is being merged automatically.") }
+        begin(item.source, project, tree)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var why: String?, merged: SubWork.Merge?
             do {
@@ -227,6 +258,7 @@ final class CopyAutoMerge {
                 }
             } catch { why = error.localizedDescription }
             DispatchQueue.main.async {
+                self?.end(tree.path)
                 if let why { self?.hold(item.source, why); return }
                 if let sha = merged?.merged { try? CopyReviewRecord(discussion: host).record(.merged(sha), for: Self.target(item.source, tree: tree), merge: merged) }
             }

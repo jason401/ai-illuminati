@@ -38,9 +38,15 @@ final class OpenRooms: ObservableObject {
     static var tidyGap: TimeInterval = 10
     private var tidied: [String: Date] = [:], tidying: Set<String> = []
     private var pushes: NSObjectProtocol?
-    // Copies the app is checking, testing or merging now (CopyAutoMerge): their cards wait, their orders' news too.
-    @Published private(set) var merging: Set<String> = []
-    func setMerging(_ path: String, _ on: Bool) { if on { merging.insert(path) } else { merging.remove(path) } }
+    // Copies the app is checking, testing or merging now, or has in line for it (CopyAutoMerge), by copy path: their cards
+    // wait, their orders' news too, and each holds the update back (activities). `coordinator`: the order's, nil for a
+    // sub-room part or a copy the order store does not know.
+    struct MergeJob: Equatable { var project: String, coordinator: UUID? }
+    @Published private(set) var mergeJobs: [String: MergeJob] = [:] { didSet { changed() } }
+    var merging: Set<String> { Set(mergeJobs.keys) }
+    var mergeCount: Int { mergeJobs.count }
+    func begin(_ path: String, project: String, coordinator: UUID?) { mergeJobs[path] = MergeJob(project: project, coordinator: coordinator) }
+    func end(_ path: String) { mergeJobs[path] = nil }
     private(set) lazy var merges = CopyAutoMerge(host: host, rooms: self)
 
     init(host: Discussion) {
@@ -116,6 +122,11 @@ final class OpenRooms: ObservableObject {
                 if !one.none { all.coordinators[coordinator] = one; a = a + one }
             }
             if !a.none { all.projects[project] = a }
+        }
+        // Auto merges need no order store (a sub-room part has none) and count while queued, so a swap cannot cut the line.
+        for job in mergeJobs.values {
+            all.projects[job.project, default: ProjectActivity()].merges += 1
+            if let coordinator = job.coordinator { all.coordinators[coordinator, default: ProjectActivity()].merges += 1 }
         }
         return all
     }

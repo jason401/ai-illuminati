@@ -137,6 +137,7 @@ enum OpenRoomBrief {
         var results: [String] = []      // orders ended and not read yet
         var recent: [String] = []
         var plan = "", main: String?, mistakes: [String] = [], folder = ""
+        var notes = ""                  // the chat's other notes (ChatNotes.rule), the plan left out
     }
     // Read the app's copy on each turn. A damaged or missing resource must not leave a coordinator without rules.
     private static func coordinatorRules(in resources: URL) -> String {
@@ -155,7 +156,7 @@ enum OpenRoomBrief {
             \(deliverables(files))
             Agents already have this path and can write there. Relay any location the user explicitly requested in the order.
             In your summaries, link each finished file the agents reported as [short title](</full/path>): the user opens it beside the chat.
-            Coordinator tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note, reply_to.
+            Coordinator tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note, reply_to, and the chat's notes: note_list, note_read, note_create, note_append, note_update.
             When results mix questions, call reply_to(question_ids) with only the supplied IDs you answer. For follow-up orders use origin_questions to identify their source.
             """]
         func part(_ title: String, _ list: [String]) { if !list.isEmpty { lines += ["", title] + list } }
@@ -164,7 +165,8 @@ enum OpenRoomBrief {
         part("Rooms:", f.rooms)
         part("Recent orders:", f.recent)
         if let main = f.main { lines += ["", "Main folder: " + main] }
-        if !f.plan.isEmpty { lines += ["", "Your plan (plan_write):", f.plan] }
+        if !f.plan.isEmpty { lines += ["", "Your plan (plan_write; the pinned note \"계획\" the user reads and may have edited):", f.plan] }
+        if !f.notes.isEmpty { lines += ["", f.notes] }
         part("Mistakes made before in this project (do not repeat them):", f.mistakes)
         lines += ["", coordinatorRules(in: resources)]
         if !f.folder.isEmpty { lines.append("Records: " + f.folder) }

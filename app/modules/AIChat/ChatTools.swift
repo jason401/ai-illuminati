@@ -164,6 +164,7 @@ extension Discussion {
         DelegateLink.shared.host = self
         CoordinatorChatsApp.link(self)
         OpenRoomTools.shared.host = self
+        ChatNoteTools.shared.host = self
         CoordinatorCenter.shared.onFinished = { [weak self] in self?.coordinators.agentFinished($0) }
         CoordinatorCenter.shared.onGate = { [weak self] project in DispatchQueue.main.async { self?.coordinators.gateEnded(project: project) } }
         ProjectCenter.shared.preapproved = { DelegateLink.shared.preapproved($0) }
@@ -176,6 +177,23 @@ extension Discussion {
 
     func drainJobWakes(after room: UUID, paused: Bool) {
         if isHost { jobWakes.drain(self, after: room, paused: paused) }
+    }
+
+    // A note card's Open: the Notes tab with that note. Undo: the note as it was before that write, the card marked undone.
+    func openNote(_ id: Int) {
+        ChatNotes.shared.open(currentID)
+        ChatNotes.shared.show(id)
+        openTab(.notes)
+    }
+    func undoNoteWrite(_ turn: UUID, _ k: Int) {
+        let room = currentID
+        guard let index = conversation(room).turns.firstIndex(where: { $0.id == turn }),
+              let writes = conversation(room).turns[index].noteWrites, writes.indices.contains(k), writes[k].undone != true else { return }
+        let write = writes[k]
+        ChatNotes.settle(room)
+        do { try NoteStore.modify(room) { try $0.undo(write.change, by: nil) } } catch { ChatNotes.shared.error = error.localizedDescription; return }
+        ChatNotes.written(room)
+        changeTurn(room, index, save: true) { $0.noteWrites?[k].undone = true }
     }
 
     // A failed job taken out of the inbox (the answer's job notes stay).

@@ -16,17 +16,19 @@ public struct ProjectActivity: Equatable {
     public var wakes = 0
     /// Ended orders the coordinator has not read yet.
     public var results = 0
+    /// Copies the app is checking, testing or merging into main by itself, or has in line for it (OpenRooms.mergeJobs).
+    public var merges = 0
     // For the sidebar and the phone only, in neither total nor summary: orders not ended (each is in waiting, folders or
     // agents as well), and ended ones the coordinator has not read that the user has not opened either ("결과 도착").
     var orders = 0, arrived = 0
 
-    public init(agents: Int = 0, waiting: Int = 0, folders: Int = 0, wakes: Int = 0, results: Int = 0) {
-        self.agents = agents; self.waiting = waiting; self.folders = folders; self.wakes = wakes; self.results = results
+    public init(agents: Int = 0, waiting: Int = 0, folders: Int = 0, wakes: Int = 0, results: Int = 0, merges: Int = 0) {
+        self.agents = agents; self.waiting = waiting; self.folders = folders; self.wakes = wakes; self.results = results; self.merges = merges
     }
-    public var total: Int { agents + waiting + folders + wakes + results }
+    public var total: Int { agents + waiting + folders + wakes + results + merges }
     public var isEmpty: Bool { total == 0 }
     public static func + (a: ProjectActivity, b: ProjectActivity) -> ProjectActivity {
-        var sum = ProjectActivity(agents: a.agents + b.agents, waiting: a.waiting + b.waiting, folders: a.folders + b.folders, wakes: a.wakes + b.wakes, results: a.results + b.results)
+        var sum = ProjectActivity(agents: a.agents + b.agents, waiting: a.waiting + b.waiting, folders: a.folders + b.folders, wakes: a.wakes + b.wakes, results: a.results + b.results, merges: a.merges + b.merges)
         sum.orders = a.orders + b.orders; sum.arrived = a.arrived + b.arrived
         return sum
     }
@@ -47,7 +49,8 @@ public struct ProjectActivity: Equatable {
     public var summary: String {
         [(agents, L("Agent \(agents)", "Agents \(agents)")), (waiting, L("순서 대기 \(waiting)", "Waiting \(waiting)")),
          (folders, L("폴더 준비 \(folders)", "Preparing folders \(folders)")), (wakes, L("코디네이터 깨우기 \(wakes)", "Coordinator wake \(wakes)")),
-         (results, L("결과 처리 대기 \(results)", "Results to read \(results)"))].filter { $0.0 > 0 }.map(\.1).joined(separator: " · ")
+         (results, L("결과 처리 대기 \(results)", "Results to read \(results)")),
+         (merges, L("자동 merge \(merges)", "Auto merge \(merges)"))].filter { $0.0 > 0 }.map(\.1).joined(separator: " · ")
     }
     /// Blank-room work in these chats by project (its groupKey); projects with none are left out. Main thread.
     public static func all(in chats: Discussion) -> [String: ProjectActivity] { chats.openRooms.activity() }

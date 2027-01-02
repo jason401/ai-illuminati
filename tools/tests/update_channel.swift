@@ -23,6 +23,8 @@ func testUpdateChannels() {
         let held = Updater.held(chats: 0, activity: activity)
         expect(held.count == 1 && !held.reason.isEmpty && held.reason == activity.summary, "\(gap): an order in no chat holds the update: \(held)")
     }
+    let merging = Updater.held(chats: 0, activity: ProjectActivity(merges: 1))
+    expect(merging.count == 1 && (merging.reason.contains("자동 merge 1") || merging.reason.contains("Auto merge 1")), "E auto merge: a copy being merged holds the update: \(merging)")
     expect(Updater.held(chats: 0, activity: ProjectActivity()) == (0, ""), "nothing left: the update goes on")
     let mixed = Updater.held(chats: 3, activity: ProjectActivity(agents: 2, folders: 1, results: 1), other: 1)
     expect(mixed.count == 6 && mixed.reason.split(separator: "·").count == 5, "agents are seat chats and count once; the reason lists each kind: \(mixed)")

@@ -7,6 +7,7 @@ import AIRemote
 import AILocalization
 import AIAccounts
 import AIWorkspace
+import AIRuntime
 @testable import AIProjects
 @testable import AIChat
 
@@ -416,6 +417,7 @@ import AIWorkspace
         if CommandLine.arguments.contains("--right-panel") { return try rightPanel(chat: chat, model: model, output: output) }
         if CommandLine.arguments.contains("--file-links") { return try fileLinks(chat: chat, model: model, output: output) }
         if CommandLine.arguments.contains("--right-tabs") { return try rightTabs(chat: chat, model: model, output: output) }
+        if CommandLine.arguments.contains("--sticky-notes") { return try stickyNotes(chat: chat, model: model, output: output) }
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             let host = NSHostingController(rootView: ChatView(discussion: chat, model: model).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
             host.sizingOptions = []
@@ -805,7 +807,7 @@ import AIWorkspace
         room.workspace = WorkspaceBinding(roots: [WorkspaceRoot(path: repo.root, directory: true, writable: true)], project: repo)
         chat.conversations = [room]; chat.currentID = room.id
         chat.sessionNote = "Claude: session resumed"
-        ChatNotes.shared.open(room.id); ChatNotes.shared.text = L("- 실험 결과 검토\n- 다음 실험 일정", "- Review results\n- Next run")
+        _ = try? NoteStore.modify(room.id) { try $0.create(title: L("메모", "Memo"), text: L("- 실험 결과 검토\n- 다음 실험 일정", "- Review results\n- Next run"), by: nil) }; ChatNotes.shared.open(room.id)
         let pin = SidebarPin.shared, width = PanelWidth.shared
         width.reset()
         let window = chatWindow(chat, model, .darkAqua)
@@ -1010,7 +1012,7 @@ import AIWorkspace
         turn.answeredAt = Date()
         room.turns = [turn]
         chat.conversations = [room]; chat.currentID = room.id
-        ChatNotes.shared.open(room.id); ChatNotes.shared.text = L("- 로드맵 검토", "- Review the roadmap")
+        _ = try? NoteStore.modify(room.id) { try $0.create(title: L("메모", "Memo"), text: L("- 로드맵 검토", "- Review the roadmap"), by: nil) }; ChatNotes.shared.open(room.id)
         SidebarPin.shared.pinned = false
         PanelWidth.shared.drag(to: 620, widest: 760)
         let window = chatWindow(chat, model, .darkAqua)
@@ -1068,7 +1070,7 @@ import AIWorkspace
             try "# \(name)\n".write(to: url, atomically: true, encoding: .utf8)
             return url.path
         }
-        ChatNotes.shared.open(room.id); ChatNotes.shared.text = "- sticky notes"
+        _ = try? NoteStore.modify(room.id) { try $0.create(title: L("메모", "Memo"), text: "- sticky notes", by: nil) }; ChatNotes.shared.open(room.id)
         SidebarPin.shared.pinned = false
         let window = chatWindow(chat, model, .darkAqua)
         let cases: [(String, [String], Bool)] = [("1-one", [paths[0]], false), ("2-three", [paths[0]], true), ("3-many", paths, true)]
@@ -1094,6 +1096,125 @@ import AIWorkspace
             }
         }
         window.orderOut(nil); window.contentView = nil
+    }
+
+    // The chat's sticky notes (render_chat.sh --sticky-notes): the list, one note open with the AI's lines and the history, the
+    // cards an answer's note writes leave in the chat with the card that asks before an AI changes the user's lines, and the
+    // phone's list and open note. Saved as sticky-notes-impl-*.png.
+    private static func stickyNotes(chat: Discussion, model: AppModel, output: URL) throws {
+        setvbuf(stdout, nil, _IONBF, 0)
+        NSApp.setActivationPolicy(.accessory)
+        AppLanguage.current = .korean
+        var room = Conversation()
+        room.title = L("코디네이터", "Coordinator")
+        let now = Date(), ago = { (minutes: Double) in now.addingTimeInterval(-60 * minutes) }
+        let ai = "Claude (학교)"
+        // The notes as they would be after a day of work: made by the AI and the user, one plan note, one done, two archived.
+        try NoteStore.modify(room.id) { book in
+            let decided = try book.create(title: "결정 사항", text: "## 노트 기능\n· 노트는 대화별 목록으로 (최대 20개)", by: nil, at: ago(60 * 3))
+            try book.update(decided.note, text: "## 노트 기능\n· 노트는 대화별 목록으로 (최대 20개)\n· iPhone은 목록 + 열기, 편집도 가능", by: nil, at: ago(31), kind: .edit)
+            try book.append(decided.note, text: "· AI가 고칠 수 있음 — 고치면 '누가·언제'가 남고 1탭으로 되돌림\n· 코디네이터 계획 메모는 '계획' 핀 노트로 보이게", by: ai, at: ago(1))
+            book.arrange(decided.note, pinned: true)
+            try book.writePlan("R31 노트 설계 → 시안 → 승인 후 구현\n#58 iPhone 수정은 병행 중", by: ai, at: ago(10))
+            let todo = try book.create(title: "할 일 메모", text: "iPhone 노트 화면 확인\n한도(20개·1만 자) 안내 문구", tint: .green, by: nil, at: ago(60 * 20))
+            let questions = try book.create(title: "질문 모음", text: "Gemini도 노트를 고칠 수 있게 할까?", tint: .pink, by: nil, at: ago(60 * 22))
+            let done = try book.create(title: "끝낸 메모", text: "R28 모델 선택 정리", tint: .gray, by: nil, at: ago(60 * 72))
+            try book.setStatus(done.note, .done, by: nil, at: ago(60 * 70))
+            for k in 1...2 { let old = try book.create(title: "옛 메모 \(k)", text: "-", by: nil, at: ago(60 * 100)); try book.setStatus(old.note, .archived, by: nil) }
+            _ = (todo, questions)
+        }
+        let book = NoteStore.load(room.id)!
+        let decided = book.notes.first { $0.title == "결정 사항" }!, plan = book.plan!
+        var turn = ChatTurn(question: "이거 노트에 저장해줘", final: "좋아, 정리해서 노트에 적어 둘게.", finalBy: ai, mode: 0, modeVersion: 2, askedAt: ago(2), answeredAt: ago(1))
+        turn.noteWrites = [NoteWrite(note: decided.id, title: decided.title, lines: 2, kind: .appended, change: decided.history.last!.id, by: ai),
+                           NoteWrite(note: plan.id, title: plan.title, lines: 2, kind: .plan, change: plan.history.last!.id, by: ai)]
+        var second = ChatTurn(question: "질문 모음에서 내가 쓴 줄 정리해줘", final: "", finalBy: ai, mode: 0, modeVersion: 2, askedAt: ago(0.5))
+        second.status = L("답하는 중", "Answering")
+        room.turns = [turn, second]
+        chat.conversations = [room]; chat.currentID = room.id
+        SidebarPin.shared.pinned = false
+        PanelWidth.shared.drag(to: 520, widest: 760)
+        let window = chatWindow(chat, model, .darkAqua)
+        window.setContentSize(NSSize(width: 1280, height: 820))
+        // The card an AI's change of the user's own lines waits on ([허락] / [새 노트로 저장]), as ChatNoteTools asks it.
+        let token = DebateCancellation()
+        var request = ProjectApproval(room: room.id, run: UUID(), title: "AI가 내가 쓴 노트를 고치려 해요",
+                                      detail: "\(ai) · 「질문 모음」에서 내가 쓴 줄 1개를 고치거나 지워요:\n− Gemini도 노트를 고칠 수 있게 할까?")
+        request.allowLabel = "허락"; request.denyLabel = "새 노트로 저장"
+        DispatchQueue.global().async { _ = ProjectCenter.shared.approve(request, token: token, deadline: Date().addingTimeInterval(120)) }
+        chat.openTab(.notes)
+        settle(window, 0.8)
+        chat.navigation.showLatestTurns()
+        func shot(_ name: String) throws {
+            settle(window, 1.2)
+            let root = window.contentView!.superview!
+            root.wantsLayer = true
+            let scale = window.backingScaleFactor
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(root.bounds.width * scale), pixelsHigh: Int(root.bounds.height * scale),
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let context = NSGraphicsContext(bitmapImageRep: rep)!.cgContext
+            context.scaleBy(x: scale, y: scale)
+            root.layer!.render(in: context)
+            try rep.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent("sticky-notes-impl-\(name).png"))
+            print("sticky-notes-impl-\(name).png")
+        }
+        precondition(RightPanel.shown(chat) && ChatNotes.shared.book?.live.count == 5, "the Notes tab shows five notes")
+        try shot("1-list")
+        chat.openNote(decided.id)
+        precondition(ChatNotes.shared.opened == decided.id, "the card's Open shows that note")
+        try shot("2-open")
+        try shot("3-chat")
+        token.cancel()
+        window.orderOut(nil); window.contentView = nil
+        try phoneNotes(chat, room: room.id, output: output)
+        print("PASS: sticky notes: the list, an open note with its history, the chat's cards and the phone")
+    }
+
+    // The phone page's notes sheet: the list, then one note open, from the Mac's own answers for this chat.
+    private static func phoneNotes(_ chat: Discussion, room: UUID, output: URL) throws {
+        let list = RemoteChats.noteList(room)
+        let first = list.first?["id"] as? Int ?? 1
+        let note = RemoteChats.note(chat, room: room, id: first) ?? [:]
+        func json(_ value: Any) -> String { String(decoding: try! JSONSerialization.data(withJSONObject: value), as: UTF8.self) }
+        for (name, open) in [("4-iphone-list", false), ("5-iphone-open", true)] {
+            let html = String(decoding: RemotePage.html(), as: UTF8.self).replacingOccurrences(of: "route();\n</script>", with: """
+                document.head.insertAdjacentHTML('beforeend', '<style>#notes, #notesShade { transition: none !important; } #notes { width:100vw !important; }</style>');
+                try {
+                  api = async (path) => path.includes('/notes/') ? (\(json(note))) : ({});
+                  notesFrom({ id: '\(room.uuidString)', noteList: \(json(list)) });
+                  notesShow(true);
+                  \(open ? "noteOpen(\(first));" : "")
+                } catch (e) { document.title = 'ERR ' + e; }
+                </script>
+                """)
+            let config = WKWebViewConfiguration()
+            config.websiteDataStore = .nonPersistent()
+            config.userContentController.addUserScript(WKUserScript(source: "Object.defineProperty(window, 'localStorage', {value: {getItem: () => null, setItem: () => {}, removeItem: () => {}}});",
+                                                                    injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+            view.appearance = NSAppearance(named: .darkAqua)
+            let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = view; window.alphaValue = 0; window.orderFront(nil)
+            view.loadHTMLString(html, baseURL: nil)
+            let end = Date().addingTimeInterval(3)
+            while Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            var shown: Any?
+            let check = open ? "document.querySelectorAll('#noteLines .nline.ai').length > 0 && !!document.querySelector('#noteHistory [data-undo]')"
+                             : "document.querySelectorAll('#notesList .ncard').length"
+            view.evaluateJavaScript(check) { result, _ in shown = result }
+            while shown == nil && Date() < end.addingTimeInterval(3) { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            precondition(open ? shown as? Bool == true : (shown as? Int) == list.count, "\(name): the phone shows the notes: \(String(describing: shown))")
+            var image: NSImage?
+            view.takeSnapshot(with: nil) { got, _ in image = got }
+            let deadline = Date().addingTimeInterval(5)
+            while image == nil && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            guard let image, let tiff = image.tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
+                throw NSError(domain: "render", code: 3, userInfo: [NSLocalizedDescriptionKey: "no phone snapshot"])
+            }
+            try png.write(to: output.appendingPathComponent("sticky-notes-impl-\(name).png"))
+            window.orderOut(nil)
+            print("sticky-notes-impl-\(name).png")
+        }
     }
 
     // The phone page's file sheet over the chat list, in dark mode, with the Mac's answer for the roadmap's id.

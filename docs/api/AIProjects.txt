@@ -380,6 +380,7 @@ ProjectApproval.autoApprove | var autoApprove: Bool
 ProjectApproval.command | var command: String?
 ProjectApproval.created | var created: Date
 ProjectApproval.deadline | var deadline: Date?
+ProjectApproval.denyLabel | var denyLabel: String?
 ProjectApproval.detail | var detail: String
 ProjectApproval.id | let id: UUID
 ProjectApproval.init(room:run:title:detail:created:deadline:alwaysAllow:) | init(room: UUID, run: UUID, title: String, detail: String, created: Date = Date(), deadline: Date? = nil, alwaysAllow: (() -> Void)? = nil)

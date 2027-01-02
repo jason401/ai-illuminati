@@ -497,6 +497,8 @@ func testCopyAutoMerge() {
     order("Add five.txt and commit.")
     r.quiet(); r.wait(60) { settled(5) }
     expect(run(5)?.review == nil && run(5)?.held != nil && !file("five.txt"), "dirty main: held: \(String(describing: run(5)?.held))")
+    expect(r.rooms.mergeCount == 0 && r.chat.mergeCount == 0 && ProjectActivity.all(in: r.chat)[r.f.project.groupKey]?.merges ?? 0 == 0,
+           "begin and end pair up also when the run ends held: nothing counted as merging")
     try! FileManager.default.removeItem(atPath: main + "/dirty.txt")
 
     // No test command: never merged untested.
@@ -967,6 +969,26 @@ private func openRoomActivity() {
     r.wait { r.leadPrompts.count >= before + 2 && r.chat.runningRooms.isEmpty && activity().isEmpty }
     expect(r.book.order(4)?.told == false && activity().isEmpty && held() == 0, "a wake that gave up holds nothing back: \(activity()), \(r.leadPrompts.count - before) tries")
     r.leadError = nil
+
+    // Auto merges hold the update (ProjectActivity.merges): the order ended done, so only the merge is left to count.
+    let copy1 = "/tmp/illuminati-no-such-copy-1", copy2 = "/tmp/illuminati-no-such-copy-2"   // never touched: only the table is used
+    r.rooms.begin(copy1, project: key, coordinator: r.f.room)
+    r.quiet()
+    expect(activity().merges == 1 && held() == 1 && (activity().summary.contains("자동 merge 1") || activity().summary.contains("Auto merge 1")),
+           "a merge running holds the update after its order is done: \(activity())")
+    expect((ProjectActivity.all(in: r.chat).values.reduce(ProjectActivity(), +)).merges == 1 && r.chat.mergeCount == 1 && r.rooms.merging == [copy1],
+           "the App's sum and the quit warning see it")
+    r.rooms.end(copy1)
+    r.quiet()
+    expect(activity().merges == 0 && held() == 0 && r.rooms.mergeCount == 0, "the merge ended: nothing holds the update: \(activity())")
+    // A sub-room part has no order store and no coordinator: counted by project alone. Queued jobs count as running ones.
+    r.rooms.begin(copy1, project: "no-orders-project", coordinator: nil)
+    r.rooms.begin(copy2, project: "no-orders-project", coordinator: nil)
+    let part = ProjectActivity.all(in: r.chat)["no-orders-project"]
+    expect(part?.merges == 2 && Updater.held(chats: 0, activity: part ?? ProjectActivity()).count == 2 && r.rooms.shownActivity.coordinators[r.f.room]?.merges ?? 0 == 0,
+           "a part's merge and a queued one hold the update, in no coordinator's line: \(String(describing: part))")
+    r.rooms.end(copy1); r.rooms.end(copy2)
+    expect(ProjectActivity.all(in: r.chat)["no-orders-project"] == nil, "ended: the project is gone from the table")
 }
 
 // What the sidebar and the phone show of blank-room work (OpenRooms.shownActivity, the same counts): a folded project and its

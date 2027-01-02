@@ -169,6 +169,7 @@ public struct ProjectApproval: Identifiable {
     public var command: String? = nil
     public var same: String? = nil
     public var allowLabel: String? = nil   // the Allow button's words when it allows less than "Allow" says (a Mac control card)
+    public var denyLabel: String? = nil    // the Deny button's words when a no does something else (a note kept: "Save as a new note")
     // More Allow buttons that also remember the answer (Claude's own questions, AskLink.native): one per scope, after allowLabel.
     public var scopes: [ApprovalScope] = []
     // The approval timer may allow it after AutoApproval.grace (AskUser.swift): only cards that stay on this Mac and can be undone.

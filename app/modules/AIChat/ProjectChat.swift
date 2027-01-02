@@ -1145,6 +1145,10 @@ struct ProjectSoloRun {
                 end(); return
             case .failure(let failure) where pickedLocal != nil:
                 end(ModelFailures.describe(failure)); return
+            case .failure(let failure) where seat.flatMap({ SeatRuns.shared.picker($0.id) }) != nil
+                    && OrderTier.modelUnavailable(ModelFailures.describe(failure)):
+                // Let the order replace the model on this account before any account handoff.
+                end(ModelFailures.describe(failure)); return
             case .failure(let failure) where ModelFailures.isOutOfUsage(failure)
                     || (errorHandoffs < ModelFailures.errorHandoffs && Date() < run.deadline && !run.activeExpired):
                 // A usage limit: the next AI continues the same work. Any other failure (at most errorHandoffs times): it first

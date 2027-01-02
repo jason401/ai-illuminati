@@ -455,8 +455,9 @@ func testCopyAutoMerge() {
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.
 private func orderTierChecks() {
-    let saved = OrderTierTable.current
-    defer { OrderTierTable.current = saved }
+    let saved = OrderTierTable.current, refusals = UserDefaults.app.object(forKey: OrderModelAccess.key)
+    UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
+    defer { OrderTierTable.current = saved; UserDefaults.app.set(refusals, forKey: OrderModelAccess.key) }
     var table = OrderTierTable()
     let claude = Account(id: "t-claude", provider: .claude, name: "Claude")
     let codex = Account(id: "t-gpt", provider: .codex, name: "ChatGPT")
@@ -470,6 +471,25 @@ private func orderTierChecks() {
     expect(OrderTier.floor("List paths. Do not edit, commit or push.") == .light, "negative constraints are not commands")
     expect(OrderTier.floor("review, merge and push") == .hard && OrderTier.floor("large rewrite") == .highest && OrderTier.floor("데이터 손실 위험") == .highest, "minimums")
     expect(["permission denied", "429", "network error", "사용량 부족", "cancelled", "connection reset"].allSatisfy { !OrderTier.qualityFailure($0) }, "no environment escalation")
+    let credits = "Model fable · Fable 5.1 requires usage credits. Switch to another model, or manage usage credits."
+    let plan = "403: This model is not available on your current plan"
+    expect([credits, plan, "model-not-available-on-this-plan", "Your plan does not support this model", "Opus is unavailable for your plan"]
+        .allSatisfy { OrderTier.modelUnavailable($0) && !OrderTier.qualityFailure($0) }, "model errors never raise the tier")
+    expect(["usage limit", "insufficient credits", "permission denied", "service unavailable", "Web search is unavailable on your plan", "failed assertion"]
+        .allSatisfy { !OrderTier.modelUnavailable($0) }, "account limits and unrelated failures do not block a model")
+    expect(OrderTier.floor("Hide old chats. Do not delete data. No merge, no push.") == .light
+        && OrderTier.floor("데이터는 삭제하지 마. 목록에서 숨기기만 해.") == .light
+        && OrderTier.floor("Do not delete data. Fix concurrent writes.") == .highest
+        && OrderTier.floor("Delete all old chats") == .highest, "negated deletion alone is not a high-risk operation")
+    let time = Date(timeIntervalSince1970: 10_000)
+    OrderModelAccess.remember("fable", account: claude.id, now: time)
+    expect(OrderModelAccess.refused(claude.id, now: time.addingTimeInterval(5 * 3600)) == ["fable"]
+        && OrderModelAccess.refused("another-claude", now: time).isEmpty
+        && OrderModelAccess.refused(claude.id, now: time.addingTimeInterval(6 * 3600)).isEmpty, "six hours, only this account")
+    expect(OrderTierTable.lower(than: "gpt-6.3-astra", effort: "high", account: codex,
+        listed: ["gpt-6-luna", "gpt-6.1-terra"], refused: []) == OrderChoice("gpt-6.1-terra", "high"), "next lower family")
+    expect(OrderTierTable.lower(than: "gemini-4-neon-xhigh", effort: nil, account: gemini,
+        listed: ["gemini-4-neon-high", "gemini-4-carbon-low", "gemini-4-carbon-high"], refused: []) == OrderChoice("gemini-4-carbon-high"), "closest thinking in lower family")
     let legacy = RoomOrder(id: 1, room: UUID(), coordinator: UUID(), text: "push", slots: [])
     expect((try! JSONDecoder().decode(RoomOrder.self, from: JSONEncoder().encode(legacy))).tier == nil, "no migration of older orders")
     table[.claude, .light] = OrderChoice("sonnet", "low"); OrderTierTable.current = table
@@ -525,8 +545,8 @@ private func orderTierChecks() {
     try! r.rooms.order(automatic, room: room, coordinator: lead); r.quiet()
     let picked = r.book.order(11)?.runs.first
     expect(picked?.account == "co-reviewer" && picked?.tier == .normal && picked?.model == "gpt-6.1-terra", "usage fallback keeps tier and remaps model")
-    r.agentError = { id, _, prompt in
-        if id == 12 && !prompt.contains("[Retry once]") { return "unknown model" }
+    r.agentError = { [unowned r] id, _, _ in
+        if id == 12 && r.prompts(id).count == 1 { return "unknown model" }
         return id == 13 ? "failed assertion" : nil
     }
     var highest = ask; highest.tier = .highest
@@ -534,7 +554,49 @@ private func orderTierChecks() {
     expect(r.book.order(12)?.runs.first?.model == "opus" && r.book.order(12)?.runs.first?.effort == "max", "refused Fable stays at T4 with Opus")
     try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
     expect(r.prompts(13).count == 1 && r.book.order(13)?.state == .failed, "T4 stops after a quality failure")
-    print("PASS: order tiers, per-provider choices, waiting edit, retry and review rejection")
+    expect(r.book.order(13)?.runs.first?.model == "opus", "skip a previously refused model")
+
+    UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
+    let fresh = try! r.rooms.openRoom(coordinator: lead, title: "Plan")
+    r.agentError = { [unowned r] id, _, _ in
+        let attempt = r.prompts(id).count
+        if id == 14 && attempt == 1 { return credits }
+        if id == 16 { return attempt == 1 ? plan : attempt == 2 ? "failed assertion" : nil }
+        if id == 17 { return plan }
+        if id == 18 { return attempt == 1 ? "failed assertion" : attempt == 2 ? credits : nil }
+        return nil
+    }
+    let auto = OpenRooms.Ask(tier: .highest, text: "Investigate")
+    try! r.rooms.order(auto, room: fresh, coordinator: lead); r.quiet()
+    let fallback = r.book.order(14)!, run = fallback.runs.first!
+    expect(r.prompts(14).map(\.account) == ["co-lead", "co-lead"] && fallback.state == .done
+        && run.tier == .highest && run.model == "opus" && run.effort == "max" && run.retried != true
+        && run.modelRetried == true && fallback.tierLabel?.contains(L("fable 사용 불가 → opus", "fable unavailable → opus")) == true,
+        "credits retry on the same auto-picked account, T4 and max, visible on the card")
+    try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
+    let skip = r.book.order(15)?.runs.first
+    expect(r.prompts(15).count == 1 && skip?.model == "opus" && skip?.effort == "max"
+        && skip?.unavailableModel == "fable" && skip?.modelRetried != true, "skip directly in another room")
+
+    var normal = ask; normal.tier = .normal
+    try! r.rooms.order(normal, room: room, coordinator: lead); r.quiet()
+    let later = r.book.order(16)?.runs.first
+    expect(r.prompts(16).count == 3 && later?.tier == .hard && later?.modelRetried == true && later?.retried == true && later?.state == .done,
+        "one higher-tier retry after substitution: \(r.prompts(16).map(\.account)), \(String(describing: later))")
+    UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
+    var hide = ask; hide.tier = .hard; hide.text = "Hide legacy rows. Do not delete data."
+    try! r.rooms.order(hide, room: room, coordinator: lead); r.quiet()
+    let refused = r.book.order(17)?.runs.first
+    expect(r.prompts(17).count == 2 && refused?.tier == .hard && refused?.model == "sonnet"
+        && refused?.effort == "high" && refused?.retried != true && refused?.state == .failed
+        && OrderModelAccess.refused("co-lead") == ["opus", "sonnet"], "second refusal stops: \(r.prompts(17).count), \(String(describing: refused))")
+    UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
+    try! r.rooms.order(hide, room: room, coordinator: lead); r.quiet()
+    let upgraded = r.book.order(18)?.runs.first
+    expect(r.prompts(18).count == 3 && upgraded?.tier == .highest && upgraded?.model == "opus"
+        && upgraded?.effort == "max" && upgraded?.state == .done && upgraded?.retried == true && upgraded?.modelRetried == true,
+        "credits on the higher-tier retry can still substitute Opus")
+    print("PASS: order tiers, per-provider choices, waiting edit, retry, model refusal and review rejection")
 }
 
 func testOpenRoomSteering() {

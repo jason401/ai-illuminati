@@ -218,6 +218,8 @@ struct MergePlan: Codable, Equatable {
         batches[b].state = merged ? .merged : .failed
         note(now, text)
     }
+    // A step of a failed batch's culprit hunt (CopyAutoMerge.batchSteps), one line each.
+    mutating func add(_ text: String, now: Date) { note(now, text) }
     mutating func noteConflict(_ id: Int, _ chain: [Int], now: Date) {
         note(now, L("\(Self.label(chain)) \(Self.name(id))에서 충돌 · 혼자 다시 합침", "\(Self.label(chain)) conflicted in \(Self.name(id)) · merged alone"))
     }

@@ -6,8 +6,8 @@ import AIWorkspace
 import AIProjects
 
 // The tools of blank rooms (docs/OPEN_ROOM_PLAN.md). The coordinator chat, while it answers: who can work, the rooms, orders
-// and reading what came of them; none of them changes the project. An agent, while it works on an order: read and post in its
-// room and push. The switch off, or any other chat: none.
+// and reading what came of them (offered alongside its regular project/MCP tools). An agent, while it works on an order: read
+// and post in its room and push. The switch off, or any other chat: none.
 public final class OpenRoomTools: ToolProvider {
     public static let shared = OpenRoomTools()
     weak var host: Discussion?
@@ -47,7 +47,7 @@ public final class OpenRoomTools: ToolProvider {
                 tool("agents", "The AIs you can order: usage left, their models, what they work on now, and which ones the automatic pick may take."),
                 tool("rooms", "Your blank rooms: subject, who worked there, the last answer, whether someone works now."),
                 tool("room_open", "Open a new blank room.", ["title": string], ["title"]),
-                tool("order", "Give an order in a room. Only text is needed (and a room, or new_room with a title). The agents answer in the room; you are woken once when all orders of this answer have ended.",
+                tool("order", "Give an order in a room. Only text is needed (and a room, or new_room with a title). The agents answer in the room; you are woken as each order ends (orders finishing within a few seconds are grouped).",
                      ["room": ["type": "string", "description": "R1, R2, …"], "new_room": ["type": "string", "description": "A title: opens this room and gives the order there"],
                       "text": ["type": "string", "description": "What to do, how far to go and what to answer. The agent never saw this chat."],
                       "to": ["type": "array", "items": string, "description": "Who, by name (an AI, its kind or a model) or \"auto\"; one entry per agent. Left out: one, picked by usage"],
@@ -179,7 +179,7 @@ public final class OpenRoomTools: ToolProvider {
                 let id = new.isEmpty ? try room(key).id : try rooms.openRoom(coordinator: chat, title: new)
                 let order = try rooms.order(ask, room: id, coordinator: chat, batch: context.turn)
                 let who = order.runs.map { $0.name + ($0.error.map { ": " + $0 } ?? "") }.joined(separator: ", ")
-                return "Order #\(order.id) in \(OpenRooms.name(host.conversation(id))): \(order.state.rawValue)\(who.isEmpty ? "" : " (" + who + ")"). Send other orders now, or end this answer; you are woken when they have ended."
+                return "Order #\(order.id) in \(OpenRooms.name(host.conversation(id))): \(order.state.rawValue)\(who.isEmpty ? "" : " (" + who + ")"). Send other orders now, or end this answer at once; you are woken as each order ends."
             case "order_tell":
                 guard let id = Self.int(arguments["order"]), !Self.text(arguments, "text").isEmpty else { throw MaterialReader.error("Give the order's number and a text.") }
                 return try rooms.tell(id, Self.text(arguments, "text"), coordinator: chat)

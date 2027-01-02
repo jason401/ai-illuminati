@@ -234,6 +234,7 @@ public final class DelegateLink: ToolProvider {
     private let lock = NSLock()
     private var subs: [UUID: SubRoomLink] = [:]   // a sub-room's project run → its place
     private var rooms: [UUID: SubRoomLink] = [:]  // the same by the sub-room's chat, for its approval requests
+    private var excluded: Set<UUID> = []          // coordinator runs: use blank-room orders instead of legacy sub-rooms
 
     func register(_ run: ProjectRun, _ link: SubRoomLink) { lock.lock(); subs[run.id] = link; rooms[run.room] = link; lock.unlock() }
     func unregister(_ run: ProjectRun) {
@@ -241,6 +242,8 @@ public final class DelegateLink: ToolProvider {
         subs[run.id] = nil
         if let link = rooms[run.room], !subs.values.contains(link) { rooms[run.room] = nil }
     }
+    func exclude(_ run: ProjectRun) { lock.lock(); excluded.insert(run.id); lock.unlock() }
+    func unexclude(_ run: ProjectRun) { lock.lock(); excluded.remove(run.id); lock.unlock() }
     // ProjectCenter.preapproved: a sub-room's request for a command the user allowed for this split (same CommandIdentity
     // key: path, arguments, work tree, config and script bytes, permission). Anything else gets its card.
     func preapproved(_ request: ProjectApproval) -> Bool {
@@ -252,6 +255,7 @@ public final class DelegateLink: ToolProvider {
     private func role(_ context: ToolContext) -> (run: ProjectRun, sub: SubRoomLink?)? {
         guard context.origin == .member, let run = ProjectWork.run(for: context), !run.isTodoPiece, run.coordinatorRun == nil, !run.todoWasSplit, !run.binding.isDocuments, !run.binding.isFolderless else { return nil }
         lock.lock(); defer { lock.unlock() }
+        if excluded.contains(run.id) { return nil }
         if run.isSubRoom { return subs[run.id].map { (run, $0) } }
         return Self.enabled ? (run, nil) : nil
     }

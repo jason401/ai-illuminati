@@ -54,7 +54,7 @@ struct RoomOrder: Codable, Equatable, Identifiable {
     var runs: [Run] = []
     var originRefs: [UUID]?
     var replyTo: AnswerReply?
-    var batch: UUID?              // the coordinator's answer that sent it: those sent together wake it once
+    var batch: UUID?              // the coordinator's answer that sent it (groups its card and tracks origin questions)
     var told = false              // the coordinator read its result (or need not)
     var at = Date()
     var ended: Date?

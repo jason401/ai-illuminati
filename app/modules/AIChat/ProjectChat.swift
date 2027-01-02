@@ -564,7 +564,10 @@ struct ProjectSoloRun {
         if case .coordinatorAgent(let coordinated) = policy.origin { run.coordinatorRun = coordinated }
         // A blank room's agent (OpenRooms): its order says what to do, so nothing below adds work by itself.
         let seat: SeatRuns.Run? = if case .seat = policy.origin { SeatRuns.shared.run(seat: id) } else { nil }
+        let coordinator = policy.origin == .coordinator && CoordinatorCenter.openRooms
         run.openSeat = seat.map { $0.copy ? .copy : .main }
+        if coordinator { DelegateLink.shared.exclude(run) }
+        defer { if coordinator { DelegateLink.shared.unexclude(run) } }
         // Only the turn's final result goes to the remote, once, after the review and its fixes (TODOs and plain chats).
         run.deferPush = policy.deferPush
         // A sub-room's turn (Delegate.swift) gets its part and the Git tools of a sub-room; a main room's, when to split.
@@ -592,7 +595,7 @@ struct ProjectSoloRun {
         defer {
             let stopped = cancellation.isCancelled, why = problem, pushed = run.pushed, project = run.binding
             DispatchQueue.main.async {
-                if !stopped && seat == nil { NotificationCenter.default.post(name: .projectWorkEnded, object: nil, userInfo: ["room": id, "index": index, "problem": why as Any]) }
+                if !stopped && seat == nil && !coordinator { NotificationCenter.default.post(name: .projectWorkEnded, object: nil, userInfo: ["room": id, "index": index, "problem": why as Any]) }
                 if pushed { NotificationCenter.default.post(name: .projectPushed, object: nil, userInfo: ["project": project]) }
             }
         }
@@ -635,7 +638,7 @@ struct ProjectSoloRun {
         defer {
             if var saved = backup, (try? saved.finish()) != nil {
                 let changes = saved.changes
-                host.changeTurn(id, index, save: true) { $0.workspaceChanges = changes; $0.projectCommitted = run.committed; $0.projectPushed = run.pushed; $0.projectLog = run.log.isEmpty ? nil : run.log }
+                host.changeTurn(id, index, save: true) { $0.workspaceChanges = coordinator && changes.isEmpty ? nil : changes; $0.projectCommitted = run.committed; $0.projectPushed = run.pushed; $0.projectLog = run.log.isEmpty ? nil : run.log }
             }
         }
         // The project folders turned to editing stay writable (and so are backed up below); a sub-room's never.
@@ -731,7 +734,7 @@ struct ProjectSoloRun {
         if let todoReviewBase { start?.head = todoReviewBase }
         // A paper project (PaperProject): where it stood, so the check after the answer runs only when the answer changed it.
         // Taken for every Git project: an answer may turn a linked folder into a paper (PAPER.md + manuscript/).
-        let paperHead: String?? = seat == nil && !selected.isDocuments && !selected.isFolderless ? .some(PaperProject.head(selected.root)) : nil
+        let paperHead: String?? = seat == nil && !coordinator && !selected.isDocuments && !selected.isFolderless ? .some(PaperProject.head(selected.root)) : nil
         // Errors the last checked answer left (answers in between that did not touch the paper keep no paperCheck) are
         // this answer's to fix first; checked again now, since the author may have fixed them by hand meanwhile.
         // Kept in paperLeft too: a hand-over after a usage limit replaces the checkpoint.
@@ -844,7 +847,7 @@ struct ProjectSoloRun {
             let speaker = host.label(account)
             let working = handedFrom.map { $0.limit ? L("\($0.name) 한도 → \(speaker)가 이어받아 작업 중", "\($0.name) hit its limit → \(speaker) took over")
                                                      : L("\($0.name) 오류 → \(speaker)가 이어받아 작업 중", "\($0.name) failed → \(speaker) took over") }
-                ?? speaker + L(" · 프로젝트 작업 중", " · working on project")
+                ?? (coordinator ? L("\(speaker)가 답하는 중…", "\(speaker) is answering…") : speaker + L(" · 프로젝트 작업 중", " · working on project"))
             host.changeTurn(id, index) { $0.status = working; $0.activity = nil; $0.lastActivityAt = Date() }
             let lead = account
             // `worker`: who answers (another than the lead: the cloud AI that checks and commits a local model's work).
@@ -853,13 +856,15 @@ struct ProjectSoloRun {
                 let speaker = host.label(account)
                 let input = host.promptInput(account, chat: id, spaceRule: true)
                 var solo = SoloPrompt(turn, account, binding: workspace, helper: "",
-                                      project: SoloRun.ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments, ordered: seat != nil),
+                                      project: SoloRun.ProjectPart(root: selected.root, fullAuto: fullAuto, rules: projectRules, folderless: selected.isFolderless, documents: selected.isDocuments, ordered: seat != nil, coordinator: coordinator),
                                       chat: id, input: input, request: offersRequest, note: extraNote, rules: rules)
-                if account.isLocal { solo.instruction += "\n" + SoloRun.localWorkNote }
+                if account.isLocal && !coordinator { solo.instruction += "\n" + SoloRun.localWorkNote }
                 if keepState { solo.keepState(id) }
                 if goalOn { solo.instruction += "\n" + ChatGoal.note(GoalLink.shared.goal(run: run.id), fullAuto: fullAuto, todo: todo != nil) }
-                solo.instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
-                let brief = SoloPrompt.brief(account, chat: id, input: input, history: history, question: question).map { account.isLocal ? $0 + "\n\n" + SoloRun.localWorkNote : $0 }
+                if !coordinator || handedFrom != nil || !extra.isEmpty {
+                    solo.instruction += "\n[Verified app checkpoint; do not repeat completed operations blindly]\n" + checkpoint + extra
+                }
+                let brief = coordinator ? nil : SoloPrompt.brief(account, chat: id, input: input, history: history, question: question).map { account.isLocal ? $0 + "\n\n" + SoloRun.localWorkNote : $0 }
                 let prompt = solo.text(transcript, brief: brief)
                 let freshPrompt = solo.fresh(fresh, brief: brief)
                 let generation = run.generation
@@ -885,13 +890,15 @@ struct ProjectSoloRun {
                 let callTurn = turn, callWorkspace = workspace
                 let conditions = { [steer = callTurn.steer, shared = callTurn.shared] in
                     let invocation = WorkspaceInvocation(binding: callWorkspace, room: id, readOnly: false, backupPath: shared.workspaceBackupPath)
-                    return Discussion.steered(.app(account, invocation, screen: host.screenAnswer(account, room: id, index: index)), steer).thinkingHarder(run.bigWork)
+                    var runCond = Discussion.steered(.app(account, invocation, screen: host.screenAnswer(account, room: id, index: index)), steer)
+                    if coordinator { runCond.thinkHard = false }
+                    return runCond.thinkingHarder(run.bigWork)
                         .picking(model: picks.model, effort: picks.effort, room: id.uuidString)
                 }
                 let sessions = ChatCall.Sessions(room: id, speaker: speaker, fresh: freshPrompt,
                                                  note: { text in DispatchQueue.main.async { host.noteSession(text) } })
                 return callTurn.models.ask(account, ChatCall(kind: .workspace(workspace), prompt: prompt, images: callTurn.pictures.images, timeout: 0, deadline: run.deadline,
-                                                             web: true, run: conditions, sessions: sessions, effort: (hard: true, harder: run.bigWork, picks: picks)),
+                                                             web: true, run: conditions, sessions: sessions, effort: (hard: !coordinator, harder: run.bigWork, picks: picks)),
                                            cancel: run.attempt, progress: progress)
             }
             let started = Date()
@@ -982,7 +989,7 @@ struct ProjectSoloRun {
                 }
                 // A model on this Mac made the change and did not commit it (stage 6): a cloud reviewer reads the
                 // diff, fixes what is wrong, runs the tests, commits and reports, in the same turn and with the same backup.
-                if account.isLocal {
+                if account.isLocal && !coordinator {
                     if cancellation.isCancelled {
                         end(L("프로젝트 작업을 중지했습니다. 로컬 모델이 고친 내용은 commit하지 않고 보존했어요.", "Project work stopped. The local model's changes are kept, not committed.")); return
                     }
@@ -1170,6 +1177,7 @@ struct ProjectSoloRun {
             end(L("이 턴의 시간 한도가 지나서 여기서 끊었어요. Goal은 다음 턴에서 자동으로 이어서 해요. 변경은 보존했어요.",
                   "This turn's time is up. The goal goes on by itself in the next turn. Changes are preserved.")); return
         }
+        if coordinator, cancellation.isCancelled { end(); return }
         end(L("프로젝트 작업을 중지했습니다. 변경은 보존했어요.", "Project work stopped. Changes are preserved."))
     }
 }

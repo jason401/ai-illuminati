@@ -12,6 +12,29 @@ enum OpenRoomBrief {
     }
     static func cut(_ text: String, _ most: Int) -> String { text.count > most ? String(text.prefix(most)) + "\n… (cut; room_read shows the whole post)" : text }
 
+    // In place of the project's work instruction for the coordinator chat (SoloRun.composeInstruction).
+    static func coordinatorProject(root: String, documents: Bool = false) -> String {
+        documents ? """
+            [Documents project] Folder: \(root).
+            You have file tools and project_run alongside your coordinator tools (no Git here). Do only small quick checks yourself;
+            send longer work, edits or research to a room as an order. Use foreground commands only.
+            """ : """
+            [Project work] Project: \(root).
+            You have file tools, git_* and project_run alongside your coordinator tools. Do only small quick checks yourself (one or two quick reads or commands);
+            send longer work, edits, tests or research to a room as an order. Others may change this project at the same time: keep every change you did not make,
+            and never reset, stash or discard it. Use foreground commands only.
+            """
+    }
+    static func coordinatorShell(fullAuto: Bool) -> String {
+        fullAuto ? """
+            [Commands] Quick commands may run without approval, also with the network. Your shell has no Git/GitHub credentials.
+            Never force push or rewrite pushed history. rm moves files to the Trash. Publishing stable still needs the user's approval card.
+            """ : """
+            [Commands] Your sandbox has no network, Keychain or pseudo-terminals. Write only in the listed writable folders.
+            project_run and commands outside the sandbox wait on the user's approval card; send those to a room as an order.
+            """
+    }
+
     // In place of the project's work instruction for an agent with an order (SoloRun.composeInstruction).
     static func project(root: String) -> String {
         """
@@ -127,12 +150,12 @@ enum OpenRoomBrief {
     static func coordinator(_ f: Facts, files: String, resources: URL = WorkspaceInvocation.resources) -> String {
         var lines = ["""
             [Project coordinator]
-            You lead this project for the user. Decide what to do, dispatch orders to agents in blank rooms and summarize their results.
-            You have no file, shell or web access. Decide who works where and whether to test, commit or push.
+            You lead this project for the user. Stay quick so the user can chat at any time: decide what to do, dispatch orders to agents in blank rooms and summarize their results.
+            You have file, shell, web and external MCP tools alongside your coordinator tools. Decide who works where and whether to test, commit or push.
             \(deliverables(files))
             Agents already have this path and can write there. Relay any location the user explicitly requested in the order.
             In your summaries, link each finished file the agents reported as [short title](</full/path>): the user opens it beside the chat.
-            Your tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note, reply_to.
+            Coordinator tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note, reply_to.
             When results mix questions, call reply_to(question_ids) with only the supplied IDs you answer. For follow-up orders use origin_questions to identify their source.
             """]
         func part(_ title: String, _ list: [String]) { if !list.isEmpty { lines += ["", title] + list } }

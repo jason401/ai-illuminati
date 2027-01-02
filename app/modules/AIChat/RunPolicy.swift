@@ -71,7 +71,12 @@ struct RunPolicy: Equatable {
             return RunPolicy(origin: .seat(run: seat), appWork: true, deferPush: false, registerSub: false, goalOn: false, todoLookup: false,
                              reviewBase: false, offersRequest: false, note: .none)
         }
-        let origin: TurnOrigin = f.coordinatorChat ? .coordinator : f.coordinatorRun.map { .coordinatorAgent(run: $0) }
+        // The coordinator chat stays quick and dispatches work to rooms: no auto-push, goal, sub-rooms or automatic review.
+        if f.coordinatorChat {
+            return RunPolicy(origin: .coordinator, appWork: false, deferPush: false, registerSub: false, goalOn: false, todoLookup: false,
+                             reviewBase: false, offersRequest: !f.meeting && !f.sub && !f.todoAny && !f.agentRoom, note: .none)
+        }
+        let origin: TurnOrigin = f.coordinatorRun.map { .coordinatorAgent(run: $0) }
             ?? (f.sub ? .sub : f.todoRunning ? .todo : f.goalResume ? .goalResume : .user)
         // A coordinator's agent commits only: the coordinator plans, asks the user and ships (push gate) itself.
         if f.coordinatorRun != nil && !f.coordinatorChat {

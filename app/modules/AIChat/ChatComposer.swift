@@ -476,7 +476,7 @@ struct ChatComposer<Model: ChatSettings>: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Image(systemName: "tray.full").foregroundColor(.secondary)
-                Text(queued.contains { $0.replyTo != nil } ? L("대기 중 \(queued.count)개 · 답변이 끝나면 순서대로 전송", "\(queued.count) waiting · sent in order when the answer ends") : queued.isEmpty ? L("답에 전달 중 \(steering.count)개", "\(steering.count) passing into the answer")
+                Text(queued.contains { $0.replyTo != nil } ? L("대기 중 \(queued.count)개 · 답변이 끝나면 순서대로 전송", "\(queued.count) waiting · sent in order when the answer ends") : queued.isEmpty ? L("답에 바로 전달 중 \(steering.count)개", "\(steering.count) being delivered live")
                      : L("대기 중 \(queued.count)개 · 답이 끝나면 한 번에 보내요", "\(queued.count) waiting · sent together when the answer ends"))
                     .font(.system(size: 12, weight: .medium)).foregroundColor(.secondary)
                 Spacer()

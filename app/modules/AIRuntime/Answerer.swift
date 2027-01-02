@@ -480,9 +480,12 @@ enum Answerer {
                 if json["type"] as? String == "result" { event("result") }
             }
         }
+        // Codex takes the chat's messages while it works as turn/steer (CodexTurn.steer); the channel is free again when it ends.
+        let codexSteering = server != nil && run.steering?.attach() == true ? run.steering : nil
+        defer { codexSteering?.detach() }
         let turn = server.map { plan in
             CodexTurn(plan: plan, prompt: prompt, cwd: plan.cwd ?? executionDirectory.path, input: inputPipe!.fileHandleForWriting,
-                      permission: codexPermission, report: progress) { line in
+                      permission: codexPermission, report: progress, steering: codexSteering) { line in
                 let data = Data((line + "\n").utf8)
                 stdoutLock.lock(); stdout.append(data); stdoutLock.unlock()
                 parser?.feed(data)

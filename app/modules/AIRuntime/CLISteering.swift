@@ -12,6 +12,8 @@ public final class SteerChannel {
     private var calls = 0                 // Claude calls running with this channel
     private var closed = false
     private var writer: ((String) -> Bool)?   // the running call's input, only while a tool runs
+    private var direct: ((String) -> Bool)?   // Codex: the running turn takes a message at any time (turn/steer)
+    private var refused = false               // the turn refused one (turn/steer failed): nothing more goes in, callers queue
     /// Each message the running answer read, once, in order.
     public var onRead: ((String) -> Void)?
     public init() {}
@@ -20,10 +22,15 @@ public final class SteerChannel {
     public var live: Bool { lock.lock(); defer { lock.unlock() }; return !closed && calls > 0 }
 
     /// Takes a message for the running answer. false: no call can take it (none running, or closed); queue it instead.
-    public func offer(_ text: String) -> Bool {
+    /// immediate: only when it goes in now (a tool runs, or Codex takes it); never held for a later tool.
+    public func offer(_ text: String, immediate: Bool = false) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard !closed, calls > 0 else { return false }
-        if let writer, writer(text) { written.append(text) } else { held.append(text) }
+        guard !closed, calls > 0, !refused else { return false }
+        if let direct {
+            guard direct(text) else { return false }
+            written.append(text); return true
+        }
+        if let writer, writer(text) { written.append(text) } else if immediate { return false } else { held.append(text) }
         return true
     }
 
@@ -40,7 +47,7 @@ public final class SteerChannel {
     func attach() -> Bool { lock.lock(); defer { lock.unlock() }; guard !closed else { return false }; calls += 1; return true }
     func detach() {
         lock.lock(); defer { lock.unlock() }
-        calls -= 1; writer = nil
+        calls -= 1; writer = nil; direct = nil
         // Written but never read: that call is gone, so they wait for the next call or close().
         held = written + held; written = []
     }
@@ -50,6 +57,14 @@ public final class SteerChannel {
         writer = closed ? nil : write
         guard let writer else { return }
         while let next = held.first, writer(next) { written.append(held.removeFirst()) }
+    }
+    // Codex's turn: it takes messages itself (`send` returns false while it cannot, e.g. before its turn has an id).
+    func takeDirect(_ send: @escaping (String) -> Bool) { lock.lock(); direct = closed ? nil : send; lock.unlock() }
+    // The turn refused a message it was offered: it waits for the next call or close(), and nothing more goes in.
+    func refuse(_ text: String) {
+        lock.lock(); defer { lock.unlock() }
+        refused = true; direct = nil
+        if let i = written.firstIndex(of: text) { written.remove(at: i); held.append(text) }
     }
     func read(_ text: String) {
         lock.lock()

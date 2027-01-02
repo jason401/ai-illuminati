@@ -64,13 +64,20 @@ enum OrderModelAccess {
     }
 
     static func refused(_ account: String, now: Date = Date()) -> Set<String> {
-        Set((saved[account] ?? [:]).compactMap { $0.value > now ? $0.key : nil })
+        Set((saved[account] ?? [:]).compactMap { $0.value > now && $0.key != wholeAccount ? $0.key : nil })
     }
 
-    static func remember(_ model: String, account: String, now: Date = Date()) {
+    static func remember(_ model: String, account: String, now: Date = Date(), for time: TimeInterval = 6 * 3600) {
         var entries = saved.mapValues { $0.filter { $0.value > now } }.filter { !$0.value.isEmpty }
-        entries[account, default: [:]][model] = now.addingTimeInterval(6 * 3600)
+        entries[account, default: [:]][model] = now.addingTimeInterval(time)
         UserDefaults.app.set(entries, forKey: key)
+    }
+
+    // The account itself refused for lack of credits (ModelFailures.outOfCredits): a few hours out of every automatic pick.
+    static let wholeAccount = "*"
+    static func blockAccount(_ account: String, now: Date = Date()) { remember(wholeAccount, account: account, now: now, for: 3 * 3600) }
+    static func blocked(now: Date = Date()) -> Set<String> {
+        Set(saved.compactMap { account, models in models[wholeAccount].map { $0 > now } == true ? account : nil })
     }
 }
 

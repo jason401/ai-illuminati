@@ -197,7 +197,9 @@ final class RoomsFixture {
     init(_ name: String) {
         f = CoordinatorFixture(name)
         OpenRooms.gatherDelay = 0.05; OpenRooms.retryDelay = 0.2
-        f.chat.fakeModels.onWorkspace = { [unowned self] account, prompt, binding, _, _ in
+        // weak: a turn the chat started may still ask after its test ended and the fixture is gone.
+        f.chat.fakeModels.onWorkspace = { [weak self] account, prompt, binding, _, _ in
+            guard let self else { return .failure(.failed("test ended")) }
             if prompt.hasPrefix("[REVIEW]") { self.lock.lock(); self.reviews += 1; self.lock.unlock(); return .success("No issues") }
             if prompt.contains("[Blank room]") {
                 let found = DispatchQueue.main.sync { self.chat.conversations.filter { $0.seatOf != nil }.compactMap { c in SeatRuns.shared.run(seat: c.id).map { (c.id, $0) } } }
@@ -862,6 +864,7 @@ func testCopyAutoMerge() {
     copyChainChecks()
     mergePlanReplay()
     mergeBatchChecks()
+    batchCulpritChecks()
 }
 
 // Serial copy orders (OpenRooms.continuation): B after A goes on in A's copy, tested and merged once after B; B failing lets
@@ -1053,6 +1056,93 @@ private func mergeBatchChecks() {
     r.wait { undone != "waiting" }
     expect(undone == nil && !file("e.txt") && ["a.txt", "b.txt", "c.txt", "f.txt"].allSatisfy(file), "Undo on one card reverts only its copy: \(String(describing: undone))")
     print("PASS: merge batches (B→C and E wait for A→F, A late moves A→F to batch 2, batch 1 merged in a temporary copy with one test, own merge commits and Undo per card, batch 2 as one copy)")
+}
+
+// A failed batch finds the copy that broke it (CopyAutoMerge.batchSteps, test-flow plan 4c). Three parallel copies, one commits a
+// broken marked.txt: (a) only its changed files match the failed test in tools/test_map.txt, so it is left out and the other two
+// land after one more full test, while it keeps its card and goes back to its AI; (b) no file is in the map, so halves on main
+// run only the failed test until it is found; (c) a flaky failure that passes on its rerun lands all three.
+private func batchCulpritChecks() {
+    let r = RoomsFixture("rooms-culprit")
+    let saved = (MergePlan.estimate, CopyAutoMerge.flakyRecorder)
+    defer { r.done(); (MergePlan.estimate, CopyAutoMerge.flakyRecorder) = saved }
+    r.f.model.autoMergeCopies = true
+    MergePlan.estimate = { _, _ in 600 }
+    CopyAutoMerge.flakyRecorder = { _, _, _ in }
+    let main = r.f.root.path, tests = NSTemporaryDirectory() + "culprit-tests-\(UUID().uuidString).log", flag = tests + ".flaky"
+    defer { try? FileManager.default.removeItem(atPath: tests); try? FileManager.default.removeItem(atPath: flag) }
+    func file(_ name: String) -> Bool { FileManager.default.fileExists(atPath: main + "/" + name) }
+    // Each test run: `full`, or the test AI_ILLUMINATI_TEST_ONLY named (the outer test run sets it too: only the fake's own name counts).
+    func ran() -> [String] { ((try? String(contentsOfFile: tests, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init) }
+    func commit(_ name: String, _ text: String, _ context: ToolContext, _ root: URL) -> String {
+        try! text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": [name], "message": name], context: context))
+    }
+    func run(_ id: Int) -> RoomOrder.Run? { r.book.order(id)?.runs.first }
+    func merged(_ id: Int) -> String? { if case .autoMerged(let sha) = run(id)?.review { return sha }; return nil }
+    func inMain(_ sha: String?) -> Bool { sha.map { (try? ProjectProcess.git(["merge-base", "--is-ancestor", $0, "HEAD"], root: main)) != nil } ?? false }
+    func lines() -> [String] { r.rooms.merges.plan(r.rooms.store(r.f.project.groupKey)).plan.revisions.map(\.text) }
+    // `script`: the test (its runs go to `tests`); `map`: main's tools/test_map.txt; its only runTest is `test` (the full list).
+    func setUp(_ script: String, map: String, test: String = "testBroken") {
+        try? FileManager.default.createDirectory(atPath: main + "/tools/tests", withIntermediateDirectories: true)
+        try! "runTest(\"\(test)\", \(test))\n".write(toFile: main + "/tools/tests/mode2.swift", atomically: true, encoding: .utf8)
+        try! map.write(toFile: main + "/tools/test_map.txt", atomically: true, encoding: .utf8)
+        let config: [String: Any] = ["version": 1, "commands": ["test": ["executable": "/bin/sh", "args": ["-c", "case \"$AI_ILLUMINATI_TEST_ONLY\" in \(test)) echo \(test);; *) echo full;; esac >> '\(tests)'; " + script]]]]
+        try! JSONSerialization.data(withJSONObject: config).write(to: URL(fileURLWithPath: main + "/.ai-illuminati.json"))
+        _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Test setup"]); _ = r.f.git(["push", "-q", "origin", "main"])
+        try? FileManager.default.removeItem(atPath: tests)
+    }
+    let broken = "echo '▶ testBroken'; grep -qs broken marked.txt && exit 1; echo '  testBroken: 0.1 s'; exit 0"
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Culprit")
+    func order(_ text: String) { var ask = OpenRooms.Ask(); ask.text = text; ask.place = .copy; try! r.rooms.order(ask, room: room, coordinator: r.f.room) }
+    // Three copies (ids first…first+2); the middle one (a) or the last one (b) breaks testBroken; the app's fix order after them fixes it.
+    func batch(_ first: Int, bad: Int) {
+        for id in first...first + 2 { r.orders[id] = { _, _, context, root in id == bad ? commit("marked.txt", "broken\n", context, root) : commit("f\(id).txt", "\(id)\n", context, root) } }
+        r.orders[first + 3] = { _, _, context, root in commit("marked.txt", "fixed\n", context, root) }
+        for id in first...first + 2 { order("Copy \(id)") }
+    }
+
+    // (a) The changed files name the culprit: one extra full test, the other two land with their own merge commits.
+    setUp(broken, map: "f1.txt\ttestOther\nmarked.txt\ttestBroken\nf3.txt\ttestOther\n")
+    batch(1, bad: 2)
+    r.wait(90) { merged(1) != nil && merged(3) != nil && merged(4) != nil && r.rooms.merging.isEmpty }
+    expect(inMain(merged(1)) && inMain(merged(3)) && merged(1) != merged(3) && file("f1.txt") && file("f3.txt"), "file match: #1 and #3 landed, each with its own merge commit")
+    expect(run(2)?.held?.contains("testBroken") == true && run(2)?.sentBack == true && merged(2) == merged(4) && merged(2) != merged(1),
+           "the culprit keeps its card with the failed test, and lands only with its fix: \(String(describing: run(2)?.held)) \(String(describing: run(2)?.review))")
+    expect(r.book.order(4)?.byApp == true && r.book.order(4)?.place == .of(2) && run(4)?.account == run(2)?.account && run(4)?.tier == run(2)?.tier
+           && r.prompts(4).first?.prompt.contains("testBroken") == true, "sent back to the same AI in its copy at its tier, with the test's name")
+    expect(ran() == ["full", "testBroken", "full", "full"], "batch test, rerun, one full test without #2, then #2's fix alone: \(ran())")
+    let a = [L("실패 testBroken · 재실행 중", "failed testBroken · rerunning"), L("testBroken 재실행도 실패 · 범인 찾는 중", "testBroken failed again · looking for the culprit"),
+             L("범인 추정 #2 (변경 파일 일치)", "culprit guess #2 (changed files match)"), L("#2 빼고 merge · 전체 테스트 1회: #1, #3", "merging without #2 · one full test: #1, #3")]
+    let after = lines().drop { $0 != a[0] }
+    expect(Array(after.prefix(4)) == a && after.dropFirst(4).first?.hasPrefix(L("묶음1 #2 빼고 main에 들어감", "batch 1 landed in main without #2")) == true
+           && after.contains(L("#2 카드로 남음 · 같은 AI에게 수정 주문 (testBroken)", "#2 keeps its card · sent back to its AI (testBroken)")), "the plan's lines for (a): \(lines())")
+    r.quiet()
+
+    // (b) No changed file is in the map (all match): halves on main find it, the half not run is inferred: 2 runs of the failed test.
+    setUp(broken, map: "# nothing listed\n")
+    batch(5, bad: 7)
+    r.wait(90) { merged(5) != nil && merged(6) != nil && merged(8) != nil && r.rooms.merging.isEmpty }
+    expect(inMain(merged(5)) && inMain(merged(6)) && run(7)?.held?.contains("testBroken") == true && merged(7) == merged(8) && r.book.order(8)?.place == .of(7),
+           "split: #5 and #6 landed, #7 keeps its card and was sent back")
+    expect(ran() == ["full", "testBroken", "testBroken", "testBroken", "full", "full"], "batch test, rerun, two halves (failed test only), one full test, the fix: \(ran())")
+    let b = lines().drop { $0 != L("범인 추정 #2 (변경 파일 일치)", "culprit guess #2 (changed files match)") }
+    expect(b.contains(L("변경 파일 일치 3개: #5, #6, #7 · 나눠서 테스트", "changed files match 3: #5, #6, #7 · splitting"))
+           && b.contains(L("#5만 넣고 testBroken 통과", "testBroken passed with only #5")) && b.contains(L("#6만 넣고 testBroken 통과", "testBroken passed with only #6"))
+           && b.contains(L("범인 #7 (나눠서 2회 실행)", "culprit #7 (split, 2 runs)")) && b.contains { $0.hasPrefix(L("묶음2 #7 빼고 main에 들어감", "batch 2 landed in main without #7")) },
+           "the plan's lines for (b): \(Array(b))")
+    r.quiet()
+
+    // (c) Flaky: the batch's test fails once, its rerun passes, all three land as one batch.
+    setUp("echo '▶ testFlaky'; if [ \"$AI_ILLUMINATI_TEST_ONLY\" != testFlaky ] && [ ! -e '\(flag)' ]; then touch '\(flag)'; exit 1; fi; echo '  testFlaky: 0.1 s'; exit 0", map: "# nothing listed\n", test: "testFlaky")
+    for id in 9...11 { r.orders[id] = { _, _, context, root in commit("f\(id).txt", "\(id)\n", context, root) } }
+    for id in 9...11 { order("Copy \(id)") }
+    r.wait(90) { [9, 10, 11].allSatisfy { merged($0) != nil } && r.rooms.merging.isEmpty }
+    expect([9, 10, 11].allSatisfy { inMain(merged($0)) && file("f\($0).txt") } && ran() == ["full", "testFlaky"] && r.book.orders.count == 11,
+           "flaky: rerun passed, all three landed, no hunt and no send-back: \(ran())")
+    expect(lines().suffix(3) == [L("실패 testFlaky · 재실행 중", "failed testFlaky · rerunning"), L("testFlaky 재실행 통과 · flaky로 기록", "testFlaky passed on rerun · noted flaky")]
+           + [lines().last ?? ""] && lines().last?.hasPrefix(L("묶음3 main에 들어감", "batch 3 landed in main")) == true, "the plan's lines for (c): \(lines().suffix(4))")
+    print("PASS: batch culprit (file match leaves only the broken copy out after one more full test, split finds it with two failed-test runs, the culprit keeps its card and goes back to its AI, a flaky failure lands everything)")
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.

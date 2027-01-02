@@ -141,12 +141,16 @@ final class CopyAutoMerge {
         let token = DebateCancellation(), split = "batch\(batch.id)-" + UUID().uuidString.prefix(8).lowercased()
         plan(store).update { $0.close(batch.id, branch: "sub/\(split)/1", now: Self.clock()) }
         let shown = jobs.map { job -> MergeProgress? in tokens[job.tree.path] = token; return begin(job.source, job.project, job.tree) }
-        runBatch(store, batch.id, jobs, split: split, token: token, shown: shown)
+        let labels = jobs.map { job -> String in
+            guard case .order(_, let id, _) = job.source else { return "?" }
+            return MergePlan.label(batch.chains.first { $0.contains(id) } ?? [id])
+        }
+        runBatch(store, batch.id, jobs, labels, split: split, token: token, shown: shown)
     }
-    private func runBatch(_ store: OrderStore, _ batch: Int, _ jobs: [Job], split: String, token: DebateCancellation, shown: [MergeProgress?]) {
+    private func runBatch(_ store: OrderStore, _ batch: Int, _ jobs: [Job], _ labels: [String], split: String, token: DebateCancellation, shown: [MergeProgress?]) {
         if token.isCancelled { return jobs.forEach { end($0.tree.path) } }
         if host?.updateInstalling() == true {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.installingWait) { [weak self] in self?.runBatch(store, batch, jobs, split: split, token: token, shown: shown) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.installingWait) { [weak self] in self?.runBatch(store, batch, jobs, labels, split: split, token: token, shown: shown) }
             return
         }
         let paths = jobs.map(\.tree.path)
@@ -154,26 +158,38 @@ final class CopyAutoMerge {
             if case .test(let event) = update { shown.forEach { $0?.feed(event) }; return }
             DispatchQueue.main.async { for path in paths { self?.rooms?.report(path, update) } }
         }
+        // Each step of a failure goes into the plan as it happens (the main queue keeps their order, finishBatch comes after).
+        let note: (String) -> Void = { [weak self] text in
+            DispatchQueue.main.async { guard let self, !token.isCancelled else { return }; self.plan(store).update { $0.add(text, now: Self.clock()) } }
+        }
         queue.async { [weak self] in
-            let run = token.isCancelled ? BatchRun() : Self.batchSteps(jobs, split: split, token: token, report: report)
-            DispatchQueue.main.async { self?.finishBatch(store, batch, jobs, run, token: token) }
+            let run = token.isCancelled ? BatchRun() : Self.batchSteps(jobs, split: split, labels: labels, token: token, report: report, note: note)
+            DispatchQueue.main.async { self?.finishBatch(store, batch, jobs, labels, run, token: token) }
         }
     }
 
-    // What a batch's test did, by job index: `members` merged into the temporary copy (their merge commit there, which
-    // Undo takes back alone once it is in main), `alone` conflicted with those before it and go in line by themselves after,
-    // `held` cannot go (their card's reason). `outcome`: the temporary copy's own steps.
+    // What a batch's test did, by job index: `tested` merged into its temporary copy, `members` into the copy that was tested
+    // last (their merge commit there, which Undo takes back alone once it is in main), `alone` conflicted with those before it
+    // and go in line by themselves after, `held` cannot go (their card's reason). `outcome`: the last tested copy's own steps.
+    // A failure that its rerun confirmed names `failed` and, when found, the `culprit`, left out of `members`.
     struct BatchRun: Equatable {
+        enum Found: Equatable { case files, split }
         var outcome = Outcome.nothing
         var members: [Int: String] = [:], alone: [Int] = [], held: [Int: String] = [:]
+        var tested: [Int] = [], failed: [String] = [], culprit: Int?, found: Found?
     }
 
     // Off the main thread. A temporary copy from the latest main (`split`, n 1), each copy merged into it in order, then the
     // same steps as one copy (steps: main again, the full test once, the failed tests' rerun, the merge into main onto the
-    // HEAD it tested). Anything but merged removes the temporary copy; merged, it goes with the tidy after the push.
-    static func batchSteps(_ jobs: [Job], split: String, token: DebateCancellation? = nil, report: ((MergeProgress.Update) -> Void)? = nil) -> BatchRun {
+    // HEAD it tested). Tests that fail again on their rerun: the copy that broke them (culprit) is left out and the others are
+    // tested once more without it (test-flow plan, principle 5). Anything but merged removes the temporary copies; merged,
+    // the landed one goes with the tidy after the push. `labels`: each job's chain in the plan's lines (`note`).
+    static func batchSteps(_ jobs: [Job], split: String, labels: [String] = [], token: DebateCancellation? = nil,
+                           report: ((MergeProgress.Update) -> Void)? = nil, note: ((String) -> Void)? = nil) -> BatchRun {
         var run = BatchRun()
         guard let project = jobs.first?.project else { return run }
+        func label(_ i: Int) -> String { i < labels.count ? labels[i] : "#\(i + 1)" }
+        func names(_ some: [Int]) -> String { some.map(label).joined(separator: ", ") }
         report?(.phase(.checking))
         if let why = SubWork.untestable(project) { for i in jobs.indices { run.held[i] = why }; return run }
         var take: [Int] = []
@@ -185,45 +201,125 @@ final class CopyAutoMerge {
             } catch { run.held[i] = error.localizedDescription }
         }
         if take.isEmpty { return run }
-        let temp: SubWork.Tree
-        do { temp = try SubWork.create(project, split: split, n: 1, allowDirty: true, token: token) }
-        catch { for i in take { run.held[i] = error.localizedDescription }; return run }
-        func git(_ args: [String]) throws -> String { try ProjectProcess.git(["-c", "core.quotePath=false"] + args, root: temp.path, token: token, timeout: 300) }
+        // A new temporary copy (number n of `split`) from the latest main with the copies `some` merged in, in order: their merge
+        // commits, or the copies that conflicted (`conflicted`) / could not be merged for another reason (`broken`).
+        func copy(_ n: Int, _ some: [Int]) throws -> (tree: SubWork.Tree, merged: [Int: String], conflicted: [Int], broken: [Int: String]) {
+            let temp = try SubWork.create(project, split: split, n: n, allowDirty: true, token: token)
+            func git(_ args: [String]) throws -> String { try ProjectProcess.git(["-c", "core.quotePath=false"] + args, root: temp.path, token: token, timeout: 300) }
+            var merged: [Int: String] = [:], conflicted: [Int] = [], broken: [Int: String] = [:]
+            for i in some {
+                let branch = jobs[i].tree.branch
+                do {
+                    _ = try git(["merge", "--no-ff", "--no-edit", "-m", "Merge \(branch) into \(temp.branch)", "refs/heads/" + branch])
+                    merged[i] = try git(["rev-parse", "HEAD"])
+                } catch {
+                    let conflicts = (try? git(["diff", "--name-only", "--diff-filter=U"])) ?? ""
+                    _ = try? git(["merge", "--abort"])
+                    if conflicts.isEmpty { broken[i] = error.localizedDescription } else { conflicted.append(i) }
+                }
+            }
+            return (temp, merged, conflicted, broken)
+        }
+        func test(_ temp: SubWork.Tree, _ members: [Int: String], failed: inout [String]) -> Outcome {
+            guard let lead = members.keys.min() else { return .nothing }
+            let outcome = steps(Job(source: jobs[lead].source, project: project, tree: temp, owned: [], retried: true), token: token, report: report, note: note, failed: &failed)
+            if case .merged = outcome {} else { _ = try? SubWork.discard(project, temp) }
+            return outcome
+        }
         report?(.phase(.takingMain))
-        for i in take {
-            let branch = jobs[i].tree.branch
-            do {
-                _ = try git(["merge", "--no-ff", "--no-edit", "-m", "Merge \(branch) into \(temp.branch)", "refs/heads/" + branch])
-                run.members[i] = try git(["rev-parse", "HEAD"])
-            } catch {
-                let conflicts = (try? git(["diff", "--name-only", "--diff-filter=U"])) ?? ""
-                _ = try? git(["merge", "--abort"])
-                if conflicts.isEmpty { run.held[i] = error.localizedDescription } else { run.alone.append(i) }
+        let first: (tree: SubWork.Tree, merged: [Int: String], conflicted: [Int], broken: [Int: String])
+        do { first = try copy(1, take) } catch { for i in take { run.held[i] = error.localizedDescription }; return run }
+        (run.members, run.alone, run.tested) = (first.merged, first.conflicted, first.merged.keys.sorted())
+        run.held.merge(first.broken) { a, _ in a }
+        if run.members.isEmpty { _ = try? SubWork.discard(project, first.tree); return run }
+        var failed: [String] = []
+        run.outcome = test(first.tree, run.members, failed: &failed)
+        guard case .held = run.outcome, !failed.isEmpty, run.tested.count > 1, token?.isCancelled != true else { return run }
+        run.failed = failed
+        let list = failed.joined(separator: ", ")
+        note?(L("\(list) 재실행도 실패 · 범인 찾는 중", "\(list) failed again · looking for the culprit"))
+
+        // The guess: the copies whose changed files need a failed test (tools/test_map.txt); exactly one is the culprit.
+        let matching = run.tested.filter { i in
+            guard let files = try? SubWork.outside(project, jobs[i].tree, owned: []) else { return true }
+            return affected(files, root: project.root).map { !$0.isDisjoint(with: failed) } ?? true
+        }
+        var n = 1, culprit: Int?
+        if matching.count == 1 {
+            culprit = matching[0]; run.found = .files
+            note?(L("범인 추정 \(label(matching[0])) (변경 파일 일치)", "culprit guess \(label(matching[0])) (changed files match)"))
+        } else {
+            // None or several: halves (of those that match, when several do) on the latest main, only the failed tests each time,
+            // until one copy is left. The half not run is known from the one that was: at most 2 runs for 4 copies.
+            note?(matching.isEmpty ? L("변경 파일이 일치하는 사본 없음 · 나눠서 테스트", "no copy's changed files match · splitting")
+                                   : L("변경 파일 일치 \(matching.count)개: \(names(matching)) · 나눠서 테스트", "changed files match \(matching.count): \(names(matching)) · splitting"))
+            var pool = matching.isEmpty ? run.tested : matching, runs = 0
+            while pool.count > 1, token?.isCancelled != true {
+                let half = Array(pool.prefix(pool.count / 2))
+                n += 1; runs += 1
+                guard let probe = try? copy(n, half) else { break }
+                defer { _ = try? SubWork.discard(project, probe.tree) }
+                guard probe.merged.count == half.count,
+                      let again = runOnly(failed, project, probe.tree, token: token, report: report, stage: L("범인 찾기: \(names(half))", "Finding the culprit: \(names(half))"), timeout: rerunTimeout) else { break }
+                note?(again.ok ? L("\(names(half))만 넣고 \(list) 통과", "\(list) passed with only \(names(half))") : L("\(names(half))만 넣고 \(list) 실패", "\(list) failed with only \(names(half))"))
+                pool = again.ok ? Array(pool.dropFirst(half.count)) : half
+            }
+            if pool.count == 1, token?.isCancelled != true {
+                culprit = pool[0]; run.found = .split
+                note?(L("범인 \(label(pool[0])) (나눠서 \(runs)회 실행)", "culprit \(label(pool[0])) (split, \(runs) runs)"))
             }
         }
-        if !run.members.isEmpty, let lead = run.members.keys.min() {
-            run.outcome = steps(Job(source: jobs[lead].source, project: project, tree: temp, owned: [], retried: true), token: token, report: report)
+        guard let culprit, token?.isCancelled != true else {
+            note?(L("범인을 찾지 못함 · 모두 카드로 남음", "culprit not found · every copy keeps its card"))
+            return run
         }
-        if case .merged = run.outcome {} else { _ = try? SubWork.discard(project, temp) }
+        run.culprit = culprit
+
+        // The rest without it: a new copy of the latest main, one full test; failing again stops there (no second hunt).
+        let rest = run.tested.filter { $0 != culprit }
+        note?(L("\(label(culprit)) 빼고 merge · 전체 테스트 1회: \(names(rest))", "merging without \(label(culprit)) · one full test: \(names(rest))"))
+        report?(.phase(.takingMain))
+        let second: (tree: SubWork.Tree, merged: [Int: String], conflicted: [Int], broken: [Int: String])
+        do { second = try copy(n + 1, rest) } catch { run.outcome = .held(error.localizedDescription); return run }
+        guard second.merged.count == rest.count else {
+            _ = try? SubWork.discard(project, second.tree)
+            run.outcome = .held(L("범인을 뺀 나머지를 다시 합치지 못했어요.", "The rest could not be merged again without the culprit.")); return run
+        }
+        var again: [String] = []
+        run.members = second.merged
+        run.outcome = test(second.tree, second.merged, failed: &again)
         return run
     }
 
-    private func finishBatch(_ store: OrderStore, _ batch: Int, _ jobs: [Job], _ run: BatchRun, token: DebateCancellation) {
+    private func finishBatch(_ store: OrderStore, _ batch: Int, _ jobs: [Job], _ labels: [String], _ run: BatchRun, token: DebateCancellation) {
         let landed: Bool = { if case .merged = run.outcome { return true }; return false }()
         for (i, job) in jobs.enumerated() {
-            rooms?.report(job.tree.path, .phase(run.held[i] != nil || (run.members[i] != nil && !landed) ? .held : .done))
+            let kept = run.held[i] != nil || i == run.culprit || (run.tested.contains(i) && !landed)
+            rooms?.report(job.tree.path, .phase(kept ? .held : .done))
             end(job.tree.path)
         }
         if token.isCancelled { return }   // the app is quitting: the cut test is no result (restarted marks the batch)
         let plans = plan(store), now = Self.clock(), name = MergePlan.name(batch)
+        let culprit = run.culprit.map { $0 < labels.count ? labels[$0] : "#\($0 + 1)" }
         switch run.outcome {
         case .merged(let sha):
             for (i, member) in run.members { record(jobs[i].source, tree: jobs[i].tree, .autoMerged(member)) }
-            plans.update { $0.settle(batch, merged: true, now: now, L("\(name) main에 들어감 (\(sha.prefix(7)))", "\(name) landed in main (\(sha.prefix(7)))")) }
+            guard let c = run.culprit, let culprit else {
+                plans.update { $0.settle(batch, merged: true, now: now, L("\(name) main에 들어감 (\(sha.prefix(7)))", "\(name) landed in main (\(sha.prefix(7)))")) }
+                break
+            }
+            plans.update { $0.settle(batch, merged: true, now: now, L("\(name) \(culprit) 빼고 main에 들어감 (\(sha.prefix(7)))", "\(name) landed in main without \(culprit) (\(sha.prefix(7)))")) }
+            // The culprit keeps its card with the failed tests and goes back to its AI, as a conflict does.
+            let list = run.failed.joined(separator: ", ")
+            hold(jobs[c].source, (run.found == .files ? L("함께 테스트한 묶음에서 이 사본의 변경 파일이 실패한 테스트와 맞아 빠졌어요: ", "Left out of the batch it was tested in: its changed files match the failed tests: ")
+                                                     : L("함께 테스트한 묶음을 나눠 테스트해 보니 이 사본이 테스트를 깨뜨려 빠졌어요: ", "Left out of the batch it was tested in: testing the batch in halves found this copy breaks the tests: ")) + list)
+            let sent = sendBack(jobs[c], Self.testAsk(run.failed))
+            plans.update { $0.add(sent ? L("\(culprit) 카드로 남음 · 같은 AI에게 수정 주문 (\(list))", "\(culprit) keeps its card · sent back to its AI (\(list))")
+                                       : L("\(culprit) 카드로 남음 (\(list))", "\(culprit) keeps its card (\(list))"), now: now) }
         case .held(let why):
-            // Finding the one copy that broke it is step 4c: for now every copy tested keeps its card.
-            for i in run.members.keys { hold(jobs[i].source, L("함께 테스트한 묶음이 멈췄어요: ", "The batch it was tested in stopped: ") + why) }
-            plans.update { $0.settle(batch, merged: false, now: now, L("\(name) 실패 · 아무것도 들어가지 않음", "\(name) failed · nothing landed")) }
+            for i in run.tested { hold(jobs[i].source, L("함께 테스트한 묶음이 멈췄어요: ", "The batch it was tested in stopped: ") + why) }
+            plans.update { $0.settle(batch, merged: false, now: now, culprit.map { L("\(name) \($0) 빼고도 실패 · 모두 카드로 남음 (범인 다시 찾지 않음)", "\(name) failed without \($0) too · every copy keeps its card (no second hunt)") }
+                                     ?? L("\(name) 실패 · 아무것도 들어가지 않음", "\(name) failed · nothing landed")) }
         case .nothing, .sendBack:
             let some = !run.alone.isEmpty || !run.held.isEmpty
             plans.update { $0.settle(batch, merged: !some, now: now, some ? L("\(name) 실패 · 아무것도 들어가지 않음", "\(name) failed · nothing landed") : Self.nothingNew(name)) }
@@ -235,6 +331,37 @@ final class CopyAutoMerge {
         }
         for (i, job) in jobs.enumerated() where !run.alone.contains(i) { tell(job.source) }
         advance(store)
+    }
+
+    // The tests a copy's changed files need, as tools/affected_tests.py picks them from main's tools/test_map.txt; nil: all, or
+    // not known. The script itself when main has it (only its `test`, `contract` and `stage` lines count); else the map's own
+    // lines (a module's .swift files under its folder's line, any other path by its own; a path not listed: all).
+    static func affected(_ files: [String], root: String) -> Set<String>? {
+        if files.isEmpty { return [] }
+        if FileManager.default.fileExists(atPath: root + "/tools/affected_tests.py") {
+            guard let reply = try? ProjectProcess.run("/usr/bin/python3", ["-B", "tools/affected_tests.py", "pick"] + files, cwd: root, guarded: true),
+                  reply.status == 0 else { return nil }
+            var tests = Set<String>()
+            for line in reply.output.split(separator: "\n") {
+                let words = line.split(separator: " ")
+                guard words.count == 2, ["test", "contract", "stage"].contains(String(words[0])) else { return nil }   // ALL, or not the script's lines
+                tests.insert(String(words[1]))
+            }
+            return tests
+        }
+        guard let map = try? String(contentsOfFile: root + "/tools/test_map.txt", encoding: .utf8) else { return nil }
+        var lines: [String: [String]] = [:]
+        for line in map.split(separator: "\n") where !line.hasPrefix("#") {
+            let parts = line.split(separator: "\t", maxSplits: 1)
+            if parts.count == 2 { lines[String(parts[0])] = parts[1].split(separator: " ").map(String.init) }
+        }
+        var tests = Set<String>()
+        for file in files {
+            let module = file.hasSuffix(".swift") ? file.range(of: "^app/modules/[A-Za-z0-9_]+/", options: .regularExpression).map { String(file[$0]) } : nil
+            guard let names = lines[module ?? file], let head = names.first, head != "ALL" else { return nil }
+            tests.formUnion(names)
+        }
+        return tests
     }
 
     // A sub-room reported and its turn ended.
@@ -281,6 +408,12 @@ final class CopyAutoMerge {
     // Off the main thread. Main moved during the test: back to taking main in, once. `report`: each phase as it starts and the
     // test's lines (MergeProgress).
     static func steps(_ job: Job, token: DebateCancellation? = nil, report: ((MergeProgress.Update) -> Void)? = nil) -> Outcome {
+        var failed: [String] = []
+        return steps(job, token: token, report: report, note: nil, failed: &failed)
+    }
+    // `failed`: the tests that failed again on their rerun (a batch looks for the copy that broke them); `note`: the plan's lines.
+    private static func steps(_ job: Job, token: DebateCancellation?, report: ((MergeProgress.Update) -> Void)?, note: ((String) -> Void)?,
+                              failed: inout [String]) -> Outcome {
         let project = job.project, tree = job.tree
         do {
             for _ in 0..<2 {
@@ -308,10 +441,14 @@ final class CopyAutoMerge {
                 case .failed(let tail):
                     // Only when the output names the failed tests; else (or a rerun that fails) as before: the card / sent back.
                     guard let names = trace.failed, !names.isEmpty else { return .held(L("테스트가 실패했어요.", "The test failed.") + "\n" + tail) }
+                    let list = names.joined(separator: ", ")
+                    note?(L("실패 \(list) · 재실행 중", "failed \(list) · rerunning"))
                     guard let again = runOnly(names, project, tree, token: token, report: report, stage: L("실패한 테스트 다시 실행", "Rerunning failed tests"), timeout: rerunTimeout), again.ok else {
+                        failed = names
                         return .held(L("테스트가 실패했어요. 실패한 테스트만 다시 실행해도 실패했어요: ", "The test failed, and failed again when only the failed tests were rerun: ") + names.joined(separator: ", ") + "\n" + tail)
                     }
                     for name in names { flakyRecorder(tree.path, name, "passed on automatic rerun") }
+                    note?(L("\(list) 재실행 통과 · flaky로 기록", "\(list) passed on rerun · noted flaky"))
                     // The failure stopped the run: tests that never finished passing in it never ran (or not to the end). One more run for them.
                     if let why = unfinished(names, trace, project, tree, token: token, report: report) { return .held(why) }
                 case .passed: break
@@ -449,7 +586,7 @@ final class CopyAutoMerge {
         case .merged(let sha): record(job.source, tree: job.tree, .autoMerged(sha))
         case .held(let why): hold(job.source, why)
         case .sendBack(let conflicts):
-            if sendBack(job, conflicts) { return }   // the fix's end tries again, and is told then
+            if sendBack(job, Self.conflictAsk(conflicts), conflicts: conflicts) { return }   // the fix's end tries again, and is told then
             shown?.set(.held)   // it could not be sent: the card says held, not "sent back"
             hold(job.source, L("충돌 파일: ", "Conflicting files: ") + conflicts.joined(separator: ", "))
         case .nothing: break
@@ -483,14 +620,23 @@ final class CopyAutoMerge {
         }
     }
 
-    // Conflicts: the copy's AI resolves them in its copy (a sub-room as delegate_resync, an order as a new order in the
-    // same copy, given by the app) and its end tries again. false: it could not be sent.
-    private func sendBack(_ job: Job, _ conflicts: [String]) -> Bool {
-        guard let host, let rooms else { return false }
-        let ask = L("[AI Illuminati] 최신 main을 사본에 넣었더니 충돌이 났어요: ", "[AI Illuminati] Merging the latest main into your copy left conflicts in: ")
+    static func conflictAsk(_ conflicts: [String]) -> String {
+        L("[AI Illuminati] 최신 main을 사본에 넣었더니 충돌이 났어요: ", "[AI Illuminati] Merging the latest main into your copy left conflicts in: ")
             + conflicts.joined(separator: ", ")
             + L(". 충돌을 풀고 git_commit으로 커밋해 주세요. 앱이 테스트한 뒤 다시 자동으로 합쳐요. main에 직접 합치지 마세요.",
                 ". Resolve them and commit with git_commit. The app tests the copy and merges it again by itself; do not merge into main yourself.")
+    }
+    // A batch's culprit (batchSteps): the tests its copy broke, rerun alone.
+    static func testAsk(_ failed: [String]) -> String {
+        L("[AI Illuminati] 다른 사본들과 함께 테스트했더니 이 사본의 변경 때문에 테스트가 실패했어요 (다시 실행해도 실패): ", "[AI Illuminati] Tested together with other copies, your copy's changes make these tests fail (also when rerun): ")
+            + failed.joined(separator: ", ")
+            + L(". AI_ILLUMINATI_TEST_ONLY로 그 테스트를 돌려 고치고 git_commit으로 커밋해 주세요. 앱이 테스트한 뒤 다시 자동으로 합쳐요. main에 직접 합치지 마세요.",
+                ". Run them with AI_ILLUMINATI_TEST_ONLY, fix them and commit with git_commit. The app tests the copy and merges it again by itself; do not merge into main yourself.")
+    }
+    // Conflicts (and a batch's culprit, its failed tests): the copy's AI resolves them in its copy (a sub-room as delegate_resync, an order as a new order in the
+    // same copy, given by the app) and its end tries again. false: it could not be sent.
+    private func sendBack(_ job: Job, _ ask: String, conflicts: [String] = []) -> Bool {
+        guard let host, let rooms else { return false }
         switch job.source {
         case .part(let link):
             guard let split = SplitStore.shared.split(link.room, link.split), let part = split.parts.first(where: { $0.n == link.n }),

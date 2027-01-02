@@ -1,7 +1,7 @@
 import Foundation
 import AIAccounts
 import AIRuntime
-@_spi(Coordinator) import AIWorkspace
+import AIWorkspace
 import AIProjects
 import AIIntegrations
 import AIMacControl
@@ -17,8 +17,7 @@ extension RunConditions {
         var run = RunConditions()
         // Outside servers go through the app's gateway and its rules, never through Codex's own config (CodexMCP).
         if account.provider == .codex { run.prefix = CodexMCP.off(account) }
-        let coordinatorOnly = workspace?.binding.coordinatorOnly == true
-        let screenScope = (screen || answer != nil) && MacControl.enabled(account) && (workspace?.binding.origin ?? .member) == .member && !coordinatorOnly ? UUID() : nil
+        let screenScope = (screen || answer != nil) && MacControl.enabled(account) && (workspace?.binding.origin ?? .member) == .member ? UUID() : nil
         if let scope = screenScope {
             // The Mac control session lives as long as the grant: its cards go to the answer's chat, Esc stops that answer.
             let name = account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
@@ -95,7 +94,7 @@ extension RunConditions {
             }
         }
         if !knowledgeSandbox.isEmpty { run.wrapper = (run.wrapper ?? []) + knowledgeSandbox }
-        if account.isLocal, workspace.binding.origin != .consulted, !coordinatorOnly {
+        if account.isLocal, workspace.binding.origin != .consulted {
             var context = ToolContext(room: workspace.room, roots: workspace.binding.roots,
                                       projectRun: workspace.binding.projectRunID, projectGeneration: workspace.binding.projectGeneration, asker: account,
                                       turn: MemoryLink.shared.newestTurn(workspace.room), origin: workspace.binding.origin ?? .member)
@@ -129,11 +128,7 @@ extension RunConditions {
                 // A small model (about 4B) only looks: reading and finding files and the web, no writing, terminal, test or the
                 // app's other tools (memory, TODOs, other AIs), whatever its switches say (the user's call on 2026-12-03).
                 let small = size == .small
-                let writes = !small && !coordinatorOnly && answering.writes && workspace.binding.roots.contains { plain($0.path) == plain(folder) && $0.writable == true }
-                if coordinatorOnly {
-                    return LocalHands.Tools(folder: folder, others: [], writes: false,
-                                            call: { bridge.call($0, $1) }, offered: bridge.offered, listed: small ? [] : bridge.listed, close: bridge.close)
-                }
+                let writes = !small && answering.writes && workspace.binding.roots.contains { plain($0.path) == plain(folder) && $0.writable == true }
                 let extra = LocalToolsApp(account: account, room: workspace.room, roots: roots, folder: folder,
                                           shell: small ? nil : answering.localShell, cancellation: cancellation)
                 let offered = (bridge.offered + extra.offered).filter { !small || LocalToolsApp.looking.contains($0) }

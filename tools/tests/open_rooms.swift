@@ -10,6 +10,36 @@ import AIWorkspace
 
 // Blank rooms (docs/OPEN_ROOM_PLAN.md): the coordinator only orders, agents do exactly their order in rooms they share.
 
+func testFreshCoordinatorSkill() {
+    let fm = FileManager.default
+    expect(!fm.fileExists(atPath: AccountStore.supportDir), "start without Application Support data")
+    let path = "skills/coordinator/SKILL.md"
+    let source = try! Data(contentsOf: URL(fileURLWithPath: "app/resources/" + path))
+    let bundled = try! Data(contentsOf: WorkspaceInvocation.resources.appendingPathComponent(path))
+    expect(bundled == source && Data(embeddedCoordinatorSkill.utf8) == source, "bundled and compiled skills match SKILL.md byte for byte")
+    let skill = SkillDocument.parse(embeddedCoordinatorSkill)!
+    let files = AccountStore.supportDir + "/chats/lead.work/files"
+    let brief = OpenRoomBrief.coordinator(.init(), files: files)
+    expect(skill.name == "coordinator" && !skill.body.isEmpty && brief.components(separatedBy: skill.body).count == 2,
+           "the complete coordinator skill appears exactly once on a fresh install")
+    expect(!fm.fileExists(atPath: AccountStore.supportDir), "the default skill needs no user files")
+
+    let resources = URL(fileURLWithPath: AccountStore.home).appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: resources) }
+    let file = resources.appendingPathComponent(path)
+    func prompt() -> String { OpenRoomBrief.coordinator(.init(), files: files, resources: resources) }
+    expect(prompt() == brief, "missing skill uses the entire compiled fallback")
+    try! fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    for bad in [Data(), Data([0xff, 0xfe, 0xff]), Data("---\nname: coordinator\ndescription: Empty\n---\n".utf8)] {
+        try! bad.write(to: file)
+        expect(prompt() == brief, "empty or unreadable skill keeps every rule")
+    }
+    let update = "\n- [L99] Updated bundle rule."
+    try! (embeddedCoordinatorSkill + update).write(to: file, atomically: true, encoding: .utf8)
+    expect(prompt() == brief + "\n" + update, "a new app's bundled rules take priority over the fallback")
+    print("PASS: fresh coordinator skill, updated bundle and compiled fallback")
+}
+
 private func testReplyRecords() {
     let room = UUID(), second = ChatTurn.Entry(round: 1, speaker: "Two", text: "Only **this** part", failed: false)
     var first = ChatTurn(question: "Search?", final: "one", finalBy: "One", mode: 0, moreAnswers: [second], answeredAt: Date())
@@ -121,6 +151,30 @@ func testOrderDockRows() {
     let keys = Set(((try! JSONSerialization.jsonObject(with: JSONEncoder().encode(p2))) as! [String: Any]).keys)
     expect(keys == ["id", "room", "roomTitle", "title", "state", "who", "tool", "minutes", "after", "prompt"], "JSON keys: \(keys.sorted())")
     expect(String(data: try! JSONEncoder().encode(c), encoding: .utf8)!.contains("\"state\":\"waiting\""), "state as a word")
+
+    // Finished orders in an active batch or unread by the coordinator appear on the dock card immediately with their result.
+    let batch = UUID()
+    var doneRun = RoomOrder.Run(); doneRun.name = "Lead"; doneRun.state = .done; doneRun.post = 1
+    var failRun = RoomOrder.Run(); failRun.name = "Reviewer"; failRun.state = .failed; failRun.error = "Build failed"
+    var finished = RoomOrder(id: 50, room: r9, coordinator: coordinator, text: "Check logs", slots: [], state: .done, runs: [doneRun], batch: batch, told: false)
+    var sibling = RoomOrder(id: 51, room: r14, coordinator: coordinator, text: "Run tests", slots: [], state: .running, runs: [other], batch: batch, told: false)
+    var failed = RoomOrder(id: 52, room: r9, coordinator: coordinator, text: "Build app", slots: [], state: .failed, runs: [failRun], batch: UUID(), told: false)
+    let roomsMap: [UUID: OrderDockRows.Room] = [r9: .init(number: 9, title: "Diff panel"), r14: .init(number: 14, title: "Orders dock")]
+    let previews: (RoomOrder) -> String = { o in
+        OrderDockRows.resultPreview(o, posts: [RoomPost(id: 1, kind: .answer, by: "Lead", text: "Found root cause\nin parser", order: 50)])
+    }
+    let endedNow = OrderDockRows.ended([orders[2], finished, sibling, failed], rooms: roomsMap, preview: previews)
+    expect(endedNow.map(\.id) == [50, 52] && endedNow[0].result == "Found root cause in parser" && endedNow[1].result == "Build failed"
+           && endedNow[1].state == .failed, "active-batch and unread finished orders show their results immediately on the card: \(endedNow)")
+    let openOne = OrderDockRows.rows([finished, sibling], rooms: roomsMap, seats: [:], now: now)
+    expect(OrderDockRows.summary(openOne, ended: endedNow) == L("지시 1 · 실행 1 · 대기 0 · 완료 1 · 실패 1", "Orders 1 · running 1 · waiting 0 · done 1 · failed 1"),
+           "card summary includes ended results: \(OrderDockRows.summary(openOne, ended: endedNow))")
+    finished.told = true
+    expect(OrderDockRows.ended([finished, sibling], rooms: roomsMap, preview: previews).map(\.id) == [50],
+           "a told order stays on the card while a sibling in the same batch is still running")
+    sibling.state = .done; sibling.told = true
+    expect(OrderDockRows.ended([finished, sibling], rooms: roomsMap, preview: previews).isEmpty,
+           "once the batch is all done and read, the card clears")
 }
 
 // Short waits and the fake AIs (blank rooms are always on): what each agent does by its order's number, what the coordinator does by its turn.
@@ -131,7 +185,8 @@ final class RoomsFixture {
     private var agentPrompts: [(order: Int, account: String, prompt: String)] = []
     var orders: [Int: (Account, String, ToolContext, URL) -> String] = [:]
     var lead: ((String) -> String)?
-    var leadPrompts: [String] = [], tools: [String: Set<String>] = [:], reviews = 0, leadReadOnly = true
+    var leadPrompts: [String] = [], tools: [String: Set<String>] = [:], reviews = 0, leadHasProjectTools = false
+    var leadGitTools: Set<String> = [], leadDelegateTools: Set<String> = []
     var agentError: ((Int, Account, String) -> String?)?
     var leadError: String?   // the coordinator's turns fail with it
     private let saved = (OpenRooms.gatherDelay, OpenRooms.retryDelay)
@@ -153,7 +208,12 @@ final class RoomsFixture {
                 return .success(act?(account, prompt, context, URL(fileURLWithPath: binding.project?.root ?? "/")) ?? "done \(run.order) by \(account.name)")
             }
             guard prompt.contains("[Project coordinator]") else { return .success("ok") }
-            if binding.project != nil || binding.projectRunID != nil || binding.level != .view { self.leadReadOnly = false }
+            if binding.project != nil && binding.projectRunID != nil && binding.level == .execute {
+                self.leadHasProjectTools = true
+                let ctx = ToolContext(room: self.f.room, roots: binding.roots, projectRun: binding.projectRunID, projectGeneration: binding.projectGeneration, asker: account)
+                self.leadGitTools.formUnion(GitLink.shared.tools(context: ctx).compactMap { $0["name"] as? String })
+                self.leadDelegateTools.formUnion(DelegateLink.shared.tools(context: ctx).compactMap { $0["name"] as? String })
+            }
             self.lock.lock(); self.leadPrompts.append(prompt); let error = self.leadError; self.lock.unlock()
             if let error { return .failure(.failed(error)) }
             return .success(self.lead?(prompt) ?? "ok")
@@ -176,7 +236,7 @@ func testOpenRoomRound() {
     let r = RoomsFixture("rooms-round")
     defer { r.done() }
     let head = r.f.git(["rev-parse", "HEAD"])
-    var seen = Set<String>(), seatTools = Set<String>(), gitTools = Set<String>(), replies: [String] = [], turn = 0
+    var seen = Set<String>(), seatTools = Set<String>(), gitTools = Set<String>(), orderToolDesc = "", replies: [String] = [], turn = 0
     r.orders[1] = { _, _, context, root in
         seatTools = Set(OpenRoomTools.shared.tools(context: context).compactMap { $0["name"] as? String })
         gitTools = Set(GitLink.shared.tools(context: context).compactMap { $0["name"] as? String })
@@ -186,7 +246,9 @@ func testOpenRoomRound() {
     r.orders[2] = { _, _, _, _ in "Looks right." }
     r.lead = { prompt in
         turn += 1
-        seen.formUnion(OpenRoomTools.shared.tools(context: r.f.context()).compactMap { $0["name"] as? String })
+        let leadList = OpenRoomTools.shared.tools(context: r.f.context())
+        seen.formUnion(leadList.compactMap { $0["name"] as? String })
+        if let desc = leadList.first(where: { $0["name"] as? String == "order" })?["description"] as? String { orderToolDesc = desc }
         if turn == 1 { replies.append(coordinatorText(r.call("order", ["new_room": "Edit", "text": "Edit a.txt only.", "to": ["Lead"]]))); return "Ordered." }
         if turn == 2 { replies.append(coordinatorText(r.call("order", ["room": "R1", "text": "Check order 1.", "except": ["Lead"]]))); return "Checking." }
         return "a.txt is edited and checked."
@@ -200,11 +262,17 @@ func testOpenRoomRound() {
     expect(rows.contains { $0["wake"] as? String == L("✓ #1 끝남", "✓ #1 done") }
            && rows.last?["quotes"] != nil && rows.last?["answer"] != nil, "phone gets wake, quote and answer reference")
     expect(seen == OpenRoomTools.lead, "the coordinator's tools: \(seen)")
+    expect(orderToolDesc.contains("as each order ends") && !orderToolDesc.contains("once when all orders of this answer have ended"),
+           "order tool description reflects per-order wake: \(orderToolDesc)")
     expect(CoordinatorLink.shared.tools(context: r.f.context()).isEmpty, "the old ledger's tools are off")
-    expect(r.leadReadOnly, "the coordinator only reads")
+    expect(r.leadHasProjectTools && ["git_status", "git_diff", "git_commit", "project_run"].allSatisfy(r.leadGitTools.contains)
+           && r.leadDelegateTools.isEmpty,
+           "the coordinator gets full project/Git tools without legacy delegate_plan: git=\(r.leadGitTools), delegate=\(r.leadDelegateTools)")
     expect(turn == 3 && r.ended(1, 2), "one wake for each batch, none more: \(turn) turns, \(replies)")
     expect(r.leadPrompts.count == 3 && r.leadPrompts[1].contains("Edited a.txt.") && r.leadPrompts[2].contains("Looks right."), "it reads the answers in its next turn")
     let brief = r.leadPrompts.first ?? ""
+    let skill = SkillDocument.parse(embeddedCoordinatorSkill)!
+    expect(r.leadPrompts.allSatisfy { $0.contains(skill.body) }, "every coordinator turn includes the complete skill")
     let destination = "Coordinator chat files: " + ChatFolders.folder(r.f.room).path
     expect(r.leadPrompts.allSatisfy { $0.contains(destination) } && (r.prompts(1) + r.prompts(2)).allSatisfy { $0.prompt.contains(destination) },
            "the coordinator and both agents get the coordinator's absolute destination without it in the order")
@@ -469,14 +537,28 @@ private func orderTierChecks() {
     let claude = Account(id: "t-claude", provider: .claude, name: "Claude")
     let codex = Account(id: "t-gpt", provider: .codex, name: "ChatGPT")
     let gemini = Account(id: "t-gem", provider: .gemini, name: "Gemini")
-    expect(table[.codex, .highest] == OrderChoice("gpt-6.3-astra", "ultra") && table[.claude, .highest] == OrderChoice("fable", "max"), "T4 defaults")
-    expect(table.resolve(.normal, account: codex, model: nil, effort: nil, listed: ["gpt-6-luna", "gpt-6.1-sol"]) == OrderChoice("gpt-6.1-sol", "medium"), "Terra to Sol")
-    expect(table.resolve(.highest, account: claude, model: nil, effort: nil, listed: ["opus", "sonnet"]) == OrderChoice("opus", "max"), "Fable to Opus")
+    expect(OrderTier.allCases.map { table[.claude, $0] } == [OrderChoice("haiku", "low"), OrderChoice("sonnet", "medium"), OrderChoice("opus", "medium"), OrderChoice("opus", "high")]
+        && OrderTier.allCases.map { table[.codex, $0] } == [OrderChoice("gpt-6-luna", "low"), OrderChoice("gpt-6.2-sol", "medium"), OrderChoice("gpt-6.3-astra", "medium"), OrderChoice("gpt-6.3-astra", "high")]
+        && OrderTier.allCases.map { table[.gemini, $0] } == ["gemini-helium-low", "gemini-helium-high", "gemini-4-neon-high", "gemini-4-neon-xhigh"].map { OrderChoice($0) }, "new tier defaults")
+    let codexList = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna"]
+    let geminiList = ["gemini-4-carbon-high", "gemini-4-carbon-low", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-xhigh",
+                      "gemini-helium-high", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-xhigh"]
+    expect(OrderTier.allCases.map { table.resolve($0, account: codex, model: nil, effort: nil, listed: codexList) } == OrderTier.allCases.map { table[.codex, $0] }
+        && OrderTier.allCases.map { table.resolve($0, account: gemini, model: nil, effort: nil, listed: geminiList) } == OrderTier.allCases.map { table[.gemini, $0] }
+        && OrderTier.allCases.map { table.resolve($0, account: claude, model: nil, effort: nil, listed: []) } == OrderTier.allCases.map { table[.claude, $0] },
+        "each tier resolves to its default from the catalogs")
+    expect(table.resolve(.normal, account: codex, model: nil, effort: nil, listed: ["gpt-6-luna", "gpt-6.1-sol"]) == OrderChoice("gpt-6.1-sol", "medium"), "another Sol")
+    expect(table.resolve(.hard, account: codex, model: nil, effort: nil, listed: ["gpt-6.2-sol", "gpt-6-luna"]) == OrderChoice("gpt-6.2-sol", "medium")
+        && table.resolve(.highest, account: codex, model: nil, effort: nil, listed: ["gpt-6.2-sol", "gpt-6-luna"]) == nil, "T3 falls to Sol, T4 only Astra")
+    expect(table.resolve(.highest, account: claude, model: nil, effort: nil, listed: ["fable", "opus", "sonnet"]) == OrderChoice("opus", "high")
+        && table.resolve(.highest, account: claude, model: nil, effort: nil, listed: ["fable", "sonnet"]) == nil
+        && table.resolve(.hard, account: claude, model: nil, effort: nil, listed: ["fable", "sonnet"]) == nil, "never Fable on its own")
+    expect(table.resolve(.normal, account: gemini, model: nil, effort: nil, listed: ["gemini-4-carbon-high", "gemini-helium-medium"]) == OrderChoice("gemini-helium-medium"), "T2 Gemini stays Helium")
     expect(table.resolve(.hard, account: claude, model: nil, effort: nil, listed: ["haiku"]) == nil, "risky work held")
     expect(table.resolve(.hard, account: gemini, model: nil, effort: nil, listed: []) == OrderChoice("gemini-4-neon-high"), "no duplicate thinking flag")
     expect(table.resolve(.hard, account: claude, model: "sonnet", effort: "medium", listed: []) == OrderChoice("sonnet", "medium"), "explicit wins")
-    expect(OrderTier.floor("List paths. Do not edit, commit or push.") == .light, "negative constraints are not commands")
-    expect(OrderTier.floor("review, merge and push") == .hard && OrderTier.floor("large rewrite") == .highest && OrderTier.floor("데이터 손실 위험") == .highest, "minimums")
+    expect(OrderTier.floor(.push) == .light && OrderTier.floor(.ship) == .light && OrderTier.floor(.merge) == .normal && OrderTier.floor(.review) == .normal
+        && OrderTier.floor(.risk) == .highest && OrderTier.floor(nil) == .light && OrderTier.suggested() == .normal && OrderTier.suggested(.push) == .light, "kind floors, T2 default")
     expect(["permission denied", "429", "network error", "사용량 부족", "cancelled", "connection reset"].allSatisfy { !OrderTier.qualityFailure($0) }, "no environment escalation")
     let credits = "Model fable · Fable 5.1 requires usage credits. Switch to another model, or manage usage credits."
     let plan = "403: This model is not available on your current plan"
@@ -486,10 +568,15 @@ private func orderTierChecks() {
     expect(["usage limit", "insufficient credits", "permission denied", "service unavailable", "Web search is unavailable on your plan",
             "Model fable · Web search requires usage credits", "failed assertion"]
         .allSatisfy { !OrderTier.modelUnavailable($0) }, "account limits and unrelated failures do not block a model")
-    expect(OrderTier.floor("Hide old chats. Do not delete data. No merge, no push.") == .light
-        && OrderTier.floor("데이터는 삭제하지 마. 목록에서 숨기기만 해.") == .light
-        && OrderTier.floor("Do not delete data. Fix concurrent writes.") == .highest
-        && OrderTier.floor("Delete all old chats") == .highest, "negated deletion alone is not a high-risk operation")
+    var source = RoomOrder(id: 1, room: UUID(), coordinator: UUID(), text: "", slots: []); source.tier = .highest
+    expect(OrderTier.floor(.review, source: source) == .hard, "a review of T4 work stays at T3")
+    source.tier = .light
+    expect(OrderTier.floor(.review, source: source) == .normal, "a review is at least T2")
+    expect(OrderTierTable.usageCap(left: 30) == nil && OrderTierTable.usageCap(left: 29)! == (.hard, "medium") && OrderTierTable.usageCap(left: 14)! == (.normal, nil), "usage caps")
+    expect(OrderTierTable.raised(OrderChoice("opus", "medium"), account: claude, listed: []) == OrderChoice("opus", "high")
+        && OrderTierTable.raised(OrderChoice("opus", "high"), account: claude, listed: []) == nil
+        && OrderTierTable.raised(OrderChoice("gemini-helium-low"), account: gemini, listed: geminiList) == OrderChoice("gemini-helium-medium")
+        && OrderTierTable.raised(OrderChoice("gemini-helium-high"), account: gemini, listed: geminiList) == nil, "a retry thinks more, up to high")
     let time = Date(timeIntervalSince1970: 10_000)
     OrderModelAccess.remember("fable", account: claude.id, now: time)
     expect(OrderModelAccess.refused(claude.id, now: time.addingTimeInterval(5 * 3600)) == ["fable"]
@@ -497,12 +584,24 @@ private func orderTierChecks() {
         && OrderModelAccess.refused(claude.id, now: time.addingTimeInterval(6 * 3600)).isEmpty, "six hours, only this account")
     expect(OrderTierTable.lower(than: "gpt-6.3-astra", effort: "high", account: codex,
         listed: ["gpt-6-luna", "gpt-6.1-terra"], refused: []) == OrderChoice("gpt-6.1-terra", "high"), "next lower family")
+    expect(OrderTierTable.lower(than: "gpt-6.3-astra", effort: "ultra", account: codex, listed: codexList, refused: []) == OrderChoice("gpt-6.2-sol", "high")
+        && OrderTierTable.lower(than: "fable", effort: "max", account: claude, listed: [], refused: []) == OrderChoice("opus", "high"), "Astra falls to Sol, fallback thinking at most high")
     expect(OrderTierTable.lower(than: "gemini-4-neon-xhigh", effort: nil, account: gemini,
         listed: ["gemini-4-neon-high", "gemini-4-carbon-low", "gemini-4-carbon-high"], refused: []) == OrderChoice("gemini-4-carbon-high"), "closest thinking in lower family")
     let legacy = RoomOrder(id: 1, room: UUID(), coordinator: UUID(), text: "push", slots: [])
     expect((try! JSONDecoder().decode(RoomOrder.self, from: JSONEncoder().encode(legacy))).tier == nil, "no migration of older orders")
     table[.claude, .light] = OrderChoice("sonnet", "low"); OrderTierTable.current = table
     expect(OrderTierTable.current == table, "settings saved")
+    var old = OrderTierTable(); old.version = nil
+    old[.claude, .light] = OrderChoice("sonnet", "low"); old[.claude, .hard] = OrderChoice("opus", "high"); old[.claude, .highest] = OrderChoice("fable", "max")
+    old[.codex, .normal] = OrderChoice("gpt-6.1-terra", "medium"); old[.gemini, .light] = OrderChoice("gemini-4-carbon-low")
+    OrderTierTable.current = old
+    let migrated = OrderTierTable.current
+    expect(migrated[.claude, .light] == OrderChoice("sonnet", "low") && migrated[.claude, .hard] == OrderChoice("opus", "medium") && migrated[.claude, .highest] == OrderChoice("opus", "high")
+        && migrated[.codex, .normal] == OrderChoice("gpt-6.2-sol", "medium") && migrated[.gemini, .light] == OrderChoice("gemini-helium-low") && migrated.overrides.count == 1,
+        "old saved defaults give way to the new ones, own picks stay")
+    var chosen = OrderTierTable(); chosen[.claude, .hard] = OrderChoice("opus", "high"); OrderTierTable.current = chosen
+    expect(OrderTierTable.current[.claude, .hard] == OrderChoice("opus", "high"), "a pick saved after the change stays")
     OrderTierTable.current = OrderTierTable()
     let r = RoomsFixture("rooms-tiers")
     defer { r.done() }
@@ -517,23 +616,28 @@ private func orderTierChecks() {
     try! r.rooms.order(ask, room: room, coordinator: lead)
     var then = OpenRooms.Ask(tier: .light, to: ["Reviewer"], text: "ship", after: [1])
     try! r.rooms.order(then, room: room, coordinator: lead)
-    expect(RemoteChats.sendInRoom(r.chat, coordinator: lead, room: room, body: ["changeTier": 2, "tier": "T1"]) != nil, "phone cannot lower a ship")
+    expect(r.book.order(2)?.tier == .light && r.book.order(2)?.minimum == .light, "the word ship raises nothing")
     expect(RemoteChats.sendInRoom(r.chat, coordinator: lead, room: room, body: ["changeTier": 2, "tier": "T4"]) == nil, "phone changes waiting order")
     r.quiet()
-    expect(r.prompts(1).count == 2 && r.book.order(1)?.tier == .normal && r.book.order(1)?.runs.first?.model == "sonnet", "one retry up in the same seat")
+    let first = r.book.order(1)?.runs.first
+    expect(r.prompts(1).count == 2 && r.book.order(1)?.tier == .light && first?.model == "haiku" && first?.effort == "medium",
+        "one retry with more thinking at the same tier: \(String(describing: first))")
     expect(r.prompts(2).count == 1 && r.book.order(2)?.tier == .highest, "dependent starts once after retry")
     try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
     expect(r.prompts(3).count == 1 && r.book.order(3)?.state == .failed, "permission error stays put")
     try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
     expect(r.prompts(4).count == 2 && r.book.order(4)?.state == .failed, "no second retry")
-    var work = ask; work.tier = .hard
+    var work = ask; work.tier = .hard; work.tierReason = "Design across modules"
     try! r.rooms.order(work, room: room, coordinator: lead); r.quiet()
     r.orders[6] = { _, _, _, _ in "Verified defect\n[REJECT #5]" }
     then.kind = .review; then.sourceOrder = 5; then.text = "Check result"; then.after = [5]
     try! r.rooms.order(then, room: room, coordinator: lead); r.quiet()
-    expect(r.book.order(6)?.state == .failed && r.book.order(7)?.sourceOrder == 5 && r.book.order(7)?.tier == .highest && r.prompts(7).count == 1, "review rejection creates one linked correction")
+    expect(r.book.order(6)?.tier == .hard, "a review of T3 work is T3")
+    expect(r.book.order(6)?.state == .failed && r.book.order(7)?.sourceOrder == 5 && r.book.order(7)?.tier == .hard && r.prompts(7).count == 1,
+        "review rejection creates one linked correction at the same tier")
     let phone = RemoteChats.openRoom(r.chat, coordinator: lead, room: "R1")?["posts"] as? [[String: Any]]
-    expect(phone?.contains { ($0["tierLabel"] as? String)?.hasPrefix("T3 · opus · high") == true } == true, "phone shows resolved order")
+    expect(phone?.contains { ($0["tierLabel"] as? String)?.hasPrefix("T3 · opus · medium") == true } == true, "phone shows resolved order")
+    expect(r.book.order(5)?.tierDetails.contains("Design across modules") == true, "the card shows the tier reason")
     table.enabled = false; OrderTierTable.current = table
     try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
     expect(r.book.order(8)?.tier == nil && r.book.order(8)?.runs.first?.model == nil, "disabled orders keep old defaults")
@@ -546,24 +650,25 @@ private func orderTierChecks() {
         let ref = DiffTarget.Order(coordinator: lead, id: 9, run: copy.id)
         expect(try! r.rooms.correctCopy(ref, feedback: "Fix contrast"), "copy rejection")
         r.quiet()
-        expect(r.book.order(10)?.tier == .highest && r.book.order(10)?.runs.first?.root == copy.root, "same copy at T4")
+        expect(r.book.order(10)?.tier == .hard && r.book.order(10)?.runs.first?.root == copy.root, "same copy at the same tier")
         expect(!(try! r.rooms.correctCopy(ref, feedback: "Twice")), "no duplicate correction")
     } else { expect(false, "copy did not start") }
     r.agentError = { id, account, _ in id == 11 && account.id == "co-lead" ? "usage limit" : nil }
     let automatic = OpenRooms.Ask(tier: .normal, text: "Research")
     try! r.rooms.order(automatic, room: room, coordinator: lead); r.quiet()
     let picked = r.book.order(11)?.runs.first
-    expect(picked?.account == "co-reviewer" && picked?.tier == .normal && picked?.model == "gpt-6.1-terra", "usage fallback keeps tier and remaps model")
+    expect(picked?.account == "co-reviewer" && picked?.tier == .normal && picked?.model == "gpt-6.2-sol", "usage fallback keeps tier and remaps model")
     r.agentError = { [unowned r] id, _, _ in
         if id == 12 && r.prompts(id).count == 1 { return "unknown model" }
         return id == 13 ? "failed assertion" : nil
     }
-    var highest = ask; highest.tier = .highest
+    var highest = ask; highest.tier = .highest; highest.tierReason = "The user asked for T4"
     try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
-    expect(r.book.order(12)?.runs.first?.model == "opus" && r.book.order(12)?.runs.first?.effort == "max", "refused Fable stays at T4 with Opus")
+    expect(r.book.order(12)?.tier == .highest && r.book.order(12)?.runs.first?.model == "sonnet" && r.book.order(12)?.runs.first?.effort == "high",
+        "refused Opus stays at T4 with Sonnet high, never Fable: \(String(describing: r.book.order(12)?.runs.first))")
     try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
     expect(r.prompts(13).count == 1 && r.book.order(13)?.state == .failed, "T4 stops after a quality failure")
-    expect(r.book.order(13)?.runs.first?.model == "opus", "skip a previously refused model")
+    expect(r.book.order(13)?.runs.first?.model == "sonnet", "skip a previously refused model")
 
     UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
     let fresh = try! r.rooms.openRoom(coordinator: lead, title: "Plan")
@@ -575,36 +680,72 @@ private func orderTierChecks() {
         if id == 18 { return attempt == 1 ? "failed assertion" : attempt == 2 ? credits : nil }
         return nil
     }
-    let auto = OpenRooms.Ask(tier: .highest, text: "Investigate")
+    let auto = OpenRooms.Ask(tier: .highest, tierReason: "T3 failed twice", text: "Investigate")
     try! r.rooms.order(auto, room: fresh, coordinator: lead); r.quiet()
     let fallback = r.book.order(14)!, run = fallback.runs.first!
     expect(r.prompts(14).map(\.account) == ["co-lead", "co-lead"] && fallback.state == .done
-        && run.tier == .highest && run.model == "opus" && run.effort == "max" && run.retried != true
-        && run.modelRetried == true && fallback.tierLabel?.contains(L("fable 사용 불가 → opus", "fable unavailable → opus")) == true,
-        "credits retry on the same auto-picked account, T4 and max, visible on the card")
+        && run.tier == .highest && run.model == "sonnet" && run.effort == "high" && run.retried != true
+        && run.modelRetried == true && fallback.tierLabel?.contains(L("opus 사용 불가 → sonnet", "opus unavailable → sonnet")) == true,
+        "credits retry on the same auto-picked account, T4 and high, visible on the card: \(run)")
     try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
     let skip = r.book.order(15)?.runs.first
-    expect(r.prompts(15).count == 1 && skip?.model == "opus" && skip?.effort == "max"
-        && skip?.unavailableModel == "fable" && skip?.modelRetried != true, "skip directly in another room")
+    expect(r.prompts(15).count == 1 && skip?.model == "sonnet" && skip?.effort == "high"
+        && skip?.unavailableModel == "opus" && skip?.modelRetried != true, "skip directly in another room")
 
     var normal = ask; normal.tier = .normal
     try! r.rooms.order(normal, room: room, coordinator: lead); r.quiet()
     let later = r.book.order(16)?.runs.first
-    expect(r.prompts(16).count == 3 && later?.tier == .hard && later?.modelRetried == true && later?.retried == true && later?.state == .done,
-        "one higher-tier retry after substitution: \(r.prompts(16).map(\.account)), \(String(describing: later))")
+    expect(r.prompts(16).count == 3 && later?.tier == .normal && later?.model == "haiku" && later?.effort == "high"
+        && later?.modelRetried == true && later?.retried == true && later?.state == .done,
+        "one more-thinking retry after substitution, same tier: \(r.prompts(16).map(\.account)), \(String(describing: later))")
     UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
-    var hide = ask; hide.tier = .hard; hide.text = "Hide legacy rows. Do not delete data."
+    var hide = ask; hide.tier = .hard; hide.tierReason = "Cause unknown"; hide.text = "Hide legacy rows. Do not delete data."
     try! r.rooms.order(hide, room: room, coordinator: lead); r.quiet()
     let refused = r.book.order(17)?.runs.first
     expect(r.prompts(17).count == 2 && refused?.tier == .hard && refused?.model == "sonnet"
-        && refused?.effort == "high" && refused?.retried != true && refused?.state == .failed
+        && refused?.effort == "medium" && refused?.retried != true && refused?.state == .failed
         && OrderModelAccess.refused("co-lead") == ["opus", "sonnet"], "second refusal stops: \(r.prompts(17).count), \(String(describing: refused))")
     UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
     try! r.rooms.order(hide, room: room, coordinator: lead); r.quiet()
     let upgraded = r.book.order(18)?.runs.first
-    expect(r.prompts(18).count == 3 && upgraded?.tier == .highest && upgraded?.model == "opus"
-        && upgraded?.effort == "max" && upgraded?.state == .done && upgraded?.retried == true && upgraded?.modelRetried == true,
-        "credits on the higher-tier retry can still substitute Opus")
+    expect(r.prompts(18).count == 3 && upgraded?.tier == .hard && upgraded?.model == "sonnet"
+        && upgraded?.effort == "high" && upgraded?.state == .done && upgraded?.retried == true && upgraded?.modelRetried == true,
+        "credits after the more-thinking retry substitute Sonnet at the same tier: \(String(describing: upgraded))")
+    UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
+
+    // Words never raise a tier; only kind and an explicit tier (T3/T4 with a reason) do.
+    r.agentError = { _, _, _ in nil }
+    let words = OpenRooms.Ask(to: ["Lead"], text: "Fix testCopyAutoMerge after the auto-merge: data loss risk. Review, merge and push later.")
+    let plain = try! r.rooms.order(words, room: room, coordinator: lead)
+    expect(plain.tier == .normal && plain.minimum == .light, "no keyword tier bump, T2 default: \(String(describing: plain.tier))")
+    let push = try! r.rooms.order(OpenRooms.Ask(kind: .push, to: ["Lead"], text: "git push main"), room: room, coordinator: lead)
+    expect(push.tier == .light, "a plain push is T1")
+    let bare = try! r.rooms.order(OpenRooms.Ask(tier: .highest, to: ["Lead"], text: "Look again"), room: room, coordinator: lead)
+    expect(bare.tier == .normal && bare.tierReason?.contains("T4") == true, "T4 without tier_reason runs as T2")
+    let mine = try! r.rooms.order(OpenRooms.Ask(tier: .highest, to: ["Lead"], text: "Look again"), room: room, coordinator: lead, byUser: true)
+    expect(mine.tier == .highest, "the user's own T4 needs no reason")
+    let review = try! r.rooms.order(OpenRooms.Ask(kind: .review, sourceOrder: 14, to: ["Reviewer"], text: "Check #14"), room: fresh, coordinator: lead)
+    expect(review.tier == .hard && review.minimum == .hard, "a review of T4 work is capped at T3")
+    r.quiet()
+
+    // Little usage left lowers the ceiling of the coordinator's orders, never the user's.
+    func usage(_ left: Double) -> AIUsage {
+        var u = AIUsage(name: "u"); u.fiveHour = UsageWindow(usedPercent: 100 - left, resetsAt: nil); u.weekly = UsageWindow(usedPercent: 100 - left, resetsAt: nil)
+        return u
+    }
+    r.f.model.latestUsage["co-lead"] = usage(20)
+    let saver = L("한도 절약", "Usage saver")
+    let capped = try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
+    let low = r.book.order(capped.id)?.runs.first
+    expect(low?.tier == .hard && low?.model == "opus" && low?.effort == "medium" && low?.reason?.contains(saver) == true, "15–30% left: T3, medium: \(String(describing: low))")
+    r.f.model.latestUsage["co-lead"] = usage(12)
+    let lower = try! r.rooms.order(hide, room: room, coordinator: lead); r.quiet()
+    let two = r.book.order(lower.id)?.runs.first
+    expect(two?.tier == .normal && two?.model == "sonnet" && two?.reason?.contains(saver) == true, "under 15% left: T2: \(String(describing: two))")
+    let own = try! r.rooms.order(hide, room: room, coordinator: lead, byUser: true); r.quiet()
+    let kept = r.book.order(own.id)?.runs.first
+    expect(kept?.tier == .hard && kept?.model == "opus" && kept?.reason?.contains(saver) != true, "the user's pick is not capped")
+    r.f.model.latestUsage["co-lead"] = nil
     print("PASS: order tiers, per-provider choices, waiting edit, retry, model refusal and review rejection")
 }
 
@@ -844,8 +985,13 @@ private func openRoomDisplay() {
 
     // The brief: the last snapshot, never git on main; the brief reads it again for the next turn.
     try! "1\n".write(to: r.f.root.appendingPathComponent("snap-one.txt"), atomically: true, encoding: .utf8)
+    // Plain git status holds .git/index.lock while it runs (a commit in main then failed) and, after this changed
+    // timestamp, writes the index: an unchanged index shows the status took no lock.
+    try! FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: root + "/README.md")
+    let index = r.f.root.appendingPathComponent(".git/index"), saved = try! Data(contentsOf: index)
     r.rooms.readMain(root)
     expect(r.wait { r.rooms.mainSnapshot(root)?.contains("snap-one.txt") == true }, "the main folder's state is read off the main thread")
+    expect((try! Data(contentsOf: index)) == saved, "the coordinator's background status leaves the main index untouched")
     try! "2\n".write(to: r.f.root.appendingPathComponent("snap-two.txt"), atomically: true, encoding: .utf8)
     let first = r.rooms.brief(coordinator: lead, question: "hi")
     expect(first.contains("snap-one.txt") && !first.contains("snap-two.txt"), "the brief uses the snapshot, not git status run then")
@@ -854,6 +1000,10 @@ private func openRoomDisplay() {
     for name in ["snap-one.txt", "snap-two.txt"] { try? FileManager.default.removeItem(at: r.f.root.appendingPathComponent(name)) }
 
     // Two orders sent together: #1 ends at once, #2 works on.
+    // Give enough gatherDelay to inspect the pre-wake state (sidebar/phone/card), then verify #1 wakes early while #2 still runs.
+    let savedDelay = OpenRooms.gatherDelay
+    OpenRooms.gatherDelay = 0.8
+    defer { OpenRooms.gatherDelay = savedDelay }
     let a = try! r.rooms.openRoom(coordinator: lead, title: "A"), b = try! r.rooms.openRoom(coordinator: lead, title: "B")
     var hold = true
     r.orders[2] = { _, _, _, _ in while hold { Thread.sleep(forTimeInterval: 0.02) }; return "two" }
@@ -867,9 +1017,11 @@ private func openRoomDisplay() {
     defer { if folds.isFolded(fold) { folds.toggle(fold) } }
     r.wait { r.ended(1) && r.prompts(2).count == 1 && mine().arrived == 1 && mine().agents == 1 }
     let now = mine(), project = r.rooms.shownActivity.projects[key] ?? ProjectActivity()
-    expect(now.orders == 1 && now.agents == 1 && now.arrived == 1 && now.results == 0 && now.wakes == 0,
-           "one order done: its result has arrived while the other works, and no wake is due yet: \(now)")
-    expect(r.leadPrompts.count == prompts && !r.chat.runningRooms.contains(lead), "the batch wake is unchanged and the coordinator is not made to answer")
+    let cardEnded = OrderDockRows.ended(coordinator: lead, book: r.book, conversations: r.chat.conversations)
+    expect(now.orders == 1 && now.agents == 1 && now.arrived == 1 && now.results == 1 && now.wakes == 1,
+           "one order done: its result has arrived and a wake is queued while the other works: \(now)")
+    expect(cardEnded.map(\.id) == [1] && cardEnded[0].result == "done 1 by Lead",
+           "the finished order's result shows on its card immediately: \(cardEnded)")
     expect(project.agents == 1 && project.headline == L("Agent 1", "Agents 1") && now.line.hasPrefix(L("지시 1개 진행 중", "1 order in progress")),
            "the project says Agent 1, the coordinator its orders: \(project.summary), \(now.line)")
     // The phone's list, with the project folded: the same.
@@ -883,20 +1035,146 @@ private func openRoomDisplay() {
     expect(working.contains { $0["id"] as? String == lead.uuidString }, "the coordinator is in Working while its orders go on")
     // Opening a room shows its results: B has none yet, A's goes.
     r.rooms.opened(room: b)
-    expect(r.wait(0.3) { mine().arrived == 0 } == false, "opening another room leaves the mark")
+    expect(r.wait(0.25) { mine().arrived == 0 } == false, "opening another room leaves the mark")
     r.rooms.opened(room: a)
     expect(r.wait { mine().arrived == 0 }, "opening its room clears it")
-    // #2 ends: the coordinator is woken with both and reads them; nobody opened B.
+    // #1 wakes the coordinator early while #2 is still running.
+    expect(r.wait(5) { r.leadPrompts.count == prompts + 1 && r.book.order(1)?.told == true && !r.chat.runningRooms.contains(lead) },
+           "the coordinator is woken early for #1 while #2 still runs: prompts=\(r.leadPrompts.count - prompts)")
+    expect(r.book.order(2)?.state == .running && r.leadPrompts.last?.contains("done 1 by Lead") == true,
+           "#1 was reported while #2 kept working")
+    // #2 ends: the coordinator is woken for #2 and reads it.
+    OpenRooms.gatherDelay = savedDelay
     hold = false
+    expect(r.wait(5) { r.leadPrompts.count == prompts + 2 && r.book.orders.allSatisfy(\.told) && !r.chat.runningRooms.contains(lead) },
+           "second wake delivers #2: \(r.leadPrompts.count - prompts)")
     r.quiet()
-    expect(r.leadPrompts.count == prompts + 1 && r.book.orders.allSatisfy(\.told), "one wake for the batch: \(r.leadPrompts.count - prompts)")
+    expect(r.leadPrompts.count == prompts + 2 && r.book.orders.allSatisfy(\.told) && r.leadPrompts.last?.contains("two") == true,
+           "second wake delivers #2: \(r.leadPrompts.count - prompts)")
     expect(r.wait { r.rooms.shownActivity.coordinators[lead] == nil && r.rooms.shownActivity.projects[key] == nil }, "the wake clears the rest: \(mine())")
+}
+
+// Early per-order wakes, grouping orders finishing close together, queueing while the coordinator is busy, and after-chains.
+private func openRoomEarlyWakes() {
+    let r = RoomsFixture("rooms-early")
+    defer { r.done() }
+    let lead = r.f.room
+    let room = try! r.rooms.openRoom(coordinator: lead, title: "Early")
+
+    // 1) Per-order wake in a batch: #1 ends quickly while #2 is still running -> #1 wakes the coordinator right away.
+    var holdTwo = true
+    r.orders[1] = { _, _, _, _ in "fast result 1" }
+    r.orders[2] = { _, _, _, _ in while holdTwo { Thread.sleep(forTimeInterval: 0.02) }; return "slow result 2" }
+    let batch1 = UUID()
+    try! r.rooms.order(OpenRooms.Ask(to: ["Lead"], text: "Fast 1"), room: room, coordinator: lead, batch: batch1)
+    try! r.rooms.order(OpenRooms.Ask(to: ["Reviewer"], text: "Slow 2"), room: room, coordinator: lead, batch: batch1)
+    expect(r.wait(10) { r.leadPrompts.count == 1 && r.book.order(1)?.told == true && !r.chat.runningRooms.contains(lead) },
+           "fast order #1 wakes coordinator while slow #2 is still running")
+    expect(r.book.order(2)?.state == .running && r.leadPrompts[0].contains("fast result 1") && !r.leadPrompts[0].contains("slow result 2"),
+           "early wake carries only #1 while #2 keeps running")
+    // #1 stays visible on the card alongside running #2 until the batch ends.
+    let cardMid = OrderDockRows.ended(coordinator: lead, book: r.book, conversations: r.chat.conversations)
+    expect(cardMid.map(\.id) == [1] && cardMid[0].result == "fast result 1", "card keeps #1 result while #2 runs: \(cardMid)")
+    holdTwo = false
+    r.quiet()
+    expect(r.leadPrompts.count == 2 && r.leadPrompts[1].contains("slow result 2") && !r.leadPrompts[1].contains("fast result 1")
+           && r.book.order(2)?.told == true, "slow order #2 wakes coordinator once it ends")
+
+    // 2) Grouping within gatherDelay: #3 and #4 both start first, then end ~0.05s apart inside a 1.0s gather window -> one grouped wake.
+    let oldDelay = OpenRooms.gatherDelay
+    OpenRooms.gatherDelay = 1.0
+    let beforeGroup = r.leadPrompts.count
+    var holdThree = true, holdFour = true
+    r.orders[3] = { _, _, _, _ in while holdThree { Thread.sleep(forTimeInterval: 0.02) }; return "grouped result 3" }
+    r.orders[4] = { _, _, _, _ in while holdFour { Thread.sleep(forTimeInterval: 0.02) }; return "grouped result 4" }
+    let batch2 = UUID()
+    try! r.rooms.order(OpenRooms.Ask(to: ["Lead"], text: "Group 3"), room: room, coordinator: lead, batch: batch2)
+    try! r.rooms.order(OpenRooms.Ask(to: ["Reviewer"], text: "Group 4"), room: room, coordinator: lead, batch: batch2)
+    expect(r.wait(15) { r.prompts(3).count == 1 && r.prompts(4).count == 1 }, "both orders started before timing the gather window")
+    holdThree = false
+    expect(r.wait(5) { r.ended(3) }, "#3 finishes first")
+    holdFour = false
+    expect(r.wait(10) { r.book.order(3)?.told == true && r.book.order(4)?.told == true && !r.chat.runningRooms.contains(lead) },
+           "grouped wake runs for #3 and #4")
+    OpenRooms.gatherDelay = oldDelay
+    r.quiet()
+    expect(r.leadPrompts.count == beforeGroup + 1
+           && r.leadPrompts.last?.contains("grouped result 3") == true
+           && r.leadPrompts.last?.contains("grouped result 4") == true
+           && r.book.order(3)?.told == true && r.book.order(4)?.told == true,
+           "orders ending within gatherDelay group into one wake: wakes=\(r.leadPrompts.count - beforeGroup)")
+
+    // 3) Queueing while coordinator is busy: #5 finishes while the coordinator is answering -> queued, then woken right after.
+    let beforeBusy = r.leadPrompts.count
+    let busyGate = DispatchSemaphore(value: 0)
+    var blockLead = true, entered = false
+    r.lead = { _ in
+        if blockLead {
+            blockLead = false
+            DispatchQueue.main.async { entered = true }
+            _ = busyGate.wait(timeout: .now() + 30)
+            return "Answered user while busy"
+        }
+        return "Handled queued wake"
+    }
+    r.orders[5] = { _, _, _, _ in "finished while busy 5" }
+    expect(r.chat.startTurn(room: lead, question: "User question") == nil, "start coordinator turn")
+    expect(r.wait(15) { entered }, "coordinator is actively answering")
+    let batch3 = UUID()
+    try! r.rooms.order(OpenRooms.Ask(to: ["Lead"], text: "While busy 5"), room: room, coordinator: lead, batch: batch3)
+    expect(r.wait(15) { r.ended(5) }, "order #5 ends while coordinator is busy")
+    // Immediately on its card, NOT concurrently waking coordinator.
+    let cardBusy = OrderDockRows.ended(coordinator: lead, book: r.book, conversations: r.chat.conversations)
+    expect(cardBusy.map(\.id) == [5] && cardBusy[0].result == "finished while busy 5", "card shows #5 immediately while coordinator is busy: \(cardBusy)")
+    coordinatorSpin(0.2) { false }
+    expect(r.leadPrompts.count == beforeBusy + 1 && r.book.order(5)?.told == false && r.chat.runningRooms.contains(lead),
+           "no concurrent wake while coordinator is answering")
+    busyGate.signal()
+    expect(r.wait(10) { r.leadPrompts.count == beforeBusy + 2 && r.book.order(5)?.told == true && !r.chat.runningRooms.contains(lead) },
+           "queued wake runs right after the busy turn finishes")
+    r.quiet()
+    r.lead = nil
+    expect(r.leadPrompts.count == beforeBusy + 2 && r.leadPrompts.last?.contains("finished while busy 5") == true
+           && r.book.order(5)?.told == true,
+           "queued wake delivered #5: wakes=\(r.leadPrompts.count - beforeBusy)")
+
+    // 4) after-chains and failure handling keep working with per-order wakes.
+    let beforeChain = r.leadPrompts.count
+    var holdSeven = true
+    r.orders[6] = { _, _, _, _ in "chain step 6" }
+    r.orders[7] = { _, _, _, _ in while holdSeven { Thread.sleep(forTimeInterval: 0.02) }; return "chain step 7" }
+    let chainBatch = UUID()
+    try! r.rooms.order(OpenRooms.Ask(to: ["Lead"], text: "Step 6"), room: room, coordinator: lead, batch: chainBatch)
+    try! r.rooms.order(OpenRooms.Ask(to: ["Reviewer"], text: "Step 7", after: [6]), room: room, coordinator: lead, batch: chainBatch)
+    expect(r.book.order(7)?.state == .waiting, "#7 waits for #6")
+    expect(r.wait(15) { r.leadPrompts.count == beforeChain + 1 && r.book.order(6)?.told == true && r.prompts(7).count == 1 && !r.chat.runningRooms.contains(lead) },
+           "#6 finishes, starts #7 and wakes coordinator early")
+    holdSeven = false
+    expect(r.wait(10) { r.leadPrompts.count == beforeChain + 2 && r.book.order(7)?.told == true && !r.chat.runningRooms.contains(lead) },
+           "#7 finishes and wakes coordinator")
+    r.quiet()
+    expect(r.leadPrompts.count == beforeChain + 2 && r.book.order(7)?.state == .done && r.book.order(7)?.told == true,
+           "#7 finished cleanly")
+
+    let beforeFail = r.leadPrompts.count
+    r.agentError = { id, _, _ in id == 8 ? "permission denied" : nil }
+    let failBatch = UUID()
+    try! r.rooms.order(OpenRooms.Ask(to: ["Lead"], text: "Fail 8"), room: room, coordinator: lead, batch: failBatch)
+    try! r.rooms.order(OpenRooms.Ask(to: ["Reviewer"], text: "Blocked 9", after: [8]), room: room, coordinator: lead, batch: failBatch)
+    r.quiet()
+    r.agentError = nil
+    expect(r.book.order(8)?.state == .failed && r.book.order(9)?.state == .failed && r.prompts(9).isEmpty
+           && r.leadPrompts.count == beforeFail + 1
+           && r.leadPrompts.last?.contains("Order #8 failed") == true
+           && r.leadPrompts.last?.contains("Order #9 failed") == true,
+           "failed #8 fails dependent #9 without starting it and groups both failures into one wake")
 }
 
 // After a restart: a finished answer is posted once, a cut one fails, and no order goes out again. Off: as before.
 func testOpenRoomRestart() {
     openRoomActivity()
     openRoomDisplay()
+    openRoomEarlyWakes()
     let r = RoomsFixture("rooms-restart")
     defer { r.done() }
     let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Restart")

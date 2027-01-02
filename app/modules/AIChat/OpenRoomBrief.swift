@@ -1,6 +1,7 @@
 import Foundation
 import AIChatRecords
 import AIProjects
+import AIWorkspace
 
 // What the coordinator and the agents of blank rooms are told (docs/OPEN_ROOM_PLAN.md). The coordinator decides everything;
 // these lines give it facts and tools. An agent does what its order says and stops.
@@ -10,6 +11,29 @@ enum OpenRoomBrief {
         return flat.count > most ? String(flat.prefix(most)) + "…" : flat
     }
     static func cut(_ text: String, _ most: Int) -> String { text.count > most ? String(text.prefix(most)) + "\n… (cut; room_read shows the whole post)" : text }
+
+    // In place of the project's work instruction for the coordinator chat (SoloRun.composeInstruction).
+    static func coordinatorProject(root: String, documents: Bool = false) -> String {
+        documents ? """
+            [Documents project] Folder: \(root).
+            You have file tools and project_run alongside your coordinator tools (no Git here). Do only small quick checks yourself;
+            send longer work, edits or research to a room as an order. Use foreground commands only.
+            """ : """
+            [Project work] Project: \(root).
+            You have file tools, git_* and project_run alongside your coordinator tools. Do only small quick checks yourself (one or two quick reads or commands);
+            send longer work, edits, tests or research to a room as an order. Others may change this project at the same time: keep every change you did not make,
+            and never reset, stash or discard it. Use foreground commands only.
+            """
+    }
+    static func coordinatorShell(fullAuto: Bool) -> String {
+        fullAuto ? """
+            [Commands] Quick commands may run without approval, also with the network. Your shell has no Git/GitHub credentials.
+            Never force push or rewrite pushed history. rm moves files to the Trash. Publishing stable still needs the user's approval card.
+            """ : """
+            [Commands] Your sandbox has no network, Keychain or pseudo-terminals. Write only in the listed writable folders.
+            project_run and commands outside the sandbox wait on the user's approval card; send those to a room as an order.
+            """
+    }
 
     // In place of the project's work instruction for an agent with an order (SoloRun.composeInstruction).
     static func project(root: String) -> String {
@@ -114,15 +138,24 @@ enum OpenRoomBrief {
         var recent: [String] = []
         var plan = "", main: String?, mistakes: [String] = [], folder = ""
     }
-    static func coordinator(_ f: Facts, files: String) -> String {
+    // Read the app's copy on each turn. A damaged or missing resource must not leave a coordinator without rules.
+    private static func coordinatorRules(in resources: URL) -> String {
+        let url = resources.appendingPathComponent("skills/coordinator/SKILL.md")
+        if let text = try? String(contentsOf: url, encoding: .utf8),
+           let skill = SkillDocument.parse(text), skill.name == "coordinator",
+           !skill.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return skill.body }
+        return SkillDocument.parse(embeddedCoordinatorSkill)?.body ?? embeddedCoordinatorSkill
+    }
+
+    static func coordinator(_ f: Facts, files: String, resources: URL = WorkspaceInvocation.resources) -> String {
         var lines = ["""
             [Project coordinator]
-            You lead this project for the user. Decide what to do, dispatch orders to agents in blank rooms and summarize their results.
-            You have no file, shell or web access. Decide who works where and whether to test, commit or push.
+            You lead this project for the user. Stay quick so the user can chat at any time: decide what to do, dispatch orders to agents in blank rooms and summarize their results.
+            You have file, shell, web and external MCP tools alongside your coordinator tools. Decide who works where and whether to test, commit or push.
             \(deliverables(files))
             Agents already have this path and can write there. Relay any location the user explicitly requested in the order.
             In your summaries, link each finished file the agents reported as [short title](</full/path>): the user opens it beside the chat.
-            Your tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note, reply_to.
+            Coordinator tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note, reply_to.
             When results mix questions, call reply_to(question_ids) with only the supplied IDs you answer. For follow-up orders use origin_questions to identify their source.
             """]
         func part(_ title: String, _ list: [String]) { if !list.isEmpty { lines += ["", title] + list } }
@@ -133,39 +166,7 @@ enum OpenRoomBrief {
         if let main = f.main { lines += ["", "Main folder: " + main] }
         if !f.plan.isEmpty { lines += ["", "Your plan (plan_write):", f.plan] }
         part("Mistakes made before in this project (do not repeat them):", f.mistakes)
-        lines += ["", """
-            How to work:
-            - Address the latest user message first. Give a quick answer yourself only from the chat state, room posts and order results.
-            - Always delegate code reading, web research and root-cause analysis to an agent, even for a question or a single file.
-            - Set tier on each order. T1 copies known results or lists paths. T2 researches, plans or fixes a small bug.
-            - T3 for multi-file work. Review, merge, ship and push require at least T3 and the source tier. T4 for big rewrites,
-              concurrent writes, permission changes and data-loss risks. When in doubt go one tier higher. Leave model and effort
-              empty unless requested. Keep account selection by usage. Use kind and source_order for linked work. For a review use
-              kind "review" and source_order. A rejected review triggers one higher-tier correction when safe. Check results before reordering.
-            - Give an order for any other work. Reuse a room when its record helps or open one for another subject or a fresh look.
-            - An agent does only what the order says, in that order, and stops. Say exactly what to do, how far to go (only look, edit, test,
-              commit, push) and what to answer. It reads the order before AGENTS.md, so it does not test, commit or push unless the
-              order says so: write how far for every task. It never saw this chat: put what it must know in the order.
-            - Code changes usually go (a default, not a rule): an agent edits in its own copy, runs the related tests and commits; another AI
-              checks it with room_diff. When a copy order ends, the app itself takes the latest main into the copy, runs the project's
-              test there and merges it into main when it passes; its result says auto-merged or why not (then it waits on its card for
-              the user). Never have an agent merge into main. After an automatic merge main is not pushed: have an agent push it (the
-              test already passed on that content). Only the user discards a copy.
-            - `to` left out: the app picks the AI by usage, and work that goes on in a room stays with the same AI. Name one when it matters;
-              use except to have another AI check someone's work.
-            - Several opinions: several AIs with see "order". A discussion: see "all" and rounds 2. Agents that edit at the same time: give each
-              a copy, or different files, split by file name, not by folder (new files by name too). Steps that depend on each other: after.
-            - A copy starts from main's last commit and does not see uncommitted changes in the main folder: when there are some, first have
-              them committed in the main folder, or have the agent work in the main folder.
-            - The user writes while agents work: read the room, then either tell the agent (order_tell: the same direction, it does not stop),
-              or stop it and give a new order with after (say whether to keep or undo its half-done edits; they stay in the folder), or leave
-              it and do the new thing afterwards or in another room.
-            - After an order you may read the result, look at the changes (room_diff), have another AI check them, and decide the next step.
-            - After sending orders end your answer; you are woken once when those sent together have ended. Do not wait or poll.
-            - The user wants the result, not the steps. Do not ask what you can decide, do not report each step and never ask the user to
-              run, commit or push. Tell the user once, when the goal is reached or only the user can go on.
-            - Something went wrong because of your order: mistake_note, one line, then put it right.
-            """]
+        lines += ["", coordinatorRules(in: resources)]
         if !f.folder.isEmpty { lines.append("Records: " + f.folder) }
         return lines.joined(separator: "\n")
     }

@@ -1,10 +1,122 @@
 import Cocoa
 import SwiftUI
 import AIAccounts
+import AIChatRecords
 import AILocalization
 import AIWorkspace
 @testable import AIProjects
 @testable import AIChat
+
+private final class OffscreenKeyWindow: NSWindow { override var canBecomeKey: Bool { true } }
+
+private struct TestPhotoOverlay: View {
+    @ObservedObject var photo = PhotoViewer.shared
+    var body: some View {
+        if let image = photo.image {
+            PhotoOverlay(item: image, editor: photo.editor, actions: nil) { photo.image = nil }
+        }
+    }
+}
+
+private func checkPictureReplyFocus() {
+    let discussion = Discussion(model: AppModel(persist: false)), photo = PhotoViewer.shared
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 160, pixelsHigh: 160, bitsPerSample: 8, samplesPerPixel: 4,
+                                  hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let png = bitmap.representation(using: .png, properties: [:])!
+    let item = try! ImageStore.importImage(png, name: "picture-1.png", conversationID: discussion.currentID)
+    var turn = ChatTurn(question: "Show picture", final: "Here is the picture.", finalBy: "Claude", mode: 0)
+    turn.finalImages = [item]
+    discussion.conversations[0].turns = [turn]
+    var picture = CGRect.zero
+    let answer = VStack {
+        MarkdownText(text: turn.final!, size: 15)
+        InlinePicture(item: item, maxSide: 120)
+            .background(GeometryReader { g in Color.clear.onAppear { picture = g.frame(in: .global) } })
+        ReplyButton()
+    }.replyable(turn, "final", discussion)
+    let host = NSHostingView(rootView: answer.frame(width: 480, height: 360).overlay { TestPhotoOverlay() })
+    let window = OffscreenKeyWindow(contentRect: NSRect(x: -10000, y: -10000, width: 480, height: 360),
+                                    styleMask: [.borderless], backing: .buffered, defer: false)
+    window.alphaValue = 0
+    window.contentView = host
+    window.orderBack(nil)
+    window.makeKey()
+    defer { window.orderOut(nil); window.contentView = nil; photo.image = nil }
+
+    func pump() {
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+    }
+    func quote(in view: NSView) -> QuoteTextView? {
+        if let text = view as? QuoteTextView { return text }
+        return view.subviews.compactMap { quote(in: $0) }.first
+    }
+    func focus(_ view: NSView) {
+        precondition(window.makeFirstResponder(view))
+        pump()
+        precondition(window.firstResponder === view, "answer did not take focus")
+    }
+    func pressReply() {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "R", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15)!
+        _ = window.performKeyEquivalent(with: event)
+        pump()
+    }
+    pump()
+    // Resolve the answer before the viewer adds controls. Focus text directly, independent of font metrics.
+    guard let text = quote(in: host), let first = host.nextValidKeyView,
+          let container = first === text ? text.nextValidKeyView : first else { preconditionFailure("missing answer") }
+    func checkReleased(_ step: String) {
+        pump()
+        precondition(window.firstResponder !== container && window.firstResponder !== text, "answer still focused after \(step)")
+        pressReply()
+        precondition(discussion.draftReply == nil, "⌘⇧R still targeted the answer after \(step)")
+    }
+
+    focus(container)
+    precondition(!picture.isEmpty)
+    let point = host.convert(NSPoint(x: picture.midX, y: picture.midY), to: nil)
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        window.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!)
+        pump()
+    }
+    precondition(photo.image?.id == item.id, "clicking the picture did not open it")
+    checkReleased("opening the viewer")
+    focus(container)
+    photo.image = nil
+    checkReleased("closing the viewer")
+
+    for view in [container, text] {
+        focus(view)
+        FileTabs.openPicture(item, in: discussion)
+        precondition(discussion.navigation.fileTabs.count == 1 && discussion.navigation.fileTabs[0].picture)
+        checkReleased("opening or reusing the picture tab")
+        focus(view)
+        pressReply()
+        precondition(discussion.draftReply?.turn == turn.id && discussion.draftReply?.part == "final", "intentional ⌘⇧R failed")
+        discussion.draftReply = nil
+    }
+
+    // Ordinary file links share the same tab-opening path. Only images should clear reply focus.
+    let folder = ChatFolders.folder(discussion.currentID)
+    let note = folder.appendingPathComponent("note.txt"), image = folder.appendingPathComponent("linked.png")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try! Data("note".utf8).write(to: note)
+    try! png.write(to: image)
+    focus(container)
+    FileTabs.open(note.path, in: discussion)
+    pump()
+    precondition(window.firstResponder === container, "a non-image link cleared answer focus")
+    FileTabs.open(image.path, in: discussion)
+    checkReleased("opening an image link")
+    discussion.closeTab(.file(discussion.navigation.fileTabs.last!))
+    checkReleased("closing the image tab")
+    print("PASS: viewing a picture releases answer focus and refocusing restores ⌘⇧R")
+}
 
 // Like ChatView, the parent redraws when the selection changes. Keep the same dock mounted.
 private struct DockHost: View {
@@ -60,6 +172,64 @@ private func checkDockSwitch(_ folded: CGFloat) {
     discussion.open(app)
     precondition(height() == twoRows, "the new chat should show its two expanded orders immediately")
     print("PASS: switching coordinators refreshes orders and copy review independently of order changes")
+}
+
+// Resizing the chat pane (window or Notes width) re-wraps every reply. The answer's text view once kept the height
+// of the width it was first measured at, and its text bled over the footer and the next turns; some stayed wrong
+// after the pane was widened again. Wide → narrow → wide: each reply's text must fit its frame, wrap at the frame's
+// width, not overlap the next text, and come back to its first height.
+private func checkTranscriptResize() {
+    let model = AppModel(persist: false), discussion = Discussion(model: model)
+    let png = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 120, pixelsHigh: 90, bitsPerSample: 8, samplesPerPixel: 4,
+                               hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        .representation(using: .png, properties: [:])!
+    let room = discussion.currentID
+    let paragraph = "This reply is long enough to wrap onto several lines when the chat pane gets narrow, with **bold**, `code` and a [link](https://example.com) so the Markdown path draws it."
+    discussion.conversations[0].turns = (0..<4).map { n in
+        var turn = ChatTurn(question: "Question \(n): " + String(repeating: "please look at this ", count: 6), mode: 0)
+        turn.modeVersion = 2
+        turn.final = "## Result \(n)\n\n" + Array(repeating: paragraph, count: 3).joined(separator: "\n\n") + "\n\n- item one that is also fairly long to wrap\n- item two"
+        turn.finalBy = "Claude"
+        turn.answeredAt = Date()
+        if n % 2 == 1 {
+            turn.images = (0..<2).map { try! ImageStore.importImage(png, name: "shot-\($0).png", conversationID: room) }
+            turn.workspaceChanges = [WorkspaceChange(path: "/tmp/a.swift", kind: "modified"), WorkspaceChange(path: "/tmp/b.swift", kind: "added")]
+        }
+        return turn
+    }
+    SidebarPin.shared.peek = false; SidebarPin.shared.pinned = true
+    let window = ChatDragWindow(contentViewController: NSHostingController(rootView: ChatView(discussion: discussion, model: model)))
+    defer { window.contentView = nil }
+    func pump() { window.contentView?.layoutSubtreeIfNeeded(); window.displayIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    func texts(_ view: NSView) -> [QuoteTextView] { (view as? QuoteTextView).map { [$0] } ?? view.subviews.flatMap(texts) }
+    // Per reply text, top to bottom: its frame in the window and the height its text needs at that frame's width.
+    func measure(_ step: String) -> [(id: ObjectIdentifier, frame: CGRect)] {
+        for _ in 0..<15 { pump() }
+        let found = texts(window.contentView!).filter { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor && $0.frame.width > 1 }
+        precondition(found.count >= 8, "\(step): only \(found.count) reply texts on screen")
+        let rows = found.map { text -> (id: ObjectIdentifier, frame: CGRect) in
+            let frame = text.convert(text.bounds, to: nil), container = text.textContainer!, layout = text.layoutManager!
+            precondition(abs(container.containerSize.width - text.bounds.width) < 1,
+                         "\(step): text wraps at \(container.containerSize.width) in a \(text.bounds.width) wide frame")
+            layout.ensureLayout(for: container)
+            let needed = ceil(layout.usedRect(for: container).height)
+            precondition(abs(needed - text.bounds.height) <= 1, "\(step): text needs \(needed) in a \(text.bounds.height) high frame")
+            return (ObjectIdentifier(text), frame)
+        }.sorted { $0.frame.maxY > $1.frame.maxY }
+        for (a, b) in zip(rows, rows.dropFirst()) where a.frame.minX < b.frame.maxX && b.frame.minX < a.frame.maxX {
+            precondition(b.frame.maxY <= a.frame.minY + 0.5, "\(step): reply texts overlap (\(a.frame) over \(b.frame))")
+        }
+        return rows
+    }
+    window.setContentSize(NSSize(width: 1320, height: 2400))
+    let wide = measure("wide")
+    window.setContentSize(NSSize(width: 560, height: 2400))
+    let narrow = measure("narrow")
+    precondition(narrow.map(\.frame.height).reduce(0, +) > wide.map(\.frame.height).reduce(0, +) + 100, "narrow replies did not grow")
+    window.setContentSize(NSSize(width: 1320, height: 2400))
+    let back = Dictionary(measure("wide again").map { ($0.id, $0.frame.height) }, uniquingKeysWith: { a, _ in a })
+    for row in wide { if let height = back[row.id] { precondition(abs(height - row.frame.height) <= 1, "a reply stayed \(height) high after widening, was \(row.frame.height)") } }
+    print("PASS: replies re-wrap on a narrow chat pane and come back when it widens (\(wide.count) texts, \(Int(wide.map(\.frame.height).reduce(0, +))) → \(Int(narrow.map(\.frame.height).reduce(0, +)))pt)")
 }
 
 // Screens that hold still must not redraw themselves. A TODO report card once set its @Published flag on every
@@ -424,4 +594,6 @@ private func checkDockSwitch(_ folded: CGFloat) {
     precondition(SidebarCount.body - bodies <= 5, "the sidebar redrew \(SidebarCount.body - bodies) times for 40 pieces")
     chatWindow.contentView = nil
     print("PASS: a streamed answer redraws the chat window, not its sidebar (\(SidebarCount.body - bodies) of \(SidebarCount.chatView - views))")
+    checkPictureReplyFocus()
+    checkTranscriptResize()
 }}

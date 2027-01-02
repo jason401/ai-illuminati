@@ -139,6 +139,7 @@ final class CodexTurn {
     private let report: ((AnswerProgress) -> Void)?
     private let emit: (String) -> Void      // one exec-shaped event line
     private let call = UUID().uuidString    // NativePermission.call: the card limit of this Codex call
+    private let steering: SteerChannel?     // messages the user sends while it works go in as turn/steer
     private let lock = NSLock()
     // Writes go out in order on their own queue, never under `lock`: a server that stops reading must not stop Stop.
     private let writes = DispatchQueue(label: "CodexTurn.input")
@@ -148,7 +149,7 @@ final class CodexTurn {
     private var approvals: [Int: Any] = [:], nextApproval = 0   // approval requests still waiting for their answer
     private var pending = Data()
     private var nextID = 0
-    private var replies: [Int: (reply: ([String: Any]) -> Void, needed: Bool)] = [:]
+    private var replies: [Int: (reply: ([String: Any]) -> Void, needed: Bool, failed: ((String) -> Void)?)] = [:]
     private var thread: String?, turn: String?
     private var done = false
     private var changes: [String: [[String: Any]]] = [:]   // fileChange items: what their approval is about
@@ -162,9 +163,23 @@ final class CodexTurn {
     var endedAt: Date? { lock.lock(); defer { lock.unlock() }; return ended }
 
     init(plan: CodexAppServer.Plan, prompt: String, cwd: String, input: FileHandle, permission: ((NativePermission) -> NativeVerdict)?,
-         report: ((AnswerProgress) -> Void)?, emit: @escaping (String) -> Void) {
+         report: ((AnswerProgress) -> Void)?, steering: SteerChannel? = nil, emit: @escaping (String) -> Void) {
         self.plan = plan; self.prompt = prompt; self.cwd = cwd; self.input = input
-        self.permission = permission; self.report = report; self.emit = emit
+        self.permission = permission; self.report = report; self.steering = steering; self.emit = emit
+        steering?.takeDirect { [weak self] in self?.steer($0) ?? false }
+    }
+
+    // A message from the user while the turn runs: turn/steer adds it to the running turn (no restart). false: not sent
+    // (no turn id yet, or the turn is ending): the caller queues it. The server's answer comes later: delivered (the
+    // channel's read) or refused (an older Codex, or the turn ended): it goes back to the caller, which queues it.
+    func steer(_ text: String) -> Bool {
+        lock.lock()
+        let ids = (thread, turn), ok = !done && !stopping && !closing && thread != nil && turn != nil
+        lock.unlock()
+        guard ok, let thread = ids.0, let turn = ids.1 else { return false }
+        request("turn/steer", ["threadId": thread, "expectedTurnId": turn, "input": [["type": "text", "text": text]]], needed: false,
+                failed: { [weak self] _ in self?.steering?.refuse(text) }) { [weak self] _ in self?.steering?.read(text) }
+        return true
     }
 
     var finished: Bool { lock.lock(); defer { lock.unlock() }; return done }
@@ -249,7 +264,8 @@ final class CodexTurn {
             lock.lock(); let reply = replies.removeValue(forKey: id); lock.unlock()
             guard let reply else { return }
             if let error = json["error"] as? [String: Any] {
-                if reply.needed { end(failed: error["message"] as? String ?? "Codex app-server error") }
+                let why = error["message"] as? String ?? "Codex app-server error"
+                if reply.needed { end(failed: why) } else { reply.failed?(why) }
                 return
             }
             reply.reply(json["result"] as? [String: Any] ?? [:])
@@ -397,8 +413,9 @@ final class CodexTurn {
     }
 
     // needed: an error ends the answer (every step of the start); turn/interrupt's may come after the turn ended.
-    private func request(_ method: String, _ params: [String: Any], needed: Bool = true, reply: @escaping ([String: Any]) -> Void) {
-        lock.lock(); nextID += 1; let id = nextID; replies[id] = (reply, needed); lock.unlock()
+    private func request(_ method: String, _ params: [String: Any], needed: Bool = true, failed: ((String) -> Void)? = nil,
+                         reply: @escaping ([String: Any]) -> Void) {
+        lock.lock(); nextID += 1; let id = nextID; replies[id] = (reply, needed, failed); lock.unlock()
         write(["jsonrpc": "2.0", "id": id, "method": method, "params": params])
     }
     private func notify(_ method: String) { write(["jsonrpc": "2.0", "method": method]) }

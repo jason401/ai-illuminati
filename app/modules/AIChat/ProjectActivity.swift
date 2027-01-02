@@ -12,13 +12,12 @@ public struct ProjectActivity: Equatable {
     public var waiting = 0
     /// Agents whose folder is being made (git worktree add) or checked, before their turn starts.
     public var folders = 0
-    /// Coordinators to be woken: gathering the batch, or tried again shortly.
+    /// Coordinators to be woken: grouping close results, waiting for a busy turn, or tried again shortly.
     public var wakes = 0
     /// Ended orders the coordinator has not read yet.
     public var results = 0
     // For the sidebar and the phone only, in neither total nor summary: orders not ended (each is in waiting, folders or
-    // agents as well), and ended ones the coordinator has not read that the user has not opened either ("결과 도착"). These
-    // are one each as soon as the order ends, not once its whole batch has, as results are.
+    // agents as well), and ended ones the coordinator has not read that the user has not opened either ("결과 도착").
     var orders = 0, arrived = 0
 
     public init(agents: Int = 0, waiting: Int = 0, folders: Int = 0, wakes: Int = 0, results: Int = 0) {

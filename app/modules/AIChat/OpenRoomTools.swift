@@ -6,8 +6,8 @@ import AIWorkspace
 import AIProjects
 
 // The tools of blank rooms (docs/OPEN_ROOM_PLAN.md). The coordinator chat, while it answers: who can work, the rooms, orders
-// and reading what came of them; none of them changes the project. An agent, while it works on an order: read and post in its
-// room and push. The switch off, or any other chat: none.
+// and reading what came of them (offered alongside its regular project/MCP tools). An agent, while it works on an order: read
+// and post in its room and push. The switch off, or any other chat: none.
 public final class OpenRoomTools: ToolProvider {
     public static let shared = OpenRoomTools()
     weak var host: Discussion?
@@ -47,12 +47,13 @@ public final class OpenRoomTools: ToolProvider {
                 tool("agents", "The AIs you can order: usage left, their models, what they work on now, and which ones the automatic pick may take."),
                 tool("rooms", "Your blank rooms: subject, who worked there, the last answer, whether someone works now."),
                 tool("room_open", "Open a new blank room.", ["title": string], ["title"]),
-                tool("order", "Give an order in a room. Only text is needed (and a room, or new_room with a title). The agents answer in the room; you are woken once when all orders of this answer have ended.",
+                tool("order", "Give an order in a room. Only text is needed (and a room, or new_room with a title). The agents answer in the room; you are woken as each order ends (orders finishing within a few seconds are grouped).",
                      ["room": ["type": "string", "description": "R1, R2, …"], "new_room": ["type": "string", "description": "A title: opens this room and gives the order there"],
                       "text": ["type": "string", "description": "What to do, how far to go and what to answer. The agent never saw this chat."],
                       "to": ["type": "array", "items": string, "description": "Who, by name (an AI, its kind or a model) or \"auto\"; one entry per agent. Left out: one, picked by usage"],
                       "origin_questions": strings,
-                      "tier": ["type": "string", "enum": OrderTier.allCases.map(\.label)],
+                      "tier": ["type": "string", "enum": OrderTier.allCases.map(\.label), "description": "T2 by default. T1: a set command, copy or plain push. T3: design across modules, a bug of unknown cause, an important plan. T4: only after T3 failed twice on a severe problem, or when the user asked"],
+                      "tier_reason": ["type": "string", "description": "Why T3 or T4 is needed; without it T3/T4 runs as T2"],
                       "kind": ["type": "string", "enum": RoomOrder.Kind.allCases.filter { $0 != .correction }.map(\.rawValue)],
                       "source_order": ["type": "integer", "description": "Original work order number for review, merge, ship or push"],
                       "except": ["type": "array", "items": string, "description": "AIs an automatic pick leaves out"],
@@ -142,6 +143,7 @@ public final class OpenRoomTools: ToolProvider {
                     guard let tier = OrderTier.parse(String(describing: raw)) else { throw MaterialReader.error("tier must be T1–T4.") }
                     ask.tier = tier
                 }
+                ask.tierReason = Self.text(arguments, "tier_reason").isEmpty ? nil : Self.text(arguments, "tier_reason")
                 if arguments["kind"] != nil {
                     guard let kind = RoomOrder.Kind(rawValue: Self.text(arguments, "kind")), kind != .correction else { throw MaterialReader.error("Unknown order kind.") }
                     ask.kind = kind
@@ -179,7 +181,11 @@ public final class OpenRoomTools: ToolProvider {
                 let id = new.isEmpty ? try room(key).id : try rooms.openRoom(coordinator: chat, title: new)
                 let order = try rooms.order(ask, room: id, coordinator: chat, batch: context.turn)
                 let who = order.runs.map { $0.name + ($0.error.map { ": " + $0 } ?? "") }.joined(separator: ", ")
-                return "Order #\(order.id) in \(OpenRooms.name(host.conversation(id))): \(order.state.rawValue)\(who.isEmpty ? "" : " (" + who + ")"). Send other orders now, or end this answer; you are woken when they have ended."
+                var lowered = ""
+                if let asked = ask.tier, asked >= .hard, ask.tierReason == nil, let ran = order.tier, ran < asked {
+                    lowered = " \(asked.label) had no tier_reason: it runs as \(ran.label)."
+                }
+                return "Order #\(order.id) in \(OpenRooms.name(host.conversation(id))): \(order.state.rawValue)\(who.isEmpty ? "" : " (" + who + ")"). Send other orders now, or end this answer at once; you are woken as each order ends." + lowered
             case "order_tell":
                 guard let id = Self.int(arguments["order"]), !Self.text(arguments, "text").isEmpty else { throw MaterialReader.error("Give the order's number and a text.") }
                 return try rooms.tell(id, Self.text(arguments, "text"), coordinator: chat)

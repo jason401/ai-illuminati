@@ -13,21 +13,18 @@ enum OrderTier: Int, Codable, CaseIterable, Comparable {
         allCases.first { $0.label == text.uppercased() || String($0.rawValue) == text }
     }
 
-    static func floor(_ text: String) -> Self {
-        // "List the paths. Do not edit, commit or push." is still a lookup.
-        // Hiding old rows without deleting data is a display change. Keep actual risk clauses intact.
-        let s = text.lowercased().replacingOccurrences(
-            of: #"\b(?:do not|don't|never|without|no)\s+(?:delet(?:e|ing) (?:all|data)\b|destructive\b|auto[ -]?merge\b)|\bnon[ -]?destructive\b|데이터(?:를|는)?\s*삭제(?:하지\s*(?:마|않)|\s*금지)"#,
-            with: "", options: .regularExpression).replacingOccurrences(
-            of: #"\b(?:do not|don't|never|no|without)\s+(?:(?:edit|test|commit|merge|ship|push|deploy|release|review)(?:ing)?(?:\s*,\s*|\s+and\s+|\s+or\s+|/|\s+)?)+\b|(?:푸시|push|병합|배포|검토)(?:는|를)?\s*(?:하지\s*마|금지)"#,
-            with: "", options: .regularExpression)
-        if s.range(of: #"data[ -]?loss|destructive|delete (all|data)|permission (change|rewrite)|change .{0,15}permissions|concurren|concurrent writes|race condition|auto[ -]?(merge|delet)|(?:large|major|full|big|complete|massive|entire|broad)[ -]?(?:scale[ -]?)?(?:rewrite|redesign|refactor|overhaul)|(?:rewrite|redesign) (?:the )?(?:entire|whole)|데이터.{0,6}(손실|유실|삭제)|자동.{0,3}(삭제|병합|합치)|권한.{0,5}(변경|수정|완화)|동시성|동시.{0,4}(쓰기|수정)|대규모|전면.{0,4}(개편|수정|재설계|재작성)"#, options: .regularExpression) != nil { return .highest }
-        if s.range(of: #"\b(review|reviewing|merge|merging|ship|shipping|push|deploy|release)\b|git_push|검토|리뷰|병합|합치|배포|푸시|출시"#, options: .regularExpression) != nil { return .hard }
-        return .light
-    }
-
-    static func suggested(_ text: String) -> Self {
-        text.lowercased().range(of: #"read.only|research|investigate|lookup|look up|mockup|list paths|읽기 전용|조사|시안|경로 확인"#, options: .regularExpression) == nil ? .hard : .normal
+    // Only the kind and an explicit tier decide it; the order's words never do (file names tripped the old word floors).
+    // T2 unless the kind is a plain push or ship; raise it only after a poor result.
+    static func suggested(_ kind: RoomOrder.Kind? = nil) -> Self { kind == .push || kind == .ship ? .light : .normal }
+    // The least a kind needs. A review follows its source up to T3, never T4: only `risk` starts there.
+    static func floor(_ kind: RoomOrder.Kind?, source: RoomOrder? = nil) -> Self {
+        switch kind ?? .work {
+        case .merge: return .normal
+        case .review: return min(max(source?.effectiveTier ?? .normal, .normal), .hard)
+        case .correction: return min(source?.minimum ?? .light, .hard)
+        case .risk: return .highest
+        default: return .light
+        }
     }
 
     static var unavailable: String { L("이 단계에 맞는 모델이 없어 보류했어요.", "Model unavailable for this tier.") }
@@ -98,16 +95,69 @@ struct OrderTierTable: Codable, Equatable {
     static let key = "roomOrderTiers"
     var enabled = true
     var overrides: [String: OrderChoice] = [:]
+    var version: Int? = 2         // nil: saved before the 2027 defaults
     static var current: Self {
-        get { UserDefaults.app.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? Self() }
+        get {
+            guard var table = UserDefaults.app.data(forKey: key).flatMap({ try? JSONDecoder().decode(Self.self, from: $0) }) else { return Self() }
+            // A cell saved with the old default was not a choice of its own: the new default replaces it, real picks stay.
+            if table.version == nil {
+                for provider in providers { for tier in OrderTier.allCases where table.overrides[provider.rawValue + tier.label] == retired[provider.traits.catalog]?[tier.rawValue - 1] {
+                    table.overrides[provider.rawValue + tier.label] = nil
+                } }
+                table.version = 2
+            }
+            return table
+        }
         set { UserDefaults.app.set(try? JSONEncoder().encode(newValue), forKey: key) }
     }
     static let providers = Account.Provider.allCases.filter { $0.traits.kind == .cloud }
+    // Never picked on its own: Claude fable, xhigh, max; Codex xhigh, ultra, persistent (only when named).
     static let defaults: [ProviderTraits.Catalog: [OrderChoice]] = [
+        .fixed: [.init("haiku", "low"), .init("sonnet", "medium"), .init("opus", "medium"), .init("opus", "high")],
+        .appServer: [.init("gpt-6-luna", "low"), .init("gpt-6.2-sol", "medium"), .init("gpt-6.3-astra", "medium"), .init("gpt-6.3-astra", "high")],
+        .list: [.init("gemini-helium-low"), .init("gemini-helium-high"), .init("gemini-4-neon-high"), .init("gemini-4-neon-xhigh")]
+    ]
+    static let retired: [ProviderTraits.Catalog: [OrderChoice]] = [
         .fixed: [.init("haiku", "low"), .init("sonnet", "medium"), .init("opus", "high"), .init("fable", "max")],
         .appServer: [.init("gpt-6-luna", "low"), .init("gpt-6.1-terra", "medium"), .init("gpt-6.3-astra", "high"), .init("gpt-6.3-astra", "ultra")],
         .list: [.init("gemini-4-carbon-low"), .init("gemini-4-carbon-medium"), .init("gemini-4-neon-high"), .init("gemini-4-neon-xhigh")]
     ]
+    // The strongest thinking an automatic pick or fallback keeps.
+    static let topLevel = "high"
+    static func level(_ level: String?, atMost cap: String) -> String? {
+        guard let level, let top = OrderChoice.levels.firstIndex(of: cap) else { return level }
+        guard let i = OrderChoice.levels.firstIndex(of: level) else { return level == "persistent" ? cap : level }
+        return i > top ? cap : level
+    }
+
+    // The same model one thinking level up, at most `cap`; nil when it is there already or the account lacks it.
+    static func raised(_ choice: OrderChoice, account: Account, listed: [String], cap: String = topLevel) -> OrderChoice? {
+        guard let top = OrderChoice.levels.firstIndex(of: cap) else { return nil }
+        if account.provider.traits.catalog == .list {
+            guard let last = choice.model.split(separator: "-").last, let i = OrderChoice.levels.firstIndex(of: String(last)), i < top else { return nil }
+            let up = String(choice.model.dropLast(last.count)) + OrderChoice.levels[i + 1]
+            return listed.isEmpty || listed.contains(up) ? OrderChoice(up) : nil
+        }
+        guard let effort = choice.effort, let i = OrderChoice.levels.firstIndex(of: effort), i < top else { return nil }
+        let offered = ModelHub.efforts(account, model: choice.model)
+        guard let up = OrderChoice.levels[(i + 1)...top].first(where: offered.contains) else { return nil }
+        return OrderChoice(choice.model, up)
+    }
+
+    // Little usage left on the picked account (the lower of its 5-hour and weekly limits, %): the most an automatic order gets.
+    static func usageCap(left: Double) -> (tier: OrderTier, effort: String?)? {
+        left < 15 ? (.normal, nil) : left < 30 ? (.hard, "medium") : nil
+    }
+    // Thinking lowered to `cap` on the same model: Gemini's level is in its name, so only a listed one.
+    static func capped(_ choice: OrderChoice, account: Account, listed: [String], at cap: String) -> OrderChoice {
+        if account.provider.traits.catalog == .list {
+            guard let last = choice.model.split(separator: "-").last, OrderChoice.levels.contains(String(last)),
+                  level(String(last), atMost: cap) != String(last) else { return choice }
+            let down = String(choice.model.dropLast(last.count)) + cap
+            return listed.isEmpty || listed.contains(down) ? OrderChoice(down) : choice
+        }
+        return OrderChoice(choice.model, level(choice.effort, atMost: cap))
+    }
     subscript(_ provider: Account.Provider, _ tier: OrderTier) -> OrderChoice {
         get { overrides[provider.rawValue + tier.label] ?? Self.defaults[provider.traits.catalog]![tier.rawValue - 1] }
         set { overrides[provider.rawValue + tier.label] = newValue }
@@ -121,7 +171,7 @@ struct OrderTierTable: Codable, Equatable {
         let families: [String]
         switch catalog {
         case .fixed: families = ["fable", "opus", "sonnet", "haiku"]
-        case .appServer: families = ["astra", "terra", "sol", "luna"]
+        case .appServer: families = ["astra", "sol", "terra", "luna"]
         case .list: families = ["neon", "carbon", "hydrogen", "helium"]
         case .disk: return nil
         }
@@ -134,11 +184,11 @@ struct OrderTierTable: Codable, Equatable {
             guard let first = options.first else { continue }
             if catalog == .list {
                 func rank(_ id: String) -> Int? { OrderChoice.levels.firstIndex(of: String(id.split(separator: "-").last ?? "")) }
-                let wanted = rank(model) ?? 2
+                let wanted = min(rank(model) ?? 2, OrderChoice.levels.firstIndex(of: topLevel)!)
                 func distance(_ id: String) -> Int { rank(id).map { abs($0 - wanted) } ?? Int.max }
                 return OrderChoice(options.min { distance($0) < distance($1) } ?? first)
             }
-            return OrderChoice(first, ModelHub.effortLevel(account, hard: true, picked: effort, model: first))
+            return OrderChoice(first, ModelHub.effortLevel(account, hard: true, picked: level(effort, atMost: topLevel), model: first))
         }
         return nil
     }
@@ -158,9 +208,9 @@ struct OrderTierTable: Codable, Equatable {
         if model == nil {
             let families: [String]
             switch provider.traits.catalog {
-            case .fixed: families = tier >= .hard ? ["opus", "fable"] : ["sonnet", "opus", "fable", "haiku"]
-            case .appServer: families = tier >= .hard ? ["astra"] : tier == .normal ? ["terra", "sol", "astra", "luna"] : ["luna", "terra", "sol", "astra"]
-            case .list: families = tier >= .hard ? ["neon"] : ["carbon", "neon", "hydrogen", "helium"]
+            case .fixed: families = tier >= .hard ? ["opus"] : tier == .normal ? ["sonnet", "opus", "haiku"] : ["haiku", "sonnet", "opus"]
+            case .appServer: families = [["luna", "terra", "sol", "astra"], ["sol", "terra", "astra", "luna"], ["astra", "sol"], ["astra"]][tier.rawValue - 1]
+            case .list: families = tier >= .hard ? ["neon"] : ["helium", "carbon", "hydrogen", "neon"]
             case .disk: return nil
             }
             for family in families {
@@ -168,7 +218,7 @@ struct OrderTierTable: Codable, Equatable {
                 if provider.traits.catalog == .list {
                     let level = first.split(separator: "-").last
                     ids += matches.filter { $0.split(separator: "-").last == level }
-                    let levels = tier == .highest ? ["xhigh"] : tier == .hard ? ["high", "xhigh"] : ["medium", "high", "xhigh", "low"]
+                    let levels = [["low", "medium", "high"], ["high", "medium", "low"], ["high", "medium", "xhigh"], ["xhigh", "high"]][tier.rawValue - 1]
                     for value in levels { ids += matches.filter { $0.hasSuffix("-" + value) } }
                 } else { ids += matches }
             }
@@ -176,7 +226,7 @@ struct OrderTierTable: Codable, Equatable {
         for id in ids where ModelHub.isModelName(id) && (listed.isEmpty || listed.contains(id) || model != nil) {
             if provider.traits.catalog == .list { return OrderChoice(id) }
             let level = ModelHub.effortLevel(account, hard: true, picked: effort ?? wanted.effort, model: id)
-            let weakLevels = ["none", "minimal", "low", "medium"] + (tier == .highest ? ["high"] : [])
+            let weakLevels = ["none", "minimal", "low"] + (tier == .highest ? ["medium"] : [])
             if model == nil, effort == nil, tier >= .hard, !weakLevels.contains(wanted.effort ?? ""),
                level == nil || weakLevels.contains(level ?? "") { continue }
             return OrderChoice(id, level)
@@ -186,8 +236,7 @@ struct OrderTierTable: Codable, Equatable {
 }
 
 extension RoomOrder {
-    // The app's own conflict fix: its text says "merge", but it keeps the tier of the order it fixes.
-    var minimum: OrderTier { kind == .correction || byApp == true ? (floor ?? .light) : max(floor ?? .light, OrderTier.floor(text)) }
+    var minimum: OrderTier { floor ?? .light }
     var effectiveTier: OrderTier? { runs.compactMap(\.tier).max() ?? tier }
     var tierLabel: String? {
         guard let tier = effectiveTier else { return nil }
@@ -204,7 +253,8 @@ extension RoomOrder {
                 .compactMap { $0 }).joined(separator: " · ")
         }
         if !pins.isEmpty { lines.append(L("단계 변경 시 교체", "Replaced on change") + " · " + pins.joined(separator: ", ")) }
-        if minimum > .light { lines.append(L("검토·위험 작업 최소 ", "Review/risk minimum ") + minimum.label) }
+        if let tierReason { lines.append(L("단계 이유 ", "Tier reason ") + tierReason) }
+        if minimum > .light { lines.append(L("주문 종류 최소 ", "Order kind minimum ") + minimum.label) }
         if let nextTier { lines.append(L("다음 시도 ", "Next attempt ") + nextTier.label) }
         return lines.joined(separator: "\n")
     }
@@ -214,5 +264,29 @@ extension RoomOrder.Run {
     var tierLine: String {
         let prefix = unavailableModel.map { L("\($0) 사용 불가 → ", "\($0) unavailable → ") } ?? ""
         return [tier?.label, model.map { prefix + OrderChoice($0, effort).label }].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+// The tiers orders ran at over the last 7 days, every project (Settings → Coordinator → Order tiers).
+struct OrderTierStats: Equatable {
+    var counts: [OrderTier: Int] = [:]
+    var total: Int { counts.values.reduce(0, +) }
+    var highestShare: Double { total == 0 ? 0 : Double(counts[.highest] ?? 0) / Double(total) }
+    var tooHigh: Bool { highestShare > 0.1 }
+    static func of(_ orders: [RoomOrder], now: Date = Date()) -> Self {
+        var stats = Self()
+        for order in orders where order.at > now.addingTimeInterval(-7 * 86400) {
+            if let tier = order.effectiveTier { stats.counts[tier, default: 0] += 1 }
+        }
+        return stats
+    }
+    static func read(base: URL = URL(fileURLWithPath: AccountStore.supportDir).appendingPathComponent("coordinator"), now: Date = Date()) -> Self {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? []
+        let orders = folders.flatMap { folder -> [RoomOrder] in
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent("rooms.json")),
+                  let book = try? JSONDecoder().decode(OrderBook.self, from: data) else { return [] }
+            return book.orders
+        }
+        return of(orders, now: now)
     }
 }

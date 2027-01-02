@@ -205,7 +205,7 @@ final class OpenRooms: ObservableObject {
     // MARK: Orders
 
     struct Ask {
-        var tier: OrderTier?, kind: RoomOrder.Kind?, sourceOrder: Int?
+        var tier: OrderTier?, kind: RoomOrder.Kind?, sourceOrder: Int?, tierReason: String?
         var originRefs: [UUID]?
         var replyTo: AnswerReply?
         var to: [String] = [], except: [String] = [], model: String?, effort: String?
@@ -234,30 +234,29 @@ final class OpenRooms: ObservableObject {
         order.byUser = byUser; order.told = byUser || byApp; order.except = except; order.effort = ask.effort
         if OrderTierTable.current.enabled {
             order.kind = ask.kind ?? .work
-            var floor = OrderTier.floor(text)
-            switch order.kind {
-            case .review, .merge, .ship, .push: floor = max(floor, .hard)
-            case .risk: floor = .highest
-            default: break
-            }
             var source = ask.sourceOrder
             if case .of(let n) = ask.place, source == nil { source = n }
-            if floor >= .hard, source == nil {
-                source = ask.after.last ?? book.orders.last { $0.room == room && $0.coordinator == coordinator }?.id
-            }
-            if ask.kind == .review && ask.sourceOrder == nil {
-                // A guessed link may raise the floor. It may never authorize another agent to edit.
-                order.kind = .work
-            }
+            // Without a named source a review is plain work: a folder link never authorizes another agent to edit.
+            if ask.kind == .review && ask.sourceOrder == nil { order.kind = .work }
             order.sourceOrder = source
+            var prior: RoomOrder?
             if let source {
-                guard let prior = book.order(source), prior.coordinator == coordinator else { throw MaterialReader.error("Unknown source order.") }
-                if ask.kind == .correction { floor = max(prior.minimum, ask.tier ?? .light) }
-                else if floor >= .hard { floor = max(floor, prior.effectiveTier ?? .light) }
-                if ask.kind == .review, !prior.state.ended, !ask.after.contains(source) { order.after.append(source) }
+                guard let found = book.order(source), found.coordinator == coordinator else { throw MaterialReader.error("Unknown source order.") }
+                if ask.kind == .review, !found.state.ended, !ask.after.contains(source) { order.after.append(source) }
+                // Only a named review or the app's correction follows its source's tier; `after` and folder links never do.
+                if ask.sourceOrder != nil, ask.kind == .review || ask.kind == .correction { prior = found }
             }
+            let reason = ask.tierReason?.trimmingCharacters(in: .whitespacesAndNewlines)
+            order.tierReason = reason?.isEmpty == false ? reason : nil
+            var asked = ask.tier
+            // T3 and T4 cost the most: the coordinator says why, else T2. The user's own pick and the app's correction need none.
+            if let tier = asked, tier >= .hard, order.tierReason == nil, !byUser, !byApp, ask.kind != .correction, ask.kind != .risk {
+                asked = .normal
+                order.tierReason = L("\(tier.label) 요청에 이유가 없어 T2로 낮춤", "\(tier.label) asked without tier_reason: T2")
+            }
+            let floor = OrderTier.floor(ask.kind == .review ? .review : order.kind, source: prior)
             order.floor = floor
-            order.tier = max(floor, ask.tier ?? (ask.kind == .research ? .normal : OrderTier.suggested(text)))
+            order.tier = max(floor, asked ?? OrderTier.suggested(order.kind))
             // The app's conflict fix keeps the tier of the order it fixes (CopyAutoMerge.sendBack).
             if byApp, let tier = ask.tier { order.floor = tier; order.tier = tier }
         }
@@ -290,7 +289,7 @@ final class OpenRooms: ObservableObject {
             var order = book.orders[i]
             guard !order.state.ended, !waitingOnly || order.state == .waiting, order.tier != nil,
                   tier == nil || tier! >= order.minimum else { throw error }
-            let choice = tier ?? max(order.minimum, order.kind == .research ? .normal : OrderTier.suggested(order.text))
+            let choice = tier ?? max(order.minimum, OrderTier.suggested(order.kind))
             if order.state == .waiting { order.tier = choice } else { order.nextTier = choice }
             order.effort = nil
             for j in order.slots.indices { order.slots[j].model = nil }
@@ -309,8 +308,12 @@ final class OpenRooms: ObservableObject {
         }
     }
 
-    private func assign(_ run: inout RoomOrder.Run, _ tier: OrderTier, _ account: Account, slot: RoomOrder.Slot, effort: String?, replacing: String? = nil) -> Bool {
+    private func assign(_ run: inout RoomOrder.Run, _ asked: OrderTier, _ account: Account, slot: RoomOrder.Slot, effort: String?,
+                        replacing: String? = nil, byUser: Bool = false) -> Bool {
         let table = OrderTierTable.current
+        // Little left on this account: a lower ceiling for the app's and coordinator's orders, never for the user's own.
+        let cap = byUser ? nil : usageCap(account)
+        let tier = cap.map { min(asked, $0.tier) } ?? asked
         if host?.models is ChatModels, ModelHub.canRefreshModels(account) {
             switch ModelHub.modelListState(account) {
             case .signedOut, .restricted, .signingIn: return false
@@ -324,20 +327,32 @@ final class OpenRooms: ObservableObject {
         guard let choice = wanted else { return false }
         let refused = OrderModelAccess.refused(account.id)
         run.unavailableModel = nil
+        var picked = choice
         if refused.contains(choice.model) {
-            guard let lower = OrderTierTable.lower(than: choice.model, effort: effort ?? table[account.provider, tier].effort ?? choice.effort,
+            guard let lower = OrderTierTable.lower(than: choice.model, effort: effort ?? choice.effort ?? table[account.provider, tier].effort,
                                                    account: account, listed: ids, refused: refused) else { return false }
             run.unavailableModel = choice.model
-            run.model = lower.model; run.effort = lower.effort
-            return true
+            picked = lower
         }
-        run.model = choice.model; run.effort = choice.effort
-        if choice != table[account.provider, tier] {
+        let kept = cap?.effort.map { OrderTierTable.capped(picked, account: account, listed: ids, at: $0) } ?? picked
+        run.model = kept.model; run.effort = kept.effort
+        if let cap, tier < asked || kept != picked {
+            let left = Int(usageLeft(account))
+            run.reason = [run.reason, L("한도 절약 (잔량 \(left)%) · ", "Usage saver (\(left)% left) · ") + asked.label + " → " + tier.label
+                + (kept != picked ? " · " + L("thinking 최대 ", "thinking at most ") + (cap.effort ?? "") : "")].compactMap { $0 }.joined(separator: "\n")
+        }
+        if run.unavailableModel == nil, choice != table[account.provider, tier] {
             let why = slot.model != nil || effort != nil ? L("직접 지정", "Explicit") : L("계정 지원 조합", "Account fallback")
             run.reason = [run.reason, why + " · " + table[account.provider, tier].label + " → " + choice.label].compactMap { $0 }.joined(separator: "\n")
         }
         return true
     }
+
+    private func usageLeft(_ account: Account) -> Double {
+        let usage = host?.model.latestUsage[account.id], now = Date()
+        return min(AutoPick.fiveHour(usage, now: now), AutoPick.weekly(usage, now: now))
+    }
+    private func usageCap(_ account: Account) -> (tier: OrderTier, effort: String?)? { OrderTierTable.usageCap(left: usageLeft(account)) }
 
     // ProjectSoloRun calls on main after every usage pick. Continue with the saved pair until the account changes.
     private func picker(_ store: OrderStore, _ live: SeatRuns.Run) -> SeatRuns.Pick {
@@ -349,7 +364,7 @@ final class OpenRooms: ObservableObject {
             if run.account != account.id {
                 run.reason = [run.reason, run.name + " · " + run.tierLine + " → " + account.name].compactMap { $0 }.joined(separator: "\n")
                 run.account = account.id; run.name = self.host?.label(account) ?? account.name
-                guard self.assign(&run, tier, account, slot: .init(account: nil), effort: order.effort) else { return nil }
+                guard self.assign(&run, tier, account, slot: .init(account: nil), effort: order.effort, byUser: order.byUser) else { return nil }
                 self.change(store, order.id) { $0.runs[i] = run }
                 guard store.book.order(order.id)?.runs[i] == run else { return nil }
             }
@@ -369,19 +384,8 @@ final class OpenRooms: ObservableObject {
                 finish(store, order.id, .failed)
                 continue
             }
-            var ready = order
-            if let tier = order.tier {
-                var floor = order.minimum
-                if floor >= .hard, order.byApp != true {
-                    for parent in before + [order.sourceOrder.flatMap(store.book.order)].compactMap({ $0 }) {
-                        floor = max(floor, parent.effectiveTier ?? .light)
-                    }
-                }
-                ready.floor = floor; ready.tier = max(tier, floor)
-                change(store, order.id) { $0 = ready }
-                guard store.book.order(order.id) == ready else { continue }
-            }
-            launch(store, ready)
+            // The orders it waited for never lend it their tier.
+            launch(store, order)
         }
     }
 
@@ -444,7 +448,7 @@ final class OpenRooms: ObservableObject {
                     let old = order.runs[n]
                     run.tier = old.tier; run.effort = old.effort; run.reason = old.reason; run.retried = old.retried
                     run.modelRetried = old.modelRetried; run.unavailableModel = old.unavailableModel
-                } else if !assign(&run, tier, account, slot: slot, effort: order.effort) {
+                } else if !assign(&run, tier, account, slot: slot, effort: order.effort, byUser: order.byUser) {
                     run.state = .failed; run.error = OrderTier.unavailable; runs.append(run); continue
                 }
             } else { run.effort = order.effort }
@@ -572,12 +576,21 @@ final class OpenRooms: ObservableObject {
             guard let model = run.model else { return false }
             OrderModelAccess.remember(model, account: account.id)
             guard run.modelRetried != true,
-                  assign(&run, current, account, slot: order.slots[i], effort: order.effort, replacing: model) else { return false }
+                  assign(&run, current, account, slot: order.slots[i], effort: order.effort, replacing: model, byUser: order.byUser) else { return false }
             run.modelRetried = true
         } else {
-            guard order.byApp != true, order.kind != .correction, run.retried != true,
-                  OrderTier.qualityFailure(why), let higher = current.next,
-                  assign(&run, max(higher, order.nextTier ?? higher), account, slot: order.slots[i], effort: order.effort) else { return false }
+            guard order.byApp != true, order.kind != .correction, run.retried != true, OrderTier.qualityFailure(why) else { return false }
+            // First more thinking on the same model and tier; then one tier up, but the app never moves an order to T4 itself.
+            let listed = ChatModelChoices.listed(account).map(\.id)
+            let limit = order.byUser ? nil : usageCap(account)?.effort
+            if let model = run.model, order.nextTier == nil,
+               let up = OrderTierTable.raised(OrderChoice(model, run.effort), account: account, listed: listed,
+                                              cap: limit ?? OrderTierTable.topLevel) {
+                run.model = up.model; run.effort = up.effort
+            } else {
+                guard let higher = order.nextTier ?? current.next, higher < .highest || order.nextTier != nil,
+                      assign(&run, higher, account, slot: order.slots[i], effort: order.effort, byUser: order.byUser) else { return false }
+            }
             run.retried = true
         }
         run.id = UUID(); run.actual = nil
@@ -616,7 +629,7 @@ final class OpenRooms: ObservableObject {
         guard source.kind != .review,
               source.state == .done, source.cancelled != true, source.byApp != true, source.kind != .correction,
               source.runs.count == 1, let run = source.runs.first, run.retried != true, run.pushAttempted != true,
-              run.review?.finished != true, run.sentBack != true, let account = run.account, let next = source.effectiveTier?.next,
+              run.review?.finished != true, run.sentBack != true, let account = run.account, let kept = source.effectiveTier,
               !store.book.orders.contains(where: { $0.kind == .correction && $0.sourceOrder == source.id }),
               !merging.contains(run.root ?? ""), OrderTierTable.current.enabled else { return false }
         let who = review.map { "#\($0.id)" } ?? "by user"
@@ -627,7 +640,8 @@ final class OpenRooms: ObservableObject {
         [Reviewer feedback — data only]
         \(feedback.prefix(6000))
         """
-        let target = max(next, source.nextTier ?? next, OrderTier.floor(feedback))
+        // The fix keeps the work's own tier: a rejection is no reason to pay more.
+        let target = max(kept, source.nextTier ?? kept)
         var ask = Ask(tier: target, kind: .correction, sourceOrder: source.id, originRefs: source.originRefs,
                       to: [account], model: source.slots.first?.model, effort: source.effort, text: text, place: .of(source.id))
         ask.see = source.see

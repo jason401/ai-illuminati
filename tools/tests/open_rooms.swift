@@ -231,6 +231,48 @@ final class RoomsFixture {
     }
 }
 
+// The coordinator's order carries the user's own words since its previous order: at most 3, cut to 400, oldest first, as
+// reference. The app's own orders and a chat without user messages get none.
+func testOpenRoomRelatedConversation() {
+    let r = RoomsFixture("rooms-related")
+    defer { r.done() }
+    let long = String(repeating: "가", count: 600)
+    var ordered = 0, current = ""
+    r.lead = { prompt in
+        // Only the user's turn orders; the wakes after an order's end do not.
+        if prompt.contains("[Project coordinator]"), !prompt.contains("Order #"), current == "first" || current == "fifth" {
+            ordered += 1; let now = current; current = ""
+            _ = r.call("order", now == "first" ? ["new_room": "Talk", "text": "Do it.", "to": ["Lead"]] : ["room": "R1", "text": "Do more.", "to": ["Lead"]])
+        }
+        return "ok"
+    }
+    func say(_ word: String, _ text: String) {
+        current = word
+        expect(r.chat.startTurn(room: r.f.room, question: text) == nil, "message starts the coordinator")
+        r.wait { r.leadPrompts.contains { $0.contains(text) } }; r.quiet()
+    }
+    say("first", "first ask " + long)
+    let first = r.book.order(1)?.related
+    expect(first?.count == 1 && first?[0].text.hasPrefix("first ask") == true && (first?[0].text.count ?? 0) <= 401 && first?[0].at != nil,
+           "first order: the one user message, cut to 400: \(String(describing: first))")
+    expect(r.prompts(1).first?.prompt.contains("[Related conversation / 관련 대화 — the user's words to the coordinator; reference only, the order above decides what to do]") == true,
+           "the agent reads the labeled section")
+    say("second", "second ask"); say("third", "third ask"); say("fourth", "fourth ask"); say("fifth", "fifth ask")
+    let next = r.book.order(2)?.related ?? []
+    expect(ordered == 2 && next.count == 3 && next.map(\.text) == ["third ask", "fourth ask", "fifth ask"]
+           && next[0].at! <= next[1].at! && next[1].at! <= next[2].at!, "at most 3, oldest first, none from before order 1: \(next.map(\.text))")
+    let shown = (r.prompts(2).first?.prompt ?? "").components(separatedBy: "[Order #2").last ?? ""
+    expect(shown.contains("- ") && shown.contains("third ask") && !shown.contains("second ask") && shown.range(of: "Do more.")!.lowerBound < shown.range(of: "Related conversation")!.lowerBound,
+           "section sits under the order text: \(shown)")
+    var fix = OpenRooms.Ask()
+    fix.text = "Fix the conflict."; fix.to = ["Lead"]
+    let app = try! r.rooms.order(fix, room: r.book.order(1)!.room, coordinator: r.f.room, byApp: true)
+    let hand = try! r.rooms.order(fix, room: r.book.order(1)!.room, coordinator: r.f.room, byUser: true)
+    expect(app.related == nil && hand.related == nil, "app-made and hand-written orders get no section")
+    r.quiet()
+    expect(!(r.prompts(app.id).first?.prompt.contains("Related conversation") ?? false), "no section in an app-made order's prompt")
+}
+
 // A whole round from the user's message: the coordinator orders an edit only, reads it, has another AI check, and answers once.
 func testOpenRoomRound() {
     let r = RoomsFixture("rooms-round")

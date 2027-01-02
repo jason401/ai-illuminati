@@ -294,6 +294,11 @@ final class OpenRooms: ObservableObject {
             // The app's conflict fix keeps the tier of the order it fixes (CopyAutoMerge.sendBack).
             if byApp, let tier = ask.tier { order.floor = tier; order.tier = tier }
         }
+        // The coordinator's order can leave out a condition the user said: the user's own words come along, for reference only.
+        if !byUser, !byApp {
+            let since = book.orders.filter { $0.coordinator == coordinator && !$0.byUser && $0.byApp != true }.map(\.at).max()
+            order.related = OpenRoomBrief.related(host.conversation(coordinator).turns, since: since)
+        }
         order.replyTo = ask.replyTo
         order.originRefs = ask.originRefs ?? host.conversation(coordinator).turns.first { $0.id == batch }?.orderOrigins
         if byApp {

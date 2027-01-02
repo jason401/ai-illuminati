@@ -126,6 +126,17 @@ struct OpenRoomView: View {
             }
             if post.kind == .order, let number = post.order,
                let item = rooms.books.values.lazy.compactMap({ $0.order(number) }).first(where: { $0.room == room.id }) {
+                if let related = item.related, !related.isEmpty {
+                    DisclosureGroup(L("관련 대화", "Related conversation") + " (\(related.count))") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L("사용자가 코디네이터에게 한 말 · 참고용, 위 지시가 우선", "The user's words to the coordinator · reference only, the order above decides")).font(.system(size: 11)).foregroundStyle(.secondary)
+                            ForEach(Array(related.enumerated()), id: \.offset) { _, item in
+                                Text(OpenRoomBrief.relatedStamp(item.at) + item.text).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }.padding(.top, 3)
+                    }.font(.system(size: 12))
+                }
                 OrderTierMenu(rooms: rooms, order: item)
                 OrderReviews(discussion: discussion, order: item)
             }

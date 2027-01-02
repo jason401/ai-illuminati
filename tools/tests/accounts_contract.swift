@@ -18,39 +18,52 @@ expect(AccountStore.supportDir == home + "/Library/Application Support/AI Illumi
        && AccountStore.accountsDir == home + "/.ai-illuminati/accounts", "data folders sit under the chosen home")
 expect(UserDefaults.app !== UserDefaults.standard, "a test must not use the app's real settings")
 
-// Capability rules: fresh accounts get defaults and saved choices survive a fresh process.
+// Capability rules (app-wide since 2027-01-01): one value per capability for every AI, defaults where unset, saved
+// choices survive a fresh process; Claude in Chrome and My Claude Code settings are Claude's only, the latter never Enterprise.
 let first = Account(id: "capabilities-1", provider: .claude, name: "Claude", school: false)
-let second = Account(id: "capabilities-2", provider: .claude, name: "Claude", school: false)
+let second = Account(id: "capabilities-2", provider: .gemini, name: "Gemini", school: false)
 let schoolClaude = Account(id: "capabilities-school", provider: .claude, name: "Claude (학교)", school: true)
 let inferredSchool = Account(id: "capabilities-inferred", provider: .claude, name: "Claude (학교)")
 let nonClaude = Account(id: "capabilities-codex", provider: .codex, name: "ChatGPT", school: false)
 if CommandLine.arguments.contains("--read-capabilities") {
-    var renamed = first
-    renamed.name = "Renamed"
-    expect(AICapabilities.rule(renamed, .terminal) == .off
-           && AICapabilities.rule(renamed, .screen) == .ask
-           && AICapabilities.rule(renamed, .chrome) == .on
-           && AICapabilities.rule(renamed, .userSettings) == .on, "a fresh process reads the same rules by account ID")
-    expect(AICapabilities.rule(second, .terminal) == .ask
-           && AICapabilities.rule(second, .screen) == .off
-           && AICapabilities.rule(second, .chrome) == .off
-           && AICapabilities.rule(second, .userSettings) == .off, "account and capability choices stay separate")
+    expect(AICapabilities.rule(.terminal) == .on && AICapabilities.rule(.screen) == .ask && AICapabilities.rule(.chrome) == .off
+           && AICapabilities.rule(.userSettings) == .on, "a fresh process reads the same app-wide rules")
+    expect(AICapabilities.rule(first, .screen) == .ask && AICapabilities.rule(second, .screen) == .ask
+           && AICapabilities.rule(first, .userSettings) == .on && AICapabilities.rule(schoolClaude, .userSettings) == .off,
+           "and every account follows them")
     exit(0)
 }
-expect(AICapability.allCases.map { AICapabilities.rule(first, $0) } == [.on, .on, .on, .off, .off, .off, .off, .off],
-       "terminal, outside-the-sandbox requests and web default to on, other capabilities default to off")
-AICapabilities.set(.off, for: first, .terminal)
-AICapabilities.set(.ask, for: first, .screen)
-AICapabilities.set(.on, for: first, .chrome)
-AICapabilities.set(.on, for: first, .userSettings)
-AICapabilities.set(.ask, for: second, .terminal)
-expect(AICapabilities.rule(first, .screen) == .ask && AICapabilities.rule(first, .web) == .on
-       && AICapabilities.rule(first, .userSettings) == .on,
-       "a write is readable at once and keeps other capability defaults")
-// userSettings is locked off for Enterprise and non-Claude accounts, even if turned on before or after.
-for locked in [schoolClaude, inferredSchool, nonClaude] {
-    AICapabilities.set(.on, for: locked, .userSettings)
-    expect(AICapabilities.rule(locked, .userSettings) == .off, "userSettings stays off for Enterprise and non-Claude accounts: \(locked.id)")
+// Migration once: the old per-account values are dropped, the app-wide defaults hold; a second run changes nothing.
+UserDefaults.app.set("off", forKey: "aiCapabilities.terminal.\(first.id)")
+UserDefaults.app.set("on", forKey: "aiCapabilities.userSettings.\(first.id)")
+AICapabilities.migrateToAppWide()
+expect(UserDefaults.app.object(forKey: "aiCapabilities.terminal.\(first.id)") == nil
+       && UserDefaults.app.object(forKey: "aiCapabilities.userSettings.\(first.id)") == nil
+       && UserDefaults.app.bool(forKey: AICapabilities.migratedKey), "the old per-account values are gone")
+UserDefaults.app.set("off", forKey: "aiCapabilities.web.\(first.id)")
+AICapabilities.migrateToAppWide()
+expect(UserDefaults.app.string(forKey: "aiCapabilities.web.\(first.id)") == "off", "the migration runs once")
+UserDefaults.app.removeObject(forKey: "aiCapabilities.web.\(first.id)")
+expect(AICapability.allCases.map { AICapabilities.rule($0) } == [.on, .on, .on, .on, .on, .on, .on, .off]
+       && AICapability.allCases.map { AICapabilities.rule(first, $0) } == [.on, .on, .on, .on, .on, .on, .on, .off],
+       "every capability defaults to on but My Claude Code settings")
+expect(AICapabilities.rule(nonClaude, .chrome) == .off && AICapabilities.rule(second, .chrome) == .off && !AICapabilities.allows(second, .chrome)
+       && AICapabilities.rule(nonClaude, .userSettings) == .off && AICapabilities.rule(schoolClaude, .chrome) == .on,
+       "Claude in Chrome is Claude's only")
+AICapabilities.set(.off, .terminal)
+expect(AICapabilities.rule(.outside) == .on && AICapabilities.rule(first, .outside) == .off && AICapabilities.rule(second, .outside) == .off,
+       "outside the sandbox is off while the terminal is off, its own choice kept")
+AICapabilities.set(.ask, .screen)
+AICapabilities.set(.off, .chrome)
+AICapabilities.set(.on, .userSettings)
+AICapabilities.set(.on, .terminal)
+expect(AICapabilities.rule(first, .screen) == .ask && AICapabilities.rule(second, .screen) == .ask && AICapabilities.rule(nonClaude, .screen) == .ask
+       && AICapabilities.rule(first, .web) == .on && AICapabilities.rule(first, .outside) == .on && AICapabilities.rule(first, .userSettings) == .on,
+       "a write is readable at once for every AI and keeps other capability defaults")
+// userSettings stays off for Enterprise and non-Claude accounts while the app-wide value is on.
+for locked in [schoolClaude, inferredSchool, nonClaude, second] {
+    expect(AICapabilities.rule(locked, .userSettings) == .off && !AICapabilities.allows(locked, .userSettings),
+           "userSettings stays off for Enterprise and non-Claude accounts: \(locked.id)")
 }
 var becameSchool = first; becameSchool.school = true
 expect(AICapabilities.rule(becameSchool, .userSettings) == .off, "marking an account Enterprise immediately locks userSettings off")

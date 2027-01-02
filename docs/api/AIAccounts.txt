@@ -1,7 +1,11 @@
 AICapabilities | enum AICapabilities
-AICapabilities.key(_:_:) | static func key(_ account: Account, _ capability: AICapability) -> String
+AICapabilities.allows(_:_:) | static func allows(_ account: Account, _ capability: AICapability) -> Bool
+AICapabilities.key(_:) | static func key(_ capability: AICapability) -> String
+AICapabilities.migrateToAppWide(defaults:) | static func migrateToAppWide(defaults: UserDefaults = .app)
+AICapabilities.migratedKey | static let migratedKey: String
+AICapabilities.rule(_:) | static func rule(_ capability: AICapability) -> CapabilityRule
 AICapabilities.rule(_:_:) | static func rule(_ account: Account, _ capability: AICapability) -> CapabilityRule
-AICapabilities.set(_:for:_:) | static func set(_ rule: CapabilityRule, for account: Account, _ capability: AICapability)
+AICapabilities.set(_:_:) | static func set(_ rule: CapabilityRule, _ capability: AICapability)
 AICapability | enum AICapability
 AICapability.apps | case apps
 AICapability.chrome | case chrome

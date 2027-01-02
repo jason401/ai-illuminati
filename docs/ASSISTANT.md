@@ -4,8 +4,8 @@ Turn it on in **Settings → Accounts → Assistant** (the card under the accoun
 assistant appears at the top of the chat sidebar. **Details…** (or the slider button in the lane) opens the assistant's
 settings window: Overview, Self, Engines, Routines, Sources, Connections, Limits, Memory and Change history. Its name,
 style, rules, memory and conversation belong to the assistant; each reply names the Claude, Codex or Gemini account
-that produced it. The engine order starts with personal Claude. Gemini is listed only for an account whose terminal
-and web are turned off in Settings by AI, because its own tools cannot otherwise be confined.
+that produced it. The engine order starts with personal Claude. Gemini is listed only while Terminal
+and Web are turned off for all AIs in Settings by AI, because its own tools cannot otherwise be confined.
 
 ## Memory: it keeps your days in mind
 The host Mac reads the calendar (14 days back to 60 ahead by default), mail headers (30 days), open TODOs and the

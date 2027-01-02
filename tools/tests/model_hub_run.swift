@@ -143,7 +143,7 @@ func testModelHubRun() {
     // B8: the assistant's engine rules and the provider questions AssistantApp, ToolHub, AskUser and ProjectRun asked themselves.
     let local = Account(id: "hub-run-l", provider: .ollama, name: "L")
     let confined = Account(id: "hub-run-g-off", provider: .gemini, name: "G off", dir: AccountStore.home + "/hub-run-gemini-off")
-    AICapabilities.set(.off, for: confined, .terminal); AICapabilities.set(.off, for: confined, .web)
+    AICapabilities.set(.off, .terminal); AICapabilities.set(.off, .web)
     for account in [claude, codex, gemini, confined, local] {
         let old = account.provider == .claude || account.provider == .codex
             || (account.provider == .gemini && AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(account, .web) == .off)

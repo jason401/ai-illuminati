@@ -111,14 +111,10 @@ final class PhonePermissions {
 
     // MARK: The snapshot
 
-    private static func name(_ account: Account) -> String {
-        account.name.hasPrefix(account.provider.title) ? account.name : "\(account.provider.title) (\(account.name))"
-    }
-
     // What the page compares before a change: the values that hold, not their words.
     func version() -> String {
         var parts = ["until=\(AutoApproval.untilSeconds)", "scope=\(AutoApproval.scope.rawValue)", "wait=\(AutoApproval.wait)"]
-        for account in accounts() { for c in AICapability.allCases { parts.append("\(account.id).\(c.rawValue)=\(AICapabilities.rule(account, c).rawValue)") } }
+        for c in AICapability.allCases { parts.append("\(c.rawValue)=\(AICapabilities.rule(c).rawValue)") }
         return String(Self.hash(parts.joined(separator: "\n")).prefix(12))
     }
 
@@ -140,31 +136,22 @@ final class PhonePermissions {
             "scopes": AutoApproval.Scope.allCases.map { ["value": $0.rawValue, "title": AutoApproval.scopeTitle($0)] },
             "wait": AutoApproval.wait, "waits": AutoApproval.waits.map { ["value": $0, "title": AutoApproval.waitTitle($0)] },
             "recent": recent]
-        let ais = accounts().map { account -> [String: Any] in
-            let rows = AICapability.allCases.map { c -> [String: Any] in
-                let applies = CapabilityRows.applies(c, account), locked = c == .userSettings && account.isSchool
-                let enabled = applies && !locked && !(c == .outside && AICapabilities.rule(account, .terminal) == .off)
-                return ["capability": c.rawValue, "title": CapabilityRows.title(c), "choices": CapabilityRows.choices(c).map(\.rawValue),
-                        "value": CapabilityRows.rule(account, c).rawValue, "applies": applies, "locked": locked, "enabled": enabled,
-                        "help": CapabilityRows.enterpriseWarning(c, account).trimmingCharacters(in: .whitespacesAndNewlines)]
-            }
-            let summary = [(AICapability.screen, L("화면", "Screen")), (.input, L("손", "Hands"))]
-                .filter { CapabilityRows.applies($0.0, account) }
-                .map { $0.1 + " " + CapabilityRows.ruleTitle(CapabilityRows.rule(account, $0.0)) }
-            var notes: [String] = []
-            if account.isSchool { notes.append(L("학교·회사 계정: 화면 내용이 그 계정으로 가요.", "School or work account: screen content goes to that account.")) }
-            if rows.contains(where: { $0["applies"] as? Bool == false }) { notes.append(L("'—'은 이 AI에 해당 없는 기능이에요.", "'—' is a feature this AI does not have.")) }
-            if AICapabilities.rule(account, .terminal) == .off { notes.append(L("터미널이 꺼져 있어서 샌드박스 밖도 꺼져 있어요.", "Terminal is off, so outside the sandbox is off too.")) }
-            return ["id": account.id, "name": Self.name(account), "summary": (summary.isEmpty ? [L("인터넷", "Web") + " " + CapabilityRows.ruleTitle(CapabilityRows.rule(account, .web))] : summary).joined(separator: " · "),
-                    "notes": notes, "rows": rows]
+        // What AIs can use: the app-wide rows of Settings by AI's "For all AIs", the same for every AI.
+        let enterprise = accounts().contains(where: \.isSchool), terminalOff = AICapabilities.rule(.terminal) == .off
+        let rows = AICapability.allCases.map { c -> [String: Any] in
+            let help = [CapabilityRows.note(c) ?? "", enterprise ? CapabilityRows.enterpriseWarning(c) : ""]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
+            return ["capability": c.rawValue, "title": CapabilityRows.title(c), "choices": CapabilityRows.choices(c).map(\.rawValue),
+                    "value": CapabilityRows.rule(c).rawValue, "enabled": !(c == .outside && terminalOff), "help": help]
         }
+        let notes = terminalOff ? [L("터미널이 꺼져 있어서 샌드박스 밖도 꺼져 있어요.", "Terminal is off, so outside the sandbox is off too.")] : []
         let mac = macStates().map { permission, state -> [String: Any] in
             let ok: Any
             switch state { case .allowed: ok = true; case .denied, .notAsked: ok = false; case .other: ok = NSNull() }
             return ["id": "\(permission)", "title": permission.title, "ok": ok]
         }
         return ["version": version(), "device": device(), "paired": paired, "canChange": request.map(authorized) ?? false,
-                "live": live, "auto": auto, "ais": ais, "mac": mac,
+                "live": live, "auto": auto, "tools": ["rows": rows, "notes": notes], "mac": mac,
                 "choiceTitles": Dictionary(uniqueKeysWithValues: CapabilityRule.allCases.map { ($0.rawValue, CapabilityRows.ruleTitle($0)) })]
     }
 
@@ -172,7 +159,7 @@ final class PhonePermissions {
 
     enum Change: Equatable {
         case allOff, autoOff, autoLength(TimeInterval), autoScope(AutoApproval.Scope), autoWait(TimeInterval)
-        case ai(Account, AICapability, CapabilityRule)
+        case capability(AICapability, CapabilityRule)
         static func == (a: Change, b: Change) -> Bool { "\(a)" == "\(b)" }
     }
 
@@ -189,12 +176,10 @@ final class PhonePermissions {
         case "autoWait":
             guard let n = (value as? NSNumber)?.doubleValue, AutoApproval.waits.contains(n) else { return nil }
             return .autoWait(n)
-        case "ai":
-            guard let id = body["account"] as? String, let account = accounts().first(where: { $0.id == id }),
-                  let c = (body["capability"] as? String).flatMap(AICapability.init(rawValue:)),
-                  let rule = (value as? String).flatMap(CapabilityRule.init(rawValue:)), CapabilityRows.choices(c).contains(rule),
-                  CapabilityRows.applies(c, account), !(c == .userSettings && account.isSchool) else { return nil }
-            return .ai(account, c, rule)
+        case "capability":
+            guard let c = (body["capability"] as? String).flatMap(AICapability.init(rawValue:)),
+                  let rule = (value as? String).flatMap(CapabilityRule.init(rawValue:)), CapabilityRows.choices(c).contains(rule) else { return nil }
+            return .capability(c, rule)
         default: return nil
         }
     }
@@ -220,11 +205,12 @@ final class PhonePermissions {
             return (L("기다림을 '\(AutoApproval.waitTitle(seconds))'으로 줄일까요?", "Shorten the wait to \(AutoApproval.waitTitle(seconds))?"),
                     seconds <= 0 ? L("카드를 띄우지 않고 바로 허용해요. 기록만 남아요.", "Cards are allowed at once without showing; only the log keeps them.")
                                  : L("내 답이 없으면 \(AutoApproval.waitTitle(seconds)) 뒤 허용돼요.", "Allowed after \(AutoApproval.waitTitle(seconds)) without your answer."))
-        case .ai(let account, let c, let rule):
-            let before = CapabilityRows.rule(account, c)
+        case .capability(let c, let rule):
+            let before = CapabilityRows.rule(c)
             guard Self.rank(rule) > Self.rank(before) else { return nil }
-            return (L("\(Self.name(account))의 '\(CapabilityRows.title(c))'를 넓힐까요?", "Widen \(CapabilityRows.title(c)) for \(Self.name(account))?"),
-                    CapabilityRows.ruleTitle(before) + " → " + CapabilityRows.ruleTitle(rule) + CapabilityRows.enterpriseWarning(c, account))
+            return (L("모든 AI의 '\(CapabilityRows.title(c))'를 넓힐까요?", "Widen \(CapabilityRows.title(c)) for all AIs?"),
+                    CapabilityRows.ruleTitle(before) + " → " + CapabilityRows.ruleTitle(rule)
+                    + (accounts().contains(where: \.isSchool) ? CapabilityRows.enterpriseWarning(c) : ""))
         }
     }
     static func rank(_ rule: CapabilityRule) -> Int { rule == .off ? 0 : rule == .ask ? 1 : 2 }
@@ -235,7 +221,7 @@ final class PhonePermissions {
         case .autoLength(let seconds): AutoApproval.start(seconds, now: now)
         case .autoScope(let scope): AutoApproval.setScope(scope)
         case .autoWait(let seconds): AutoApproval.setWait(seconds)
-        case .ai(let account, let c, let rule): AICapabilities.set(rule, for: account, c)
+        case .capability(let c, let rule): AICapabilities.set(rule, c)
         }
     }
 
@@ -267,11 +253,9 @@ final class PhonePermissions {
         case AutoApproval.waitKey: return L("자동 승인 기다림", "Auto-approve wait")
         case ModelHubClientsStore.settingsKey: return L("ModelHub 외부 앱", "ModelHub external apps")
         default:
-            let parts = key.split(separator: ".").map(String.init)   // aiCapabilities.<capability>.<account id>
-            guard parts.count >= 3, let c = AICapability(rawValue: parts[1]) else { return key }
-            let id = parts[2...].joined(separator: ".")
-            let who = accounts().first { $0.id == id }.map(Self.name) ?? id
-            return who + " · " + CapabilityRows.title(c)
+            let parts = key.split(separator: ".").map(String.init)   // capability.<capability>, for all AIs
+            guard parts.count == 2, let c = AICapability(rawValue: parts[1]) else { return key }
+            return L("모든 AI", "All AIs") + " · " + CapabilityRows.title(c)
         }
     }
 
@@ -285,8 +269,9 @@ final class PhonePermissions {
         case ModelHubClientsStore.settingsKey: return ModelHubClientsStore.activeCount(in: after) > ModelHubClientsStore.activeCount(in: before)
         default:
             let parts = key.split(separator: ".")
-            guard parts.count >= 3, let c = AICapability(rawValue: String(parts[1])) else { return false }
-            let rule = { (v: Any?) in (v as? String).flatMap(CapabilityRule.init(rawValue:)) ?? (c == .terminal || c == .outside || c == .web ? .on : .off) }
+            guard parts.count == 2, let c = AICapability(rawValue: String(parts[1])) else { return false }
+            // Nothing stored: the default (AICapability.defaultRule), on but My Claude Code settings.
+            let rule = { (v: Any?) in (v as? String).flatMap(CapabilityRule.init(rawValue:)) ?? (c == .userSettings ? .off : .on) }
             return rank(rule(after)) > rank(rule(before))
         }
     }

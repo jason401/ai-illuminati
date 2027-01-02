@@ -260,7 +260,7 @@ do {
 
     // On for personal Claude: full access keeps knowledge deny, AutoGuard --disallowedTools, no env leak, app illuminati bridge wins,
     // and personal MCP config goes into a 0600 session file instead of argv.
-    AICapabilities.set(.on, for: personal, .userSettings)
+    AICapabilities.set(.on, .userSettings)
     var fullInv = WorkspaceInvocation(binding: full, room: UUID(), account: personal)
     _ = fullInv.protectKnowledge(syncFolder: sync)
     let fullOn = try! fullInv.arguments(provider: .claude, original: claudeStrictBase, directory: session, web: false, tools: gateway)
@@ -334,13 +334,13 @@ do {
            "disableAllHooks: true suppresses hooks while keeping permissions and personal MCP")
 
     // Enterprise Claude account: stays locked off even after set(.on).
-    AICapabilities.set(.on, for: enterprise, .userSettings)
+    AICapabilities.set(.on, .userSettings)
     let schoolArgs = try! WorkspaceInvocation(binding: full, room: UUID(), account: enterprise)
         .arguments(provider: .claude, original: claudeStrictBase, directory: session, web: false, tools: gateway)
     expect(settings(schoolArgs)["hooks"] == nil && (settings(schoolArgs)["permissions"] as? [String: Any])?["allow"] == nil
            && mcpConfig(schoolArgs).raw.hasPrefix("{") && Set(mcpConfig(schoolArgs).servers.keys) == ["illuminati"],
            "Enterprise account never loads user settings")
-    AICapabilities.set(.off, for: personal, .userSettings)
+    AICapabilities.set(.off, .userSettings)
 }
 
 let exe = try! WorkspaceInvocation(binding: execute, room: room, readOnly: false, backupPath: backup.directory)
@@ -696,9 +696,10 @@ do {
     expect(WorkspaceInvocation(binding: localBinding, room: localRoom, readOnly: false, backupPath: localBackup).localShell == nil,
            "no terminal in write mode")
     let localAccount = Account(id: "local-shell-contract", provider: .ollama, name: "Contract", dir: nil)
-    AICapabilities.set(.off, for: localAccount, .terminal)
+    AICapabilities.set(.off, .terminal)
     invocation.account = localAccount
     expect(invocation.localShell == nil, "terminal off in Settings by AI")
+    AICapabilities.set(.on, .terminal)   // app-wide: the rest of the contract keeps the default
 
     let locked = fixture("protected \"quoted\"/value", "unchanged")
     let deniedAlias = tree.appendingPathComponent("denied-alias")

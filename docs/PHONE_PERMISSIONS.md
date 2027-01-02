@@ -1,7 +1,7 @@
 # iPhone permissions: "Mini" → 권한 (contract)
 
 The phone page's top middle (this Mac's name) opens `#perm`: the same switches as the Mac's Settings (auto-approval,
-Settings by AI, macOS permissions to look at). The App answers it (`app/macos/PhonePermissions.swift`,
+What AIs can use from Settings by AI's "For all AIs", macOS permissions to look at). The App answers it (`app/macos/PhonePermissions.swift`,
 wired in `PhoneAccess.handle`); the page (`AIRemote/RemotePage.swift`) only shows what the server sends.
 
 ## Who may change what
@@ -33,21 +33,21 @@ wired in `PhoneAccess.handle`); the page (`AIRemote/RemotePage.swift`) only show
     "recent": [{"at": "2026-12-27T05:22:00Z", "title": "샌드박스 밖 명령", "detail": "first 200 characters"}]
   },
   "choiceTitles": {"off": "끔", "ask": "묻기", "on": "켬"},
-  "ais": [{
-    "id": "claude-1", "name": "Claude (학교)", "summary": "화면 켬 · 손 켬",
-    "notes": ["학교 계정: 화면 내용이 학교 계정으로 가요"],
-    "rows": [{"capability": "terminal", "title": "터미널", "help": "…", "choices": ["off", "on"], "value": "on",
-              "applies": true, "enabled": true, "locked": false}]
-  }],
+  "tools": {
+    "notes": ["터미널이 꺼져 있어서 샌드박스 밖도 꺼져 있어요."],
+    "rows": [{"capability": "terminal", "title": "터미널", "help": "", "choices": ["off", "on"], "value": "on", "enabled": true},
+             {"capability": "chrome", "title": "Claude in Chrome", "help": "Claude만", "choices": ["off", "on"], "value": "on", "enabled": true}]
+  },
   "mac": [{"id": "screen", "title": "화면 기록", "ok": true}, {"id": "accessibility", "title": "손쉬운 사용", "ok": true},
           {"id": "notifications", "title": "알림", "ok": null}]
 }
 ```
 - `live`: what runs without cards now (the menu bar's top lines); empty when nothing does.
 - `auto.on` false: `left` is null; `length` is the last picked one (the ✓). `recent`: newest first, at most 8.
-- A row: `choices` two (`off`, `on`) or three (`off`, `ask`, `on`); `applies` false shows "—" (a local model's screen);
-  `locked` true shows "잠김" (an Enterprise account's own settings); `enabled` false is grey (outside the sandbox with
-  the terminal off). `notes` go under the AI's rows.
+- `tools` (2027-01-01): one app-wide row per capability (`AICapabilities`), the same for every AI; there are no per-AI
+  rows any more. A row: `choices` two (`off`, `on`) or three (`off`, `ask`, `on`); `help` says "Claude only" for Claude in
+  Chrome and My Claude Code settings (the latter always off for Enterprise accounts), plus what goes to a school or work
+  account when one is in the list; `enabled` false is grey (outside the sandbox with the terminal off). `notes` go under the rows.
 - `mac[].ok` null: not known on this Mac. These are shown only; changing them is the Mac's System Settings.
 - `canChange` false: view only (no key, or not the paired one); the page offers [이 iPhone으로 바꾸기].
 
@@ -61,7 +61,7 @@ Body `{"version": "<from GET>", "confirm": false, "change": {...}}`, one change:
 | `{"what": "autoLength", "value": 3600}` | on (or a new length) from now; `-1` until turned off |
 | `{"what": "autoScope", "value": "safe"}` | `safe` or `all` |
 | `{"what": "autoWait", "value": 60}` | `0`, `60` or `300` seconds |
-| `{"what": "ai", "account": "<id>", "capability": "screen", "value": "on"}` | `off`, `ask` (three-choice rows), `on` |
+| `{"what": "capability", "capability": "screen", "value": "on"}` | for all AIs: `off`, `ask` (three-choice rows), `on` |
 
 Answers:
 - 200: the new snapshot (as GET).

@@ -152,9 +152,9 @@ import하지 않는 모듈이라 AIRuntime 목록이나 앱 설정을 만질 수
 1. `accounts.json`을 `accounts.pre-illuminati.json`으로 복사(이미 있으면 그대로).
 2. `.ollama` 계정들 → `illuminati_models.json`(옛 id, `model`은 항상 채움). 이미 있는 id는 덮지 않는다.
 3. 계정 id로 저장된 설정을 Illuminati 값으로 합친다. "저장 안 함(기본값)"과 "일부러 저장함"을 구분한다.
-   - 막는 쪽 설정(`aiCapabilities.*`, `mcpOffAccounts`, `mendeleyOffAccounts`): 어느 모델이든 **일부러 막아 둔 것은 그대로
-     막는다.** 몰래 풀리는 일이 없게. 대신 옮긴 뒤 AI별 설정에 한 번 "옛 모델 설정에서 가져온 끔: 인터넷(Gemma 4 E4B)"처럼
-     보여 주고, 사용자가 한 번에 켤 수 있게 한다.
+   - 막는 쪽 설정(`mcpOffAccounts`, `mendeleyOffAccounts`): 어느 모델이든 **일부러 막아 둔 것은 그대로 막는다.** 몰래 풀리는
+     일이 없게. AI가 쓸 수 있는 기능(`aiCapabilities.*`)은 2027-01-01부터 모든 AI 공통(`AICapabilities`, `capability.*`)이라
+     옮기지 않고, 옛 AI별 값은 앱 시작 때 한 번 지운다. "옛 모델 설정에서 가져온 끔" 알림도 그때 없앴다.
    - 자동으로 부르기(`autoTeamPicks`): 사용자 결정("다른 AI와 같게")에 따라 **켬으로 시작**한다. 단 모든 옛 모델을 일부러
      끈 경우만 끔 유지.
    - 손(`localHands`), 그림 담당(`pictureMakersOn`), 메뉴바 표시(`menuBarHidden`): 하나라도 켜져 있으면 켬.

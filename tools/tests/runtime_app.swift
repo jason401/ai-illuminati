@@ -234,7 +234,7 @@ func testLocalToolsStage8() {
     defer { try? fm.removeItem(at: base) }
     let account = Account(id: "tools-app", provider: .ollama, name: "Qwen", model: "qwen-test:8b")
     LocalHands.set(true, for: account)
-    defer { LocalHands.set(false, for: account); LocalHands.sendForTests = nil; AICapabilities.set(.on, for: account, .web); AICapabilities.set(.on, for: account, .terminal) }
+    defer { LocalHands.set(false, for: account); LocalHands.sendForTests = nil; AICapabilities.set(.on, .web); AICapabilities.set(.on, .terminal) }
     var binding = WorkspaceBinding(roots: [WorkspaceRoot(path: work.path, directory: true, writable: true)])
     binding.level = .write
     let room = UUID()
@@ -264,7 +264,7 @@ func testLocalToolsStage8() {
            && lookingWrite?.failed == true && (try? String(contentsOf: work.appendingPathComponent("src/app.py"), encoding: .utf8)) == "print('hi')\n",
            "a small model: only looking tools, and a write by name is refused: \(String(describing: looking?.offered))")
     looking?.close()
-    AICapabilities.set(.off, for: account, .terminal); AICapabilities.set(.off, for: account, .web)
+    AICapabilities.set(.off, .terminal); AICapabilities.set(.off, .web)
     let switchedOff = RunConditions.app(account, executingCall).hands?(nil, .medium)
     expect(switchedOff.map { !$0.offered.contains("terminal") && !$0.offered.contains("web_search") && !$0.offered.contains("web_fetch") } == true,
            "the AI's terminal and web switches off: neither is offered: \(String(describing: switchedOff?.offered))")

@@ -105,11 +105,11 @@ func testMacElements() {
     // Which tools each setting offers, and how long the app and the bridge wait.
     let account = Account(id: "mac-elements-\(UUID())", provider: .claude, name: "Claude (개인)")
     func names() -> Set<String> { Set(MacControl.tools(account).compactMap { $0["name"] as? String }) }
-    for capability in [AICapability.screen, .input, .apps] { AICapabilities.set(.off, for: account, capability) }
-    AICapabilities.set(.on, for: account, .screen)
+    for capability in [AICapability.screen, .input, .apps] { AICapabilities.set(.off, capability) }
+    AICapabilities.set(.on, .screen)
     expect(names() == ["mac_screenshot", "mac_windows", "mac_ui", "mac_wait"], "viewing on: the list, the wait and screenshots")
-    AICapabilities.set(.off, for: account, .screen)
-    AICapabilities.set(.ask, for: account, .input)
+    AICapabilities.set(.off, .screen)
+    AICapabilities.set(.ask, .input)
     expect(names().contains("mac_run") && !names().contains("mac_ui"), "mouse and keyboard: mac_run; no list without viewing")
     expect(MacControl.callWait("mac_run") > MacControl.callWait("mac_click") && MacControl.callWait("mac_click") > MacControl.callWait("mac_wait")
            && MacControl.callWait("mac_wait") > 30 && MacControl.callWait("mac_ui") == 12, "waits: runs longest, then hands, then mac_wait over its 30 s")
@@ -140,10 +140,10 @@ func testMacElements() {
         let off = await MacControl.perform("mac_ui", [:], scope: scope)
         expect(off["isError"] as? Bool == true && (text(off).contains("꺼져") || text(off).contains("off")), "viewing off: mac_ui is refused even when called")
         if !AXIsProcessTrusted() {
-            AICapabilities.set(.on, for: account, .screen)
+            AICapabilities.set(.on, .screen)
             let look = await MacControl.perform("mac_ui", [:], scope: scope)
             expect(look["isError"] as? Bool == true && (text(look).contains("손쉬운 사용") || text(look).contains("Accessibility")), "mac_ui needs Accessibility")
-            AICapabilities.set(.off, for: account, .screen)
+            AICapabilities.set(.off, .screen)
         }
     }
     MacControl.end(scope)
@@ -166,14 +166,14 @@ func testMacElements() {
     }
     main {
         _ = Hands.shared.lock.claim(cardSession)
-        AICapabilities.set(.on, for: account, .input)
+        AICapabilities.set(.on, .input)
         var ok = await permit(nil)
         expect(ok && asked.isEmpty, "on, nothing risky: no card")
         ok = await permit("Send")
         expect(ok && asked.count == 1 && asked[0].contains("Send") && cardSession.allowedApps.isEmpty, "on, risky: card ④ every time")
         ok = await permit("Send")
         expect(ok && asked.count == 2, "asked again for the next send")
-        AICapabilities.set(.ask, for: account, .input)
+        AICapabilities.set(.ask, .input)
         ok = await permit("Send")
         expect(ok && asked.count == 3 && asked[2].contains("Send") && cardSession.allowedApps.contains("com.apple.mail"), "ask and risky: one card for both")
         answer = false

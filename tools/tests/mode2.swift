@@ -125,6 +125,8 @@ func runTest(_ name: String, _ test: () -> Void) {
         catch { fatalError("cannot claim \(name) in \(testClaim.path): \(error)") }
     }
     testsRun.append(name)
+    // What AIs can use is app-wide (AICapabilities): every test starts from the defaults, whatever the one before set.
+    for c in AICapability.allCases { UserDefaults.app.removeObject(forKey: AICapabilities.key(c)) }
     markProgress(test: name)
     print("▶ \(name)"); fflush(stdout)
     let start = Date()
@@ -4717,7 +4719,7 @@ runTest("testWindowDrag", testWindowDrag)
 func testIlluminati() {
     let defaults = UserDefaults.app
     let keys = ["autoTeamPicks", "mcpOffAccounts", "mendeleyOffAccounts", "pictureMakersOn", "menuBarHidden", "localHands",
-                Illuminati.importedOffKey, "illuminatiPins", "illuminatiModel"]
+                "illuminatiPins", "illuminatiModel"]
     let gemma = Account(id: "ollama-local", provider: .ollama, name: "Gemma 4 E4B (this Mac)")
     let qwen = LocalModel.account(for: "qwen3:8b")
     let mlx = MLXCluster.account(repo: "mlx-community/Qwen3.5-9B-4bit", title: "Qwen3.5 9B", pair: false, pipeline: false)
@@ -4725,7 +4727,7 @@ func testIlluminati() {
     let illuminati = Illuminati.account
     func clean() {
         keys.forEach(defaults.removeObject)
-        for who in [gemma, qwen, mlx, illuminati] { for c in AICapability.allCases { PermissionSwitches.set(nil, forKey: AICapabilities.key(who, c)) } }
+        for c in AICapability.allCases { PermissionSwitches.set(nil, forKey: AICapabilities.key(c)) }
         Illuminati.save([]); Illuminati.roomForTests = nil
     }
     clean(); defer { clean(); defaults.set(true, forKey: "localEnabled") }
@@ -4745,19 +4747,17 @@ func testIlluminati() {
            && Illuminati.alias(claude.id) == claude.id && Illuminati.alias([gemma.id, claude.id, qwen.id]) == [Illuminati.id, claude.id],
            "old ids read as Illuminati's, once")
 
-    // Settings: what was turned off stays off (and is said once), automatic picks start on, hands on.
-    AICapabilities.set(.off, for: gemma, .web)
-    AICapabilities.set(.on, for: qwen, .web)
+    // Settings: automatic picks start on, hands on; what AIs can use is app-wide, so an old model's off moves nowhere.
+    defaults.set("off", forKey: "aiCapabilities.web.\(gemma.id)")
+    defer { defaults.removeObject(forKey: "aiCapabilities.web.\(gemma.id)") }
     defaults.set([gemma.id: false], forKey: "autoTeamPicks")
     defaults.set(["srv": [qwen.id]], forKey: "mcpOffAccounts")
-    let off = Illuminati.migrateSettings([gemma, qwen, mlx], defaults: defaults)
-    expect(AICapabilities.rule(illuminati, .web) == .off && off == ["web|Gemma 4 E4B"] && Illuminati.importedOff == [L("인터넷", "Web") + " (Gemma 4 E4B)"],
-           "a switch one old model had off stays off for Illuminati, and Settings by AI says where it came from")
+    Illuminati.migrateSettings([gemma, qwen, mlx], defaults: defaults)
+    expect(AICapabilities.rule(illuminati, .web) == .on && defaults.object(forKey: "aiCapabilities.web.\(Illuminati.id)") == nil,
+           "Illuminati follows the app-wide web switch, not an old model's")
     expect((defaults.dictionary(forKey: "autoTeamPicks") as? [String: Bool])?[Illuminati.id] == true
            && (defaults.dictionary(forKey: "mcpOffAccounts") as? [String: [String]])?["srv"]?.contains(Illuminati.id) == true && LocalHands.enabled(illuminati),
            "picked automatically on unless every old model was off; an outside server off for one stays off; hands on")
-    Illuminati.clearImportedOff()
-    expect(AICapabilities.rule(illuminati, .web) == .on && Illuminati.importedOff.isEmpty, "Turn All On: the web on, the note gone")
 
     // The app start does it once: a copy of accounts.json, the models, the list.
     let file = URL(fileURLWithPath: AccountStore.supportDir + "/accounts.json"), copy = AccountStore.supportDir + "/accounts.pre-illuminati.json"

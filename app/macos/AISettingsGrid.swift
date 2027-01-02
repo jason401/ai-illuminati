@@ -130,12 +130,11 @@ struct AISettingsGrid: View {
                         .controlSize(.small)
                 }
             }
-            Divider().padding(.vertical, 4)
-            if !model.accounts.isEmpty { capabilities }
-            permissionRows
             if !model.accounts.isEmpty { orderTiers }
             Divider().padding(.vertical, 4)
             Text(L("모든 AI 공통", "For all AIs")).font(.system(size: 13, weight: .semibold))
+            capabilities.frame(maxWidth: 560, alignment: .leading)
+            permissionRows
             AICommonSettings(model: model).frame(maxWidth: 560, alignment: .leading)
         }
     }
@@ -174,48 +173,19 @@ struct AISettingsGrid: View {
         .frame(minWidth: 150, alignment: .leading)
     }
 
+    // What AIs can use: one app-wide value per tool (AICapabilities), followed by every AI alike.
     private var capabilities: some View {
-        let columns = AICapability.allCases.filter { capability in model.accounts.contains { applies(capability, $0) } }
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(L("AI가 쓸 수 있는 기능", "What AIs can use")).font(.system(size: 13, weight: .semibold))
-            importedOff
-            Text(L("AI마다 쓸 수 있는 기능을 정해요. 칸에 마우스를 올리면 설명이 나와요.",
-                   "Choose what each AI can use. Hover over a cell for details."))
-                .font(.system(size: 11)).foregroundStyle(.secondary)
-            table {
-                Grid(alignment: .center, horizontalSpacing: 18, verticalSpacing: 8) {
-                    GridRow {
-                        Text(L("AI", "AI")).font(.system(size: 11, weight: .semibold)).gridColumnAlignment(.leading)
-                        ForEach(columns, id: \.self) { capability in
-                            Text(capabilityTitle(capability)).font(.system(size: 11, weight: .semibold))
-                                .help(capabilityHelp(capability))
-                        }
-                    }
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    ForEach(model.accounts, id: \.id) { account in
-                        GridRow {
-                            accountLabel(account)
-                            ForEach(columns, id: \.self) { capability in
-                                capabilityCell(capability, account)
-                            }
-                        }
+        SettingsCard(title: L("AI가 쓸 수 있는 기능", "What AIs can use"),
+                     help: L("모든 AI(클라우드 계정과 이 Mac의 Illuminati)가 같은 값을 따라요. 이름 옆 ⓘ에 마우스를 올리면 설명이 나와요.",
+                             "Every AI (cloud accounts and Illuminati on this Mac) follows the same value. Hover the ⓘ beside a name for details.")) {
+            ForEach(Array(AICapability.allCases.enumerated()), id: \.element) { index, capability in
+                if index > 0 { Divider() }
+                SettingsRow(title: capabilityTitle(capability), info: capabilityHelp(capability)) {
+                    CapabilityMenu(capability: capability, title: capabilityTitle(capability), help: capabilityHelp(capability))
+                    if let note = CapabilityRows.note(capability) {
+                        Text(note).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-            }
-        }
-    }
-
-    // Switches the old models had turned off came over off (Illuminati.migrateSettings): said once, with one switch for all.
-    @ViewBuilder private var importedOff: some View {
-        let imported = Illuminati.importedOff
-        if !imported.isEmpty {
-            HStack(spacing: 8) {
-                Text(L("옛 모델 설정에서 가져온 끔: ", "Off from the old model settings: ") + imported.joined(separator: ", "))
-                    .font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button(L("모두 켜기", "Turn All On")) { Illuminati.clearImportedOff(); model.objectWillChange.send() }
-                    .controlSize(.small)
-                Button(L("그대로 두기", "Keep Off")) { UserDefaults.app.removeObject(forKey: Illuminati.importedOffKey); model.objectWillChange.send() }
-                    .controlSize(.small)
             }
         }
     }
@@ -229,6 +199,10 @@ struct AISettingsGrid: View {
     }
 
     private func capabilityHelp(_ capability: AICapability) -> String {
+        capabilityText(capability) + (model.accounts.contains(where: \.isSchool) ? CapabilityRows.enterpriseWarning(capability) : "")
+    }
+
+    private func capabilityText(_ capability: AICapability) -> String {
         switch capability {
         case .terminal: return L("실행이 허용된 채팅에서 AI가 터미널 명령을 써요.", "Lets the AI use terminal commands in chats that allow execution.")
         case .outside: return L("켬: 샌드박스 때문에 막히면(설치·네트워크·폴더 밖 쓰기) AI가 승인 카드로 샌드박스 밖 실행(run_outside_sandbox)이나 오래 걸리는 작업(job_start)을 요청해요. 허용하면 앱이 내 계정으로 실행해요(Git 인증 없음, rm은 휴지통). Claude·ChatGPT 자체의 승인 카드(명령·네트워크·폴더 밖 파일)와 기억한 허용 규칙도 이 스위치를 따라요. Claude·Codex가 자체 카드로 허용받은 명령도 Git 인증 없이 실행되고, rm은 실제 삭제예요. 끔: 요청하지 못하고, 이미 떠 있는 카드는 바로 닫혀요(다시 켜도 돌아오지 않아요). 이미 도는 작업은 그대로 보고 멈출 수 있어요. 터미널을 끄면 이것도 꺼져요.",
@@ -245,30 +219,9 @@ struct AISettingsGrid: View {
             return L("Claude in Chrome 확장으로 크롬을 써요(보이는 답에서만).", "Uses Chrome through the Claude in Chrome extension (in visible answers only).")
                 + "\n" + (ChromeExtension.installed ? ChromeExtension.connectHint : ChromeExtension.installHint)
         case .userSettings:
-            return L("~/.claude의 hooks·allow 규칙·개인 MCP를 이 Claude에도 써요. 켜면 내 hooks가 모든 도구 호출에 같이 돌고, 개인 MCP는 앱의 보호를 거치지 않아요. Enterprise 계정은 항상 꺼져 있어요.",
-                     "Uses hooks, allow rules and personal MCP servers from ~/.claude with this Claude too. When on, your hooks run on every tool call and personal MCP servers bypass the app's protections. Always off for Enterprise accounts.")
+            return L("~/.claude의 hooks·allow 규칙·개인 MCP를 앱의 Claude에도 써요. 켜면 내 hooks가 모든 도구 호출에 같이 돌고, 개인 MCP는 앱의 보호를 거치지 않아요. Enterprise 계정은 항상 꺼져 있어요.",
+                     "Uses hooks, allow rules and personal MCP servers from ~/.claude with the app's Claude too. When on, your hooks run on every tool call and personal MCP servers bypass the app's protections. Always off for Enterprise accounts.")
         }
-    }
-
-    private func applies(_ capability: AICapability, _ account: Account) -> Bool { CapabilityRows.applies(capability, account) }
-
-    @ViewBuilder private func capabilityCell(_ capability: AICapability, _ account: Account) -> some View {
-        if applies(capability, account) {
-            CapabilityMenu(account: account, capability: capability, title: capabilityTitle(capability),
-                           help: capabilityHelp(capability) + enterpriseWarning(capability, account))
-        } else {
-            Text("—").foregroundStyle(.tertiary)
-                .accessibilityLabel(L("해당 없음", "Not applicable"))
-                .help(unavailableHelp(capability, account))
-        }
-    }
-
-    private func enterpriseWarning(_ capability: AICapability, _ account: Account) -> String { CapabilityRows.enterpriseWarning(capability, account) }
-
-    private func unavailableHelp(_ capability: AICapability, _ account: Account) -> String {
-        if capability == .chrome { return L("크롬 연결은 Claude에서만 쓸 수 있어요.", "Chrome integration is available only for Claude.") }
-        if capability == .userSettings { return L("내 Claude Code 설정은 Claude에서만 쓸 수 있어요.", "My Claude Code settings are available only for Claude.") }
-        return L("로컬 모델은 이 기능을 쓸 수 없어요.", "This feature is unavailable for local models.")
     }
 
     private var permissionRows: some View {
@@ -420,26 +373,26 @@ enum CapabilityRows {
         }
     }
 
-    static func applies(_ capability: AICapability, _ account: Account) -> Bool {
+    // The two that not every AI has (AICapabilities.allows).
+    static func note(_ capability: AICapability) -> String? {
         switch capability {
-        case .terminal, .outside, .screen, .input, .apps: return account.isCloud || Illuminati.isIt(account)
-        case .web: return true
-        case .chrome: return account.provider == .claude
-        case .userSettings: return account.provider.traits.userSettings
+        case .chrome: return L("Claude만", "Claude only")
+        case .userSettings: return L("Claude만 · 엔터프라이즈 계정은 늘 꺼짐", "Claude only, always off for Enterprise accounts")
+        case .terminal, .outside, .web, .screen, .input, .apps: return nil
         }
     }
 
-    static func enterpriseWarning(_ capability: AICapability, _ account: Account) -> String {
-        guard account.isSchool else { return "" }
+    // Said when an Enterprise (school or work) account is in the list: what of this capability goes to that account.
+    static func enterpriseWarning(_ capability: AICapability) -> String {
         switch capability {
         case .screen:
-            return "\n" + L("화면 내용이 학교·회사 계정으로 보내져요.", "Screen content is sent to your school or work account.")
+            return "\n" + L("학교·회사 계정이 쓰면 화면 내용이 그 계정으로 보내져요.", "With a school or work account, screen content is sent to that account.")
         case .input:
-            return "\n" + L("화면을 보며 조작할 때 화면 내용이 학교·회사 계정으로 보내져요.",
-                            "When the AI views your screen to control it, screen content is sent to your school or work account.")
+            return "\n" + L("학교·회사 계정이 화면을 보며 조작하면 화면 내용이 그 계정으로 보내져요.",
+                            "When a school or work account views your screen to control it, screen content is sent to that account.")
         case .chrome:
-            return "\n" + L("크롬에서 읽은 페이지 내용이 학교·회사 계정으로 보내져요.",
-                            "Page content read in Chrome is sent to your school or work account.")
+            return "\n" + L("학교·회사 계정이 크롬에서 읽은 페이지 내용은 그 계정으로 보내져요.",
+                            "Page content a school or work account reads in Chrome is sent to that account.")
         case .terminal, .outside, .web, .apps, .userSettings: return ""
         }
     }
@@ -449,8 +402,8 @@ enum CapabilityRows {
         capability == .input || capability == .apps ? CapabilityRule.allCases : [.off, .on]
     }
     // A saved "ask" for a two-choice capability counts as its effective value (on for the terminal, outside and web; else off).
-    static func rule(_ account: Account, _ capability: AICapability) -> CapabilityRule {
-        let rule = AICapabilities.rule(account, capability)
+    static func rule(_ capability: AICapability) -> CapabilityRule {
+        let rule = AICapabilities.rule(capability)
         let onOff = capability == .terminal || capability == .outside || capability == .web
         let asks = capability == .input || capability == .apps
         return rule != .ask || asks ? rule : onOff ? .on : .off
@@ -465,7 +418,6 @@ enum CapabilityRows {
 }
 
 private struct CapabilityMenu: View {
-    let account: Account
     let capability: AICapability
     let title: String
     let help: String
@@ -474,23 +426,19 @@ private struct CapabilityMenu: View {
     // A saved "ask" for either counts as off and shows as off.
     private var choices: [CapabilityRule] { CapabilityRows.choices(capability) }
 
-    init(account: Account, capability: AICapability, title: String, help: String) {
-        self.account = account; self.capability = capability; self.title = title; self.help = help
-        _state = StateObject(wrappedValue: CapabilityPick(Self.normalized(account, capability)))
+    init(capability: AICapability, title: String, help: String) {
+        self.capability = capability; self.title = title; self.help = help
+        _state = StateObject(wrappedValue: CapabilityPick(CapabilityRows.rule(capability)))
     }
 
-    private static func normalized(_ account: Account, _ capability: AICapability) -> CapabilityRule { CapabilityRows.rule(account, capability) }
-
     // Outside sandbox needs the terminal (AskLink.outsideAllowed): shown off and greyed while it is off, its own choice kept.
-    // My Claude Code settings stay off and greyed for Enterprise accounts.
-    private var enterpriseLocked: Bool { capability == .userSettings && account.isSchool }
-    private var blocked: Bool { (capability == .outside && state.terminalOff) || enterpriseLocked }
-    private func readTerminal() { if capability == .outside { state.terminalOff = AICapabilities.rule(account, .terminal) == .off } }
+    private var blocked: Bool { capability == .outside && state.terminalOff }
+    private func readTerminal() { if capability == .outside { state.terminalOff = AICapabilities.rule(.terminal) == .off } }
 
     var body: some View {
         Group {
             if choices.count == 2 {
-                Toggle(account.name + " · " + title, isOn: Binding(get: { state.rule == .on && !blocked }, set: { pick($0 ? .on : .off) }))
+                Toggle(title, isOn: Binding(get: { state.rule == .on && !blocked }, set: { pick($0 ? .on : .off) }))
                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     .disabled(blocked)
             } else {
@@ -501,24 +449,20 @@ private struct CapabilityMenu: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize().controlSize(.small)
             }
         }
-        .help(enterpriseLocked ? L("Enterprise 계정은 내 Claude Code 설정을 켤 수 없어요.", "Enterprise accounts cannot use My Claude Code settings.") + "\n" + help
-              : blocked ? L("터미널이 꺼져 있어서 샌드박스 밖 실행도 막혀요.", "Terminal is off, so running outside the sandbox is blocked too.") + "\n" + help : help)
-        .accessibilityLabel(account.name + " · " + title)
-        .accessibilityValue(enterpriseLocked ? ruleTitle(.off) + ", " + L("엔터프라이즈 잠금", "Enterprise locked")
-                            : blocked ? ruleTitle(.off) + ", " + L("터미널 꺼짐", "Terminal off") : ruleTitle(state.rule))
+        .help(blocked ? L("터미널이 꺼져 있어서 샌드박스 밖 실행도 막혀요.", "Terminal is off, so running outside the sandbox is blocked too.") + "\n" + help : help)
+        .accessibilityLabel(title)
+        .accessibilityValue(blocked ? ruleTitle(.off) + ", " + L("터미널 꺼짐", "Terminal off") : ruleTitle(state.rule))
         .onAppear(perform: readTerminal)
-        .onChange(of: account.isSchool) { _ in if capability == .userSettings { state.rule = Self.normalized(account, capability) } }
         // A change from elsewhere (the phone's 권한 screen) shows here at once.
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: RunLoop.main)) { _ in
             readTerminal()
-            let now = Self.normalized(account, capability)
+            let now = CapabilityRows.rule(capability)
             if state.rule != now { state.rule = now }
         }
     }
 
     private func pick(_ rule: CapabilityRule) {
-        guard !enterpriseLocked else { return }
-        AICapabilities.set(rule, for: account, capability)
+        AICapabilities.set(rule, capability)
         state.rule = rule
     }
 

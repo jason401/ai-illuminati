@@ -235,6 +235,9 @@ final class AppModel: ObservableObject {
         var loaded: [Account] = []
         if persist {
             defaults.removeObject(forKey: "appLanguage")   // the old in-app choice; macOS decides now
+            // What AIs can use is app-wide now: the per-AI values and the old models' "came over off" note go, once.
+            AICapabilities.migrateToAppWide(defaults: defaults)
+            defaults.removeObject(forKey: "illuminatiImportedOff")
             loaded = Self.movedToIlluminati(AccountStore.load(), defaults: defaults)
         }
         accounts = loaded

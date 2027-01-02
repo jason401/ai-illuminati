@@ -21,9 +21,7 @@ func testModelHub() {
     let y = Account(id: "hub-y", provider: .codex, name: "Y")
     let g = Account(id: "hub-g", provider: .gemini, name: "G")
     let work = Account(id: "hub-w", provider: .claude, name: "W", school: true)
-    let screens = [c, d, x, y, work].map { ($0, AICapabilities.rule($0, .screen)) }
-    defer { for (account, rule) in screens { AICapabilities.set(rule, for: account, .screen) } }
-    for (account, _) in screens { AICapabilities.set(.ask, for: account, .screen) }
+    AICapabilities.set(.ask, .screen)   // app-wide; runTest puts the defaults back
     func models(_ a: Account) -> [String] {
         if a == x { return ["gpt-sol", "gpt-luna", "gpt-terra"] }
         if a == y { return ["gpt-pro"] }
@@ -160,10 +158,7 @@ func testModelHubList() {
     let work = Account(id: "list-w", provider: .claude, name: "W", school: true)
     let local = Illuminati.account
     let all = [c, d, x, off, g, work, local]
-    let screens = [c, d, x, off, work].map { ($0, AICapabilities.rule($0, .screen)) }
-    defer { for (account, rule) in screens { AICapabilities.set(rule, for: account, .screen) } }
-    for (account, _) in screens { AICapabilities.set(.ask, for: account, .screen) }
-    AICapabilities.set(.off, for: off, .screen)
+    AICapabilities.set(.ask, .screen)   // app-wide; runTest puts the defaults back
     func reading(_ left: Double, login: Bool = false) -> AIUsage {
         var u = AIUsage(name: "fixture")
         u.weekly = UsageWindow(usedPercent: 100 - left, resetsAt: nil)
@@ -178,7 +173,8 @@ func testModelHubList() {
     }
     // The screen client passes the screen rule as `allowed`, failed models as `skip`.
     let broken = [CloudResolver.key(c, "opus"): "This model needs usage credits"]
-    let ask = ModelAsk(allowed: { $0.isLocal || AICapabilities.rule($0, .screen) != .off }, skip: Set(broken.keys))
+    // "off" stands for a client that refuses one account (the screen rule is app-wide now, so it cannot be that account's own).
+    let ask = ModelAsk(allowed: { $0.isLocal || ($0.id != off.id && AICapabilities.rule($0, .screen) != .off) }, skip: Set(broken.keys))
     func key(_ row: ModelInfo) -> String {
         switch row.ref {
         case .cloud(let id, let model, _): return id + "|" + (model ?? "")

@@ -198,15 +198,12 @@ Illuminati.add(_:) | @discardableResult static func add(_ spec: Illuminati.Spec)
 Illuminati.alias(_:) | static func alias(_ id: String) -> String
 Illuminati.alias(_:) | static func alias(_ ids: [String]) -> [String]
 Illuminati.checks() | static func checks() -> (checks: [String : Illuminati.Check], mlx: Illuminati.Free, ollama: Illuminati.Free, pressure: LocalGauge.Pressure)
-Illuminati.clearImportedOff() | static func clearImportedOff()
 Illuminati.defaultModel | static var defaultModel: String? { get set }
 Illuminati.id | static let id: String
-Illuminati.importedOff | static var importedOff: [String] { get }
-Illuminati.importedOffKey | static let importedOffKey: String
 Illuminati.isIt(_:) | static func isIt(_ account: Account) -> Bool
 Illuminati.isOld(_:) | static func isOld(_ id: String) -> Bool
 Illuminati.migrate(_:) | static func migrate(_ accounts: [Account]) -> (accounts: [Account], added: [Illuminati.Spec])
-Illuminati.migrateSettings(_:defaults:) | @discardableResult static func migrateSettings(_ old: [Account], defaults: UserDefaults = .app) -> [String]
+Illuminati.migrateSettings(_:defaults:) | static func migrateSettings(_ old: [Account], defaults: UserDefaults = .app)
 Illuminati.models | static var models: [Illuminati.Spec] { get }
 Illuminati.name | static let name: String
 Illuminati.pin(_:) | static func pin(_ room: String) -> String?

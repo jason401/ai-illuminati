@@ -103,7 +103,7 @@ public enum AutoApproval {
     // in any command by any path (plutil, PlistBuddy, cp, a script). Reading the whole domain or a phone.* key
     // (`defaults read`/`export`) too: the phone page's key sits there (2026-12-28) and opens the chats and approvals.
     // Other keys stay as before: user-only, so only scope "all" allows them by itself.
-    static let switchKeys = #"(autoApproval\w*|modelHubClients|aiCapabilities\.[\w.-]*|phone\.[\w.-]*|permissionSeal\w*)"#
+    static let switchKeys = #"(autoApproval\w*|modelHubClients|aiCapabilities\.[\w.-]*|capability\.[\w.-]*|phone\.[\w.-]*|permissionSeal\w*)"#
     static func switches(_ command: String) -> Bool {
         let domain = #"["']?(\S*/)?local\.aiilluminati(\.[\w-]+)?(\.plist)?["']?"#
         // A switch's key, a whole-domain dictionary ({…}) or a key made at run time ($k, `…`).

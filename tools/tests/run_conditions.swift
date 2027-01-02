@@ -46,6 +46,10 @@ func runConditionsCapture() -> String {
     let wasLocal = UserDefaults.app.object(forKey: "localEnabled")
     let wasAutoApproval = UserDefaults.app.object(forKey: AutoApproval.untilKey)
     UserDefaults.app.set(false, forKey: "localEnabled")   // the local model never starts Ollama here
+    // The golden launches keep the values they were written with (Mac tools and Chrome off); since 2027-01-01 those default
+    // to on for every AI (the AIAccounts contract checks the defaults, the Chrome check below checks --chrome).
+    for c in [AICapability.screen, .input, .apps, .chrome] { AICapabilities.set(.off, c) }
+    defer { for c in [AICapability.screen, .input, .apps, .chrome] { PermissionSwitches.set(nil, forKey: AICapabilities.key(c)) } }
     // The same starting environment wherever the test runs (also inside a project run, which already has the guards):
     // no Git, GitHub or SSH settings, a plain PATH, and two credentials the guard must take away.
     let saved = ProcessInfo.processInfo.environment
@@ -241,10 +245,10 @@ func runConditionsCapture() -> String {
     AutoApproval.stop()
 
     let schoolTerminal = AICapabilities.rule(school, .terminal)
-    AICapabilities.set(.off, for: school, .terminal)
+    AICapabilities.set(.off, .terminal)
     expect(RunConditions.app(school, schoolAuto).permission != nil,
            "school full auto with the terminal off keeps card-mode approvals even with the timer off")
-    AICapabilities.set(schoolTerminal, for: school, .terminal)
+    AICapabilities.set(schoolTerminal, .terminal)
 
     writeSchoolRules(schoolRules.replacingOccurrences(of: "\"on-request\", \"untrusted\"", with: "\"never\""))
     let silentRun = RunConditions.app(school, WorkspaceInvocation(binding: off, room: UUID(), account: school))
@@ -409,7 +413,7 @@ private func testCapabilityLaunches() {
     // through plain chat, a session, a folder and project work; background calls and "ask" stay --no-chrome.
     let chromeAccount = Account(id: "rc-chrome-\(UUID())", provider: .claude, name: "Chrome", dir: root.path)
     for rule in CapabilityRule.allCases {
-        AICapabilities.set(rule, for: chromeAccount, .chrome)
+        AICapabilities.set(rule, .chrome)
         let on = rule == .on
         let launches = [("plain", capture(chromeAccount, web: false, progress: true)), ("plain web", capture(chromeAccount, progress: true)),
                         ("session", capture(chromeAccount, session: NativeSessionCall(id: UUID().uuidString, resume: false, directory: root), progress: true)),
@@ -425,7 +429,7 @@ private func testCapabilityLaunches() {
         let background = capture(chromeAccount)
         expect(background.contains("--no-chrome") && !background.contains("--chrome"), "Claude chrome \(rule): a background call never gets Chrome")
     }
-    AICapabilities.set(.off, for: chromeAccount, .chrome)
+    AICapabilities.set(.off, .chrome)
 
     // My Claude Code settings (.userSettings): off by default; when on (personal Claude only), merges ~/.claude hooks,
     // allow/deny rules and personal MCP from AccountStore.home (never the real ~/.claude) via a 0600 session file while
@@ -462,7 +466,7 @@ private func testCapabilityLaunches() {
         }
         let folderInv = WorkspaceInvocation(binding: WorkspaceBinding(roots: roots), room: room)
         for rule in [CapabilityRule.off, .ask, .on] {
-            AICapabilities.set(rule, for: personal, .userSettings)
+            AICapabilities.set(rule, .userSettings)
             let on = rule == .on
             for (kind, ws) in [("folder", folderInv), ("project", invocation)] {
                 let args = capture(personal, ws)
@@ -491,14 +495,14 @@ private func testCapabilityLaunches() {
                 }
             }
         }
-        AICapabilities.set(.on, for: enterprise, .userSettings)
+        AICapabilities.set(.on, .userSettings)
         let schoolArgs = capture(enterprise, invocation)
         let schoolCfg = jsonArg(schoolArgs, "--settings")
         let schoolMCP = (jsonArg(schoolArgs, "--mcp-config")["mcpServers"] as? [String: Any]) ?? [:]
         expect(schoolCfg["hooks"] == nil && (schoolCfg["permissions"] as? [String: Any])?["allow"] == nil
                && value(schoolArgs, "--mcp-config").hasPrefix("{") && schoolMCP["mine"] == nil,
                "Enterprise Claude account keeps userSettings locked off")
-        AICapabilities.set(.off, for: personal, .userSettings)
+        AICapabilities.set(.off, .userSettings)
     }
 
     for provider in [Account.Provider.claude, .codex] {
@@ -525,8 +529,9 @@ private func testCapabilityLaunches() {
             let tools = result["tools"] as? [[String: Any]] ?? []
             return Set(tools.compactMap { $0["name"] as? String })
         }
+        AICapabilities.set(.off, .input); AICapabilities.set(.off, .apps)   // only viewing here
         for rule in [CapabilityRule.off, .ask, .on] {
-            AICapabilities.set(rule, for: account, .screen)
+            AICapabilities.set(rule, .screen)
             var plain: [String: Any] = [:]
             _ = capture(account, web: false, screen: true) { launch in
                 plain = screenManifest(launch.arguments)
@@ -595,11 +600,11 @@ private func testCapabilityLaunches() {
         _ = chat.requestDebate(answerTurn(chat), account, "Look at the attachment.", 60, DebateCancellation(), screen: chat.screenAnswer(account, room: chat.currentID, index: 0))
         Answerer.launchForTests = nil
         expect(attached, "\(provider): an attached picture can be sent with the screen-only bridge")
-        AICapabilities.set(.off, for: account, .screen)
+        AICapabilities.set(.off, .screen)
         for terminal in [true, false] {
             for web in [true, false] {
-                AICapabilities.set(terminal ? .on : .off, for: account, .terminal)
-                AICapabilities.set(web ? .on : .off, for: account, .web)
+                AICapabilities.set(terminal ? .on : .off, .terminal)
+                AICapabilities.set(web ? .on : .off, .web)
                 let label = "\(provider), terminal \(terminal), web \(web)"
                 let args = capture(account, invocation) { launch in
                     expect(launch.processGroup && launch.environment["AI_ILLUMINATI_PROJECT_PROCESS"] == "1",
@@ -639,16 +644,18 @@ private func testCapabilityLaunches() {
                    "Codex: terminal and web off also reach plain and resumed calls")
         }
 
-        AICapabilities.set(.ask, for: account, .terminal)
-        AICapabilities.set(.ask, for: account, .web)
-        let asked = capture(account, invocation)
+        AICapabilities.set(.ask, .terminal)
+        AICapabilities.set(.ask, .web)
+        let asked = capture(account, invocation), askedControl = capture(control, invocation)
+        AICapabilities.set(.on, .terminal)
+        AICapabilities.set(.on, .web)
         let enabled = capture(control, invocation)
         if provider == .claude {
-            expect([asked, enabled].allSatisfy { $0.contains("bypassPermissions") && !value($0, "--disallowedTools").contains("WebSearch") },
-                   "Claude: Ask acts like On and a second account keeps the default")
+            expect([asked, askedControl, enabled].allSatisfy { $0.contains("bypassPermissions") && !value($0, "--disallowedTools").contains("WebSearch") },
+                   "Claude: Ask acts like On, for every account (app-wide)")
         } else {
-            expect([asked, enabled].allSatisfy { $0.contains("sandbox_mode=\"danger-full-access\"") && $0.contains("web_search=\"live\"") },
-                   "Codex: Ask acts like On and a second account keeps the default")
+            expect([asked, askedControl, enabled].allSatisfy { $0.contains("sandbox_mode=\"danger-full-access\"") && $0.contains("web_search=\"live\"") },
+                   "Codex: Ask acts like On, for every account (app-wide)")
         }
         let view = capture(account, WorkspaceInvocation(binding: WorkspaceBinding(roots: roots), room: room))
         // Opinion mode: Claude's Bash only inside its sandbox (writes no linked folder), never full access.
@@ -658,8 +665,8 @@ private func testCapabilityLaunches() {
     }
 
     let gemini = Account(id: "rc-gemini-capability-\(UUID())", provider: .gemini, name: "Gemini")
-    AICapabilities.set(.off, for: gemini, .web)
-    AICapabilities.set(.off, for: gemini, .terminal)
+    AICapabilities.set(.off, .web)
+    AICapabilities.set(.off, .terminal)
     expect(RunConditions.app(gemini).beforeStart == nil, "Gemini: web off skips writing the global allow rule")
     let settingsURL = URL(fileURLWithPath: AccountStore.home + "/.gemini/antigravity-cli/settings.json")
     let existing = try? Data(contentsOf: settingsURL)

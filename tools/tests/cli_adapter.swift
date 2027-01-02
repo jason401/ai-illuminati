@@ -62,9 +62,13 @@ func claudeCLICapture() -> String {
     let claude = Account(id: "cli-claude", provider: .claude, name: "Claude", dir: home + "/cli-claude")
     let chrome = Account(id: "cli-claude-chrome", provider: .claude, name: "Claude", dir: home + "/cli-claude-chrome")
     let noWeb = Account(id: "cli-claude-noweb", provider: .claude, name: "Claude", dir: home + "/cli-claude-noweb")
-    AICapabilities.set(.on, for: chrome, .chrome)
-    AICapabilities.set(.off, for: noWeb, .web)
-    AICapabilities.set(.off, for: noWeb, .terminal)
+    // What AIs can use is app-wide (AICapabilities): each case sets what its fixture account stood for, Mac tools off as before.
+    func follow(_ account: Account) {
+        AICapabilities.set(account == chrome ? .on : .off, .chrome)
+        for c in [AICapability.web, .terminal] { AICapabilities.set(account == noWeb ? .off : .on, c) }
+        for c in [AICapability.screen, .input, .apps] { AICapabilities.set(.off, c) }
+    }
+    follow(claude)
     let saved = ProcessInfo.processInfo.environment["CLAUDE_CODE_FORWARD_SUBAGENT_TEXT"]
     unsetenv("CLAUDE_CODE_FORWARD_SUBAGENT_TEXT")
     defer {
@@ -149,6 +153,7 @@ func claudeCLICapture() -> String {
     Answerer.toolForTests = "/fixed/claude"
     var out = ""
     for c in cases {
+        follow(c.account)
         var run = RunConditions()
         c.change(&run)
         var launches: [Answerer.Launch] = []
@@ -253,9 +258,12 @@ func codexCLICapture() -> String {
     let codex = Account(id: "cli-codex", provider: .codex, name: "ChatGPT", dir: home + "/cli-codex")
     let noWeb = Account(id: "cli-codex-noweb", provider: .codex, name: "ChatGPT", dir: home + "/cli-codex-noweb")
     let noTerminal = Account(id: "cli-codex-noterminal", provider: .codex, name: "ChatGPT", dir: home + "/cli-codex-noterminal")
-    AICapabilities.set(.off, for: noWeb, .web)
-    AICapabilities.set(.off, for: noWeb, .terminal)
-    AICapabilities.set(.off, for: noTerminal, .terminal)
+    // What AIs can use is app-wide (AICapabilities): each case sets what its fixture account stood for, Mac tools off as before.
+    func follow(_ account: Account) {
+        AICapabilities.set(account == noWeb ? .off : .on, .web); AICapabilities.set([noWeb, noTerminal].contains(account) ? .off : .on, .terminal)
+        for c in [AICapability.screen, .input, .apps] { AICapabilities.set(.off, c) }
+    }
+    follow(codex)
     defer { Answerer.launchForTests = nil; Answerer.toolForTests = nil }
     let sessionID = CLICapture.sessionID
     let capture = CLICapture(root: root)
@@ -327,6 +335,7 @@ func codexCLICapture() -> String {
     Answerer.toolForTests = "/fixed/codex"
     var out = ""
     for c in cases {
+        follow(c.account)
         var run = RunConditions()
         c.change(&run)
         var launches: [Answerer.Launch] = []
@@ -466,10 +475,13 @@ func geminiCLICapture() -> String {
     let noWeb = Account(id: "cli-gemini-noweb", provider: .gemini, name: "Gemini", dir: nil)
     let noTerminal = Account(id: "cli-gemini-noterminal", provider: .gemini, name: "Gemini", dir: nil)
     let neither = Account(id: "cli-gemini-neither", provider: .gemini, name: "Gemini", dir: nil)
-    AICapabilities.set(.on, for: gemini, .terminal); AICapabilities.set(.on, for: gemini, .web)
-    AICapabilities.set(.off, for: noWeb, .web); AICapabilities.set(.on, for: noWeb, .terminal)
-    AICapabilities.set(.off, for: noTerminal, .terminal); AICapabilities.set(.on, for: noTerminal, .web)
-    AICapabilities.set(.off, for: neither, .terminal); AICapabilities.set(.off, for: neither, .web)
+    // What AIs can use is app-wide (AICapabilities): each case sets what its fixture account stood for, Mac tools off as before.
+    func follow(_ account: Account) {
+        AICapabilities.set([noWeb, neither].contains(account) ? .off : .on, .web)
+        AICapabilities.set([noTerminal, neither].contains(account) ? .off : .on, .terminal)
+        for c in [AICapability.screen, .input, .apps] { AICapabilities.set(.off, c) }
+    }
+    follow(gemini)
     // The user's own agy permission lists are kept beside the call's denials.
     let agySettings = URL(fileURLWithPath: home + "/.gemini/antigravity-cli/settings.json")
     try? fm.createDirectory(at: agySettings.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -577,6 +589,7 @@ func geminiCLICapture() -> String {
     Answerer.toolForTests = "/fixed/agy"
     var out = ""
     for c in cases {
+        follow(c.account)
         var run = RunConditions()
         let called = Called()
         c.change(&run, called)

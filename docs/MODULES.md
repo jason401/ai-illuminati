@@ -659,7 +659,10 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   can remember exactly what Claude would. Checked in runtime_contract (fake CLI).
 - `SteerChannel` (`init`, `live`, `offer`, `close`, `onRead`): the chat hands messages sent while it answers to the running
   answer and gets back what was read and what was not; strings only, so the runtime knows no chat type. Its call side
-  (`attach`, `detach`, `tools`, `read`) and `SteerLink` stay internal.
+  (`attach`, `detach`, `tools`, `read`, `takeDirect`, `refuse`) and `SteerLink` stay internal. `offer(_:immediate:)`: the
+  open-rooms coordinator must not wait for a later tool, so `immediate` answers false unless the message goes in now
+  (Claude while a tool runs, Codex's `turn/steer`), and the chat then queues it and stops the turn as before. Codex's
+  `turn/steer` (CodexTurn.steer) reports through the same channel: taken counts as read, refused comes back from `close()`.
 - `ModelHub.chromeTools` (`Answerer.chromeTools`): Claude in Chrome's allow rule. Answerer adds `--chrome` and this rule only for a Claude
   account whose Chrome setting is "on" and only in answers with progress; Workspace's folder rules keep it when they
   replace `--allowedTools` (they see `--chrome` in the original arguments). Checked in run_conditions (testCapabilityLaunches).

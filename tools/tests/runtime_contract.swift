@@ -289,6 +289,13 @@ elif mode == "hang":   # runs until turn/interrupt
     open(D + "/interrupted", "w").write(json.dumps(m["params"])); send(dict(id=m["id"], result={}))
     done("", status="interrupted")
     time.sleep(30)
+elif mode in ("steerok", "steererr"):   # turn/steer while the turn runs: taken, or refused as an older Codex would
+    note("item/started", {"item": {"type": "commandExecution", "id": "c1", "command": "/bin/zsh -lc 'sleep 5'"}})
+    m = wait(lambda m: m.get("method") == "turn/steer")
+    if mode == "steerok": send(dict(id=m["id"], result={"turnId": "turn-1"}))
+    else: send(dict(id=m["id"], error={"code": -32601, "message": "unknown method turn/steer"}))
+    time.sleep(0.4)
+    done("steered" if mode == "steerok" else "not steered")
 elif mode == "turnfail":
     note("error", {"error": {"message": "retrying"}, "willRetry": True, "threadId": tid, "turnId": "turn-1"})
     done("", status="failed", error={"message": "You've hit your usage limit."})
@@ -341,6 +348,34 @@ for event in codexAll where !event.hasPrefix("session:") {
 expect(codexAll.contains("text:fi") && codexEvents.count == 5 && codexEvents[0].hasPrefix("activity:") && codexEvents[1] == "text:first"
        && codexEvents[2].hasPrefix("activity:") && codexEvents[3] == "text:second" && codexEvents[4] == "model:", "Codex stream events in order, text as it is written: \(codexAll)")
 expect(codexAll.contains("session:" + threadID), "the thread app-server started is the answer's session: \(codexAll)")
+
+// Steering (turn/steer): a message offered once the turn runs goes in as turn/steer and counts as read when the server
+// takes it; a server that refuses sends it back (close) and takes no more, so the caller queues as before.
+for (mode, taken) in [("steerok", true), ("steererr", false)] {
+    clear()
+    let channel = SteerChannel()
+    var reads: [String] = []
+    let readLock = NSLock()
+    channel.onRead = { text in readLock.lock(); reads.append(text); readLock.unlock() }
+    var offered = false, accepted = false
+    var conditions = run(mode); conditions.steering = channel
+    _ = hubAsk(codex, prompt: "hi", timeout: 20, run: conditions, progress: { update in
+        if !offered, isTool(update) { offered = true; accepted = channel.offer("change course", immediate: true) }
+    })
+    let stillOpen = channel.offer("later", immediate: true)
+    let left = channel.close()
+    let steer = sent("turn/steer")
+    expect(accepted && (steer?["input"] as? [[String: Any]])?.first?["text"] as? String == "change course"
+           && steer?["expectedTurnId"] as? String == "turn-1" && steer?["threadId"] as? String == sent("turn/start")?["threadId"] as? String,
+           "\(mode): turn/steer carries the thread, the running turn's id and the message: \(String(describing: steer))")
+    readLock.lock(); defer { readLock.unlock() }
+    expect(taken ? reads == ["change course"] && left.isEmpty : reads.isEmpty && left == ["change course"],
+           "\(mode): a message the server took is read, one it refused comes back: \(reads) \(left)")
+    expect(taken || !stillOpen, "\(mode): after a refusal nothing more goes in")
+}
+let idleChannel = SteerChannel()
+expect(!idleChannel.offer("before the call") && !idleChannel.live, "Codex steering: nothing is taken before a call runs")
+clear()
 
 // Codex's approval requests go to the caller as Claude's questions (the app's card): a command as Bash with the whole
 // command inside its shell wrapper, a host as SandboxNetworkAccess (allowed for the answer: acceptForSession), a file

@@ -35,6 +35,7 @@ How to work:
 - The user writes while agents work: read the room, then either tell the agent (order_tell: the same direction, it does not stop),
   or stop it and give a new order with after (say whether to keep or undo its half-done edits; they stay in the folder), or leave
   it and do the new thing afterwards or in another room.
+- A user message that arrives while you answer comes first: answer it, and hand unfinished long work to a room.
 - After an order you may read the result, look at the changes (room_diff), have another AI check them, and decide the next step.
 - After sending orders end your answer; you are woken once when those sent together have ended. Do not wait or poll.
 - The user wants the result, not the steps. Do not ask what you can decide, do not report each step and never ask the user to

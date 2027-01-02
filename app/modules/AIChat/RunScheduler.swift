@@ -177,19 +177,19 @@ final class RunScheduler {
             host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [message] }
             return
         }
-        // Every CLI gets a fresh brief. Queue first so cancellation cannot lose the message. An explicit
-        // Stop already in progress must still hold the queue and stop the orders.
-        if CoordinatorCenter.openRooms, host.conversation(room).coordinatorOf != nil {
-            host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [message] }
-            if !host.stoppingRooms.contains(room) { _ = stop(room, sendNext: true) }
-            return
-        }
+        // The open-rooms coordinator first tries the running turn (Claude after a tool, Codex turn/steer): the AI can hand
+        // its long work to a room and answer at once. Only when the turn cannot take it now: the message is queued first
+        // (cancellation cannot lose it) and the turn stops, so a fresh brief starts. An explicit Stop already in progress
+        // still holds the queue and stops the orders.
+        let coordinator = CoordinatorCenter.openRooms && host.conversation(room).coordinatorOf != nil
         let ready = host.prepare(message, room: room, forced: false)
-        if (host.conversation(room).queued ?? []).isEmpty, !ready.ownWay, ready.images.isEmpty, let channel = steeringChannel(for: room) {
+        if (host.conversation(room).queued ?? []).isEmpty, !ready.ownWay, ready.images.isEmpty, !(coordinator && host.stoppingRooms.contains(room)),
+           let channel = steeringChannel(for: room) {
             let text = PendingInputs.steerText(ready.question)
-            if channel.offer(text) { host.steering[room, default: []].append((message, text)); return }
+            if channel.offer(text, immediate: coordinator) { host.steering[room, default: []].append((message, text)); return }
         }
         host.change(room, save: true) { $0.queued = ($0.queued ?? []) + [message] }
+        if coordinator, !host.stoppingRooms.contains(room) { _ = stop(room, sendNext: true) }
     }
 
     // Said to a blank room's agent while it works (OpenRooms.tell): into the running answer when it can read it (true), else

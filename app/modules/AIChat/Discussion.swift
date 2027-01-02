@@ -16,6 +16,7 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
     // Every chat (ConversationStore.swift).
     let store: ConversationStore
     private var storeChange: AnyCancellable?
+    private var openRoomsChange: AnyCancellable?
     public var conversations: [Conversation] {
         get { store.conversations }
         set { store.conversations = newValue }
@@ -584,6 +585,8 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         _ = peers
         navigationChange = navigation.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         storeChange = store.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
+        // The inbox panel and the sidebar's bell redraw when a copy's hold, merge or press changes (OpenRooms), not at the next event.
+        openRoomsChange = openRooms.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         store.removed = { [weak self] before in self?.chatsRemoved(before) }
         roomDrafts = saved
         unreadRooms = parts.unread.loadUnread(known: known)

@@ -32,8 +32,12 @@ struct RoomOrder: Codable, Equatable, Identifiable {
         var error: String?
         var review: CopyDecision?
         var begun: Bool?          // its turn was started
-        var held: String?         // why the app did not merge its copy by itself (CopyAutoMerge): the card waits for the user
-        var sentBack: Bool?       // its copy went back to its AI once for conflicts with main; a second time the card stays
+        var held: CopyHold?       // why the app did not merge its copy by itself (CopyAutoMerge): only a user hold waits on its card
+        var sentBack: Bool?       // its copy went back to its AI (conflicts, a failed test)
+        var fixes: Int?           // how often (CopyAutoMerge.fixLimit); nil with sentBack: once, from before the count
+        var inLine: Date?         // the app's auto merge took it in line and has not ended: a restart finds it (OpenRooms.recover)
+        var restarted: Bool?      // that merge was cut by an app restart and went in line again at launch
+        var fixCount: Int { fixes ?? (sentBack == true ? 1 : 0) }
     }
     var id: Int
     var room: UUID

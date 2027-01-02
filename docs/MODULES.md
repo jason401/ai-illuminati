@@ -1478,7 +1478,9 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   copy through `ProjectCommands` (one at a time per repository, the guarded environment) only when the copy's config is
   byte for byte main's, and returns `SubWork.CopyTest` (`passed`, `failed(output tail)`, `none(why)`). `SubWork.mergeTested`
   merges only the tested tip onto the main HEAD `takeMain` put in (nil: main moved), with `mergeReviewed`'s checks (main
-  folder held, branch main, clean, no job) inside the same locks, `--no-ff` so one merge commit can be taken back.
+  folder held, branch main, clean, no job) inside the same locks, `--no-ff` so one merge commit can be taken back; with
+  `wait:every:token:waiting:` (R79) a busy main folder or a job in main/the copy is waited out there, the lock released
+  between tries, instead of failing (AIChat's `CopyAutoMerge.mainWait`; no new public name).
   `SubWork.revertMerge` is the card's Undo: `git revert -m 1` of that merge on a clean main, aborted if it does not apply,
   never a reset. Public because the records, seats, cards and triggers are AIChat's while the Git steps stay with the
   other SubWork steps under the same locks (`testAutoMergeGit`, `testCopyAutoMerge`).

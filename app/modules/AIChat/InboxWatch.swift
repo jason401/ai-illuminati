@@ -10,6 +10,7 @@ public final class InboxWatch {
         public let title: String
         public let body: String
         public let open: String     // the page's fragment: the chat (#c=<id>) or the inbox (#inbox)
+        let quiet: Bool             // the app is working on it (a copy's merge the user started): nothing to tell
     }
     // New items and how many the inbox has now; on the main queue.
     public var appeared: (([Item], Int) -> Void)?
@@ -36,7 +37,7 @@ public final class InboxWatch {
         let rows = rows(), now = Set(rows.map(\.id))
         defer { known = now }
         guard let known else { return }
-        let fresh = rows.filter { !known.contains($0.id) }
+        let fresh = rows.filter { !known.contains($0.id) && !$0.quiet }
         if !fresh.isEmpty { appeared?(fresh, rows.count) }
     }
 
@@ -49,8 +50,10 @@ public final class InboxWatch {
             // chat would also count it as seen and take it out of the inbox before its Try again was seen.
             let room = row["room"] as? String, kind = row["kind"] as? String ?? ""
             let inChat = ["approval", "outside", "request"].contains(kind)
+            // A copy is in the list only as the user's to decide (CopyAutoMerge.waiting: a user hold, not dismissed, not in line or
+            // waiting on the app, one row per copy); never for a passing block (A) or what an AI is fixing (B).
             return Item(id: id, title: row["name"] as? String ?? "AI Illuminati", body: row["line"] as? String ?? "",
-                        open: inChat ? room.map { "#c=" + $0 } ?? "#inbox" : "#inbox")
+                        open: inChat ? room.map { "#c=" + $0 } ?? "#inbox" : "#inbox", quiet: row["state"] as? String == "merging")
         }
     }
 }

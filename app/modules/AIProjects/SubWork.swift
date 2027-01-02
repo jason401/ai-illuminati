@@ -540,18 +540,36 @@ public enum SubWork {
     // Merges a tested copy into main: its branch tip still `tip` (what was tested; else it throws), only onto `main` (the
     // main HEAD takeMain put into it); nil: main moved since. As mergeReviewed: the main work tree held, on branch main,
     // clean, no job in it, the copy clean on its branch and not written, inside the refs lock. The tip then descends from main, so it cannot conflict; --no-ff keeps one merge
-    // commit that revert can take back. Returns that commit.
-    public static func mergeTested(_ binding: ProjectBinding, _ tree: Tree, tip tested: String, main: String, owned: [String], strict: Bool) throws -> String? {
+    // commit that revert can take back. Returns that commit. A busy main (another job writes it, a job runs in main or the copy)
+    // waits up to `wait`, tried again every `every` as a chat's seat waits for its folder (`waiting` once, when it starts to);
+    // still busy then, or `wait` 0, it throws. Main moving meanwhile is the nil above: the caller takes it in and tests again.
+    public static func mergeTested(_ binding: ProjectBinding, _ tree: Tree, tip tested: String, main: String, owned: [String], strict: Bool,
+                                   wait: TimeInterval = 0, every: TimeInterval = 5, token: DebateCancellation? = nil, waiting: (() -> Void)? = nil) throws -> String? {
         _ = try project(binding)
-        let held: [String]
-        do { held = try ProjectWork.acquire(WorkspaceBinding(roots: binding.linkedRoots, level: .execute)) }
-        catch where ProjectWork.isBusy(error.localizedDescription) { throw fail("다른 작업이 main 폴더를 쓰고 있어요.", "Another job is writing the main folder.") }
-        defer { ProjectWork.release(held) }
-        if JobLink.shared.working(in: binding.root) || JobLink.shared.working(in: tree.path) { throw fail("main이나 사본에서 작업이 돌고 있어요.", "A job is running in main or in the copy.") }
-        let tip = try git(["rev-parse", "--verify", "refs/heads/" + tree.branch + "^{commit}"], binding.root, nil)
-        guard tip == tested else { throw fail("테스트하는 동안 사본이 바뀌었어요.", "The copy changed while it was tested.") }
-        guard try isAncestor(main, tip, binding.root, nil) else { return nil }
-        return try merge(binding, tree, sha: tip, owned: owned, reported: true, strict: strict, token: nil, review: nil, onto: main).merged
+        let until = Date().addingTimeInterval(wait)
+        var told = false
+        while true {
+            let busy: Error
+            do {
+                let held = try ProjectWork.acquire(WorkspaceBinding(roots: binding.linkedRoots, level: .execute))
+                defer { ProjectWork.release(held) }
+                if JobLink.shared.working(in: binding.root) || JobLink.shared.working(in: tree.path) { busy = fail("main이나 사본에서 작업이 돌고 있어요.", "A job is running in main or in the copy.") }
+                else {
+                    let tip = try git(["rev-parse", "--verify", "refs/heads/" + tree.branch + "^{commit}"], binding.root, nil)
+                    guard tip == tested else { throw fail("테스트하는 동안 사본이 바뀌었어요.", "The copy changed while it was tested.") }
+                    guard try isAncestor(main, tip, binding.root, nil) else { return nil }
+                    return try merge(binding, tree, sha: tip, owned: owned, reported: true, strict: strict, token: nil, review: nil, onto: main).merged
+                }
+            } catch where ProjectWork.isBusy(error.localizedDescription) { busy = fail("다른 작업이 main 폴더를 쓰고 있어요.", "Another job is writing the main folder.") }
+            guard wait > 0 else { throw busy }
+            guard Date() < until, token?.isCancelled != true else {
+                let minutes = max(1, Int((wait / 60).rounded()))
+                throw fail("main 폴더가 \(minutes)분 동안 계속 바빠서 합치지 못했어요.", "The main folder stayed busy for \(minutes) min, so the copy was not merged.")
+            }
+            if !told { told = true; waiting?() }
+            let next = min(until, Date().addingTimeInterval(every))
+            while Date() < next, token?.isCancelled != true { Thread.sleep(forTimeInterval: min(0.2, max(0.01, next.timeIntervalSinceNow))) }
+        }
     }
 
     // "Undo" on an auto-merged card: a new commit that takes the merge back (`git revert -m 1`), never a reset. Only on

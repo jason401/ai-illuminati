@@ -179,7 +179,7 @@ enum OpenRoomBrief {
             \(deliverables(files))
             Agents already have this path and can write there. Relay any location the user explicitly requested in the order.
             In your summaries, link each finished file the agents reported as [short title](</full/path>): the user opens it beside the chat.
-            Coordinator tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, plan_write, mistake_note, reply_to, and the chat's notes: note_list, note_read, note_create, note_append, note_update.
+            Coordinator tools (named mcp__illuminati__<name> in some CLIs): agents, rooms, room_open, order, order_tell, order_stop, room_read, room_diff, copy_retry, plan_write, mistake_note, reply_to, and the chat's notes: note_list, note_read, note_create, note_append, note_update.
             When results mix questions, call reply_to(question_ids) with only the supplied IDs you answer. For follow-up orders use origin_questions to identify their source.
             """]
         func part(_ title: String, _ list: [String]) { if !list.isEmpty { lines += ["", title] + list } }

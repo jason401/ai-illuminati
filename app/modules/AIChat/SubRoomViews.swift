@@ -312,7 +312,7 @@ struct SplitProgressCard: View {
                 if let tree = part.tree, !part.removed, part.state != .merged,
                    let project = discussion.current.workspace?.project, project.root == split.repo {
                     CopyReview(discussion: discussion, project: project, tree: tree, target: .copy(tree, sub: link),
-                               decision: part.review, running: !part.ended || part.live, owned: part.owned, held: part.held,
+                               decision: part.review, running: !part.ended || part.live, owned: part.owned, held: part.held?.why,
                                merging: discussion.openRooms.mergeJobs[tree.path], source: .part(link))
                 } else if let decision = part.review {
                     HStack(spacing: 6) {

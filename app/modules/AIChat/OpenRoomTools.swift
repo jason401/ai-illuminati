@@ -13,7 +13,7 @@ public final class OpenRoomTools: ToolProvider {
     weak var host: Discussion?
     public var active: Bool { CoordinatorCenter.openRooms || !SeatRuns.shared.isEmpty }
     public func tools() -> [[String: Any]] { [] }
-    static let lead: Set<String> = ["reply_to", "agents", "rooms", "room_open", "order", "order_tell", "order_stop", "room_read", "room_diff", "plan_write", "mistake_note"]
+    static let lead: Set<String> = ["reply_to", "agents", "rooms", "room_open", "order", "order_tell", "order_stop", "room_read", "room_diff", "copy_retry", "plan_write", "mistake_note"]
     static let agent: Set<String> = ["room_read", "room_post", "push"]
     static let limit = 20_000
 
@@ -68,6 +68,8 @@ public final class OpenRoomTools: ToolProvider {
                 tool("room_read", "Read posts of a room: the newest, by number, or those containing a text.", ["room": string, "posts": numbers, "query": string, "last": number], ["room"]),
                 tool("room_diff", "What an order changed, from Git: its folder's HEAD when it started against the folder now, uncommitted changes too. Others who worked in the same folder are in it as well. mode: diff (default), stat, log. Cut at \(Self.limit) characters.",
                      ["order": number, "mode": ["type": "string", "enum": ["diff", "stat", "log"]], "paths": strings], ["order"]),
+                tool("copy_retry", "Have the app run its automatic merge again for the copy an order worked in: the latest main into the copy, the project's full test from the start, then the merge into main when it passes. The app merges, never an AI. Use it after the fix for a reason an AI can fix (main's own changes, a fix the app did not send back), or when a result says the merge was cut. You hear how it went with that copy's last order.",
+                     ["order": number], ["order"]),
                 tool("plan_write", "Your plan for large work (goal, parts, what is done): the pinned note \"계획\" of this chat, which the user reads, edits and can undo. Replaces its text; you get it in every turn.", ["text": string], ["text"]),
                 tool("mistake_note", "One line about something that went wrong because of an order, so it is not repeated.", ["text": string], ["text"]),
             ]
@@ -195,6 +197,10 @@ public final class OpenRoomTools: ToolProvider {
                 guard let id = Self.int(arguments["order"]) else { throw MaterialReader.error("Give the order's number.") }
                 try rooms.stop(id, coordinator: chat)
                 return "Order #\(id) is stopping. Its edits so far stay in the folder. An order with after: [\(id)] starts once it has stopped."
+            case "copy_retry":
+                guard let id = Self.int(arguments["order"]), store.book.order(id)?.coordinator == chat else { throw MaterialReader.error("Give the number of one of your orders.") }
+                if let why = rooms.merges.retry(store, id) { throw MaterialReader.error(why) }
+                return "The copy of order #\(id) is in line: the app takes the latest main in, runs the full test and merges it when it passes. You are woken with the result."
             case "room_read": return Self.read(OpenRooms.log(try room(Self.text(arguments, "room")).id).posts, arguments)
             case "plan_write":
                 // The plan is a note the user sees (ChatNoteTools.writePlan); rooms.json keeps a copy for a later coordinator chat.

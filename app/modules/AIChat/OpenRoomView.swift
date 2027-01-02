@@ -310,7 +310,7 @@ private struct OrderReviews: View {
                     let label = "#\(order.id) · " + run.name
                     let target = DiffTarget(root: tree.path, source: .orderRun(base: tree.base), label: label, order: ref)
                     CopyReview(discussion: discussion, project: project, tree: tree, target: target,
-                               decision: run.review, running: !order.state.ended, name: label, held: run.held,
+                               decision: run.review, running: !order.state.ended, name: label, held: run.held?.why,
                                merging: discussion.openRooms.mergeJobs[tree.path],
                                source: .order(coordinator: order.coordinator, id: order.id, run: run.id))
                 }

@@ -87,5 +87,36 @@ func testSidebarShowMore() {
         expect(body.contains("moreRow(") && !body.contains("fixedSidebarRows") && !body.contains("CappedSidebarRows")
                && !body.contains("ScrollView"), "\(name) pages in the sidebar without an inner scroll box")
     }
+
+    // Blank rooms: running, waiting or unseen-result rooms stay on top, the rest fold into one row, newest first.
+    func blank(_ n: Int, _ time: Int) -> Conversation {
+        var c = child(time); c.meetingOf = nil; c.openRoom = OpenRoomLink(coordinator: parent, number: n); return c
+    }
+    func order(_ id: Int, _ room: Conversation, _ state: RoomOrder.State, told: Bool = false) -> RoomOrder {
+        var o = RoomOrder(id: id, room: room.id, coordinator: parent, text: "x", slots: [])
+        o.state = state; o.told = told; return o
+    }
+    let r1 = blank(1, 1), r2 = blank(2, 5), r3 = blank(3, 3), r4 = blank(4, 2), r5 = blank(5, 9)
+    var book = OrderBook(project: "p")
+    book.orders = [order(1, r1, .done, told: true), order(2, r2, .done, told: true), order(3, r3, .running),
+                   order(4, r4, .waiting), order(5, r5, .done), order(6, r1, .done, told: true)]
+    let all = [r1, r2, r3, r4, r5]
+    var active = SidebarRooms.active(["p": book], opened: [])
+    expect(active == [r3.id, r4.id, r5.id], "running, waiting and unread-result rooms are active; told ones are not")
+    expect(SidebarRooms.active(["p": book], opened: ["p#5"]) == [r3.id, r4.id], "a result the user opened is read")
+    var parts = SidebarRooms.split(all, active: active, open: nil)
+    expect(parts.top.map(\.id) == [r3.id, r4.id, r5.id] && parts.finished.map(\.id) == [r2.id, r1.id], "finished rooms newest first")
+    expect(SidebarRooms.split(all, active: active, open: r2.id).finished.map(\.id) == [r1.id], "the open room stays on top")
+    book.orders.append(order(7, r1, .waiting))   // a new order to a finished room
+    active = SidebarRooms.active(["p": book], opened: [])
+    parts = SidebarRooms.split(all, active: active, open: nil)
+    expect(parts.top.map(\.id).contains(r1.id) && parts.finished.map(\.id) == [r2.id], "a new order moves its room back to the top")
+    let rest = SidebarRooms.split(children + [r1], active: [], open: nil)
+    expect(rest.top.count == children.count - 1 && Set(rest.finished.map(\.id)) == [room.id, r1.id], "only blank rooms fold")
+    let fold = SidebarRooms.foldKey(parent)
+    expect(!folds.isOpened(fold), "finished rooms start closed")
+    folds.toggle(fold)
+    let again = SidebarFold(defaults: UserDefaults(suiteName: folder.path + "/defaults")!)
+    expect(again.isOpened(fold) && !again.isOpened(SidebarRooms.foldKey(UUID())), "open state is kept per chat")
     print("PASS: sidebar pages, active rows and coordinator titles")
 }

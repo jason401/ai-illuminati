@@ -45,13 +45,16 @@ final class CopyAutoMerge {
     func orderEnded(_ store: OrderStore, _ id: Int) {
         guard enabled, let host, let rooms, let order = store.book.order(id), order.state.ended,
               let project = rooms.project(coordinator: order.coordinator) else { return }
+        // The order that went on in another's copy failed or was stopped: that copy goes in line as if it had ended alone,
+        // with what the later one left in it.
+        if order.state != .done, let before = order.continues { return orderEnded(store, before) }
         for run in order.runs where run.state == .done && order.state == .done && run.rejection == nil && run.review == nil && run.held == nil {
             guard let root = run.root, let branch = run.branch, !working(root),
                   let tree = run.seat.flatMap({ seat in host.conversations.first { $0.id == seat } })?.seatOf?.tree,
                   tree.path == root, tree.branch == branch else { continue }
             let same = store.book.orders.flatMap(\.runs).filter { $0.root == root }
-            // An order still to run in this copy goes on there first; its own end tries again.
-            if store.book.orders.contains(where: { o in !o.state.ended && (o.runs.contains { $0.root == root } || o.place == .of(id) || o.place == .own && o.room == order.room) }) { continue }
+            // An order still to run in this copy goes on there first (also one continuing this one); its own end tries again.
+            if store.book.orders.contains(where: { o in !o.state.ended && (o.runs.contains { $0.root == root } || o.place == .of(id) || o.continues == id || o.place == .own && o.room == order.room) }) { continue }
             let source = Source.order(coordinator: order.coordinator, id: id, run: run.id)
             if same.contains(where: { $0.review == .requested }) {
                 hold(source, L("수정 요청한 사본이라 자동으로 합치지 않았어요.", "Changes were requested on this copy, so it was not merged automatically.")); continue

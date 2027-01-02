@@ -426,8 +426,26 @@ final class OpenRooms: ObservableObject {
                 continue
             }
             // The orders it waited for never lend it their tier.
-            launch(store, order)
+            if let x = continuation(store.book, order) { change(store, order.id) { $0.continues = x } }
+            guard let ready = store.book.order(order.id) else { continue }
+            launch(store, ready)
         }
+    }
+
+    // Serial work (docs/WORKTREES.md "Auto merge"): a copy order after exactly one copy order that ended done goes on in
+    // that order's copy, so the chain is tested and merged once, after its last order (CopyAutoMerge.orderEnded). Only one
+    // agent after one agent, the only order waiting for it, in a copy nobody decided on, merges or uses: else a new copy.
+    func continuation(_ book: OrderBook, _ order: RoomOrder) -> Int? {
+        guard let host, order.place == .copy, order.round == 1, order.byApp != true, order.slots.count == 1, order.after.count == 1,
+              let x = book.order(order.after[0]), x.coordinator == order.coordinator, x.place == .copy, x.state == .done, x.runs.count == 1,
+              let run = x.runs.first, run.state == .done, run.review == nil, run.held == nil, run.rejection == nil,
+              let root = run.root, let branch = run.branch, !merging.contains(root), FileManager.default.fileExists(atPath: root),
+              let seat = run.seat.flatMap({ id in host.conversations.first { $0.id == id } }), seat.seatOf?.discarded != true,
+              seat.seatOf?.tree?.path == root, seat.seatOf?.tree?.branch == branch else { return nil }
+        let others = book.orders.filter { $0.id != order.id && $0.id != x.id }
+        if others.contains(where: { $0.after.contains(x.id) || $0.continues == x.id || $0.place == .of(x.id) }) { return nil }
+        if others.contains(where: { o in !o.state.ended && o.runs.contains { $0.root == root } }) { return nil }
+        return x.id
     }
 
     // Picks who works and in which seat, saves that, makes the copies off the main thread and starts the turns.
@@ -441,7 +459,8 @@ final class OpenRooms: ObservableObject {
             var slot = named
             var run = RoomOrder.Run(account: slot.account, model: slot.model, tier: order.nextTier ?? order.tier)
             var wantedTree: SubWork.Tree?, inMain = order.place == .main, lost = false
-            if case .of(let other) = order.place {
+            // Going on in the copy of the order before it works like `of` that order.
+            if case .of(let other) = order.continues.map(RoomOrder.Place.of) ?? order.place {
                 let work = store.book.order(other)?.runs.first
                 wantedTree = work?.seat.flatMap { id in all.first { $0.id == id } }?.seatOf?.tree
                 inMain = wantedTree == nil; lost = inMain && work?.branch != nil
@@ -983,6 +1002,9 @@ final class OpenRooms: ObservableObject {
             if let error = run.error { text += ": " + OpenRoomBrief.line(error, 600) }
             if case .autoMerged(let sha) = run.review { text += "; the app merged this copy into main (merge \(sha.prefix(10))) after its test passed; main is not pushed yet" }
             else if let held = run.held, run.review?.finished != true { text += "; not merged automatically (the user decides on its card): " + OpenRoomBrief.line(held, 400) }
+            else if run.review == nil, let next = OrderDockRows.continuedBy(order, in: store(coordinator: order.coordinator)?.book.orders ?? []) {
+                text += "; order #\(next) continues in this copy: the app tests and merges it once, after #\(next)"
+            }
             if let post = posts.first(where: { $0.id == run.post }) { text += ", post #\(post.id):\n" + OpenRoomBrief.cut(post.text, each) }
         }
         return text
@@ -1071,6 +1093,7 @@ final class OpenRooms: ObservableObject {
             checks[root]!.seats = seats.map(\.id)
             checks[root]!.busy = seats.contains { running($0.id) } || open.contains { o in
                 if o.runs.contains(where: { $0.root == root }) { return true }
+                if let x = o.continues, book.order(x)?.runs.contains(where: { $0.root == root }) == true { return true }
                 switch o.place {
                 case .own: return rooms.contains(o.room)
                 case .of(let other): return book.order(other)?.runs.contains { $0.root == root } == true

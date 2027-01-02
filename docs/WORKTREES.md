@@ -82,6 +82,11 @@ With Settings → Chat → "사본 작업 자동 합치기" on (the default), th
 - When: a copy order's run that ended done (`OpenRooms.finish`), and a sub-room part that reported once its turn ended
   (`SplitScheduler.splitTurnEnded`). A run with a decision already (merged, discarded, changes requested), or a copy another
   open order will still work in, is left alone. One copy at a time in the app; the repository's locks guard the rest.
+- Serial work goes on in one copy (`OpenRooms.continuation`, `RoomOrder.continues`): a copy order with one agent whose
+  `after` is exactly one copy order that ended done (one agent, copy undecided, not held, not being merged, and no other
+  order waiting for or working in it) runs in that order's copy. The earlier copy then waits in no line ("#F가 이어서 작업
+  중" on its card and dock row); the chain's last order merges it once (one test). The later order failed or stopped: the
+  copy goes in line as the earlier one alone, with what the later one left in it.
 - Checks first: the chat (the coordinator, or the split's main room) is in full auto (the test runs the copy's own code
   outside the AI's sandbox, which otherwise needs the user's card); no "Request changes" on the copy; the copy has no
   uncommitted changes; a sub-room changed no file outside its part (`SubWork.outside`); main's `.ai-illuminati.json` has a

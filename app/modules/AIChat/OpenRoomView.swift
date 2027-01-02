@@ -383,7 +383,7 @@ struct OpenRoomDock: View {
                         DisclosureGroup(copies.isEmpty ? L("끝난 사본 기록", "Finished copies") : L("완료된 사본 지시 검토", "Review finished copy orders") + " (\(copies.count))") {
                             // As the orders dock: as tall as its rows, at most ordersMost, then it scrolls.
                             let list = VStack(alignment: .leading, spacing: 8) {
-                                ForEach(copies) { order in finishedCopyRow(order) }
+                                ForEach(copies) { order in finishedCopyRow(order, next: OrderDockRows.continuedBy(order, in: orders)) }
                                 if !record.isEmpty { records(record) }
                             }.frame(maxWidth: .infinity, alignment: .leading)
                             if CGFloat(copies.count) * (Self.rowHeight + 8) + (record.isEmpty ? 0 : Self.recordHeight) > layout.ordersMost {
@@ -419,7 +419,7 @@ struct OpenRoomDock: View {
         }
     }
 
-    private func finishedCopyRow(_ order: RoomOrder) -> some View {
+    private func finishedCopyRow(_ order: RoomOrder, next: Int?) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             if Self.failedWithWork(order, open: rooms.openCopies) {
                 Text(L("실패 · 남은 변경 있음", "Failed · changes left")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.red)
@@ -435,6 +435,9 @@ struct OpenRoomDock: View {
                 }
                 .buttonStyle(.plain).help(order.text)
                 OrderDiffMenu(discussion: discussion, order: order)
+            }
+            if let next {
+                Text(OrderDockRows.continuing(next)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.blue)
             }
             // A git error about a copy that is not on disk is no use to the user: tidy records such a run as decided.
             let ghost = order.runs.contains { $0.branch != nil && $0.post == nil && $0.error != nil && $0.root.map { !FileManager.default.fileExists(atPath: $0) } == true }

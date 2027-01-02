@@ -1556,6 +1556,44 @@ func testWorkTiming() {
     print("PASS: work timing (step times by text, [n/m] stages under the doing step, split lines, recorded runs and failures)")
 }
 
+// A copy's test streamed (SubWork.test events) and its estimate from past runs (RunTimings.estimate): the lines a project's test
+// script prints become stage/current/line events, cleaned and cut; the estimate takes only "ok" runs with the same stage count.
+func testCopyTestEvents() {
+    let big = String(repeating: "x", count: 500)
+    expect(CopyTestEvent.parse("[3/12] Compile app tests") == .stage(n: 3, total: 12, name: "Compile app tests"), "[n/m] name is a stage")
+    expect(CopyTestEvent.parse("\u{1B}[1m[2/4] \u{1B}[32mRun\u{1B}[0m") == .stage(n: 2, total: 4, name: "Run"), "ANSI codes are removed before parsing")
+    expect(CopyTestEvent.parse("▶ testOpenRoomRound") == .current("testOpenRoomRound"), "▶ line is the current test")
+    expect(CopyTestEvent.parse("    still running after 240.3 s: shard 1 ▶ testA, shard 2 ▶ testB") == .current("shard 1 ▶ testA, shard 2 ▶ testB"),
+           "the heartbeat names the tests running")
+    expect(CopyTestEvent.parse("still running after 60 s:") == .line("still running after 60 s:"), "a heartbeat without tests is a plain line")
+    expect(CopyTestEvent.parse("\u{1B}[31mFAIL\u{1B}[0m: x") == .line("FAIL: x"), "other lines stay, without ANSI")
+    if case .line(let text)? = CopyTestEvent.parse(big) { expect(text.count == 300, "a line is cut at 300 characters") } else { expect(false, "a long line is a line") }
+    expect(CopyTestEvent.parse("") == nil && CopyTestEvent.parse("  \u{1B}[0m \n") == nil, "an empty line gives no event")
+    expect(CopyTestEvent.parse("[0/3] x") == .line("[0/3] x") && CopyTestEvent.parse("[a/b] x") == .line("[a/b] x") && CopyTestEvent.parse("[1/3]") == .line("[1/3]")
+           && CopyTestEvent.parse("▶ ") == .line("▶") && CopyTestEvent.parse("\u{1B}[") == .line("\u{1B}["), "unreadable lines stay plain lines, never a failure")
+
+    // The estimate, in a made-up root (its file is in the test home).
+    let root = "/nonexistent/estimate-" + UUID().uuidString
+    func run(_ outcome: String, _ seconds: [Double], name: String = "s") -> [String: Any] {
+        ["at": "2027-01-01T00:00:00Z", "seconds": seconds.reduce(0, +), "outcome": outcome, "stages": seconds.enumerated().map { ["name": name + String($0.offset + 1), "seconds": $0.element] }]
+    }
+    expect(RunTimings.estimate(root: root, command: "test") == nil, "no record: no estimate")
+    RunTimings.record(root: root, command: "test", run("failed", [1, 1, 1]))
+    RunTimings.record(root: root, command: "test", run("timeout", [1, 1, 1]))
+    expect(RunTimings.estimate(root: root, command: "test") == nil, "only runs that did not end ok: no estimate")
+    RunTimings.record(root: root, command: "test", run("ok", [10, 100]))            // another stage count
+    RunTimings.record(root: root, command: "test", run("ok", [10, 20, 30]))
+    RunTimings.record(root: root, command: "test", run("ok", [30, 40, 50]))
+    RunTimings.record(root: root, command: "test", run("ok", [20, 30, 40]))
+    let e = RunTimings.estimate(root: root, command: "test")
+    expect(e?.samples == 3 && e?.stages.map(\.seconds) == [20, 30, 40] && e?.p50 == 90 && e?.p90 == 120 && e?.stages.map(\.name) == ["s1", "s2", "s3"], "medians per stage and total p50/p90 of the matching ok runs: \(String(describing: e))")
+    expect(RunTimings.estimate(root: root, command: "test", stages: 2)?.samples == 1 && RunTimings.estimate(root: root, command: "test", stages: 5) == nil, "an explicit stage count picks those runs, none: nil")
+    expect(RunTimings.estimate(root: root, command: "build") == nil && RunTimings.estimate(root: root + "/other", command: "test") == nil, "another command or root has no estimate")
+    for _ in 0..<20 { RunTimings.record(root: root, command: "test", run("failed", [1, 1, 1])) }
+    expect(RunTimings.estimate(root: root, command: "test") == nil, "only the newest 20 runs count")
+    print("PASS: copy test events and estimate (stage, current, ANSI, 300 characters, fail-soft, ok runs of the same stage count)")
+}
+
 // create_project and + → New project: a fake gh (no network) whose "GitHub" is bare repositories in the fixture.
 func testProjectCreate() {
     let base = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("project-create-" + UUID().uuidString)

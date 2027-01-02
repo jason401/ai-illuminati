@@ -1243,8 +1243,37 @@ final class RunProgress {
     }
 }
 
+// One line of a streamed test run, as the app shows it (SubWork.test events). Only "[n/m] name" is a promise of the project's
+// script; the rest is a bonus, and a line that fits nothing is a plain `line` (parsing never fails).
+public enum CopyTestEvent: Equatable {
+    case stage(n: Int, total: Int, name: String)   // "[n/m] name"
+    case current(String)                          // "still running after …: <tests>" or "▶ <test>"
+    case line(String)
+    static let lineLimit = 300
+    // ANSI colors and cursor codes out, cut at 300 characters. nil: nothing left to show.
+    static func clean(_ raw: String) -> String? {
+        let plain = raw.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return plain.isEmpty ? nil : String(plain.prefix(lineLimit))
+    }
+    static func parse(_ raw: String) -> CopyTestEvent? {
+        guard let text = clean(raw) else { return nil }
+        if let (n, total, name) = RunProgress.stage(text) { return .stage(n: n, total: total, name: name) }
+        if text.hasPrefix("▶ ") || text.hasPrefix("▶\t") {
+            let test = text.dropFirst().trimmingCharacters(in: .whitespaces)
+            if !test.isEmpty { return .current(test) }
+        }
+        if let range = text.range(of: "still running after "), let colon = text[range.upperBound...].firstIndex(of: ":") {
+            let tests = text[text.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if !tests.isEmpty { return .current(tests) }
+        }
+        return .line(text)
+    }
+}
+
 // project-timings/<sha256 of the project root>.json: {"test": [last 20 runs], "build": [...]}, for a later "usually about 4 min".
-enum RunTimings {
+// Public only for `estimate`: the chat module shows a copy's test progress against past runs of the main project.
+public enum RunTimings {
     private static let lock = NSLock()
     static func file(_ root: String) -> URL {
         let name = SHA256.hash(data: Data(root.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -1257,5 +1286,29 @@ enum RunTimings {
         var all = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         all[command] = Array(((all[command] as? [[String: Any]]) ?? []) + [entry]).suffix(20).map { $0 }
         if let data = try? JSONSerialization.data(withJSONObject: all, options: [.sortedKeys]) { try? data.write(to: url, options: .atomic) }
+    }
+
+    // What the last runs of `command` took: per-stage medians and the total's p50/p90, from the newest 20 runs that ended "ok" and
+    // have the same number of stages (`stages`, else the newest ok run's). nil: no such run. Never reads the run log in ~/Library/Logs.
+    public struct Estimate: Equatable {
+        public struct Stage: Equatable { public var name: String, seconds: Double }
+        public var stages: [Stage], p50: Double, p90: Double, samples: Int
+    }
+    public static func estimate(root: String, command: String, stages count: Int? = nil) -> Estimate? {
+        lock.lock(); defer { lock.unlock() }
+        guard let data = try? Data(contentsOf: file(root)), let all = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let runs = all[command] as? [[String: Any]] else { return nil }
+        let ok = runs.suffix(20).filter { $0["outcome"] as? String == "ok" && (($0["stages"] as? [[String: Any]])?.isEmpty == false) && ($0["seconds"] as? Double).map { $0 > 0 } == true }
+        guard let want = count ?? (ok.last?["stages"] as? [[String: Any]])?.count else { return nil }
+        let same = ok.filter { ($0["stages"] as? [[String: Any]])?.count == want }
+        guard !same.isEmpty else { return nil }
+        func median(_ values: [Double]) -> Double { let v = values.sorted(); return v.count % 2 == 1 ? v[v.count / 2] : (v[v.count / 2 - 1] + v[v.count / 2]) / 2 }
+        func percentile(_ values: [Double], _ p: Double) -> Double { let v = values.sorted(); return v[max(0, Int((p * Double(v.count)).rounded(.up)) - 1)] }
+        let rows = same.map { $0["stages"] as! [[String: Any]] }
+        let stagesOut = (0..<want).map { i in
+            Estimate.Stage(name: (rows.last?[i]["name"] as? String) ?? "", seconds: median(rows.map { max(0, ($0[i]["seconds"] as? Double) ?? 0) }))
+        }
+        let totals = same.compactMap { $0["seconds"] as? Double }
+        return Estimate(stages: stagesOut, p50: median(totals), p90: percentile(totals, 0.9), samples: same.count)
     }
 }

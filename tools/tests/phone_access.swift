@@ -1115,7 +1115,16 @@ func testPhoneServer() {
     let notesPage = String(decoding: RemotePage.html(), as: UTF8.self)
     expect(notesPage.contains("id=\"notesTool\"") && notesPage.contains("<aside id=\"notes\"") && notesPage.contains("notesFrom(data)")
            && notesPage.contains("id=\"notesList\"") && notesPage.contains("'/notes/' + ") && notesPage.contains("'/undo'")
-           && notesPage.contains("drag.notes = true"), "phone page: the notes button, the list and an open note with undo, the swipe to the left")
+           && !notesPage.contains("drag.notes") && !notesPage.contains("wheel > 140"),
+           "phone page: the notes button, the list and an open note with undo; no swipe-left or trackpad-wheel opening")
+    expect(notesPage.contains("const ICON_REPLY = '<svg") && notesPage.contains("'>' + ICON_REPLY + ' <b>' + esc(q.title)")
+           && notesPage.contains("class=\"replyStart\">' + ICON_REPLY") && notesPage.contains("<b>' + ICON_REPLY + '<i>")
+           && !notesPage.contains("↩") && notesPage.contains(".replyDrag:before {content:\"\";position:absolute;right:-44px;top:50%")
+           && notesPage.contains("width:34px;height:34px;border-radius:50%"), "phone page: Reply uses the ICON_REPLY svg in all four places, no ↩ character")
+    expect(notesPage.contains(".turn,.rpost {position:relative}") && notesPage.contains("dx < 0 && -dx > Math.abs(dy) * 1.4")
+           && notesPage.contains("g.dx = Math.max(0, -dx)") && notesPage.contains("'translateX(-' + Math.min(74, g.dx)")
+           && notesPage.contains("g.dx > 36") && notesPage.contains("g.dx >= 58") && notesPage.contains("t.clientX > innerWidth - 24"),
+           "phone page: swipe to Reply goes right to left (thresholds 36 and 58, right edge 24 px skipped)")
     // A project's info, only to read (GET /api/project?id=): what the Mac's Project info tab shows, the remote without its
     // password, the rules file by name (its text stays on the Mac), the ★ work folder, links, how many memory notes are in use and the TODOs left.
     let repo = FileManager.default.temporaryDirectory.appendingPathComponent("phone-info-\(UUID().uuidString)").path

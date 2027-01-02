@@ -22,6 +22,7 @@ struct RoomOrder: Codable, Equatable, Identifiable {
         var account: String?, model: String?
         var effort: String?, actual: String?, tier: OrderTier?
         var reason: String?, retried: Bool?, pushAttempted: Bool?, rejection: String?
+        var modelRetried: Bool?, unavailableModel: String?
         var name = ""
         var state = State.running
         var base: String?         // the folder's HEAD when it started (room_diff)

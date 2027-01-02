@@ -15,6 +15,7 @@ public enum RemotePage {
             "replyLimit": L("800자 이내로 다시 선택해 주세요.", "Select up to 800 characters."),
             "stopStep": L("이 단계의 에이전트를 멈출까요?", "Stop this step’s agent?"),
             "stepRunning": L("진행 중", "running"), "childChats": L("하위 채팅", "Child chats"),
+            "olderChats": L("이전 대화 보기", "Show older chats"),
             "stepReport": L("결과 보고", "Report"), "stepReadOnly": L("단계 채팅 · 읽기 전용", "Step chat · read only"),
             "list": L("목록", "Chats"), "empty": L("채팅이 없어요.", "No chats."),
             "noKey": L("Mac의 'iPhone 연결' 창에서 QR을 다시 찍어 주세요.", "Scan the QR again in 'Connect iPhone' on the Mac."),
@@ -246,7 +247,7 @@ body.instant .view, body.instant #shade, body.dragging .view, body.dragging #sha
 .folder .tool { width:36px; height:36px; margin:-6px -8px -6px 0; color:var(--dim); } .children.folded, .sbody.folded { display:none; }
 /* Coordinator children share the folder's page controls, with their own count and limit. */
 .branch { position:relative; }
-.branch > .swipe > .row { padding-left:72px; }
+.branch > .swipe > .row { padding-left:58px; }
 .branch > button { position:absolute; left:23px; top:0; width:46px; height:44px; padding:0; border:0; background:none; color:var(--accent); font-size:14px; }
 .branch > .moving + button { visibility:hidden; }
 .branch > button b { display:inline-block; font-size:19px; margin-right:3px; }
@@ -799,12 +800,12 @@ function listPath() {
   return '/api/chats' + Object.keys(limits).map((k, i) => (i ? '&' : '?') + 'n.' + encodeURIComponent(k) + '=' + limits[k]).join('');
 }
 // "Show more (n)" under a shortened list, and "Show less" once it was lengthened.
-function moreRow(m) {
+function moreRow(m, label) {
   if (!m) return '';
   const expanded = (limits[m.key] || m.page) > m.page;
   if (!m.hidden && !expanded) return '';
   return '<div class="more" data-key="' + esc(m.key) + '" data-page="' + m.page + '" data-step="' + (m.step || m.page) + '">' +
-    (m.hidden ? '<button data-more="1">' + esc(S.showMore.replace('{n}', m.hidden)) + '</button>' : '') +
+    (m.hidden ? '<button data-more="1">' + esc(!expanded && label ? label : S.showMore.replace('{n}', m.hidden)) + '</button>' : '') +
     (expanded ? '<button data-less="1">' + esc(S.showLess) + '</button>' : '') + '</div>';
 }
 
@@ -996,11 +997,14 @@ function route() {
   // A notification's #inbox: the list, whose top is the inbox.
   if (location.hash === '#inbox') { history.replaceState(null, '', location.pathname + location.search); $('listScroll').scrollTop = 0; }
   const h = location.hash;
-  let m, id = null, project = null, isNew = false;
+  let m, id = null, room = null, project = null, isNew = false;
   const isUpdate = h === '#update', isPerm = h === '#perm';
   const isAssistant = h === '#assistant';
   let info = null;
-  if ((m = h.match(/^#c=(.+)$/))) id = decodeURIComponent(m[1]);
+  if ((m = h.match(/^#c=([^&]+)(?:&room=(.+))?$/))) {
+    id = decodeURIComponent(m[1]);
+    if (m[2]) room = decodeURIComponent(m[2]);
+  }
   else if ((m = h.match(/^#info=(.+)$/))) info = decodeURIComponent(m[1]);
   else if ((m = h.match(/^#new(?:=(.*))?$/))) { isNew = true; project = m[1] ? decodeURIComponent(m[1]) : null; }
   const key = isPerm ? 'perm' : isAssistant ? 'assistant' : isUpdate ? 'update' : info !== null ? 'info:' + info : id || (isNew ? 'new:' + (project || '') : null);
@@ -1048,6 +1052,11 @@ function route() {
   if (!key) { chatId = null; document.activeElement && document.activeElement.blur && document.activeElement.blur(); }
   setOpen(!!key, animate);
   poll();
+  if (room) {
+    // The sheet belongs to its coordinator. Closing it leaves a normal chat URL.
+    history.replaceState(null, '', '#c=' + encodeURIComponent(id));
+    openRoomSheet(room, titles[room]?.title);
+  }
 }
 function poll() {
   clearTimeout(timer);
@@ -1068,7 +1077,8 @@ function chatRow(c, child) {
     : c.failed ? '<span class="unread-warning" role="img" aria-label="' + esc(S.unreadFailed) + '">⚠︎</span>'
     : c.unread ? '<span class="dot"></span>' : '';
   const sub = c.subtitle || c.detail || c.activity || '';
-  const row = '<a class="row' + (c.depth === 2 ? ' nested' : child || c.depth ? ' child' : '') + '" href="#c=' + encodeURIComponent(c.id) + '" data-id="' + esc(c.id) + '"><span class="mark">' + mark + '</span>' +
+  const hash = '#c=' + encodeURIComponent(c.roomParent || c.id) + (c.roomParent ? '&room=' + encodeURIComponent(c.id) : '');
+  const row = '<a class="row' + (c.depth === 2 ? ' nested' : child || c.depth ? ' child' : '') + '" href="' + hash + '" data-id="' + esc(c.id) + '"><span class="mark">' + mark + '</span>' +
     '<span class="name"><div>' + esc(c.title) + '</div>' + (sub ? '<div class="sub">' + esc(sub) + '</div>' : '') + '</span>' +
     (c.progress ? '<span class="progressChip">' + esc(c.progress) + '</span>' : '') +
     (c.arrived && !c.subtitle ? '<span class="badge arrived" aria-label="' + esc(c.arrivedLabel || '') + '">' + esc(c.arrivedLabel || c.arrived) + '</span>' : '') +
@@ -1079,11 +1089,12 @@ function chatRow(c, child) {
     (c.coordinator ? '' : '<button class="actbtn ren" type="button" data-do="rename">' + esc(S.rename) + '</button>') +
     '<button class="actbtn pin" type="button" data-do="pin">' + esc(c.pinned ? S.unpin : S.pin) + '</button>' +
     '<button class="actbtn del" type="button" data-do="delete"' + (c.working ? ' disabled' : '') + '>' + esc(S.delete) + '</button></div>' + row + '</div>';
-  if (!c.childCount) return swipe;
+  if (!c.childCount && !c.historyMore) return swipe;
   const expanded = openChildren.has(c.id);
   return '<div class="branch">' + swipe + '<button data-children="' + esc(c.id) + '" aria-expanded="' + expanded +
-    '" aria-label="' + esc(S.childChats + ' ' + c.childCount) + '"><b>›</b>' + c.childCount + '</button><div class="family' + (expanded ? '' : ' hidden') + '">' +
-    c.children.map(r => chatRow(r, true)).join('') + moreRow(c.more) + '</div></div>';
+    '" aria-label="' + esc(S.childChats) + '"><b>›</b></button><div class="family' + (expanded ? '' : ' hidden') + '">' +
+    c.children.map(r => chatRow(r, true)).join('') + moreRow(c.more) +
+    (c.history || []).map(r => chatRow(r, true)).join('') + moreRow(c.historyMore, S.olderChats) + '</div></div>';
 }
 // The inbox's 🔴/🟡 (GET /api/chats "inbox"): a row opens its chat (the AI's request or TODO is answered there);
 // A card's Allow buttons that also remember the answer ("For this chat", "Always in this project"), in their own row.
@@ -1386,7 +1397,7 @@ $('list').addEventListener('click', async e => {
   e.preventDefault();
   row.classList.add('pressed'); setTimeout(() => row.classList.remove('pressed'), 400);
   jump = row.dataset.turn ? { turn: row.dataset.turn, words: row.dataset.words || '' } : null;
-  go('#c=' + encodeURIComponent(row.dataset.id));
+  go(row.hash);
 });
 $('list').addEventListener('input', e => { const t = e.target.closest('textarea[data-text]'); if (t) inboxDrafts[t.dataset.text] = t.value; });
 $('sheet').addEventListener('input', e => { const t = e.target.closest('textarea[data-text]'); if (t) inboxDrafts[t.dataset.text] = t.value; });

@@ -360,7 +360,8 @@ struct OpenRoomDock: View {
         let book = chat.coordinatorOf.flatMap { rooms.books[$0] }
         let orders = book?.orders.filter { $0.coordinator == chat.id } ?? []
         let hasOpen = orders.contains { !$0.state.ended }
-        let ended = OrderDockRows.ended(coordinator: chat.id, book: book, conversations: discussion.conversations)
+        let mergePlan = MergePlanRows.current(rooms, coordinator: chat.id)
+        let ended = OrderDockRows.ended(coordinator: chat.id, book: book, conversations: discussion.conversations, plan: mergePlan)
         let (copies, record) = Self.copyLists(orders, open: rooms.openCopies)
         // A copy the app merged by itself in the last day keeps the list, folded, for its Undo.
         let recent = Self.recentAutoMerge(record)
@@ -370,10 +371,11 @@ struct OpenRoomDock: View {
             if Self.visible(hasOpen: hasOpen, ended: ended.count, copies: copies.count, recent: recent, jobs: jobs.count) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(jobs) { MergeRow(job: $0, all: Array(rooms.mergeJobs.values)) }
+                    if mergePlan != nil { MergePlanDock(room: chat.id, plan: { MergePlanRows.current(rooms, coordinator: chat.id) }, jobs: { Self.mergeJobs(rooms.mergeJobs, coordinator: chat.id) }) }
                     if hasOpen {
                         // Each minute, for the minutes a row shows; everything else redraws it when it changes.
                         TimelineView(.periodic(from: .now, by: 60)) { context in
-                            let rows = OrderDockRows.rows(coordinator: chat.id, book: book, conversations: discussion.conversations, now: context.date)
+                            let rows = OrderDockRows.rows(coordinator: chat.id, book: book, conversations: discussion.conversations, plan: mergePlan, now: context.date)
                             if !rows.isEmpty || !ended.isEmpty { OrderDockCard(discussion: discussion, coordinator: chat.id, rows: rows, ended: ended, orders: orders) }
                         }
                     } else if !ended.isEmpty {
@@ -573,6 +575,7 @@ struct OrderDockCard: View {
                                     Text(" · " + meta).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
                                 }
                             }
+                            if let chip = item.chip { Text(chip).font(.system(size: 10, weight: .semibold)).foregroundStyle(.blue) }
                             Text(item.result).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
                         }
                         Spacer(minLength: 0)
@@ -606,6 +609,7 @@ struct OrderDockCard: View {
                                 }
                             }
                             if waiting { Text(detail).foregroundStyle(.secondary).lineLimit(1) }
+                            if let chip = row.chip { Text(chip).font(.system(size: 10, weight: .semibold)).foregroundStyle(.blue) }
                             Text(OpenRoomBrief.line(row.prompt, 300)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
                         }
                         Spacer(minLength: 0)

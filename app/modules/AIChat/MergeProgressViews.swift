@@ -167,6 +167,105 @@ struct MergeRow: View {
     }
 }
 
+// The merge plan above the order rows (test-flow plan, part 4): a header, one row per batch (state colour, a cell per copy with
+// serial ones joined, the full test last, its end), the running test's bar inside its row, and the newest change for ten
+// minutes. Folds to the header with CoordinatorFold (open by default). It reads the plan each second: the plan is not observed.
+struct MergePlanDock: View {
+    let room: UUID
+    let plan: () -> MergePlan?
+    let jobs: () -> [MergeProgress]
+    @ObservedObject private var fold = CoordinatorFold.shared
+    static let item = "merge-plan"
+
+    static func color(_ state: MergeBatch.State) -> Color {
+        switch state { case .open: return .blue; case .testing: return .orange; case .merged: return .green; case .failed: return .red }
+    }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let now = context.date
+            if let plan = plan() {
+                let rows = MergePlanRows.rows(plan, jobs: jobs(), now: now)
+                if let header = MergePlanRows.header(rows) {
+                let open = fold.unfolded(room, Self.item, standard: true)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Button { withAnimation(.easeInOut(duration: 0.15)) { fold.toggle(room, Self.item, standard: true) } } label: {
+                            HStack(spacing: 6) {
+                                Text(header).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                                Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10)).foregroundStyle(.secondary)
+                                Spacer(minLength: 0)
+                            }.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).help(open ? L("접기", "Fold") : L("묶음 보기", "Show batches"))
+                        Menu {
+                            Text(L("계획 변경 기록", "Plan change history"))
+                            Divider()
+                            let history = MergePlanRows.history(plan)
+                            if history.isEmpty { Text(L("아직 없어요", "None yet")) }
+                            ForEach(Array(history.enumerated()), id: \.offset) { Text($0.element) }
+                        } label: { Text("⋯") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L("계획 변경 기록", "Plan change history"))
+                    }
+                    if open {
+                        ForEach(rows) { batch($0, now) }
+                        if let change = MergePlanRows.change(plan, now: now) {
+                            Text(change).font(.system(size: 11)).foregroundStyle(Color.yellow).lineLimit(2)
+                                .padding(.horizontal, 6).padding(.vertical, 2).background(Color.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }
+                .font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 10)).padding(.bottom, 2)
+                }
+            }
+        }
+    }
+
+    private func batch(_ row: MergePlanRow, _ now: Date) -> some View {
+        let tint = Self.color(row.state)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Circle().fill(tint).frame(width: 7, height: 7)
+                Text(MergePlan.name(row.id)).fontWeight(.semibold).fixedSize()
+                Text(MergePlanRows.stateLabel(row.state)).foregroundStyle(tint).fixedSize()
+                HStack(spacing: 4) {
+                    ForEach(Array(row.chains.enumerated()), id: \.offset) { _, chain in
+                        let done = row.state != .open || row.ready.contains(chain[0])
+                        HStack(spacing: 0) {   // serial copies: joined cells in one shape
+                            ForEach(Array(chain.enumerated()), id: \.offset) { i, id in
+                                if i > 0 { Rectangle().fill(Color.primary.opacity(0.3)).frame(width: 1, height: 12) }
+                                Text("#\(id)").font(.system(size: 10, weight: .medium)).padding(.horizontal, 5).padding(.vertical, 2)
+                            }
+                        }
+                        .background((done ? Color.green : Color.blue).opacity(0.22), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    Text(L("전체 테스트", "Full test")).font(.system(size: 10, weight: .medium)).padding(.horizontal, 5).padding(.vertical, 2)
+                        .background(tint.opacity(row.state == .open ? 0.10 : 0.30), in: RoundedRectangle(cornerRadius: 5))
+                }.lineLimit(1)
+                Spacer(minLength: 4)
+                if let end = row.end { Text("~" + MergePlanRows.time(end)).foregroundStyle(.secondary).fixedSize() }
+            }
+            if let test = row.test { testBar(test) }
+            ForEach(Array(row.lines.enumerated()), id: \.offset) { _, line in
+                Text(line).font(.system(size: 11)).foregroundStyle(row.state == .failed ? Color.red : Color.secondary).lineLimit(2)
+            }
+        }
+    }
+
+    // The same bar as a copy's own card (MergeRow.bar): stage, n/N, time left.
+    @ViewBuilder private func testBar(_ test: MergePlanRow.Test) -> some View {
+        HStack(spacing: 6) {
+            if let fraction = test.fraction { ProgressView(value: min(fraction, 0.99)).controlSize(.small) }
+            else { ProgressView().progressViewStyle(.linear).controlSize(.small) }
+        }
+        let stage = test.n.flatMap { n in test.total.map { "[\(n)/\($0)] " + (test.stage ?? "") } }
+        Text(([stage, test.remaining.map { test.overdue ? L("예상보다 오래 걸려요", "Taking longer than expected") : MergeProgress.minutes($0) + L(" 남음", " left") }
+               ?? L("처음이라 시간을 몰라요", "First run: no time estimate yet")].compactMap { $0 }).joined(separator: " · "))
+            .font(.system(size: 11)).foregroundStyle(test.overdue ? Color.orange : Color.secondary).lineLimit(1)
+    }
+}
+
 // The "로그 보기" toggle and, open, the log under it.
 struct MergeCompactLogToggle: View {
     let job: MergeProgress

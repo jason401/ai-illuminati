@@ -7,9 +7,9 @@ import AIProjects
 final class CoordinatorFold: ObservableObject {
     static let shared = CoordinatorFold()
     @Published private var open: [UUID: [String: Bool]] = [:]
-    func unfolded(_ room: UUID, _ item: String) -> Bool { open[room]?[item] ?? CoordinatorDock.startsUnfolded }
-    func toggle(_ room: UUID, _ item: String) {
-        let next = !unfolded(room, item)
+    func unfolded(_ room: UUID, _ item: String, standard: Bool = CoordinatorDock.startsUnfolded) -> Bool { open[room]?[item] ?? standard }
+    func toggle(_ room: UUID, _ item: String, standard: Bool = CoordinatorDock.startsUnfolded) {
+        let next = !unfolded(room, item, standard: standard)
         open[room, default: [:]][item] = next
     }
 }

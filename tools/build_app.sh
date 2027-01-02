@@ -43,6 +43,7 @@ rm -rf "$OUT"
 echo "[1/5] Prepare a candidate (the running app is unchanged)"
 
 echo "[2/5] Compile the app"
+python3 -B tools/embed_coordinator_skill.py --check || exit 1
 mkdir -p "$OUT/Contents/MacOS"
 ARCH="$(uname -m)"
 # Modules (app/modules) first, each on its own; the app links them in, so nothing extra goes into the bundle.
@@ -67,7 +68,8 @@ echo "[3/5] Helpers"
 # A helper that fails to copy stops the build: a bundle without install_app.py fails at the updater's Prepare.
 if ! cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py app/resources/mlx_stream.py app/resources/searxng_helper.py tools/install_app.py THIRD_PARTY_NOTICES.md LICENSE "$OUT/Contents/Resources/" \
    || ! rsync -a --exclude __pycache__ app/resources/mlx_image "$OUT/Contents/Resources/" \
-   || ! rsync -a --exclude __pycache__ app/resources/mlx_eye "$OUT/Contents/Resources/"; then
+   || ! rsync -a --exclude __pycache__ app/resources/mlx_eye "$OUT/Contents/Resources/" \
+   || ! cp -R app/resources/skills "$OUT/Contents/Resources/"; then
   echo "Copying the helpers failed."
   exit 1
 fi

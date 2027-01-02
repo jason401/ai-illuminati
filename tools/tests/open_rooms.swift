@@ -10,6 +10,36 @@ import AIWorkspace
 
 // Blank rooms (docs/OPEN_ROOM_PLAN.md): the coordinator only orders, agents do exactly their order in rooms they share.
 
+func testFreshCoordinatorSkill() {
+    let fm = FileManager.default
+    expect(!fm.fileExists(atPath: AccountStore.supportDir), "start without Application Support data")
+    let path = "skills/coordinator/SKILL.md"
+    let source = try! Data(contentsOf: URL(fileURLWithPath: "app/resources/" + path))
+    let bundled = try! Data(contentsOf: WorkspaceInvocation.resources.appendingPathComponent(path))
+    expect(bundled == source && Data(embeddedCoordinatorSkill.utf8) == source, "bundled and compiled skills match SKILL.md byte for byte")
+    let skill = SkillDocument.parse(embeddedCoordinatorSkill)!
+    let files = AccountStore.supportDir + "/chats/lead.work/files"
+    let brief = OpenRoomBrief.coordinator(.init(), files: files)
+    expect(skill.name == "coordinator" && !skill.body.isEmpty && brief.components(separatedBy: skill.body).count == 2,
+           "the complete coordinator skill appears exactly once on a fresh install")
+    expect(!fm.fileExists(atPath: AccountStore.supportDir), "the default skill needs no user files")
+
+    let resources = URL(fileURLWithPath: AccountStore.home).appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: resources) }
+    let file = resources.appendingPathComponent(path)
+    func prompt() -> String { OpenRoomBrief.coordinator(.init(), files: files, resources: resources) }
+    expect(prompt() == brief, "missing skill uses the entire compiled fallback")
+    try! fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    for bad in [Data(), Data([0xff, 0xfe, 0xff]), Data("---\nname: coordinator\ndescription: Empty\n---\n".utf8)] {
+        try! bad.write(to: file)
+        expect(prompt() == brief, "empty or unreadable skill keeps every rule")
+    }
+    let update = "\n- [L99] Updated bundle rule."
+    try! (embeddedCoordinatorSkill + update).write(to: file, atomically: true, encoding: .utf8)
+    expect(prompt() == brief + "\n" + update, "a new app's bundled rules take priority over the fallback")
+    print("PASS: fresh coordinator skill, updated bundle and compiled fallback")
+}
+
 private func testReplyRecords() {
     let room = UUID(), second = ChatTurn.Entry(round: 1, speaker: "Two", text: "Only **this** part", failed: false)
     var first = ChatTurn(question: "Search?", final: "one", finalBy: "One", mode: 0, moreAnswers: [second], answeredAt: Date())
@@ -205,6 +235,8 @@ func testOpenRoomRound() {
     expect(turn == 3 && r.ended(1, 2), "one wake for each batch, none more: \(turn) turns, \(replies)")
     expect(r.leadPrompts.count == 3 && r.leadPrompts[1].contains("Edited a.txt.") && r.leadPrompts[2].contains("Looks right."), "it reads the answers in its next turn")
     let brief = r.leadPrompts.first ?? ""
+    let skill = SkillDocument.parse(embeddedCoordinatorSkill)!
+    expect(r.leadPrompts.allSatisfy { $0.contains(skill.body) }, "every coordinator turn includes the complete skill")
     let destination = "Coordinator chat files: " + ChatFolders.folder(r.f.room).path
     expect(r.leadPrompts.allSatisfy { $0.contains(destination) } && (r.prompts(1) + r.prompts(2)).allSatisfy { $0.prompt.contains(destination) },
            "the coordinator and both agents get the coordinator's absolute destination without it in the order")

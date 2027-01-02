@@ -33,9 +33,12 @@ enum OrderTier: Int, Codable, CaseIterable, Comparable {
     static var unavailable: String { L("이 단계에 맞는 모델이 없어 보류했어요.", "Model unavailable for this tier.") }
     static func modelUnavailable(_ message: String) -> Bool {
         let s = message.lowercased().replacingOccurrences(of: #"[_-]+"#, with: " ", options: .regularExpression)
-        if ["requires usage credits", "model not found", "unsupported model", "model is not available",
+        if ["model not found", "unsupported model", "model is not available",
             "unknown model", "model does not exist", "model not available"].contains(where: s.contains) { return true }
-        guard s.range(of: #"\b(model|fable|opus|sonnet|haiku|gpt|gemini)\b"#, options: .regularExpression) != nil else { return false }
+        let model = #"\b(model|fable|opus|sonnet|haiku|gpt|gemini)\b"#
+        guard s.range(of: model, options: .regularExpression) != nil else { return false }
+        // A paid tool can fail while the model itself still works.
+        if s.range(of: model + #"(?:[ .]\d+)* (?:requires|needs) usage credits\b"#, options: .regularExpression) != nil { return true }
         return s.range(of: #"(?:not (?:available|supported|included|enabled)|unavailable|isn't (?:available|supported)) (?:on|for|with|in|when using) (?:\w+ ){0,5}(?:plan|subscription|account)\b"#, options: .regularExpression) != nil
             || s.range(of: #"(?:plan|subscription|account) (?:does not|doesn't) (?:support|include|allow|(?:have|provide) access to) (?:\w+ ){0,2}model\b"#, options: .regularExpression) != nil
     }

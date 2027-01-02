@@ -473,9 +473,11 @@ private func orderTierChecks() {
     expect(["permission denied", "429", "network error", "사용량 부족", "cancelled", "connection reset"].allSatisfy { !OrderTier.qualityFailure($0) }, "no environment escalation")
     let credits = "Model fable · Fable 5.1 requires usage credits. Switch to another model, or manage usage credits."
     let plan = "403: This model is not available on your current plan"
-    expect([credits, plan, "model-not-available-on-this-plan", "Your plan does not support this model", "Opus is unavailable for your plan"]
+    expect([credits, "This model needs usage credits", "claude-fable-5-1 requires usage credits", plan,
+            "model-not-available-on-this-plan", "Your plan does not support this model", "Opus is unavailable for your plan"]
         .allSatisfy { OrderTier.modelUnavailable($0) && !OrderTier.qualityFailure($0) }, "model errors never raise the tier")
-    expect(["usage limit", "insufficient credits", "permission denied", "service unavailable", "Web search is unavailable on your plan", "failed assertion"]
+    expect(["usage limit", "insufficient credits", "permission denied", "service unavailable", "Web search is unavailable on your plan",
+            "Model fable · Web search requires usage credits", "failed assertion"]
         .allSatisfy { !OrderTier.modelUnavailable($0) }, "account limits and unrelated failures do not block a model")
     expect(OrderTier.floor("Hide old chats. Do not delete data. No merge, no push.") == .light
         && OrderTier.floor("데이터는 삭제하지 마. 목록에서 숨기기만 해.") == .light

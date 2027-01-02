@@ -92,9 +92,15 @@ enum OrderDockRows {
             return OrderDockResult(id: order.id, room: room.map { "R\($0.number)" } ?? "", roomTitle: room?.title ?? "",
                                    title: title(order.text, room: room?.title), state: order.state,
                                    who: order.runs.map(\.name).filter { !$0.isEmpty }.joined(separator: ", "),
-                                   result: preview(order), prompt: order.text, tierLabel: order.tierLabel)
+                                   result: (continuedBy(order, in: orders).map { continuing($0) + " · " } ?? "") + preview(order), prompt: order.text, tierLabel: order.tierLabel)
         }
     }
+
+    // The open order that goes on in this ended order's copy (OpenRooms.continuation): the copy waits for it, not stuck.
+    static func continuedBy(_ order: RoomOrder, in orders: [RoomOrder]) -> Int? {
+        orders.first { !$0.state.ended && $0.continues == order.id && $0.coordinator == order.coordinator }?.id
+    }
+    static func continuing(_ id: Int) -> String { L("#\(id)가 이어서 작업 중", "#\(id) continues in this copy") }
 
     static func resultPreview(_ order: RoomOrder, posts: [RoomPost]? = nil) -> String {
         let all = posts ?? OpenRooms.log(order.room).posts

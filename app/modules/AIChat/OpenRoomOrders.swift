@@ -51,6 +51,7 @@ struct RoomOrder: Codable, Equatable, Identifiable {
     var see = See.all
     var rounds = 1, round = 1
     var after: [Int] = []
+    var continues: Int?           // a copy order that goes on in the copy of the one it waited for (OpenRooms.continuation)
     var state = State.waiting
     var runs: [Run] = []
     var originRefs: [UUID]?

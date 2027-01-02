@@ -720,6 +720,74 @@ func testCopyAutoMerge() {
            "Undo made a revert commit: \(String(describing: undone))")
     if case .reverted = run(1)?.review {} else { expect(false, "the card says reverted: \(String(describing: run(1)?.review))") }
     print("PASS: copy auto merge (clean copy merged after its test and the coordinator told, failing test / dirty main / no test command / switch off keep the card, inbox and phone Merge, conflicts back to the same AI then merged, Undo as a revert)")
+    copyChainChecks()
+}
+
+// Serial copy orders (OpenRooms.continuation): B after A goes on in A's copy, tested and merged once after B; B failing lets
+// A's copy merge alone; two orders after A, or one after several, each get a new copy as before.
+private func copyChainChecks() {
+    let r = RoomsFixture("rooms-chain")
+    defer { r.done() }
+    r.f.model.autoMergeCopies = true
+    let main = r.f.root.path, tests = NSTemporaryDirectory() + "chain-tests-\(UUID().uuidString).log"
+    func file(_ name: String) -> Bool { FileManager.default.fileExists(atPath: main + "/" + name) }
+    func ran() -> Int { ((try? String(contentsOfFile: tests, encoding: .utf8)) ?? "").split(separator: "\n").count }
+    func commit(_ name: String, _ context: ToolContext, _ root: URL) -> String {
+        try! "\(name)\n".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": [name], "message": name], context: context))
+    }
+    func run(_ id: Int) -> RoomOrder.Run? { r.book.order(id)?.runs.first }
+    func merged(_ id: Int) -> String? { if case .autoMerged(let sha) = run(id)?.review { return sha }; return nil }
+    let command = #"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["-c","echo x >> '"# + tests + #"'; test ! -e fail.txt"]}}}"#
+    try! command.write(toFile: main + "/.ai-illuminati.json", atomically: true, encoding: .utf8)
+    _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Test command"]); _ = r.f.git(["push", "-q", "origin", "main"])
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Chain")
+    let batch = UUID()   // one answer's orders: the dock lists an ended one while the others run
+    func order(_ text: String, after: [Int] = []) { var ask = OpenRooms.Ask(); ask.text = text; ask.place = .copy; ask.after = after; try! r.rooms.order(ask, room: room, coordinator: r.f.room, batch: batch) }
+
+    // A → B: B in A's copy, A waits in no line and says so, one test, one merge for both.
+    var during: (merging: Bool, next: Int?, result: String) = (true, nil, "")
+    r.orders[1] = { _, _, context, root in commit("a.txt", context, root) }
+    r.orders[2] = { _, _, context, root in
+        during = DispatchQueue.main.sync {
+            let book = r.book, a = book.order(1)!
+            let shown = OrderDockRows.ended(book.orders, rooms: [:]).first { $0.id == 1 }?.result ?? ""
+            return (r.rooms.merging.contains(a.runs[0].root ?? ""), OrderDockRows.continuedBy(a, in: book.orders), shown)
+        }
+        return commit("b.txt", context, root)
+    }
+    order("Add a.txt and commit.")
+    order("Add b.txt and commit.", after: [1])
+    r.quiet(); r.wait(60) { merged(2) != nil && r.rooms.merging.isEmpty }
+    expect(r.book.order(2)?.continues == 1 && run(2)?.root == run(1)?.root && run(2)?.branch == run(1)?.branch, "B went on in A's copy: \(String(describing: run(2)?.root))")
+    expect(!during.merging && during.next == 2 && during.result.hasPrefix(OrderDockRows.continuing(2)), "while B works, A's copy is not in line and says B continues: \(during)")
+    expect(r.prompts(2).first?.prompt.contains("holds order #1's commits") == true, "B is told it goes on from A's commits")
+    expect(merged(1) != nil && merged(1) == merged(2) && file("a.txt") && file("b.txt") && ran() == 1, "one test, one merge for A and B: \(ran()) tests")
+    r.quiet()
+
+    // A → B, B fails: A's copy is merged alone after B's end.
+    r.orders[3] = { _, _, context, root in commit("c.txt", context, root) }
+    r.agentError = { id, _, _ in id == 4 ? "broke" : nil }
+    order("Add c.txt and commit.")
+    order("Add d.txt and commit.", after: [3])
+    r.quiet(); r.wait(60) { merged(3) != nil && r.rooms.merging.isEmpty }
+    r.agentError = nil
+    expect(r.book.order(4)?.state == .failed && r.book.order(4)?.continues == 3 && run(4)?.root == run(3)?.root, "B failed in A's copy")
+    expect(merged(3) != nil && file("c.txt") && !file("d.txt") && ran() == 2, "A merged alone after B failed: \(ran()) tests")
+    r.quiet()
+
+    // Two orders after A (one of them after several): as before, each in a new copy, each merged by itself.
+    r.orders[5] = { _, _, context, root in commit("e.txt", context, root) }
+    r.orders[6] = { _, _, context, root in commit("f.txt", context, root) }
+    r.orders[7] = { _, _, context, root in commit("g.txt", context, root) }
+    order("Add e.txt and commit.")
+    order("Add f.txt and commit.", after: [5])
+    order("Add g.txt and commit.", after: [5, 6])
+    r.quiet(); r.wait(90) { [5, 6, 7].allSatisfy { merged($0) != nil } && r.rooms.merging.isEmpty }
+    expect([6, 7].allSatisfy { r.book.order($0)?.continues == nil } && Set([5, 6, 7].compactMap { run($0)?.root }).count == 3, "two followers / several after: new copies")
+    expect([5, 6, 7].allSatisfy { merged($0) != nil } && ["e.txt", "f.txt", "g.txt"].allSatisfy(file) && ran() == 5, "each merged by itself: \(ran()) tests")
+    try? FileManager.default.removeItem(atPath: tests)
+    print("PASS: copy chain (B after A in A's copy with one test and merge, A alone after B failed, two followers or several after as before)")
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.

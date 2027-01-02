@@ -90,6 +90,7 @@ enum OpenRoomBrief {
         if let branch = run.branch, let root = run.root {
             text += "\n\n[Where] A copy of the project (a Git work tree): \(root), branch \(branch). Uncommitted changes of the main folder are not in it; the main folder is read only for you."
                 + " When the order ends, the app runs the project's test in the copy and merges what you committed into main by itself; do not merge into main yourself."
+            if let before = order.continues { text += " This copy holds order #\(before)'s commits, not yet in main: go on from them; the app tests and merges the copy once, after you." }
         } else { text += "\n\n[Where] The project's main folder." }
         if order.kind == .review, let source = order.sourceOrder {
             text += "\n[Review of #\(source)] Only for verified defects requiring changes, end with a separate line [REJECT #\(source)]. Explain the defects above it. Do not reject for a blocked check."

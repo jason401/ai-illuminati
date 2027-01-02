@@ -1088,7 +1088,7 @@ import AIWorkspace
                 let scale = CGFloat(bitmap.pixelsWide) / root.bounds.width
                 let cut = CGRect(x: (root.bounds.width - panel - 1) * scale, y: 0, width: (panel + 1) * scale, height: 150 * scale)
                 let image = NSBitmapImageRep(cgImage: bitmap.cgImage!.cropping(to: cut)!)
-                let file = "right-tabs-fix-\(ProcessInfo.processInfo.environment["RIGHT_TABS_STAGE"] ?? "after")-\(Int(panel))-\(name).png"
+                let file = "right-tabs-\(Int(panel))-\(name).png"
                 try image.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(file))
                 print(file, RightPanel.tabs(chat).map(\.title))
             }

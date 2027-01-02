@@ -90,7 +90,7 @@ struct MergePlan: Codable, Equatable {
     func testing(_ x: Int) -> MergeBatch? { batches.first { $0.state == .testing && $0.members.contains(x) } }
     // The open batch holding the chain that starts with `root`.
     func open(_ root: Int) -> Int? { batches.first { $0.state == .open && $0.chains.contains { $0.first == root } }?.id }
-    static func label(_ chain: [Int]) -> String { chain.map { "#\($0)" }.joined(separator: "→") }
+    static func label(_ chain: [Int]) -> String { chain.map { RoomOrder.tag($0) }.joined(separator: "→") }
     static func name(_ id: Int) -> String { L("묶음\(id)", "batch \(id)") }
     private static func minutes(_ t: TimeInterval) -> Int { max(0, Int((t / 60).rounded())) }
     private mutating func note(_ now: Date, _ text: String) { revisions.append(PlanChange(time: now, text: text)) }
@@ -135,8 +135,8 @@ struct MergePlan: Codable, Equatable {
             batches[b].chains[c].append(o.id)
             batches[b].ready.removeAll { $0 == first }
             let after = ends.batch(batches[b]) ?? now
-            note(at, L("#\(o.id) #\(x) 사본에서 이어서 · \(Self.name(batches[b].id)) (+\(Self.minutes(after.timeIntervalSince(before)))분)",
-                       "#\(o.id) goes on in #\(x)'s copy · \(Self.name(batches[b].id)) (+\(Self.minutes(after.timeIntervalSince(before))) min)"))
+            note(at, L("\(RoomOrder.tag(o.id)) \(RoomOrder.tag(x)) 사본에서 이어서 · \(Self.name(batches[b].id)) (+\(Self.minutes(after.timeIntervalSince(before)))분)",
+                       "\(RoomOrder.tag(o.id)) goes on in \(RoomOrder.tag(x))'s copy · \(Self.name(batches[b].id)) (+\(Self.minutes(after.timeIntervalSince(before))) min)"))
             if after.timeIntervalSince(before) > Self.slack, batches[b].chains.count > 1 { move(b, c, ends, at, late: after.timeIntervalSince(before)) }
             else { batches[b].etaEnd = max(before, after) }
             return
@@ -148,16 +148,16 @@ struct MergePlan: Codable, Equatable {
             let before = max(batches[b].etaEnd ?? now, ends.batch(batches[b]) ?? now), by = end.timeIntervalSince(before)
             if by <= Self.slack {
                 batches[b].chains.append([o.id]); batches[b].etaEnd = max(before, end)
-                return note(at, L("#\(o.id) \(Self.name(batches[b].id))에 합류 (+\(Self.minutes(by))분)", "#\(o.id) joined \(Self.name(batches[b].id)) (+\(Self.minutes(by)) min)"))
+                return note(at, L("\(RoomOrder.tag(o.id)) \(Self.name(batches[b].id))에 합류 (+\(Self.minutes(by))분)", "\(RoomOrder.tag(o.id)) joined \(Self.name(batches[b].id)) (+\(Self.minutes(by)) min)"))
             }
             late = late ?? (batches[b].id, by)
         }
         let id = nextBatch; nextBatch += 1
         batches.append(MergeBatch(id: id, chains: [[o.id]], etaEnd: end))
         if let late {
-            note(at, L("\(Self.name(id)) 새로 엶: #\(o.id) (\(Self.name(late.batch))이 \(Self.minutes(late.by))분 늦어져서)",
-                       "\(Self.name(id)) opened: #\(o.id) (\(Self.name(late.batch)) would end \(Self.minutes(late.by)) min later)"))
-        } else { note(at, L("\(Self.name(id)) 새로 엶: #\(o.id)", "\(Self.name(id)) opened: #\(o.id)")) }
+            note(at, L("\(Self.name(id)) 새로 엶: \(RoomOrder.tag(o.id)) (\(Self.name(late.batch))이 \(Self.minutes(late.by))분 늦어져서)",
+                       "\(Self.name(id)) opened: \(RoomOrder.tag(o.id)) (\(Self.name(late.batch)) would end \(Self.minutes(late.by)) min later)"))
+        } else { note(at, L("\(Self.name(id)) 새로 엶: \(RoomOrder.tag(o.id))", "\(Self.name(id)) opened: \(RoomOrder.tag(o.id))")) }
     }
 
     // Chain c of batch b into the next open batch with room (or a new one); the rest of b is tested first.

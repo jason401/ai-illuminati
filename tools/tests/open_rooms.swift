@@ -130,16 +130,18 @@ func testOrderDockRows() {
     let p2 = rows.first { $0.id == 13 }!
     expect(p2.room == "R9" && p2.roomTitle == "Diff panel" && p2.title == "Diff panel · STEP P2" && p2.state == .running, "room and STEP title: \(p2)")
     expect(p2.who == "ChatGPT (개인)" && p2.tool == "Bash" && p2.minutes == 128, "who, tool and minutes: \(p2)")
-    expect(OrderDockRows.head(p2) == "#13 R9 Diff panel · STEP P2" && OrderDockRows.detail(p2) == "ChatGPT (개인) · Bash · " + L("128분", "128 min"), "running row text")
+    expect(OrderDockRows.head(p2) == "Diff panel · STEP P2" && OrderDockRows.detail(p2) == "#13 · R9 · ChatGPT (개인) · Bash · " + L("128분", "128 min"),
+           "running row: the title first, #13 · R9 on the line under it")
     let plain = rows.first { $0.id == 5 }!
     expect(plain.title == "Orders dock" && plain.tool == L("파일 쓰는 중", "Writing files") && plain.minutes == 3, "no STEP: the room title only: \(plain)")
     expect(rows.first { $0.id == 16 }!.title == "Orders dock · STEP 3", "a numbered step")
     let c = rows.first { $0.id == 17 }!
     expect(c.after == [16, 14] && c.who.isEmpty && c.tool == nil && c.minutes == nil, "a waiting row: what it waits for, nobody at work: \(c)")
-    expect(OrderDockRows.head(c) == L("#17 대기 · #16, #14 끝나면", "#17 waiting · after #16, #14"), "waiting text: \(OrderDockRows.head(c))")
+    expect(OrderDockRows.head(c) == "Orders dock · STEP C" && OrderDockRows.detail(c) == "#17 · R14 · " + L("대기 · #16, #14 끝나면", "waiting · after #16, #14"),
+           "waiting text: \(OrderDockRows.detail(c))")
     expect(rows.first { $0.id == 14 }!.after == [5], "an ended order is no longer waited for")
     let gone = rows.first { $0.id == 20 }!
-    expect(gone.room.isEmpty && gone.title == "The room is gone now" && OrderDockRows.head(gone) == L("#20 대기", "#20 waiting"), "a deleted room: the order's first line")
+    expect(gone.room.isEmpty && gone.title == "The room is gone now" && OrderDockRows.detail(gone) == "#20 · " + L("대기", "waiting"), "a deleted room: the order's first line")
     expect(OrderDockRows.summary(rows) == L("지시 14 · 실행 2 · 대기 12", "Orders 14 · running 2 · waiting 12"), "folded line: \(OrderDockRows.summary(rows))")
     expect(OrderDockRows.step("Fix STEPS in the doc") == nil && OrderDockRows.step("Do it\nSTEP A second line") == nil, "STEP only as a word of the first line")
     // A loop in `after` (never made by the app) still shows both.
@@ -149,7 +151,7 @@ func testOrderDockRows() {
     let data = try! JSONEncoder().encode(rows)
     expect(try! JSONDecoder().decode([OrderDockRow].self, from: data) == rows, "rows round-trip as JSON")
     let keys = Set(((try! JSONSerialization.jsonObject(with: JSONEncoder().encode(p2))) as! [String: Any]).keys)
-    expect(keys == ["id", "room", "roomTitle", "title", "state", "who", "tool", "minutes", "after", "prompt"], "JSON keys: \(keys.sorted())")
+    expect(keys == ["id", "tag", "room", "roomTag", "roomTitle", "title", "state", "who", "tool", "minutes", "after", "afterTags", "prompt"], "JSON keys: \(keys.sorted())")
     expect(String(data: try! JSONEncoder().encode(c), encoding: .utf8)!.contains("\"state\":\"waiting\""), "state as a word")
 
     // Finished orders in an active batch or unread by the coordinator appear on the dock card immediately with their result.
@@ -175,6 +177,94 @@ func testOrderDockRows() {
     sibling.state = .done; sibling.told = true
     expect(OrderDockRows.ended([finished, sibling], rooms: roomsMap, preview: previews).isEmpty,
            "once the batch is all done and read, the card clears")
+}
+
+// Daily numbers (order-room-reset-plan.md): once a day, while the project is idle, orders and rooms count from #1 / R1 again;
+// an order's id is YYYYMMDD * 10_000 + its count, and older plain numbers keep working.
+func testOpenRoomDailyReset() {
+    let r = RoomsFixture("rooms-daily")
+    let saved = (OpenRooms.dailyNumbers, RoomOrder.now)
+    var clock = Date()
+    OpenRooms.dailyNumbers = true
+    RoomOrder.now = { clock }
+    defer { (OpenRooms.dailyNumbers, RoomOrder.now) = saved; r.done() }
+    func at(_ year: Int, _ month: Int, _ day: Int, _ hour: Int) -> Date { Calendar.current.date(from: DateComponents(year: year, month: month, day: day, hour: hour))! }
+    let project = r.f.project.groupKey, store = r.rooms.store(project), lead = r.f.room
+    func plain(_ id: Int, room: UUID, _ state: RoomOrder.State = .done, told: Bool = true, made: Date) -> RoomOrder {
+        var o = RoomOrder(id: id, room: room, coordinator: lead, text: "order \(id)", slots: []); o.state = state; o.told = told; o.at = made; return o
+    }
+
+    // 6) A rooms.json and a room from before: no resetDay, plain #166, a room with no day. They read and keep their numbers.
+    let old = OrderBook(project: project, nextOrder: 167, nextRoom: 79, orders: [plain(166, room: UUID(), made: at(2026, 12, 31, 20))])
+    let oldJSON = String(decoding: try! JSONEncoder().encode(old), as: UTF8.self)
+    let readBack = try! JSONDecoder().decode(OrderBook.self, from: Data(oldJSON.utf8))
+    let oldLink = try! JSONDecoder().decode(OpenRoomLink.self, from: Data(#"{"coordinator":"\#(lead.uuidString)","number":78}"#.utf8))
+    expect(!oldJSON.contains("resetDay") && readBack == old && readBack.resetDay == nil && oldLink.dayKey == nil && oldLink.tag() == "R78"
+           && oldLink.name() == "R78" && readBack.orders[0].displayTag(today: "20270101") == "#166"
+           && OpenRooms.resolveOrderID(166, in: readBack, today: "20270101") == 166, "older books, orders and rooms read as before")
+    try! store.update { $0 = old }
+    var legacyRoom = Conversation(title: "Old room", workspace: r.chat.conversation(lead).workspace); legacyRoom.openRoom = oldLink
+    legacyRoom.createdAt = at(2026, 12, 31, 20)
+    r.chat.conversations.append(legacyRoom)
+
+    // 1) A new day and nothing at work: the counts go back to 1, the first order is YYYYMMDD0001 and the first room R1.
+    clock = at(2027, 1, 1, 3)
+    expect(r.rooms.isProjectIdle(project) && r.rooms.tryDailyResetIfIdle(project), "idle on a new day: reset")
+    expect(store.book.resetDay == "20270101" && store.book.nextOrder == 1 && store.book.nextRoom == 1 && store.book.order(166) != nil,
+           "reset keeps the orders and starts the counts at 1: \(store.book.resetDay ?? "nil") \(store.book.nextOrder) \(store.book.nextRoom)")
+    let room1 = try! r.rooms.openRoom(coordinator: lead, title: "Day one")
+    expect(r.chat.conversation(room1).openRoom == OpenRoomLink(coordinator: lead, number: 1, dayKey: "20270101"), "the day's first room is R1")
+    let first = try! r.rooms.order(OpenRooms.Ask(text: "First of the day"), room: room1, coordinator: lead)
+    expect(first.id == 202_701_010_001 && first.displayTag() == "#1" && store.book.nextOrder == 2, "the day's first order: \(first.id)")
+    r.quiet()
+
+    // 3) The same day again, idle or not: no second reset.
+    expect(!r.rooms.tryDailyResetIfIdle(project) && store.book.nextOrder == 2 && store.book.nextRoom == 2, "once a day only")
+    clock = at(2027, 1, 1, 23)
+    expect(!r.rooms.tryDailyResetIfIdle(project) && store.book.nextOrder == 2, "still once later that day")
+
+    // 2) The next day while something is at work or unread: no reset, the counts go on.
+    clock = at(2027, 1, 2, 3)
+    let busy = RoomOrder.encodeOrderID(day: "20270101", seq: 2)
+    for (state, told) in [(RoomOrder.State.running, false), (.waiting, false), (.done, false)] {
+        try! store.update { $0.orders.removeAll { $0.id == busy }; $0.orders.append(plain(busy, room: room1, state, told: told, made: at(2027, 1, 1, 22))) }
+        expect(!r.rooms.isProjectIdle(project) && !r.rooms.tryDailyResetIfIdle(project) && store.book.resetDay == "20270101" && store.book.nextOrder == 2,
+               "\(state) (told: \(told)) holds the reset back")
+    }
+    try! store.update { $0.orders.removeAll { $0.id == busy }; $0.orders.append(plain(busy, room: room1, made: at(2027, 1, 1, 22))) }
+    r.rooms.begin("/tmp/daily-merge", project: project, coordinator: lead)
+    expect(!r.rooms.tryDailyResetIfIdle(project) && store.book.nextOrder == 2, "an auto merge in line holds it back")
+    r.rooms.end("/tmp/daily-merge")
+    expect(r.rooms.tryDailyResetIfIdle(project) && store.book.resetDay == "20270102" && store.book.nextOrder == 1, "idle again: the day's one reset")
+
+    // 4) Yesterday's R1 and today's R1: the short name is today's, the dated key yesterday's.
+    let room2 = try! r.rooms.openRoom(coordinator: lead, title: "Day two")
+    expect(r.chat.conversation(room2).openRoom?.number == 1 && r.chat.conversation(room2).openRoom?.dayKey == "20270102", "today's first room is R1 again")
+    expect(r.rooms.room("R1", coordinator: lead)?.id == room2 && r.rooms.room("1", coordinator: lead)?.id == room2
+           && r.rooms.room("20270101-R1", coordinator: lead)?.id == room1 && r.rooms.room("R78", coordinator: lead)?.id == legacyRoom.id,
+           "R1 is today's, 20270101-R1 yesterday's, an older room keeps its number")
+    expect(OpenRooms.rowLabel(r.chat.conversation(room1)) == L("방 ", "Room ") + "R1 · 01/01 Day one" && OpenRooms.rowLabel(r.chat.conversation(room2)) == L("방 ", "Room ") + "R1 Day two"
+           && OpenRooms.name(r.chat.conversation(room1)) == "20270101-R1 Day one", "another day's room: a quiet date for the user, its key for agents")
+
+    // 5) 1 is today's #1; a full id is that day's order; an older plain number still finds its order.
+    let today1 = RoomOrder.encodeOrderID(day: "20270102", seq: 1)
+    try! store.update { $0.orders.append(plain(today1, room: room2, made: at(2027, 1, 2, 4))); $0.nextOrder = 2 }
+    let book = store.book
+    expect(OpenRooms.resolveOrderID(1, in: book) == today1 && OpenRooms.resolveOrderID(202_701_010_001, in: book) == 202_701_010_001
+           && OpenRooms.resolveOrderID(166, in: book) == 166 && OpenRooms.resolveOrderID(9, in: book) == nil, "order numbers resolve by day")
+    expect(RoomOrder.tag(today1) == "#1" && RoomOrder.tag(202_701_010_001) == "01/01 #1" && RoomOrder.tag(202_612_310_001) == "26/12/31 #1"
+           && RoomOrder.briefTag(202_701_010_001) == "01/01 #1 (id 202701010001)" && RoomOrder.toolNumber(today1) == 1,
+           "today plain, another day dated, another year with the year")
+    let rows = OrderDockRows.rows(coordinator: lead, book: OrderBook(project: project, orders: [plain(busy, room: room1, .running, told: false, made: clock),
+                                                                                                plain(today1 + 1, room: room2, .waiting, told: false, made: clock)]),
+                                  conversations: r.chat.conversations)
+    expect(rows.map(\.tag) == ["01/01 #2", "#2"] && rows.map(\.roomTag) == ["R1 · 01/01", "R1"] && rows.map(\.room) == ["20270101-R1", "R1"],
+           "the dock: dated tags for yesterday's order and room only: \(rows.map(\.tag)) \(rows.map(\.roomTag))")
+
+    // Something numbered today already (a busy night that ended after midnight): no reset until tomorrow.
+    clock = at(2027, 1, 3, 9)
+    try! store.update { $0.orders.append(plain(RoomOrder.encodeOrderID(day: "20270103", seq: 2), room: room2, made: clock)) }
+    expect(r.rooms.isProjectIdle(project) && !r.rooms.tryDailyResetIfIdle(project) && store.book.resetDay == "20270102", "made today: no reset")
 }
 
 // Short waits and the fake AIs (blank rooms are always on): what each agent does by its order's number, what the coordinator does by its turn.

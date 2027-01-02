@@ -761,7 +761,7 @@ public enum RemoteChats {
             if let c = colors(post.by) { row["color"] = c }
             return row
         }
-        return ["id": target.id.uuidString, "room": "R\(link.number)", "title": target.title, "name": OpenRooms.name(target),
+        return ["id": target.id.uuidString, "room": link.tag(), "title": target.title, "name": OpenRooms.name(target),
                 "tiers": OrderTierTable.current.enabled, "recipients": d.openRooms.agents(coordinator).map { ["id": $0.id, "name": d.label($0)] },
                 "working": working, "total": all.count, "omitted": max(0, all.count - slice.count), "posts": posts]
     }

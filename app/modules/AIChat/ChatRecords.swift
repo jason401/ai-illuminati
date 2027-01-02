@@ -409,7 +409,16 @@ struct CoordinatorAgentLink: Codable, Equatable {
 
 struct OpenRoomLink: Codable, Equatable {
     var coordinator: UUID
-    var number: Int         // "R1" for the coordinator and the user
+    var number: Int         // "R1" for the coordinator and the user: the count of its day
+    var dayKey: String?     // "20270102", the day it was made; nil: from before daily numbers
+    var key: String { dayKey.map { "\($0)-R\(number)" } ?? "R\(number)" }
+    // Agents and the coordinator name another day's room by its key (OpenRooms.room finds it).
+    func name(today: String = RoomOrder.today()) -> String { dayKey == nil || dayKey == today ? "R\(number)" : key }
+    // The screens: "R1", another day's room with a quiet "R1 · 01/01".
+    func tag(today: String = RoomOrder.today()) -> String {
+        guard let dayKey, dayKey != today else { return "R\(number)" }
+        return "R\(number) · " + RoomOrder.shortDay(dayKey, today: today)
+    }
 }
 struct SeatLink: Codable, Equatable {
     var room: UUID

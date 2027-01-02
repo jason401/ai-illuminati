@@ -126,7 +126,7 @@ extension ChatTurn {
             return ids.count == 1 ? L("✓ #\(first) 끝남", "✓ #\(first) done") : L("✓ 작업 \(ids.count)개 끝남", "✓ \(ids.count) tasks done")
         }
         let mark = items.allSatisfy { $0.state == .done } ? "✓ " : ""
-        if items.count == 1 { return mark + "#\(items[0].number) " + items[0].status }
+        if items.count == 1 { return mark + RoomOrder.tag(items[0].number) + " " + items[0].status }
         var seen = Set<String>()
         return mark + items.compactMap { item -> String? in
             guard seen.insert(item.status).inserted else { return nil }
@@ -137,7 +137,7 @@ extension ChatTurn {
     func wakeDetails(in turns: [ChatTurn]) -> [String] {
         (results ?? []).map { item in
             let sources = item.origins.compactMap { ref in turns.first { $0.id == ref } }.map { OpenRoomBrief.line($0.question, 90) }
-            return (["#\(item.number) \(item.status)"] + sources + [item.agents]).filter { !$0.isEmpty }.joined(separator: " · ")
+            return ([RoomOrder.tag(item.number) + " " + item.status] + sources + [item.agents]).filter { !$0.isEmpty }.joined(separator: " · ")
         }
     }
     var origins: [UUID] {

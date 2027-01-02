@@ -235,7 +235,7 @@ struct MergePlanDock: View {
                         HStack(spacing: 0) {   // serial copies: joined cells in one shape
                             ForEach(Array(chain.enumerated()), id: \.offset) { i, id in
                                 if i > 0 { Rectangle().fill(Color.primary.opacity(0.3)).frame(width: 1, height: 12) }
-                                Text("#\(id)").font(.system(size: 10, weight: .medium)).padding(.horizontal, 5).padding(.vertical, 2)
+                                Text(RoomOrder.tag(id)).font(.system(size: 10, weight: .medium)).padding(.horizontal, 5).padding(.vertical, 2)
                             }
                         }
                         .background((done ? Color.green : Color.blue).opacity(0.22), in: RoundedRectangle(cornerRadius: 5))

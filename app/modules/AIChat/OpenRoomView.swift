@@ -94,7 +94,7 @@ struct OpenRoomView: View {
             HStack(spacing: 6) {
                 Text(post.by).font(.system(size: 13, weight: .semibold))
                 if let to = post.to { Text("→ " + to).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1) }
-                if let number = post.order { Text((post.kind == .order ? L("지시 ", "Order ") : "") + "#\(number)").font(.system(size: 11)).foregroundStyle(.secondary) }
+                if let number = post.order { Text((post.kind == .order ? L("지시 ", "Order ") : "") + RoomOrder.tag(number)).font(.system(size: 11)).foregroundStyle(.secondary) }
                 if post.failed == true { Text(L("실패", "failed")).font(.system(size: 11)).foregroundStyle(.red) }
                 Spacer(minLength: 4)
                 if post.kind == .order, let number = post.order,
@@ -156,7 +156,7 @@ struct OpenRoomView: View {
                          jump: { visit(ref, from: OpenRooms.log(room.id).posts.last?.id ?? ref) },
                          cancel: { drafts.reply[room.id] = nil })
             }
-            TextField(to == nil ? L("방 R\(room.openRoom?.number ?? 0)에 지시", "Message Room R\(room.openRoom?.number ?? 0)") : L("\(discussion.label(to!))에게 바로 지시하기", "Give \(discussion.label(to!)) an order"), text: text, axis: .vertical)
+            TextField(to == nil ? L("방 \(room.openRoom?.tag() ?? "R0")에 지시", "Message Room \(room.openRoom?.tag() ?? "R0")") : L("\(discussion.label(to!))에게 바로 지시하기", "Give \(discussion.label(to!)) an order"), text: text, axis: .vertical)
                 .focused($writing).textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...8).onSubmit(send)
             HStack {
                 Menu(to.map(discussion.label) ?? "Coordinator") {
@@ -274,7 +274,7 @@ private struct OrderDiffMenu: View {
             Menu(L("변경 보기", "View diff")) {
                 ForEach(runs) { run in
                     if let base = run.base, let root = run.root {
-                        let label = "#\(order.id) · " + run.name
+                        let label = order.displayTag() + " · " + run.name
                         let ref = DiffTarget.Order(coordinator: order.coordinator, id: order.id, run: run.id)
                         Button(label + L(" · 지시 시작부터", " · Since order start")) {
                             discussion.navigation.showDiff(DiffTarget(root: root, source: .orderRun(base: base), label: label, order: ref))
@@ -307,7 +307,7 @@ private struct OrderReviews: View {
                        $0.runs.contains { $0.branch == tree.branch }
                    })?.id == order.id {
                     let ref = DiffTarget.Order(coordinator: order.coordinator, id: order.id, run: run.id)
-                    let label = "#\(order.id) · " + run.name
+                    let label = order.displayTag() + " · " + run.name
                     let target = DiffTarget(root: tree.path, source: .orderRun(base: tree.base), label: label, order: ref)
                     CopyReview(discussion: discussion, project: project, tree: tree, target: target,
                                decision: run.review, running: !order.state.ended, name: label, held: run.held?.why,
@@ -409,7 +409,7 @@ struct OpenRoomDock: View {
                 ForEach(record) { order in
                     let decided = order.runs.compactMap { run in run.branch == nil ? nil : run.review.map { run.name + " · " + $0.label } }
                     HStack(spacing: 6) {
-                        Text("#\(order.id) " + decided.joined(separator: ", ")).foregroundStyle(.secondary).lineLimit(1).help(order.text)
+                        Text(order.displayTag() + " " + decided.joined(separator: ", ")).foregroundStyle(.secondary).lineLimit(1).help(order.text)
                         ForEach(order.runs) { run in
                             if case .autoMerged(let sha) = run.review {
                                 AutoMergeUndo(discussion: discussion, source: .order(coordinator: order.coordinator, id: order.id, run: run.id), merge: sha)
@@ -430,7 +430,7 @@ struct OpenRoomDock: View {
                 Button { discussion.open(order.room) } label: {
                     HStack(spacing: 6) {
                         Circle().fill(order.state == .running ? Color.blue : Color.gray).frame(width: 7, height: 7)
-                        Text("#\(order.id) " + (order.state == .waiting ? L("대기", "waiting") : order.runs.map(\.name).joined(separator: ", "))).lineLimit(1)
+                        Text(order.displayTag() + " " + (order.state == .waiting ? L("대기", "waiting") : order.runs.map(\.name).joined(separator: ", "))).lineLimit(1)
                         Text(OpenRoomBrief.line(order.text, 120)).foregroundStyle(.secondary).lineLimit(1)
                         Spacer(minLength: 0)
                     }.contentShape(Rectangle())
@@ -496,7 +496,7 @@ struct OrderDockCard: View {
     @ObservedObject private var fold = OrderDockFold.shared
     @ObservedObject private var layout = ChatLayout.shared
     // About how tall a row is unfolded: a line, a second one while waiting, and two lines of the order.
-    static func height(_ row: OrderDockRow) -> CGFloat { row.state == .waiting ? 64 : 50 }
+    static func height(_ row: OrderDockRow) -> CGFloat { 64 }   // title, the "#1 · R1" line and the prompt
 
     var body: some View {
         let open = fold.open.contains(coordinator)
@@ -531,7 +531,7 @@ struct OrderDockCard: View {
                     ForEach(rows) { row($0) }
                     ForEach(ended) { endedRow($0) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                let totalHeight = rows.map(Self.height).reduce(0, +) + CGFloat(ended.count) * 56 + CGFloat(rows.count + ended.count) * 6
+                let totalHeight = rows.map(Self.height).reduce(0, +) + CGFloat(ended.count) * 70 + CGFloat(rows.count + ended.count) * 6
                 if totalHeight > layout.ordersMost {
                     ScrollView { list }.frame(height: layout.ordersMost)
                 } else { list }
@@ -552,6 +552,7 @@ struct OrderDockCard: View {
             HStack(spacing: 6) {
                 Text(mark).font(.system(size: 11, weight: .semibold)).foregroundStyle(resultColor(item.state))
                 Text(OrderDockRows.resultHead(item)).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                Text([item.tag, item.roomTag].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 Text(item.result).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer(minLength: 0)
             }.contentShape(Rectangle())
@@ -562,19 +563,15 @@ struct OrderDockCard: View {
     private func endedRow(_ item: OrderDockResult) -> some View {
         let room = discussion.openRooms.room(item.room, coordinator: coordinator)
         let order = orders.first { $0.id == item.id }
-        let meta = [item.who.isEmpty ? nil : item.who, OrderDockRows.resultStatus(item.state)].compactMap { $0 }.joined(separator: " · ")
+        let meta = OrderDockRows.resultMeta(item)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Button { if let room { discussion.open(room.id) } } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Circle().fill(resultColor(item.state)).frame(width: 7, height: 7)
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 0) {
-                                Text(OrderDockRows.resultHead(item)).lineLimit(1)
-                                if !meta.isEmpty {
-                                    Text(" · " + meta).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
-                                }
-                            }
+                            Text(OrderDockRows.resultHead(item)).lineLimit(1)
+                            if !meta.isEmpty { Text(meta).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
                             if let chip = item.chip { Text(chip).font(.system(size: 10, weight: .semibold)).foregroundStyle(.blue) }
                             Text(item.result).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
                         }
@@ -602,13 +599,8 @@ struct OrderDockCard: View {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Circle().fill(waiting ? Color.gray : Color.blue).frame(width: 7, height: 7)
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 0) {
-                                Text(OrderDockRows.head(row)).lineLimit(1)
-                                if !waiting && !detail.isEmpty {
-                                    Text(" · " + detail).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
-                                }
-                            }
-                            if waiting { Text(detail).foregroundStyle(.secondary).lineLimit(1) }
+                            Text(OrderDockRows.head(row)).lineLimit(1)
+                            if !detail.isEmpty { Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1) }
                             if let chip = row.chip { Text(chip).font(.system(size: 10, weight: .semibold)).foregroundStyle(.blue) }
                             Text(OpenRoomBrief.line(row.prompt, 300)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
                         }

@@ -441,9 +441,9 @@ private func checkTranscriptResize() {
     // the chat's height instead of being cut at 6, and the card holds still.
     let dockChat = UUID()
     let dockRows = (1...10).map { n in
-        OrderDockRow(id: n, room: "R\(n)", roomTitle: "Room \(n)", title: "Room \(n) · STEP P\(n)", state: n <= 3 ? .running : .waiting,
+        OrderDockRow(id: n, tag: "#\(n)", room: "R\(n)", roomTag: "R\(n)", roomTitle: "Room \(n)", title: "Room \(n) · STEP P\(n)", state: n <= 3 ? .running : .waiting,
                      who: n <= 3 ? "ChatGPT (개인)" : "", tool: n <= 3 ? "Bash" : nil, minutes: n <= 3 ? 100 + n : nil,
-                     after: n <= 3 ? [] : [n - 1], prompt: String(repeating: "Order text \(n). ", count: 30))
+                     after: n <= 3 ? [] : [n - 1], afterTags: n <= 3 ? [] : ["#\(n - 1)"], prompt: String(repeating: "Order text \(n). ", count: 30))
     }
     ChatLayout.shared.measure(height: 720)
     func dockHeight() -> CGFloat {

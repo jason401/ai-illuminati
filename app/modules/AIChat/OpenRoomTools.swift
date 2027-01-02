@@ -114,6 +114,8 @@ public final class OpenRoomTools: ToolProvider {
         return try main {
             guard let host, let store = host.openRooms.store(coordinator: chat) else { throw MaterialReader.error("The chats are not ready.") }
             let rooms = host.openRooms
+            // 1 is today's #1; a full id (another day's, in the brief) is that order. Unknown numbers stay for the error.
+            func resolve(_ n: Int?) -> Int? { n.map { OpenRooms.resolveOrderID($0, in: store.book) ?? $0 } }
             func room(_ key: String) throws -> Conversation {
                 guard let found = rooms.room(key, coordinator: chat) else {
                     throw MaterialReader.error("No room \"\(key)\". Rooms: " + (rooms.rooms(chat).map(OpenRooms.name).joined(separator: ", ")) + ".")
@@ -151,7 +153,7 @@ public final class OpenRoomTools: ToolProvider {
                     guard let kind = RoomOrder.Kind(rawValue: Self.text(arguments, "kind")), kind != .correction else { throw MaterialReader.error("Unknown order kind.") }
                     ask.kind = kind
                 }
-                ask.sourceOrder = Self.int(arguments["source_order"])
+                ask.sourceOrder = resolve(Self.int(arguments["source_order"]))
                 if arguments["source_order"] != nil, ask.sourceOrder.flatMap({ store.book.order($0) })?.coordinator != chat {
                     throw MaterialReader.error("Unknown source order.")
                 }
@@ -159,7 +161,7 @@ public final class OpenRoomTools: ToolProvider {
                 ask.text = Self.text(arguments, "text"); ask.to = Self.list(arguments["to"]); ask.except = Self.list(arguments["except"])
                 ask.model = Self.text(arguments, "model").isEmpty ? nil : Self.text(arguments, "model")
                 ask.effort = Self.text(arguments, "effort").isEmpty ? nil : Self.text(arguments, "effort")
-                ask.rounds = Self.int(arguments["rounds"]) ?? 1; ask.after = Self.ints(arguments["after"])
+                ask.rounds = Self.int(arguments["rounds"]) ?? 1; ask.after = Self.ints(arguments["after"]).compactMap(resolve)
                 ask.urgent = arguments["urgent"] as? Bool == true
                 switch Self.text(arguments, "where").lowercased() {
                 case "", "main": ask.place = .main
@@ -167,7 +169,7 @@ public final class OpenRoomTools: ToolProvider {
                 case "own": ask.place = .own
                 case let other:
                     guard let n = Self.int(other) else { throw MaterialReader.error("where is main, copy, own or #N.") }
-                    ask.place = .of(n)
+                    ask.place = .of(resolve(n) ?? n)
                 }
                 switch Self.text(arguments, "see").lowercased() {
                 case "", "all": ask.see = arguments["see"] is [Any] ? .posts(Self.ints(arguments["see"])) : .all
@@ -189,18 +191,18 @@ public final class OpenRoomTools: ToolProvider {
                 if let asked = ask.tier, asked >= .hard, ask.tierReason == nil, let ran = order.tier, ran < asked {
                     lowered = " \(asked.label) had no tier_reason: it runs as \(ran.label)."
                 }
-                return "Order #\(order.id) in \(OpenRooms.name(host.conversation(id))): \(order.state.rawValue)\(who.isEmpty ? "" : " (" + who + ")"). Send other orders now, or end this answer at once; you are woken as each order ends." + lowered
+                return "Order \(order.displayTag()) in \(OpenRooms.name(host.conversation(id))): \(order.state.rawValue)\(who.isEmpty ? "" : " (" + who + ")"). Send other orders now, or end this answer at once; you are woken as each order ends." + lowered
             case "order_tell":
-                guard let id = Self.int(arguments["order"]), !Self.text(arguments, "text").isEmpty else { throw MaterialReader.error("Give the order's number and a text.") }
+                guard let id = resolve(Self.int(arguments["order"])), !Self.text(arguments, "text").isEmpty else { throw MaterialReader.error("Give the order's number and a text.") }
                 return try rooms.tell(id, Self.text(arguments, "text"), coordinator: chat)
             case "order_stop":
-                guard let id = Self.int(arguments["order"]) else { throw MaterialReader.error("Give the order's number.") }
+                guard let id = resolve(Self.int(arguments["order"])) else { throw MaterialReader.error("Give the order's number.") }
                 try rooms.stop(id, coordinator: chat)
-                return "Order #\(id) is stopping. Its edits so far stay in the folder. An order with after: [\(id)] starts once it has stopped."
+                return "Order \(RoomOrder.tag(id)) is stopping. Its edits so far stay in the folder. An order with after: [\(RoomOrder.toolNumber(id))] starts once it has stopped."
             case "copy_retry":
-                guard let id = Self.int(arguments["order"]), store.book.order(id)?.coordinator == chat else { throw MaterialReader.error("Give the number of one of your orders.") }
+                guard let id = resolve(Self.int(arguments["order"])), store.book.order(id)?.coordinator == chat else { throw MaterialReader.error("Give the number of one of your orders.") }
                 if let why = rooms.merges.retry(store, id) { throw MaterialReader.error(why) }
-                return "The copy of order #\(id) is in line: the app takes the latest main in, runs the full test and merges it when it passes. You are woken with the result."
+                return "The copy of order \(RoomOrder.tag(id)) is in line: the app takes the latest main in, runs the full test and merges it when it passes. You are woken with the result."
             case "room_read": return Self.read(OpenRooms.log(try room(Self.text(arguments, "room")).id).posts, arguments)
             case "plan_write":
                 // The plan is a note the user sees (ChatNoteTools.writePlan); rooms.json keeps a copy for a later coordinator chat.
@@ -219,7 +221,7 @@ public final class OpenRoomTools: ToolProvider {
     private func agents(_ host: Discussion, _ chat: UUID, _ book: OrderBook) -> String {
         let off = ChatPicks.autoOff(host.model), credits = OrderModelAccess.blocked()
         let lines = host.openRooms.agents(chat).map { account -> String in
-            let busy = book.orders.filter { $0.runs.contains { $0.account == account.id && $0.state == .running } }.map { "#\($0.id)" }
+            let busy = book.orders.filter { $0.runs.contains { $0.account == account.id && $0.state == .running } }.map { $0.displayTag() }
             let models = ChatModelChoices.listed(account).map(\.id)
             let usage = host.model.latestUsage[account.id].map { "\(Int(min($0.leftNow ?? 100, 100)))% left (\(AutoPick.usageLine($0)))" } ?? "usage not read"
             return "- \(host.label(account)) (\(account.provider.title)): \(usage)"
@@ -239,7 +241,10 @@ public final class OpenRoomTools: ToolProvider {
     }
 
     private func diff(_ arguments: [String: Any], _ chat: UUID) throws -> String {
-        guard let id = Self.int(arguments["order"]), let order = main({ host?.openRooms.store(coordinator: chat)?.book.order(id) }) else { throw MaterialReader.error("No such order.") }
+        guard let n = Self.int(arguments["order"]), let order = main({ () -> RoomOrder? in
+            guard let book = host?.openRooms.store(coordinator: chat)?.book else { return nil }
+            return OpenRooms.resolveOrderID(n, in: book).flatMap(book.order)
+        }) else { throw MaterialReader.error("No such order.") }
         let paths = Self.list(arguments["paths"]), mode = Self.text(arguments, "mode")
         guard paths.allSatisfy({ !$0.hasPrefix("-") && !$0.hasPrefix("/") && !$0.split(separator: "/").contains("..") }) else { throw MaterialReader.error("Paths are relative to the project, inside it.") }
         var parts: [String] = []

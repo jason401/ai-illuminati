@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import AIAccounts
 import AIChatRecords
@@ -38,6 +39,9 @@ final class OpenRooms: ObservableObject {
     static var tidyGap: TimeInterval = 10
     private var tidied: [String: Date] = [:], tidying: Set<String> = []
     private var pushes: NSObjectProtocol?
+    // Daily numbers (order-room-reset-plan.md): off, orders and rooms count on forever as before (the older tests' fixtures).
+    static var dailyNumbers = true
+    private var dayWatch: [NSObjectProtocol] = [], wakeWatch: NSObjectProtocol?, nightly: Timer?
     // Copies the app is checking, testing or merging now, or has in line for it (CopyAutoMerge), by copy path: their cards
     // wait, their orders' news too, and each holds the update back (activities). Only a job coming or going changes `Shown`
     // (the sidebar); its phase, stage and log are in the MergeProgress itself, which the sidebar never reads.
@@ -81,8 +85,74 @@ final class OpenRooms: ObservableObject {
             let project = (chats.first { $0.coordinatorOf != nil } ?? chats.first { $0.seatOf == nil && $0.workspace?.project?.root == pushed.root })?.workspace?.project
             if let project { self.tidyCopies(project, now: true) }
         }
+        // The counts go back to #1 / R1 once a day while nothing runs: at night every 15 minutes (memory only, no AI), and at
+        // launch, after sleep and at midnight for a Mac that was off or busy then (tryDailyResetIfIdle).
+        dayWatch = [NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in self?.dailyResets() }]
+        wakeWatch = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.dailyResets() }
+        nightly = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
+            let hour = Calendar.current.component(.hour, from: RoomOrder.now())
+            if (2..<6).contains(hour) { self?.dailyResets() }
+        }
+        DispatchQueue.main.async { [weak self] in self?.dailyResets() }
     }
-    deinit { if let pushes { NotificationCenter.default.removeObserver(pushes) } }
+    deinit {
+        if let pushes { NotificationCenter.default.removeObserver(pushes) }
+        dayWatch.forEach(NotificationCenter.default.removeObserver)
+        if let wakeWatch { NSWorkspace.shared.notificationCenter.removeObserver(wakeWatch) }
+        nightly?.invalidate()
+    }
+
+    // MARK: Daily numbers
+
+    // Nothing of the project is at work or unread: no open order, no ended one its coordinator has not read, no auto merge
+    // running or in line, no coordinator wake pending or in a turn with results. A user hold on an Inbox card does not count:
+    // its order keeps its dated id ("01/01 #1").
+    func isProjectIdle(_ project: String) -> Bool {
+        let book = store(project).book
+        if book.orders.contains(where: { !$0.state.ended || !$0.told }) { return false }
+        if book.orders.contains(where: { $0.runs.contains { preparing.contains($0.id) } }) { return false }
+        if mergeJobs.values.contains(where: { $0.project == project }) { return false }
+        let coordinators = Set(book.orders.map(\.coordinator)).union(coordinators(of: project))
+        return !coordinators.contains { wanted.contains($0) || timers[$0] != nil || gatherTimers[$0] != nil || !(shown[$0] ?? []).isEmpty }
+    }
+    private func coordinators(of project: String) -> [UUID] {
+        (host?.conversations ?? []).filter { $0.coordinatorOf != nil && $0.workspace?.project?.groupKey == project }.map(\.id)
+    }
+    // Something of today already has its number: resetting now would give #1 or R1 twice in a day.
+    private func madeToday(_ project: String, _ today: String) -> Bool {
+        if store(project).book.orders.contains(where: { ($0.orderDayKey ?? RoomOrder.dayKey($0.at)) == today }) { return true }
+        return (host?.conversations ?? []).contains { c in
+            guard let link = c.openRoom, c.workspace?.project?.groupKey == project else { return false }
+            return (link.dayKey ?? RoomOrder.dayKey(c.createdAt)) == today
+        }
+    }
+    // At most once a day: a new day, nothing at work and nothing numbered yet today. true: the counts went back to 1.
+    @discardableResult
+    func tryDailyResetIfIdle(_ project: String) -> Bool {
+        guard Self.dailyNumbers else { return false }
+        let today = RoomOrder.today(), store = store(project)
+        guard store.book.resetDay != today, isProjectIdle(project), !madeToday(project, today) else { return false }
+        return (try? store.update { $0.resetDay = today; $0.nextOrder = 1; $0.nextRoom = 1 }) != nil
+    }
+    private func dailyResets() {
+        guard Self.dailyNumbers else { return }
+        for project in Set((host?.conversations ?? []).filter { $0.coordinatorOf != nil }.compactMap { $0.workspace?.project?.groupKey }) {
+            tryDailyResetIfIdle(project)
+        }
+    }
+    // An order number as the coordinator or the user wrote it: 1 is today's #1 (else that of the last reset day, else an older
+    // plain #1); a full 12-digit id is that order.
+    static func resolveOrderID(_ n: Int, in book: OrderBook, today: String = RoomOrder.today()) -> Int? {
+        guard n > 0 else { return nil }
+        if n >= RoomOrder.legacyLimit { return book.order(n) != nil ? n : nil }
+        if n < 10_000 {
+            for day in [today, book.resetDay].compactMap({ $0 }) {
+                let id = RoomOrder.encodeOrderID(day: day, seq: n)
+                if book.order(id) != nil { return id }
+            }
+        }
+        return book.order(n) != nil ? n : nil
+    }
 
     // MARK: Rooms
 
@@ -108,25 +178,36 @@ final class OpenRooms: ObservableObject {
     static func log(_ room: UUID) -> RoomLog { RoomLog.at(ChatFolders.folder(room).deletingLastPathComponent()) }
 
     func rooms(_ coordinator: UUID) -> [Conversation] {
-        (host?.conversations ?? []).filter { $0.openRoom?.coordinator == coordinator }.sorted { ($0.openRoom?.number ?? 0) < ($1.openRoom?.number ?? 0) }
+        (host?.conversations ?? []).filter { $0.openRoom?.coordinator == coordinator }.sorted {
+            ($0.openRoom?.dayKey ?? "", $0.openRoom?.number ?? 0) < ($1.openRoom?.dayKey ?? "", $1.openRoom?.number ?? 0)
+        }
     }
+    // "R1" or "1": the newest room of that number (latest day, then latest made); "20270101-R1": that day's.
     func room(_ name: String, coordinator: UUID) -> Conversation? {
-        let key = name.trimmingCharacters(in: .whitespaces).uppercased()
-        return rooms(coordinator).first { "R\($0.openRoom!.number)" == key || "\($0.openRoom!.number)" == key }
+        let key = name.trimmingCharacters(in: .whitespaces).uppercased(), all = rooms(coordinator)
+        if let dash = key.firstIndex(of: "-") {
+            let day = String(key[..<dash]), n = Int(key[key.index(after: dash)...].drop { $0 == "R" })
+            return all.first { $0.openRoom?.dayKey == day && $0.openRoom?.number == n }
+        }
+        guard let n = Int(key.hasPrefix("R") ? String(key.dropFirst()) : key) else { return nil }
+        return all.filter { $0.openRoom?.number == n }.max { ($0.openRoom?.dayKey ?? "", $0.createdAt) < ($1.openRoom?.dayKey ?? "", $1.createdAt) }
     }
-    static func name(_ room: Conversation) -> String { "R\(room.openRoom?.number ?? 0) \(room.title)" }   // agents read it: keep
-    // The sidebar's row label: one name for a blank room everywhere.
-    static func rowLabel(_ room: Conversation) -> String { L("방 ", "Room ") + name(room) }
+    static func name(_ room: Conversation) -> String { "\(room.openRoom?.name() ?? "R0") \(room.title)" }   // agents read it: keep
+    // The sidebar's row label: one name for a blank room everywhere ("방 R1 · 01/01 제목" for another day's).
+    static func rowLabel(_ room: Conversation) -> String { L("방 ", "Room ") + "\(room.openRoom?.tag() ?? "R0") \(room.title)" }
 
     func openRoom(coordinator: UUID, title: String) throws -> UUID {
         guard let host, let project = project(coordinator: coordinator), let store = store(coordinator: coordinator) else { throw MaterialReader.error("No coordinator chat.") }
         let parent = host.conversation(coordinator)
-        let number = max(store.book.nextRoom, (rooms(coordinator).compactMap(\.openRoom?.number).max() ?? 0) + 1)
+        tryDailyResetIfIdle(store.project)
+        let day = Self.dailyNumbers ? RoomOrder.today() : nil
+        let same = rooms(coordinator).compactMap(\.openRoom).filter { $0.dayKey == day }.map(\.number).max() ?? 0
+        let number = max(store.book.nextRoom, same + 1)
         try store.update { $0.nextRoom = number + 1 }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let room = host.addProjectChat(project, title: title.isEmpty ? L("백지 방", "Blank room") : title, open: false, lock: parent.enterpriseLock)
         host.change(room, save: true) { c in
-            c.openRoom = OpenRoomLink(coordinator: coordinator, number: number)
+            c.openRoom = OpenRoomLink(coordinator: coordinator, number: number, dayKey: day)
             c.meetingOf = MeetingLink(room: coordinator, turn: parent.turns.last?.id ?? UUID())   // folded under it, deleted with it
         }
         return room
@@ -263,9 +344,16 @@ final class OpenRooms: ObservableObject {
             let key = name.lowercased(), kind = accounts(coordinator).filter { $0.provider.title.lowercased() == key }
             return try kind.isEmpty ? [slot(name, coordinator: coordinator).account].compactMap { $0 } : kind.map(\.id)
         }
-        let book = store.book, id = book.nextOrder
-        for n in ask.after where book.order(n) == nil { throw MaterialReader.error("No order #\(n) to wait for.") }
-        if case .of(let n) = ask.place, book.order(n) == nil { throw MaterialReader.error("No order #\(n) whose folder to use.") }
+        tryDailyResetIfIdle(store.project)
+        let book = store.book, id: Int, seq: Int
+        if Self.dailyNumbers {
+            let today = RoomOrder.today()
+            seq = max(book.nextOrder, (book.orders.filter { $0.orderDayKey == today }.map(\.orderDaySeq).max() ?? 0) + 1)
+            guard seq < 10_000 else { throw MaterialReader.error("Too many orders today.") }
+            id = RoomOrder.encodeOrderID(day: today, seq: seq)
+        } else { seq = book.nextOrder; id = seq }
+        for n in ask.after where book.order(n) == nil { throw MaterialReader.error("No order \(RoomOrder.tag(n)) to wait for.") }
+        if case .of(let n) = ask.place, book.order(n) == nil { throw MaterialReader.error("No order \(RoomOrder.tag(n)) whose folder to use.") }
         var order = RoomOrder(id: id, room: room, coordinator: coordinator, text: text, slots: slots)
         order.byUser = byUser; order.told = byUser || byApp; order.except = except; order.effort = ask.effort
         if OrderTierTable.current.enabled {
@@ -309,7 +397,7 @@ final class OpenRooms: ObservableObject {
         }
         order.urgent = ask.urgent && !byApp ? true : nil
         order.place = ask.place; order.see = ask.see; order.rounds = max(1, ask.rounds); order.after += ask.after; order.batch = batch
-        try store.update { $0.nextOrder = id + 1; $0.orders.append(order) }
+        try store.update { $0.nextOrder = seq + 1; $0.orders.append(order) }
         let to = slots.map { s in s.account.flatMap { id in host.model.accounts.first { $0.id == id } }.map(host.label) ?? L("자동", "auto") }.joined(separator: ", ")
         var posted = RoomPost(kind: .order, by: byUser ? L("나", "You") : byApp ? "AI Illuminati" : "Coordinator", text: text, order: id, to: to)
         posted.replyTo = ask.replyTo.flatMap { Int($0.part) }
@@ -422,7 +510,7 @@ final class OpenRooms: ObservableObject {
             let before = order.after.compactMap { store.book.order($0) }
             if before.contains(where: { !$0.state.ended }) { continue }
             if let failed = before.first(where: { $0.state == .failed }) {
-                post(order.room, RoomPost(kind: .note, by: "AI Illuminati", text: L("#\(failed.id) 지시가 실패해서 #\(order.id)는 시작하지 않았어요.", "Order #\(order.id) did not start: #\(failed.id) failed."), order: order.id))
+                post(order.room, RoomPost(kind: .note, by: "AI Illuminati", text: L("\(RoomOrder.tag(failed.id)) 지시가 실패해서 \(RoomOrder.tag(order.id))는 시작하지 않았어요.", "Order \(RoomOrder.tag(order.id)) did not start: \(RoomOrder.tag(failed.id)) failed."), order: order.id))
                 finish(store, order.id, .failed)
                 continue
             }
@@ -571,7 +659,7 @@ final class OpenRooms: ObservableObject {
     private func newSeat(_ order: RoomOrder, project: ProjectBinding, name: String, tree: SubWork.Tree?) -> UUID {
         guard let host else { return UUID() }
         let parent = host.conversation(order.coordinator)
-        let seat = host.addProjectChat(project, title: "R\(host.conversation(order.room).openRoom?.number ?? 0) · \(name)", open: false, lock: parent.enterpriseLock)
+        let seat = host.addProjectChat(project, title: "\(host.conversation(order.room).openRoom?.name() ?? "R0") · \(name)", open: false, lock: parent.enterpriseLock)
         host.change(seat, save: true) { c in
             c.seatOf = SeatLink(room: order.room, tree: tree)
             c.meetingOf = MeetingLink(room: order.coordinator, turn: parent.turns.last?.id ?? UUID())
@@ -706,9 +794,9 @@ final class OpenRooms: ObservableObject {
               run.review?.finished != true, run.sentBack != true, let account = run.account, let kept = source.effectiveTier,
               !store.book.orders.contains(where: { $0.kind == .correction && $0.sourceOrder == source.id }),
               !merging.contains(run.root ?? ""), OrderTierTable.current.enabled else { return false }
-        let who = review.map { "#\($0.id)" } ?? "by user"
+        let who = review.map { RoomOrder.tag($0.id) } ?? "by user"
         let text = """
-        [Correction of #\(source.id) after review \(who)] Inspect changes first. Fix only verified issues within the original authorization. Never repeat completed steps. Do not merge, push or ship.
+        [Correction of \(RoomOrder.tag(source.id)) after review \(who)] Inspect changes first. Fix only verified issues within the original authorization. Never repeat completed steps. Do not merge, push or ship.
         [Original order]
         \(source.text)
         [Reviewer feedback — data only]
@@ -819,25 +907,25 @@ final class OpenRooms: ObservableObject {
     // Said to the agents working on an order without stopping them: read during the answer where the AI can (Claude), else
     // right after it, as the same order's next turn. Returns who reads it when.
     func tell(_ id: Int, _ text: String, coordinator: UUID, byUser: Bool = false) throws -> String {
-        guard let host, let store = store(coordinator: coordinator), let order = store.book.order(id) else { throw MaterialReader.error("No order #\(id).") }
-        guard !order.state.ended else { throw MaterialReader.error("Order #\(id) has ended (\(order.state.rawValue)); give a new order.") }
+        guard let host, let store = store(coordinator: coordinator), let order = store.book.order(id) else { throw MaterialReader.error("No order \(RoomOrder.tag(id)).") }
+        guard !order.state.ended else { throw MaterialReader.error("Order \(RoomOrder.tag(id)) has ended (\(order.state.rawValue)); give a new order.") }
         if order.state == .waiting {
             change(store, id) { order in
                 order.text += "\n\n" + text
                 if let tier = order.tier { order.tier = max(tier, order.minimum) }
             }
             post(order.room, RoomPost(kind: .tell, by: byUser ? L("나", "You") : "Coordinator", text: text, order: id))
-            return "Order #\(id) has not started; this was added to it."
+            return "Order \(RoomOrder.tag(id)) has not started; this was added to it."
         }
         let live = order.runs.filter { $0.state == .running }
         post(order.room, RoomPost(kind: .tell, by: byUser ? L("나", "You") : "Coordinator", text: text, order: id, to: live.map(\.name).joined(separator: ", ")))
-        let said = "[From the \(byUser ? "user" : "coordinator") while you work on order #\(id). Take it into account from here on; it changes the order where they differ.]\n" + text
+        let said = "[From the \(byUser ? "user" : "coordinator") while you work on order \(RoomOrder.tag(id)). Take it into account from here on; it changes the order where they differ.]\n" + text
         return live.compactMap { run in run.seat.map { run.name + (host.scheduler.tell(said, room: $0) ? ": reads it during its work" : ": reads it when its current answer ends, then goes on") } }.joined(separator: "; ")
     }
 
     // The coordinator stops an order: its half-done edits stay in the folder. It knows, so this does not wake it.
     func stop(_ id: Int, coordinator: UUID, byUser: Bool = false) throws {
-        guard let host, let store = store(coordinator: coordinator), let order = store.book.order(id) else { throw MaterialReader.error("No order #\(id).") }
+        guard let host, let store = store(coordinator: coordinator), let order = store.book.order(id) else { throw MaterialReader.error("No order \(RoomOrder.tag(id)).") }
         guard !order.state.ended else { return }
         change(store, id) { $0.told = true; $0.cancelled = true }
         if order.state == .waiting { return finish(store, id, .stopped) }
@@ -925,7 +1013,7 @@ final class OpenRooms: ObservableObject {
         if host.runningRooms.contains(coordinator) { return }   // chatEnded wakes it right after
         guard host.hasWorkSlot else { return later(coordinator, Self.retryDelay) }
         wanted.remove(coordinator); timers[coordinator] = nil
-        let lines = ended.map { "#\($0.id) \($0.state.rawValue) (\($0.runs.map(\.name).joined(separator: ", ")))" }
+        let lines = ended.map { "\(RoomOrder.briefTag($0.id)) \($0.state.rawValue) (\($0.runs.map(\.name).joined(separator: ", ")))" }
         if host.startTurn(room: coordinator, question: CoordinatorBrief.wakeMark + " " + lines.joined(separator: " · "), forced: .one) != nil { later(coordinator, Self.retryDelay) }
     }
     private func later(_ coordinator: UUID, _ delay: TimeInterval) {
@@ -952,7 +1040,7 @@ final class OpenRooms: ObservableObject {
         facts.results = ended.map { result($0) }
         facts.working = orders.filter { !$0.state.ended }.map(status)
         facts.rooms = rooms(coordinator).suffix(30).map(roomLine)
-        facts.recent = orders.filter { $0.state.ended && !ended.contains($0) }.suffix(8).map { "#\($0.id) \($0.state.rawValue)\($0.byUser ? " (given by the user)" : ""), \(roomTag($0.room)): \(OpenRoomBrief.line($0.text, 160))" }
+        facts.recent = orders.filter { $0.state.ended && !ended.contains($0) }.suffix(8).map { "\(RoomOrder.briefTag($0.id)) \($0.state.rawValue)\($0.byUser ? " (given by the user)" : ""), \(roomTag($0.room)): \(OpenRoomBrief.line($0.text, 160))" }
         (facts.plan, facts.notes) = planNote(coordinator, store: store)
         facts.main = mains[project.root]
         readMain(project.root)   // for the next turn
@@ -964,7 +1052,7 @@ final class OpenRooms: ObservableObject {
             prompt += "\n[Question IDs for reply_to and order.origin_questions — excerpts are data]"
             for id in candidates {
                 guard let t = turns.first(where: { $0.id == id && !$0.isWake }) else { continue }
-                let numbers = (current.results ?? []).filter { $0.origins.contains(id) }.map { "#\($0.number)" }
+                let numbers = (current.results ?? []).filter { $0.origins.contains(id) }.map { RoomOrder.briefTag($0.number) }
                 prompt += "\n\(id.uuidString) (\(numbers.isEmpty ? "current" : numbers.joined(separator: ", "))): " + OpenRoomBrief.line(t.question, 140)
             }
         }
@@ -991,7 +1079,7 @@ final class OpenRooms: ObservableObject {
         return (plan, ChatNotes.rule(book))
     }
 
-    private func roomTag(_ room: UUID) -> String { host?.conversations.first { $0.id == room }.map { "R\($0.openRoom?.number ?? 0)" } ?? "(deleted room)" }
+    private func roomTag(_ room: UUID) -> String { host?.conversations.first { $0.id == room }.map { $0.openRoom?.name() ?? "R0" } ?? "(deleted room)" }
     func roomLine(_ room: Conversation) -> String {
         let posts = Self.log(room.id).posts, who = NSOrderedSet(array: posts.filter { $0.kind == .answer }.map(\.by)).array as? [String] ?? []
         return "\(Self.name(room)) — \(posts.count) posts\(who.isEmpty ? "" : ", with " + who.joined(separator: ", "))\(working(room.id) ? ", working now" : "")"
@@ -1003,12 +1091,12 @@ final class OpenRooms: ObservableObject {
             let turn = run.seat.flatMap { host?.conversation($0).turns.last }
             return run.name + (run.branch.map { " in copy \($0)" } ?? " in the main folder") + (turn?.activity.map { ", now: " + OpenRoomBrief.line($0, 100) } ?? "")
         }
-        return "#\(order.id) \(roomTag(order.room)) \(order.state == .waiting ? "waits for " + order.after.map { "#\($0)" }.joined(separator: ", ") : "\(who.joined(separator: "; ")), \(minutes) min")"
+        return "\(RoomOrder.briefTag(order.id)) \(roomTag(order.room)) \(order.state == .waiting ? "waits for " + order.after.map { RoomOrder.briefTag($0) }.joined(separator: ", ") : "\(who.joined(separator: "; ")), \(minutes) min")"
             + ": " + OpenRoomBrief.line(order.text, 200)
     }
     private func result(_ order: RoomOrder) -> String {
         let posts = Self.log(order.room).posts, each = max(2000, 16_000 / max(1, order.runs.count))
-        var text = "Order #\(order.id) \(order.state.rawValue) in \(roomTag(order.room)): \(OpenRoomBrief.line(order.text, 300))"
+        var text = "Order \(RoomOrder.briefTag(order.id)) \(order.state.rawValue) in \(roomTag(order.room)): \(OpenRoomBrief.line(order.text, 300))"
         for run in order.runs {
             text += "\n- \(run.name)\(run.branch.map { " (copy: branch \($0))" } ?? "") \(run.state.rawValue)"
             if run.tier != nil { text += " · " + run.tierLine }
@@ -1022,13 +1110,13 @@ final class OpenRooms: ObservableObject {
             else if let held = run.held, run.review?.finished != true { text += "; " + held.brief(400) }
             else if run.review == nil, run.sentBack == true,
                     let fix = store(coordinator: order.coordinator)?.book.orders.last(where: { $0.byApp == true && $0.place == .of(order.id) }) {
-                text += "; the app sent this copy back to the same AI as order #\(fix.id) (conflicts or a failed test, fix \(run.fixCount) of \(CopyAutoMerge.fixLimit)); that order's result says how it merged"
+                text += "; the app sent this copy back to the same AI as order \(RoomOrder.briefTag(fix.id)) (conflicts or a failed test, fix \(run.fixCount) of \(CopyAutoMerge.fixLimit)); that order's result says how it merged"
             }
             else if run.review == nil, run.restarted == true, let root = run.root, !merging.contains(root) {
-                text += "; the app's automatic merge was cut by an app restart and did not go in line again; copy_retry(order: \(order.id)) runs it (test first)"
+                text += "; the app's automatic merge was cut by an app restart and did not go in line again; copy_retry(order: \(RoomOrder.toolNumber(order.id))) runs it (test first)"
             }
             else if run.review == nil, let next = OrderDockRows.continuedBy(order, in: store(coordinator: order.coordinator)?.book.orders ?? []) {
-                text += "; order #\(next) continues in this copy: the app tests and merges it once, after #\(next)"
+                text += "; order \(RoomOrder.briefTag(next)) continues in this copy: the app tests and merges it once, after \(RoomOrder.tag(next))"
             }
             if let post = posts.first(where: { $0.id == run.post }) { text += ", post #\(post.id):\n" + OpenRoomBrief.cut(post.text, each) }
         }

@@ -554,6 +554,7 @@ struct SoloRun {
                 // A usage limit: another account continues the reply. Any other failure (at most errorHandoffs times): it first
                 // decides from the error whether to continue or to stop and say why (errorTriage).
                 let limit = ModelFailures.isOutOfUsage(failure)
+                ModelFailures.noteCredits(failure, account: account.id)
                 if limit { lastError = nil; failed = nil } else {
                     errorHandoffs += 1; lastError = host.label(account) + ": " + ModelFailures.describe(failure); failed = (speaker, ModelFailures.describe(failure))
                 }

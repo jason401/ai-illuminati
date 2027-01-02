@@ -860,14 +860,18 @@ func testCopyAutoMerge() {
     expect(trace.failed == nil && trace.started == ["testA", "testB", "testC", "testD"] && trace.passed == ["testA", "testC"], "a sharded run with no open test in its failed shard is not parseable")
     print("PASS: copy auto merge (clean copy merged after its test and the coordinator told, failing test / dirty main / no test command / switch off keep the card, inbox and phone Merge, conflicts back to the same AI then merged, Undo as a revert, failed tests rerun alone: flaky merges and is noted, real failure held, tests the failure left unfinished run once more)")
     copyChainChecks()
+    mergePlanReplay()
+    mergeBatchChecks()
 }
 
 // Serial copy orders (OpenRooms.continuation): B after A goes on in A's copy, tested and merged once after B; B failing lets
 // A's copy merge alone; two orders after A, or one after several, each get a new copy as before.
 private func copyChainChecks() {
     let r = RoomsFixture("rooms-chain")
-    defer { r.done() }
+    let estimate = MergePlan.estimate
+    defer { r.done(); MergePlan.estimate = estimate }
     r.f.model.autoMergeCopies = true
+    MergePlan.estimate = { _, _ in 1800 }   // 30 minutes each: an order after another ends too late to share its batch
     let main = r.f.root.path, tests = NSTemporaryDirectory() + "chain-tests-\(UUID().uuidString).log"
     func file(_ name: String) -> Bool { FileManager.default.fileExists(atPath: main + "/" + name) }
     func ran() -> Int { ((try? String(contentsOfFile: tests, encoding: .utf8)) ?? "").split(separator: "\n").count }
@@ -927,6 +931,128 @@ private func copyChainChecks() {
     expect([5, 6, 7].allSatisfy { merged($0) != nil } && ["e.txt", "f.txt", "g.txt"].allSatisfy(file) && ran() == 5, "each merged by itself: \(ran()) tests")
     try? FileManager.default.removeItem(atPath: tests)
     print("PASS: copy chain (B after A in A's copy with one test and merge, A alone after B failed, two followers or several after as before)")
+}
+
+// The test-flow plan's worked example (MergePlan, 4b), minute by minute: A, B and C after B at the start, E and F after A 15
+// minutes in. C goes on in B's copy, E joins batch 1 (+5 min), F goes on in A's copy; F runs long, so A→F moves to batch 2
+// and batch 1 (B→C, E) is tested first: one full test per batch. The plan survives a restart, which fails a cut test.
+private func mergePlanReplay() {
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000), room = UUID(), lead = UUID()
+    func at(_ m: Double) -> Date { t0.addingTimeInterval(m * 60) }
+    let minutes: [Int: Double] = [1: 25, 2: 20, 3: 10, 4: 20, 5: 10]
+    var book = OrderBook(project: "replay"), plan = MergePlan(), tests = 0
+    func add(_ id: Int, _ m: Double, after: [Int] = []) {
+        var o = RoomOrder(id: id, room: room, coordinator: lead, text: "#\(id)", slots: [.init()])
+        o.place = .copy; o.after = after; o.at = at(m); o.state = after.isEmpty ? .running : .waiting
+        book.orders.append(o)
+    }
+    func change(_ id: Int, _ edit: (inout RoomOrder) -> Void) { if let i = book.orders.firstIndex(where: { $0.id == id }) { edit(&book.orders[i]) } }
+    // As CopyAutoMerge.advance: the plan again, chains whose last order ended are ready, a batch all ready closes for its test.
+    func step(_ m: Double, ending: Int? = nil) {
+        plan.sync(book, now: at(m), ending: ending) { o, _ in minutes[o.id]! * 60 }
+        for b in plan.batches where b.state == .open { for chain in b.chains where book.order(chain.last!)?.state == .done { plan.ready(chain[0]) } }
+        for b in plan.batches where plan.closable(b) { plan.close(b.id, branch: nil, now: at(m)); tests += 1 }
+    }
+    func end(_ id: Int, _ m: Double, then next: Int? = nil) {
+        change(id) { $0.state = .done; $0.ended = at(m) }
+        if let next { change(next) { $0.state = .running; $0.continues = id } }   // OpenRooms.continuation
+        step(m, ending: id)
+    }
+    func shape() -> [String] { plan.batches.map { "\($0.id) \($0.state.rawValue) " + $0.chains.map(MergePlan.label).joined(separator: ",") } }
+    add(1, 0); add(2, 0); add(3, 0, after: [2]); step(0)
+    add(4, 15); add(5, 15, after: [1]); step(15)
+    expect(shape() == ["1 open #1→#5,#2→#3,#4"], "15 min: everything in batch 1: \(shape())")
+    end(2, 20, then: 3); end(1, 25, then: 5); end(3, 30); end(4, 35)
+    step(40)
+    expect(shape() == ["1 open #1→#5,#2→#3,#4"] && tests == 0, "40 min: F is 10 min late, still batch 1: \(shape())")
+    step(42)
+    expect(shape() == ["1 testing #2→#3,#4", "2 open #1→#5"] && tests == 1, "42 min: A→F moved to batch 2, batch 1 tested: \(shape())")
+    end(5, 50)
+    expect(shape() == ["1 testing #2→#3,#4", "2 testing #1→#5"] && tests == 2, "50 min: batch 2 tested, two full tests for five orders: \(shape())")
+    let lines = [L("묶음1 새로 엶: #1", "batch 1 opened: #1"), L("#2 묶음1에 합류 (+0분)", "#2 joined batch 1 (+0 min)"),
+                 L("#3 #2 사본에서 이어서 · 묶음1 (+5분)", "#3 goes on in #2's copy · batch 1 (+5 min)"),
+                 L("#4 묶음1에 합류 (+5분)", "#4 joined batch 1 (+5 min)"), L("#5 #1 사본에서 이어서 · 묶음1 (+0분)", "#5 goes on in #1's copy · batch 1 (+0 min)"),
+                 L("#1→#5 묶음2로 분리 · 묶음1이 12분 늦어져서 나머지 먼저 테스트", "#1→#5 moved to batch 2: batch 1 would end 12 min later, the rest is tested first"),
+                 L("묶음1 닫힘 · 전체 테스트 1회: #2→#3, #4", "batch 1 closed · one full test: #2→#3, #4"),
+                 L("묶음2 닫힘 · 전체 테스트 1회: #1→#5", "batch 2 closed · one full test: #1→#5")]
+    expect(plan.revisions.map(\.text) == lines, "the plan's changes, one line each: \(plan.revisions.map(\.text))")
+    expect(plan.revisions.map(\.time) == [0, 0, 0, 15, 15, 42, 42, 50].map(at), "each at its time: \(plan.revisions.map { $0.time.timeIntervalSince(t0) / 60 })")
+    // Saved and read again (a restart): the same plan; the tests that were running were cut, so those batches failed.
+    let folder = URL(fileURLWithPath: AccountStore.home).appendingPathComponent("merge-plan-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    MergePlanStore(folder: folder).update { $0 = plan }
+    let read = MergePlanStore(folder: folder)
+    expect(read.plan == plan, "the plan survives a restart")
+    read.update { $0.restarted(now: at(60)) }
+    expect(read.plan.batches.map(\.state) == [.failed, .failed] && read.plan.revisions.count == lines.count + 2, "a cut test fails its batch: \(read.plan.revisions.suffix(2).map(\.text))")
+    // A fifth copy never joins a full batch.
+    var full = MergePlan(), many = OrderBook(project: "full")
+    for id in 1...5 { var o = RoomOrder(id: id, room: room, coordinator: lead, text: "", slots: [.init()]); o.place = .copy; o.state = .running; o.at = t0; many.orders.append(o) }
+    full.sync(many, now: t0) { _, _ in 600 }
+    expect(full.batches.map { $0.chains.count } == [4, 1], "at most 4 copies a batch: \(full.batches.map(\.chains))")
+    print("PASS: merge plan replay (parallel orders join batch 1, C and F go on in B's and A's copies, F late moves A→F to batch 2, one full test per batch, one line per change, saved across a restart, 4 copies a batch)")
+}
+
+// The merge plan with real copies (CopyAutoMerge.startBatch): A (held back), B, C after B, E and F after A. B→C and E finish
+// and wait for A→F; once A runs late, A→F goes to batch 2 and batch 1 is merged into a temporary copy of main and tested
+// once; each card keeps its own merge commit, which Undo takes back alone. Batch 2 (A→F, one copy) merges as before.
+private func mergeBatchChecks() {
+    let r = RoomsFixture("rooms-batch")
+    let saved = (MergePlan.estimate, CopyAutoMerge.clock, CopyAutoMerge.watchGap)
+    let gate = DispatchSemaphore(value: 0)
+    defer { gate.signal(); r.done(); (MergePlan.estimate, CopyAutoMerge.clock, CopyAutoMerge.watchGap) = saved }
+    r.f.model.autoMergeCopies = true
+    let minutes: [Int: Double] = [1: 25, 2: 20, 3: 10, 4: 20, 5: 8]
+    var late: TimeInterval = 0
+    MergePlan.estimate = { o, _ in (minutes[o.id] ?? 20) * 60 }
+    CopyAutoMerge.clock = { Date().addingTimeInterval(late) }
+    CopyAutoMerge.watchGap = 0.2
+    let main = r.f.root.path, tests = NSTemporaryDirectory() + "batch-tests-\(UUID().uuidString).log"
+    defer { try? FileManager.default.removeItem(atPath: tests) }
+    func file(_ name: String) -> Bool { FileManager.default.fileExists(atPath: main + "/" + name) }
+    func ran() -> Int { ((try? String(contentsOfFile: tests, encoding: .utf8)) ?? "").split(separator: "\n").count }
+    func commit(_ name: String, _ context: ToolContext, _ root: URL) -> String {
+        try! "\(name)\n".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": [name], "message": name], context: context))
+    }
+    func run(_ id: Int) -> RoomOrder.Run? { r.book.order(id)?.runs.first }
+    func merged(_ id: Int) -> String? { if case .autoMerged(let sha) = run(id)?.review { return sha }; return nil }
+    func plan() -> MergePlan { r.rooms.merges.plan(r.rooms.store(r.f.project.groupKey)).plan }
+    func shape() -> [String] { plan().batches.map { "\($0.id) \($0.state.rawValue) " + $0.chains.map(MergePlan.label).joined(separator: ",") } }
+    func inMain(_ sha: String?) -> Bool { sha.map { (try? ProjectProcess.git(["merge-base", "--is-ancestor", $0, "HEAD"], root: main)) != nil } ?? false }
+    let command = #"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["-c","echo x >> '"# + tests + #"'; test ! -e fail.txt"]}}}"#
+    try! command.write(toFile: main + "/.ai-illuminati.json", atomically: true, encoding: .utf8)
+    _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Test command"]); _ = r.f.git(["push", "-q", "origin", "main"])
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Batch")
+    func order(_ text: String, after: [Int] = []) { var ask = OpenRooms.Ask(); ask.text = text; ask.place = .copy; ask.after = after; try! r.rooms.order(ask, room: room, coordinator: r.f.room) }
+    r.orders[1] = { _, _, context, root in _ = gate.wait(timeout: .now() + 90); return commit("a.txt", context, root) }
+    for (id, name) in [2: "b.txt", 3: "c.txt", 4: "e.txt", 5: "f.txt"] { r.orders[id] = { _, _, context, root in commit(name, context, root) } }
+    order("A"); order("B"); order("C", after: [2]); order("E"); order("F", after: [1])
+    r.wait(60) { r.ended(2, 3, 4) && plan().batches.first?.ready.count == 2 }
+    coordinatorSpin(0.6) { false }
+    expect(shape() == ["1 open #1→#5,#2→#3,#4"] && ran() == 0 && !file("b.txt") && r.book.order(3)?.continues == 2,
+           "B→C and E wait in batch 1 for A→F: \(shape()), \(ran()) tests")
+    late = 3600   // A now runs an hour past its estimate
+    r.wait(90) { merged(3) != nil && merged(4) != nil && r.rooms.merging.isEmpty }
+    expect(shape() == ["1 merged #2→#3,#4", "2 open #1→#5"] && ran() == 1 && ["b.txt", "c.txt", "e.txt"].allSatisfy(file) && !file("a.txt"),
+           "A→F moved to batch 2; batch 1 tested once and merged: \(shape()), \(ran()) tests")
+    expect(merged(3) != merged(4) && inMain(merged(3)) && inMain(merged(4)) && r.f.git(["rev-list", "--parents", "-n", "1", merged(4)!]).split(separator: " ").count == 3,
+           "each card has its own merge commit in main")
+    expect(plan().batches.first?.tempBranch?.hasPrefix("sub/batch1-") == true, "tested in a temporary copy: \(String(describing: plan().batches.first?.tempBranch))")
+    gate.signal()
+    r.wait(90) { merged(5) != nil && r.rooms.merging.isEmpty }
+    expect(r.book.order(5)?.continues == 1 && shape() == ["1 merged #2→#3,#4", "2 merged #1→#5"] && ran() == 2 && file("a.txt") && file("f.txt"),
+           "batch 2 (A→F in A's copy) merged as one copy: \(shape()), \(ran()) tests")
+    let texts = plan().revisions.map(\.text)
+    expect(texts.contains(L("#4 묶음1에 합류 (+0분)", "#4 joined batch 1 (+0 min)")) && texts.contains { $0.hasPrefix(L("#1→#5 묶음2로 분리", "#1→#5 moved to batch 2")) }
+           && texts.contains(L("묶음1 닫힘 · 전체 테스트 1회: #2→#3, #4", "batch 1 closed · one full test: #2→#3, #4")) && texts.contains { $0.hasPrefix(L("묶음1 main에 들어감", "batch 1 landed in main")) }
+           && texts.contains(L("묶음2 닫힘 · 전체 테스트 1회: #1→#5", "batch 2 closed · one full test: #1→#5")), "the plan's lines: \(texts)")
+    // Undo on E's card takes back E alone.
+    var undone: String? = "waiting"
+    r.rooms.merges.undo(.order(coordinator: r.f.room, id: 4, run: run(4)!.id), merge: merged(4)!) { undone = $0 }
+    r.wait { undone != "waiting" }
+    expect(undone == nil && !file("e.txt") && ["a.txt", "b.txt", "c.txt", "f.txt"].allSatisfy(file), "Undo on one card reverts only its copy: \(String(describing: undone))")
+    print("PASS: merge batches (B→C and E wait for A→F, A late moves A→F to batch 2, batch 1 merged in a temporary copy with one test, own merge commits and Undo per card, batch 2 as one copy)")
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.

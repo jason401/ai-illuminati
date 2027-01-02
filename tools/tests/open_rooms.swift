@@ -608,8 +608,95 @@ private func orderTierChecks() {
     print("PASS: order tiers, per-provider choices, waiting edit, retry, model refusal and review rejection")
 }
 
+// Order #76: a credit error is a usage limit that blocks the account for a while; an account the coordinator names keeps the
+// 10% floor and hands over (its provider first); the user's own pick keeps today's behaviour.
+private func namedOrderChecks() {
+    UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
+    defer { UserDefaults.app.removeObject(forKey: OrderModelAccess.key) }
+    let out = ["Your workspace is out of credits", "You're out of usage credits.", "Credit balance is too low",
+               "insufficient credits", "This request requires usage credits. Add credits to your account to continue."]
+    expect(out.allSatisfy { ModelFailures.outOfCredits($0) && ModelFailures.isOutOfUsage(.failed($0)) && !OrderTier.qualityFailure($0) && !OrderTier.modelUnavailable($0) },
+           "balance errors are usage limits")
+    let model = "Model fable · Fable 5.1 requires usage credits. Switch to another model, or manage usage credits."
+    expect([model, "Model fable · Web search requires usage credits", "permission denied", "failed assertion"].allSatisfy { !ModelFailures.outOfCredits($0) }
+           && !ModelFailures.isOutOfUsage(.failed(model)), "one model's or tool's credits are not the account's")
+
+    let now = Date()
+    OrderModelAccess.blockAccount("credit-x", now: now)
+    expect(OrderModelAccess.blocked(now: now) == ["credit-x"] && OrderModelAccess.blocked(now: now.addingTimeInterval(4 * 3600)).isEmpty
+           && OrderModelAccess.refused("credit-x", now: now).isEmpty, "a few hours, kept apart from model refusals")
+    ModelFailures.noteCredits(.failed("Your workspace is out of credits"), account: "credit-y")
+    ModelFailures.noteCredits(.failed("failed assertion"), account: "credit-z")
+    let blocked = OrderModelAccess.blocked()
+    expect(blocked.contains("credit-y") && !blocked.contains("credit-z"), "only a credit failure is remembered")
+    let settings = AppModel()
+    settings.accounts = [Account(id: "credit-y", provider: .claude, name: "Y"), Account(id: "credit-w", provider: .codex, name: "W")]
+    expect(ChatPicks.autoOff(settings).contains("credit-y") && !ChatPicks.autoOff(settings).contains("credit-w"), "auto picks skip it")
+    UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
+
+    func usage(_ left: Double) -> AIUsage {
+        var u = AIUsage(name: "u"); u.fiveHour = UsageWindow(usedPercent: 100 - left, resetsAt: nil); u.weekly = UsageWindow(usedPercent: 100 - left, resetsAt: nil)
+        return u
+    }
+    let c1 = Account(id: "np-c1", provider: .claude, name: "C1"), c2 = Account(id: "np-c2", provider: .claude, name: "C2")
+    let x1 = Account(id: "np-x1", provider: .codex, name: "X1")
+    var u = [c1.id: usage(5), c2.id: usage(40), x1.id: usage(95)]
+    expect(NamedPick.standIn(c1, among: [c2, x1], usage: u, blocked: [])?.id == c2.id, "under 10%: the same provider first, even with less left")
+    expect(NamedPick.standIn(c1, among: [c2, x1], usage: u, blocked: [c2.id])?.id == x1.id, "then any provider")
+    u[c1.id] = usage(80)
+    expect(NamedPick.standIn(c1, among: [c2, x1], usage: u, blocked: []) == nil, "enough left: the named one")
+    expect(NamedPick.standIn(c1, among: [c2, x1], usage: u, blocked: [c1.id])?.id == c2.id, "marked unavailable: a stand-in")
+    u[c2.id] = usage(5)
+    expect(NamedPick.standIn(c1, among: [c2], usage: u, blocked: [c1.id]) == nil, "nobody with enough: as named")
+    expect(NamedPick.handOver([c2, x1], from: c1, usage: u).map(\.id) == [c2.id, x1.id], "hand-over: the same provider only with enough left")
+    u[c2.id] = usage(40)
+    expect(NamedPick.handOver([c2, x1], from: c1, usage: u).map(\.id) == [c2.id], "hand-over: its provider first")
+
+    let r = RoomsFixture("rooms-named")
+    defer { r.done() }
+    let lead = r.f.room, room = try! r.rooms.openRoom(coordinator: lead, title: "Named")
+    r.f.model.accounts.append(Account(id: "co-lead2", provider: .claude, name: "Lead Two"))
+    r.f.model.latestUsage["co-lead"] = usage(5); r.f.model.latestUsage["co-lead2"] = usage(40); r.f.model.latestUsage["co-reviewer"] = usage(95)
+    func name(_ id: String) -> String { r.chat.label(r.f.model.accounts.first { $0.id == id }!) }
+    let ask = OpenRooms.Ask(tier: .normal, to: ["Lead"], text: "List paths")
+    try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
+    let first = r.book.order(1)?.runs.first
+    let line = NamedPick.note(name("co-lead"), name("co-lead2"), credits: false)
+    expect(r.prompts(1).map(\.account) == ["co-lead2"] && first?.account == "co-lead2" && first?.reason?.hasPrefix(line) == true
+           && r.book.order(1)?.tierDetails.contains(line) == true && r.posts(room).contains { $0.kind == .note && $0.order == 1 && $0.text == line },
+           "named under 10%: the same provider stands in, said on the card: \(r.prompts(1).map(\.account)), \(String(describing: first))")
+    try! r.rooms.order(ask, room: room, coordinator: lead, byUser: true); r.quiet()
+    expect(r.prompts(2).map(\.account) == ["co-lead"] && !(r.book.order(2)?.runs.first?.reason ?? "").contains(L("대신 맡아요", "takes this order")), "the user's own pick runs as chosen")
+    r.f.model.latestUsage["co-lead2"] = usage(5)
+    try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
+    let other = r.book.order(3)?.runs.first
+    expect(r.prompts(3).map(\.account) == ["co-reviewer"] && other?.model?.contains("gpt") == true && other?.reason?.hasPrefix(NamedPick.note(name("co-lead"), name("co-reviewer"), credits: false)) == true,
+           "then another provider with its own model: \(String(describing: other))")
+
+    // Mid-order: a credit error hands over like a limit, to the same provider first though another has a better pace.
+    r.f.model.latestUsage["co-lead"] = usage(80); r.f.model.latestUsage["co-lead2"] = usage(40)
+    r.agentError = { _, account, _ in account.id == "co-lead" ? "Your workspace is out of credits" : nil }
+    try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
+    let handed = r.book.order(4)
+    expect(r.prompts(4).map(\.account) == ["co-lead", "co-lead2"] && handed?.state == .done && handed?.runs.first?.account == "co-lead2"
+           && OrderModelAccess.blocked().contains("co-lead"), "credit error mid-order: handed to the same provider: \(r.prompts(4).map(\.account))")
+    try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
+    expect(r.prompts(5).map(\.account) == ["co-lead2"] && r.book.order(5)?.runs.first?.reason?.hasPrefix(NamedPick.note(name("co-lead"), name("co-lead2"), credits: true)) == true,
+           "a blocked account is skipped at the start: \(r.prompts(5).map(\.account))")
+    UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
+    r.agentError = { _, account, _ in account.id == "co-lead" ? "usage limit" : nil }
+    try! r.rooms.order(ask, room: room, coordinator: lead, byUser: true); r.quiet()
+    expect(r.prompts(6).map(\.account) == ["co-lead"] && r.book.order(6)?.state == .failed, "the user's own pick does not hand over")
+    r.f.model.latestUsage["co-lead2"] = usage(5)
+    try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
+    expect(r.prompts(7).map(\.account) == ["co-lead", "co-reviewer"] && r.book.order(7)?.state == .done,
+           "limit mid-order, its provider low: another provider: \(r.prompts(7).map(\.account))")
+    print("PASS: credit errors, named orders' 10% floor and hand-over")
+}
+
 func testOpenRoomSteering() {
     orderTierChecks()
+    namedOrderChecks()
     let r = RoomsFixture("rooms-steer")
     defer { r.done() }
     let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Talk")
@@ -671,11 +758,12 @@ func testOpenRoomSteering() {
 
     var usage = AIUsage(name: "Reviewer"); usage.fiveHour = UsageWindow(usedPercent: 100, resetsAt: Date().addingTimeInterval(3600)); usage.weekly = UsageWindow(usedPercent: 10, resetsAt: nil)
     r.f.model.latestUsage["co-reviewer"] = usage
-    try! r.rooms.order(long, room: room, coordinator: r.f.room)
+    // The user's own pick (a coordinator's is replaced: namedOrderChecks).
+    try! r.rooms.order(long, room: room, coordinator: r.f.room, byUser: true)
     next.after = [5]
     try! r.rooms.order(next, room: room, coordinator: r.f.room)
     r.quiet()
-    expect(r.book.order(5)?.state == .failed && r.prompts(5).isEmpty, "a named AI without usage is not replaced")
+    expect(r.book.order(5)?.state == .failed && r.prompts(5).isEmpty, "the user's named AI without usage is not replaced")
     expect(r.book.order(6)?.state == .failed && r.prompts(6).isEmpty, "what waited for it does not start")
 
     hold = true

@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 import AIAccounts
 import AILocalization
-@_spi(Coordinator) import AIWorkspace
+import AIWorkspace
 import AIProjects
 import AIRuntime
 import AIChat
@@ -91,7 +91,6 @@ final class ToolHub {
         var screenScope: UUID?
         let screenOnly: Bool
         let assistant: AssistantProfile?
-        let coordinatorOnly: Bool
     }
     private var sessions: [String: Session] = [:]
     // The app supplies one fixed list; no dynamic registration.
@@ -100,8 +99,7 @@ final class ToolHub {
     }
 
     func register(room: UUID, roots: [WorkspaceRoot], projectRun: UUID? = nil, generation: Int? = nil, asker: Account? = nil,
-                  origin: ToolOrigin = .member, screenScope: UUID? = nil, screenOnly: Bool = false, allowsSkillEdits: Bool = true, assistant: AssistantProfile? = nil,
-                  coordinatorOnly: Bool = false) -> String {
+                  origin: ToolOrigin = .member, screenScope: UUID? = nil, screenOnly: Bool = false, allowsSkillEdits: Bool = true, assistant: AssistantProfile? = nil) -> String {
         if listenOnRegister { start() }
         let turn = asker == nil || screenOnly || assistant != nil ? nil : MemoryLink.shared.newestTurn(room)   // read before taking the lock (it may wait for the main thread)
         lock.lock(); defer { lock.unlock() }
@@ -110,7 +108,7 @@ final class ToolHub {
         var context = ToolContext(room: room, roots: roots, projectRun: projectRun, projectGeneration: generation, asker: asker, turn: turn, origin: origin)
         context.allowsSkillEdits = allowsSkillEdits
         sessions[key] = Session(context: context, expires: now().addingTimeInterval(7200), screenScope: screenScope, screenOnly: screenOnly,
-                                assistant: assistant, coordinatorOnly: coordinatorOnly)
+                                assistant: assistant)
         return key
     }
 
@@ -121,7 +119,7 @@ final class ToolHub {
         let binding = invocation.binding
         let session = shared.register(room: invocation.room, roots: binding.roots, projectRun: binding.projectRunID, generation: binding.projectGeneration,
                                       asker: invocation.account, origin: binding.origin ?? .member, screenScope: screenScope, screenOnly: screenOnly,
-                                      allowsSkillEdits: binding.allowsSkillEdits != false, coordinatorOnly: binding.coordinatorOnly == true)
+                                      allowsSkillEdits: binding.allowsSkillEdits != false)
         return WorkspaceToolLink(socket: socketPath, session: session)
     }
 
@@ -155,8 +153,6 @@ final class ToolHub {
         var available = screenOnly ? [] : available(context: context)
         if scope != nil && context.origin == .member { available.append(ScreenTools.shared) }
         if assistant != nil { available = providers }
-        // Restrict both listing and direct calls by provider identity, including after screen tools were added.
-        if session.coordinatorOnly { available = available.filter { $0 === OpenRoomTools.shared || $0 === ChatNoteTools.shared } }   // the chat's notes too
         // The assistant: its own tools by AssistantPolicy.allows, every other tool by the user's table (AssistantToolTable).
         let center = AssistantCenter.shared, present = assistant == .user
         func tableRule(_ name: String) -> AssistantToolRule? {

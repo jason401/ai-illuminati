@@ -163,7 +163,7 @@ struct TurnView: View, Equatable {
                     HStack {
                         Spacer(minLength: 120)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(L("답하는 중에 보냄", "Sent while answering")).font(.system(size: 11)).foregroundColor(.secondary)
+                            Text(L("답하는 중에 바로 전달됨", "Delivered live while answering")).font(.system(size: 11)).foregroundColor(.secondary)
                             Text(highlight.apply(AttributedString(text))).font(.system(size: 14)).lineSpacing(3).textSelection(.enabled)
                         }
                         .padding(.horizontal, 14).padding(.vertical, 8)

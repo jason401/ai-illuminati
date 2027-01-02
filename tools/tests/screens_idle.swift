@@ -1,10 +1,122 @@
 import Cocoa
 import SwiftUI
 import AIAccounts
+import AIChatRecords
 import AILocalization
 import AIWorkspace
 @testable import AIProjects
 @testable import AIChat
+
+private final class OffscreenKeyWindow: NSWindow { override var canBecomeKey: Bool { true } }
+
+private struct TestPhotoOverlay: View {
+    @ObservedObject var photo = PhotoViewer.shared
+    var body: some View {
+        if let image = photo.image {
+            PhotoOverlay(item: image, editor: photo.editor, actions: nil) { photo.image = nil }
+        }
+    }
+}
+
+private func checkPictureReplyFocus() {
+    let discussion = Discussion(model: AppModel(persist: false)), photo = PhotoViewer.shared
+    let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 160, pixelsHigh: 160, bitsPerSample: 8, samplesPerPixel: 4,
+                                  hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    let png = bitmap.representation(using: .png, properties: [:])!
+    let item = try! ImageStore.importImage(png, name: "picture-1.png", conversationID: discussion.currentID)
+    var turn = ChatTurn(question: "Show picture", final: "Here is the picture.", finalBy: "Claude", mode: 0)
+    turn.finalImages = [item]
+    discussion.conversations[0].turns = [turn]
+    var picture = CGRect.zero
+    let answer = VStack {
+        MarkdownText(text: turn.final!, size: 15)
+        InlinePicture(item: item, maxSide: 120)
+            .background(GeometryReader { g in Color.clear.onAppear { picture = g.frame(in: .global) } })
+        ReplyButton()
+    }.replyable(turn, "final", discussion)
+    let host = NSHostingView(rootView: answer.frame(width: 480, height: 360).overlay { TestPhotoOverlay() })
+    let window = OffscreenKeyWindow(contentRect: NSRect(x: -10000, y: -10000, width: 480, height: 360),
+                                    styleMask: [.borderless], backing: .buffered, defer: false)
+    window.alphaValue = 0
+    window.contentView = host
+    window.orderBack(nil)
+    window.makeKey()
+    defer { window.orderOut(nil); window.contentView = nil; photo.image = nil }
+
+    func pump() {
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.06))
+    }
+    func quote(in view: NSView) -> QuoteTextView? {
+        if let text = view as? QuoteTextView { return text }
+        return view.subviews.compactMap { quote(in: $0) }.first
+    }
+    func focus(_ view: NSView) {
+        precondition(window.makeFirstResponder(view))
+        pump()
+        precondition(window.firstResponder === view, "answer did not take focus")
+    }
+    func pressReply() {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "R", charactersIgnoringModifiers: "r", isARepeat: false, keyCode: 15)!
+        _ = window.performKeyEquivalent(with: event)
+        pump()
+    }
+    pump()
+    // Resolve the answer before the viewer adds controls. Focus text directly, independent of font metrics.
+    guard let text = quote(in: host), let first = host.nextValidKeyView,
+          let container = first === text ? text.nextValidKeyView : first else { preconditionFailure("missing answer") }
+    func checkReleased(_ step: String) {
+        pump()
+        precondition(window.firstResponder !== container && window.firstResponder !== text, "answer still focused after \(step)")
+        pressReply()
+        precondition(discussion.draftReply == nil, "⌘⇧R still targeted the answer after \(step)")
+    }
+
+    focus(container)
+    precondition(!picture.isEmpty)
+    let point = host.convert(NSPoint(x: picture.midX, y: picture.midY), to: nil)
+    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        window.sendEvent(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)!)
+        pump()
+    }
+    precondition(photo.image?.id == item.id, "clicking the picture did not open it")
+    checkReleased("opening the viewer")
+    focus(container)
+    photo.image = nil
+    checkReleased("closing the viewer")
+
+    for view in [container, text] {
+        focus(view)
+        FileTabs.openPicture(item, in: discussion)
+        precondition(discussion.navigation.fileTabs.count == 1 && discussion.navigation.fileTabs[0].picture)
+        checkReleased("opening or reusing the picture tab")
+        focus(view)
+        pressReply()
+        precondition(discussion.draftReply?.turn == turn.id && discussion.draftReply?.part == "final", "intentional ⌘⇧R failed")
+        discussion.draftReply = nil
+    }
+
+    // Ordinary file links share the same tab-opening path. Only images should clear reply focus.
+    let folder = ChatFolders.folder(discussion.currentID)
+    let note = folder.appendingPathComponent("note.txt"), image = folder.appendingPathComponent("linked.png")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try! Data("note".utf8).write(to: note)
+    try! png.write(to: image)
+    focus(container)
+    FileTabs.open(note.path, in: discussion)
+    pump()
+    precondition(window.firstResponder === container, "a non-image link cleared answer focus")
+    FileTabs.open(image.path, in: discussion)
+    checkReleased("opening an image link")
+    discussion.closeTab(.file(discussion.navigation.fileTabs.last!))
+    checkReleased("closing the image tab")
+    print("PASS: viewing a picture releases answer focus and refocusing restores ⌘⇧R")
+}
 
 // Like ChatView, the parent redraws when the selection changes. Keep the same dock mounted.
 private struct DockHost: View {
@@ -424,4 +536,5 @@ private func checkDockSwitch(_ folded: CGFloat) {
     precondition(SidebarCount.body - bodies <= 5, "the sidebar redrew \(SidebarCount.body - bodies) times for 40 pieces")
     chatWindow.contentView = nil
     print("PASS: a streamed answer redraws the chat window, not its sidebar (\(SidebarCount.body - bodies) of \(SidebarCount.chatView - views))")
+    checkPictureReplyFocus()
 }}

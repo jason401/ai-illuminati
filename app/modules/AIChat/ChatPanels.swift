@@ -312,7 +312,13 @@ struct PictureList: View {
 final class PhotoViewer: ObservableObject {
     static let shared = PhotoViewer()
     // Another picture, or none (closed, another chat): its edits start over.
-    @Published var image: ChatImage? { didSet { if image?.id != oldValue?.id { editor.open(image) } } }
+    @Published var image: ChatImage? {
+        didSet {
+            guard image?.id != oldValue?.id, let item = image ?? oldValue else { return }
+            editor.open(image)
+            ReplyFocus.release(in: item.conversationID)
+        }
+    }
     let editor = PhotoEditor()
     // The chat a picture belongs to, for its saved file name (set by the chat window).
     var chatTitle: (UUID) -> String? = { _ in nil }

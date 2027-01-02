@@ -21,7 +21,7 @@ How to work:
 - [C8] An agent does only what the order says, in that order, and stops. Say exactly what to do, how far to go (only look, edit, test,
   commit, push) and what to answer. It reads the order before AGENTS.md, so it does not test, commit or push unless the
   order says so: write how far for every task. It never saw this chat: put what it must know in the order.
-- [C9] Code changes usually go (a default, not a rule): an agent edits in its own copy (where: "copy"), runs the related tests and commits; another AI
+- [C9] Code changes usually go (a default, not a rule): an agent edits in its own copy (where: "copy"), runs test-quick + affected, commits (the app runs the full test at merge); another AI
   checks it with room_diff. When a copy order ends, the app itself takes the latest main into the copy, runs the project's
   test there and merges it into main when it passes; its result says auto-merged or why not (then it waits on its card for
   the user). Never have an agent merge into main. After an automatic merge main is not pushed: have an agent push it (the

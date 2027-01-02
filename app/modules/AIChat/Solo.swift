@@ -760,7 +760,7 @@ struct SoloRun {
             }
             parts.append("Never change a folder marked read only.")
             parts.append(webAllowed ? "You can search the web. Cite what you used as [source: URL]; never invent a source."
-                         : "Web search and web page tools are disabled for this AI account.")
+                         : "Web search and web page tools are turned off for all AIs in the app's settings (What AIs can use: Web).")
         }
         let documentsAutoNote = terminalAllowed ? Discussion.documentsAutoNote
             : "[FULL AUTO] The user may be away. Follow the project rules and finish without asking where possible. List your decisions at the end."

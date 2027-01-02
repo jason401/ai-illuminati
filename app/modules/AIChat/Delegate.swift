@@ -32,8 +32,10 @@ struct Split: Codable, Equatable {
         var sent: [String]?
         var outside: [String]?
         var review: CopyDecision?
-        var held: String?           // why the app did not merge it by itself (CopyAutoMerge): the card waits for the user
-        var sentBack: Bool?         // sent back once for conflicts with main; a second time the card stays
+        var held: CopyHold?         // why the app did not merge it by itself (CopyAutoMerge): only a user hold waits on its card
+        var sentBack: Bool?         // sent back to its AI (conflicts, a failed test)
+        var fixes: Int?             // how often (CopyAutoMerge.fixLimit); nil with sentBack: once, from before the count
+        var fixCount: Int { fixes ?? (sentBack == true ? 1 : 0) }
         var ended: Bool { ![.creating, .ready, .running].contains(state) }
         // Ended without a report, its work tree still there: Continue runs it again, Discard removes it.
         var unfinished: Bool { [.cancelled, .failed].contains(state) && !removed }
@@ -120,7 +122,7 @@ struct Split: Codable, Equatable {
             if let conflicts = p.conflicts, !conflicts.isEmpty { line += "\n  conflicts with main: " + conflicts.joined(separator: ", ") }
             if let error = p.error, !error.isEmpty { line += "\n  problem: " + error }
             if case .autoMerged(let sha) = p.review { line += "\n  auto-merged into main: \(sha.prefix(10)) (its test passed; not pushed yet)" }
-            else if let held = p.held, p.review?.finished != true, p.state != .merged { line += "\n  not merged automatically (the user decides on its card): " + held.prefix(400) }
+            else if let held = p.held, p.review?.finished != true, p.state != .merged { line += "\n  " + held.brief(400) }
             lines.append(line)
         }
         return lines.joined(separator: "\n")

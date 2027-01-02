@@ -90,25 +90,35 @@ With Settings → Chat → "사본 작업 자동 합치기" on (the default), th
 - Checks first: the chat (the coordinator, or the split's main room) is in full auto (the test runs the copy's own code
   outside the AI's sandbox, which otherwise needs the user's card); no "Request changes" on the copy; the copy has no
   uncommitted changes; a sub-room changed no file outside its part (`SubWork.outside`); main's `.ai-illuminati.json` has a
-  `test` command (`SubWork.untestable`). A copy with nothing beyond main is left to the tidy.
+  `test` command (`SubWork.untestable`). A copy with nothing beyond main is recorded as already in main (never held).
 - Then the latest main goes into the copy (`SubWork.takeMain`). Conflicts go back once to the same AI in the same copy: a
   sub-room as `delegate_resync` does, a copy order as a new order given by the app (`place: .of(n)`, posted by
-  "AI Illuminati"); its end tries again. Conflicts a second time: the merge is aborted in the copy and the card stays.
+  "AI Illuminati"); its end tries again. A copy goes back at most `CopyAutoMerge.fixLimit` (2) times, conflicts and failed
+  tests together (`Run.fixes`); after that the merge is aborted in the copy and the user decides.
 - The project's `test` command runs in the copy (`SubWork.test`, through `ProjectCommands`: one at a time per repository,
   the guarded environment), only when the copy's `.ai-illuminati.json` is byte for byte main's.
 - Passed: `SubWork.mergeTested` merges the tested tip into main only onto the main HEAD the copy took in, with the card's
   Merge checks (main folder free, branch main, clean, no job, the copy clean and unchanged since its test), `--no-ff`.
-  Main moved meanwhile: back to taking main in, once.
+  A busy main folder (another job writes it, a job runs in main or the copy) is waited for there, asked again every
+  `lockGap`, with "main이 비면 합칠게요" on the job (`MergeProgress.waiting`), up to `mainWait` (30 min). Main moved
+  meanwhile: back to taking main in and testing, once; more passing blocks run the whole sequence again after `waitGap`.
 - After the merge the card records `CopyDecision.autoMerged(<merge commit>)` with "되돌리기" (Undo): `SubWork.revertMerge`
   makes a new commit with `git revert -m 1` on a clean main, aborted if it does not apply; never a reset. The dock keeps its
   list (folded) for a day after such a merge so Undo stays in reach. Nothing is pushed: the coordinator hears the merge
   with the order's result (its wake waits while the sequence runs) and has it pushed; a split's main room gets its join
   turn once no part is being merged. Once pushed, the cleanup above removes the copy.
-- Anything else leaves the card as before, with the reason on it (`RoomOrder.Run.held`, `Split.Part.held`) and an inbox
-  row with Merge, also on the iPhone (`InboxCheck.copy`): unresolved conflicts, a failed test (its output's end), main
-  with uncommitted changes, not on main or busy, no test command, a changed config, not full auto. The switch off: cards
-  as before, nothing recorded. Discard and "restore files to before this turn" stay the user's.
-- Not kept across a restart: a sequence running when the app quits leaves the card without a reason.
+- What is left is a `CopyHold` on the run or part (`RoomOrder.Run.held`, `Split.Part.held`; a string from before reads as
+  C) of one of three kinds (`CopyHold.kind`, by the reason's first line): A wait (busy, main or the copy moving,
+  `index.lock`) — the app waits it out, no card, the user's after `mainWait`; B fix (a test that failed again on its rerun,
+  unresolved conflicts, uncommitted copy changes, files outside a part, main's own uncommitted changes) — back to the copy's
+  AI as conflicts are (`CopyAutoMerge.fixAsk`), main's side to the coordinator, then the user's after `fixLimit`; C user
+  (not full auto, changes requested, no test command, a changed config, main not on main, a cap reached, anything not
+  known). Only C is an inbox row with Merge, also on the iPhone (`InboxCheck.copy`, `CopyAutoMerge.waiting`). Going in
+  line clears the holds of every run in that copy. The coordinator's `copy_retry(order)` (`CopyAutoMerge.retry`) runs the
+  sequence again; an AI never merges. The switch off: cards as before, nothing recorded. Discard and "restore files to
+  before this turn" stay the user's.
+- Kept across a restart: a copy order's run in line carries `inLine`; at launch (`OpenRooms.recover` → `requeue`) it goes
+  in line again and is tested from the start (`restarted`, said in the coordinator's result); its news waits meanwhile.
 - The update waits: a copy in line or running counts as work (`OpenRooms.mergeJobs` → `ProjectActivity.merges`), so the
   updater holds its swap ("자동 merge N") until the line is empty; quitting cancels the tests (`CopyAutoMerge.cancelAll`).
 - Live progress (`MergeProgress`, `MergeProgressViews.swift`; memory only): the coordinator's dock shows a card per job

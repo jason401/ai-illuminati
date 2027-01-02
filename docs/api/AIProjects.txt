@@ -926,7 +926,7 @@ SubWork.isGone(_:_:) | static func isGone(_ binding: ProjectBinding, _ tree: Sub
 SubWork.leftover(_:split:n:) | static func leftover(_ binding: ProjectBinding, split: String, n: Int) throws -> SubWork.Leftover
 SubWork.merge(_:_:sha:owned:reported:strict:token:) | static func merge(_ binding: ProjectBinding, _ tree: SubWork.Tree, sha asked: String, owned: [String], reported: Bool, strict: Bool = false, token: DebateCancellation? = nil) throws -> SubWork.Merge
 SubWork.mergeReviewed(_:_:review:owned:) | static func mergeReviewed(_ binding: ProjectBinding, _ tree: SubWork.Tree, review: SubWork.Review, owned: [String]) throws -> SubWork.Merge
-SubWork.mergeTested(_:_:tip:main:owned:strict:) | static func mergeTested(_ binding: ProjectBinding, _ tree: SubWork.Tree, tip tested: String, main: String, owned: [String], strict: Bool) throws -> String?
+SubWork.mergeTested(_:_:tip:main:owned:strict:wait:every:token:waiting:) | static func mergeTested(_ binding: ProjectBinding, _ tree: SubWork.Tree, tip tested: String, main: String, owned: [String], strict: Bool, wait: TimeInterval = 0, every: TimeInterval = 5, token: DebateCancellation? = nil, waiting: (() -> Void)? = nil) throws -> String?
 SubWork.outside(_:_:owned:) | static func outside(_ binding: ProjectBinding, _ tree: SubWork.Tree, owned: [String]) throws -> [String]
 SubWork.remove(_:_:token:) | static func remove(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil) throws
 SubWork.report(_:token:) | static func report(_ tree: SubWork.Tree, token: DebateCancellation? = nil) throws -> (sha: String, changed: [String])

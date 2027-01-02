@@ -135,7 +135,7 @@ func testDelegate() {
     expect(a["result"]?.contains("[reported]") == true && a["result"]?.contains("did part 1") == true && a["result"]?.contains("quick tests pass") == true,
            "delegate_result brings the reports: \(a["result"] ?? "")")
     expect(a["denied"] == "true", "direct calls to the retired merge tool fail even in full auto")
-    expect(spin(20) { SplitStore.shared.splits(autoRoom).first?.parts.allSatisfy { $0.held == SubWork.untestable(auto) && $0.review == nil } == true },
+    expect(spin(20) { SplitStore.shared.splits(autoRoom).first?.parts.allSatisfy { $0.held?.why == SubWork.untestable(auto) && $0.held?.kind == .user && $0.review == nil } == true },
            "no test command: the app left both reported parts for the user (CopyAutoMerge)")
     if let split = SplitStore.shared.splits(autoRoom).first {
         for part in split.parts {

@@ -10,14 +10,15 @@ final class MergeProgress: ObservableObject, Identifiable {
         var isQueuedPhase: Bool { if case .queued = self { return true }; return false }
     }
     struct Stage: Equatable { var n: Int, total: Int, name: String }
-    // What CopyAutoMerge.steps reports, from its queue.
-    enum Update: Equatable { case phase(Phase), test(CopyTestEvent) }
+    // What CopyAutoMerge.steps reports, from its queue. waiting: what it waits for now without a card (a busy main folder), nil: no longer.
+    enum Update: Equatable { case phase(Phase), test(CopyTestEvent), waiting(String?) }
 
     let path: String, project: String, source: CopyAutoMerge.Source, queuedAt: Date
     var id: String { path }
     @Published private(set) var phase: Phase
     @Published private(set) var stage: Stage?
     @Published private(set) var current: String?
+    @Published private(set) var waiting: String?   // "Will merge when main is free": the app waits, no user card (gone at the next phase)
     private(set) var phaseStarted: Date, testStarted: Date?, stageStarted: Date?
     let estimate: RunTimings.Estimate?
     let log = MergeLog()
@@ -31,7 +32,7 @@ final class MergeProgress: ObservableObject, Identifiable {
 
     func set(_ next: Phase, now: Date = Date()) {
         guard next != phase else { return }
-        if !(isQueued && next.isQueuedPhase) { phaseStarted = now }   // a place moving up in line is the same wait
+        if !(isQueued && next.isQueuedPhase) { phaseStarted = now; waiting = nil }   // a place moving up in line is the same wait
         phase = next
         if next == .testing, testStarted == nil { testStarted = now }
     }
@@ -44,7 +45,11 @@ final class MergeProgress: ObservableObject, Identifiable {
         }
     }
     func apply(_ update: Update, now: Date = Date()) {
-        switch update { case .phase(let next): set(next, now: now); case .test(let event): apply(event, now: now) }
+        switch update {
+        case .phase(let next): set(next, now: now)
+        case .test(let event): apply(event, now: now)
+        case .waiting(let text): waiting = text; if let text { log.append(text) }
+        }
     }
     // A test line from any thread: its text is logged at once, a stage or current test changes the state on the main queue.
     func feed(_ event: CopyTestEvent) {

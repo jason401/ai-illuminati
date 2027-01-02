@@ -901,7 +901,7 @@ final class OpenRooms: ObservableObject {
         let mine = store.book.orders.filter { $0.coordinator == coordinator }
         return mine.filter { order in
             order.state.ended && !order.told
-                && !order.runs.contains { $0.root.map(merging.contains) == true }
+                && !order.runs.contains { $0.root.map(merging.contains) == true || $0.inLine != nil }
                 && !mine.contains { !$0.state.ended && $0.byApp == true && $0.place == .of(order.id) }
         }
     }
@@ -1014,8 +1014,19 @@ final class OpenRooms: ObservableObject {
             if run.tier != nil { text += " · " + run.tierLine }
             if run.rejection != nil { text += " · review rejected" }
             if let error = run.error { text += ": " + OpenRoomBrief.line(error, 600) }
-            if case .autoMerged(let sha) = run.review { text += "; the app merged this copy into main (merge \(sha.prefix(10))) after its test passed; main is not pushed yet" }
-            else if let held = run.held, run.review?.finished != true { text += "; not merged automatically (the user decides on its card): " + OpenRoomBrief.line(held, 400) }
+            if case .autoMerged(let sha) = run.review {
+                text += "; the app merged this copy into main (merge \(sha.prefix(10))) after its test passed; main is not pushed yet"
+                if run.restarted == true { text += " (its merge was cut by an app restart and ran again from the test)" }
+            }
+            else if run.review == .alreadyInMain { text += "; nothing new to merge: this copy's work is already in main" }
+            else if let held = run.held, run.review?.finished != true { text += "; " + held.brief(400) }
+            else if run.review == nil, run.sentBack == true,
+                    let fix = store(coordinator: order.coordinator)?.book.orders.last(where: { $0.byApp == true && $0.place == .of(order.id) }) {
+                text += "; the app sent this copy back to the same AI as order #\(fix.id) (conflicts or a failed test, fix \(run.fixCount) of \(CopyAutoMerge.fixLimit)); that order's result says how it merged"
+            }
+            else if run.review == nil, run.restarted == true, let root = run.root, !merging.contains(root) {
+                text += "; the app's automatic merge was cut by an app restart and did not go in line again; copy_retry(order: \(order.id)) runs it (test first)"
+            }
             else if run.review == nil, let next = OrderDockRows.continuedBy(order, in: store(coordinator: order.coordinator)?.book.orders ?? []) {
                 text += "; order #\(next) continues in this copy: the app tests and merges it once, after #\(next)"
             }
@@ -1220,8 +1231,24 @@ final class OpenRooms: ObservableObject {
                 }
                 settle(store, order.id)
             }
+            requeue(store, chat.id)
             startReady(store)
             if !news(store, chat.id).isEmpty { wake(chat.id) }
         }
+    }
+    // Copies the app had in line for its auto merge when it quit (inLine): in line again, tested from the start (a test from
+    // before the restart never merges); the coordinator hears it with the merge's result, which says it was cut.
+    private func requeue(_ store: OrderStore, _ coordinator: UUID) {
+        let cut = store.book.orders.filter { $0.coordinator == coordinator && $0.runs.contains { $0.inLine != nil } }.map(\.id)
+        guard !cut.isEmpty else { return }
+        try? store.update { book in
+            for i in book.orders.indices where cut.contains(book.orders[i].id) {
+                for j in book.orders[i].runs.indices where book.orders[i].runs[j].inLine != nil {
+                    book.orders[i].runs[j].inLine = nil; book.orders[i].runs[j].restarted = true
+                    if book.orders[i].runs[j].held?.kind == .wait { book.orders[i].runs[j].held = nil }
+                }
+            }
+        }
+        for id in cut where store.book.order(id)?.state == .done { merges.orderEnded(store, id) }
     }
 }

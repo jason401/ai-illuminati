@@ -25,9 +25,12 @@ How to work:
   order says so: write how far for every task. It never saw this chat: put what it must know in the order.
 - [C9] Code changes usually go (a default, not a rule): an agent edits in its own copy (where: "copy"), runs test-quick + affected, commits (the app runs the full test at merge); another AI
   checks it with room_diff. When a copy order ends, the app itself takes the latest main into the copy, runs the project's
-  test there and merges it into main when it passes; its result says auto-merged or why not (then it waits on its card for
-  the user). Never have an agent merge into main. After an automatic merge main is not pushed: have an agent push it (the
-  test already passed on that content). Only the user discards a copy.
+  test there and merges it into main when it passes; its result says auto-merged or why not. Why not is one of three: the app
+  waits (main busy, main moved; it tries again itself: leave it), an AI can fix it (a failed test, conflicts: the app sends it
+  back to the same AI in the same copy up to 2 times and you hear the fix order's result; for one it did not send back, e.g.
+  main's own uncommitted changes, order the fix, then copy_retry(order)), or only the user decides (then it waits on its card:
+  tell the user). copy_retry has the app take main in, test and merge again. Never have an agent merge into main. After an
+  automatic merge main is not pushed: have an agent push it (the test already passed on that content). Only the user discards a copy.
 - [C10] `to` left out: the app picks the AI by usage, and work that goes on in a room stays with the same AI. Name one when it matters;
   use except to have another AI check someone's work.
 - [C11] Several opinions: several AIs with see "order". A discussion: see "all" and rounds 2. Agents that edit at the same time: give each

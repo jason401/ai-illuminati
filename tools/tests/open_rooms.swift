@@ -717,10 +717,14 @@ func testCopyAutoMerge() {
     expect(r.leadPrompts.contains { $0.contains("the app merged this copy into main") }, "the coordinator hears the merge with the order's result")
     r.quiet()
 
-    // A failing test: no merge, the card stays with the reason; Merge from the inbox (Mac panel and phone) still works.
+    // A failing test with no send-back left (fixLimit 0; testCopyAutoMergeKinds sends it back): no merge, the user's card with
+    // the reason; Merge from the inbox (Mac panel and phone) still works.
+    CopyAutoMerge.fixLimit = 0
     r.orders[2] = { _, _, context, root in commit("fail.txt", "fail\n", context, root) }
     order("Add fail.txt and commit.")
     r.quiet(); r.wait(60) { settled(2) }
+    CopyAutoMerge.fixLimit = 2
+    expect(run(2)?.held?.kind == .user, "no send-back left: the user decides: \(String(describing: run(2)?.held))")
     expect(run(2)?.review == nil && run(2)?.held != nil && !file("fail.txt"), "test failed: not merged, held: \(String(describing: run(2)?.held))")
     // Only this coordinator's: chats of earlier tests in this process may have their own.
     let waiting = Inbox.of(r.chat).check.compactMap { if case .copy(let c) = $0, c.room == r.f.room { return c }; return nil }
@@ -761,7 +765,8 @@ func testCopyAutoMerge() {
     r.orders[5] = { _, _, context, root in commit("five.txt", "five\n", context, root) }
     order("Add five.txt and commit.")
     r.quiet(); r.wait(60) { settled(5) }
-    expect(run(5)?.review == nil && run(5)?.held != nil && !file("five.txt"), "dirty main: held: \(String(describing: run(5)?.held))")
+    expect(run(5)?.review == nil && run(5)?.held?.kind == .fix && run(5)?.held?.attempts == 1 && !file("five.txt"),
+           "dirty main: held for the coordinator to fix (main's side, not sent back): \(String(describing: run(5)?.held))")
     expect(r.rooms.mergeCount == 0 && r.chat.mergeCount == 0 && ProjectActivity.all(in: r.chat)[r.f.project.groupKey]?.merges ?? 0 == 0,
            "begin and end pair up also when the run ends held: nothing counted as merging")
     try! FileManager.default.removeItem(atPath: main + "/dirty.txt")
@@ -771,7 +776,7 @@ func testCopyAutoMerge() {
     r.orders[6] = { _, _, context, root in commit("six.txt", "six\n", context, root) }
     order("Add six.txt and commit.")
     r.quiet(); r.wait(60) { settled(6) }
-    expect(run(6)?.held == SubWork.untestable(r.f.project) && run(6)?.review == nil && !file("six.txt"), "no test command: held")
+    expect(run(6)?.held == CopyHold(.user, SubWork.untestable(r.f.project) ?? "") && run(6)?.review == nil && !file("six.txt"), "no test command: held")
 
     // The switch off: the card as before, nothing recorded.
     r.f.model.autoMergeCopies = false
@@ -1059,6 +1064,119 @@ private func mergeBatchChecks() {
     print("PASS: merge batches (B→C and E wait for A→F, A late moves A→F to batch 2, batch 1 merged in a temporary copy with one test, own merge commits and Undo per card, batch 2 as one copy)")
 }
 
+// The three kinds of "not merged" (CopyAutoMerge, CopyHold): a legacy string hold reads as the user's; a busy main folder is
+// waited out (up to mainWait, then the user's); a failed test goes back to the same AI in the same copy fixLimit times, then
+// the user decides; nothing new is recorded as already in main, never held; a merge in line when the app quit goes in line
+// again at launch and is tested from the start; copy_retry runs the app's sequence again after the fix.
+func testCopyAutoMergeKinds() {
+    let r = RoomsFixture("rooms-automerge-kinds")
+    let saved = (CopyAutoMerge.mainWait, CopyAutoMerge.lockGap, CopyAutoMerge.waitGap, CopyAutoMerge.fixLimit)
+    defer { r.done(); (CopyAutoMerge.mainWait, CopyAutoMerge.lockGap, CopyAutoMerge.waitGap, CopyAutoMerge.fixLimit) = saved; r.f.model.autoMergeCopies = true }
+    r.f.model.autoMergeCopies = true
+    CopyAutoMerge.lockGap = 0.05; CopyAutoMerge.waitGap = 0.1
+    let main = r.f.root.path, allow = NSTemporaryDirectory() + "kinds-allow-\(UUID().uuidString)"
+    func file(_ name: String) -> Bool { FileManager.default.fileExists(atPath: main + "/" + name) }
+    func commit(_ name: String, _ text: String, _ context: ToolContext, _ root: URL) -> String {
+        try! text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": [name], "message": name], context: context))
+    }
+    func run(_ id: Int) -> RoomOrder.Run? { r.book.order(id)?.runs.first }
+    func merged(_ id: Int) -> String? { if case .autoMerged(let sha) = run(id)?.review { return sha }; return nil }
+
+    // Records: a string from before the kinds is the user's; the new form round-trips; a kind not known is the user's.
+    struct Saved: Codable { var held: CopyHold? }
+    let legacy = try? JSONDecoder().decode(Saved.self, from: Data(#"{"held":"The test failed."}"#.utf8))
+    let round = try? JSONDecoder().decode(Saved.self, from: JSONEncoder().encode(Saved(held: CopyHold(.fix, "x", attempts: 2))))
+    let newer = try? JSONDecoder().decode(Saved.self, from: Data(#"{"held":{"kind":"Z","why":"later"}}"#.utf8))
+    expect(legacy?.held == CopyHold(.user, "The test failed.") && round?.held == CopyHold(.fix, "x", attempts: 2) && newer?.held == CopyHold(.user, "later"),
+           "legacy string hold decodes as the user's, the new form round-trips: \(String(describing: legacy)) \(String(describing: round)) \(String(describing: newer))")
+    expect(CopyHold.kind("Another job is writing the main folder.") == .wait && CopyHold.kind("다른 작업이 main 폴더를 쓰고 있어요.") == .wait
+           && CopyHold.kind("Main moved again while the copy was tested.") == .wait && CopyHold.kind("fatal: Unable to create '/x/.git/index.lock': File exists.") == .wait
+           && CopyHold.kind("The test failed.\nAnother job is writing the main folder.") == .fix && CopyHold.kind("The copy has uncommitted changes.") == .fix
+           && CopyHold.kind("The main work tree has uncommitted changes; commit them before merging.") == .fix
+           && CopyHold.kind(CopyAutoMerge.notFullAuto) == .user && CopyHold.kind("The copy changed .ai-illuminati.json, so it was not tested automatically.") == .user
+           && CopyHold.kind("The main folder stayed busy for 30 min, so the copy was not merged.") == .user && CopyHold.kind("something new") == .user,
+           "kinds by reason (first line only; anything not known is the user's)")
+
+    let gate = "test ! -e fail.txt || test -e '\(allow)'"
+    try! #"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["-c","\#(gate)"]}}}"#.write(toFile: main + "/.ai-illuminati.json", atomically: true, encoding: .utf8)
+    _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Test command"]); _ = r.f.git(["push", "-q", "origin", "main"])
+
+    // A: main busy while the copy merges. Held past mainWait: the user's, with its own reason; freed in time: merged.
+    let copy = try! SubWork.create(r.f.project, split: "K1", n: 1)
+    try! "k\n".write(toFile: copy.path + "/k.txt", atomically: true, encoding: .utf8)
+    _ = r.f.git(["add", "k.txt"], at: URL(fileURLWithPath: copy.path)); _ = r.f.git(["commit", "-qm", "K"], at: URL(fileURLWithPath: copy.path))
+    let job = CopyAutoMerge.Job(source: .part(SubRoomLink(room: r.f.room, split: "K1", n: 1)), project: r.f.project, tree: copy, owned: [], retried: false)
+    let lock = WorkspaceBinding(roots: r.f.project.linkedRoots, level: .execute)
+    let busy = try! ProjectWork.acquire(lock)
+    CopyAutoMerge.mainWait = 0.6
+    var seen: [MergeProgress.Update] = [], outcome: CopyAutoMerge.Outcome?
+    DispatchQueue.global().async { let o = CopyAutoMerge.steps(job, report: { u in DispatchQueue.main.async { seen.append(u) } }); DispatchQueue.main.async { outcome = o } }
+    r.wait(30) { outcome != nil }
+    if case .held(let why) = outcome { expect(CopyHold.kind(why) == .user && why.contains(L("계속 바빠서", "stayed busy")) && !file("k.txt"), "busy past the cap: the user's: \(why)") }
+    else { expect(false, "busy past the cap: held, not \(String(describing: outcome))") }
+    expect(seen.contains(.waiting(L("main이 비면 합칠게요", "Will merge when main is free"))), "it said it waits for main, without a card")
+    CopyAutoMerge.mainWait = 20; outcome = nil
+    DispatchQueue.global().async { let o = CopyAutoMerge.steps(job); DispatchQueue.main.async { outcome = o } }
+    coordinatorSpin(0.5) { false }
+    ProjectWork.release(busy)
+    r.wait(30) { outcome != nil }
+    if case .merged = outcome { expect(file("k.txt"), "main freed while it waited: merged") } else { expect(false, "main freed: merged, not \(String(describing: outcome))") }
+
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Kinds")
+    func order(_ text: String) { var ask = OpenRooms.Ask(); ask.text = text; ask.place = .copy; try! r.rooms.order(ask, room: room, coordinator: r.f.room) }
+
+    // Nothing new: recorded as already in main, no hold, no card.
+    order("Look only; change nothing.")
+    r.quiet(); r.wait(60) { run(1)?.review != nil && r.rooms.merging.isEmpty }
+    expect(run(1)?.review == .alreadyInMain && run(1)?.held == nil && r.rooms.merges.waiting().allSatisfy { $0.room != r.f.room },
+           "nothing to merge: already in main, not held: \(String(describing: run(1)))")
+
+    // B: a failing test goes back to the same AI in the same copy (#3, #4; their AIs change nothing), then the user decides.
+    r.orders[2] = { _, _, context, root in commit("fail.txt", "fail\n", context, root) }
+    order("Add fail.txt and commit.")
+    r.quiet(); r.wait(90) { run(4)?.held != nil && r.rooms.merging.isEmpty }
+    expect(r.book.order(3)?.byApp == true && r.book.order(3)?.place == .of(2) && r.book.order(4)?.byApp == true && r.book.order(4)?.place == .of(3)
+           && run(3)?.account == run(2)?.account && r.prompts(3).first?.prompt.contains(L("테스트가 실패했어요", "The test failed")) == true,
+           "a failed test went back to the same AI twice: \(r.book.orders.map { "#\($0.id) \($0.place)" })")
+    expect(run(4)?.held?.kind == .user && run(4)?.held?.attempts == 2 && r.book.order(5) == nil && merged(4) == nil && !file("fail.txt"),
+           "after \(CopyAutoMerge.fixLimit) fixes the user decides: \(String(describing: run(4)?.held))")
+    let waiting = r.rooms.merges.waiting().filter { $0.room == r.f.room }
+    expect(waiting.count == 1, "only the user's hold is in the inbox: \(waiting.map(\.name))")
+    r.wait { r.leadPrompts.contains { $0.contains("only the user decides") } && r.leadPrompts.contains { $0.contains("sent this copy back to the same AI as order #3") } }
+    expect(r.leadPrompts.contains { $0.contains("only the user decides") } && r.leadPrompts.contains { $0.contains("sent this copy back to the same AI as order #3") },
+           "the coordinator hears the send-back and that the user decides")
+
+    // copy_retry after the fix (here: the gate allows it): every hold in that copy cleared, tested and merged by the app.
+    FileManager.default.createFile(atPath: allow, contents: Data())
+    defer { try? FileManager.default.removeItem(atPath: allow) }
+    let store = r.rooms.store(r.f.project.groupKey)
+    expect(r.rooms.merges.retry(store, 2) == nil, "copy_retry starts the app's sequence")
+    expect(r.rooms.merges.retry(store, 2) != nil, "a second retry while it is in line is refused")
+    r.wait(60) { merged(4) != nil && r.rooms.merging.isEmpty }
+    expect(merged(4) != nil && merged(2) == merged(4) && file("fail.txt") && [2, 3, 4].allSatisfy { run($0)?.held == nil },
+           "retried: merged, every run of the copy decided and no hold left: \(r.book.orders.map { String(describing: $0.runs.first?.held) })")
+    expect(r.rooms.merges.retry(store, 2)?.contains(L("이미 정해졌어요", "decided already")) == true, "a decided copy is not retried")
+    r.quiet()
+
+    // Restart: a copy in line when the app quit (inLine) goes in line again at launch, tested from the start; news waits for it.
+    r.f.model.autoMergeCopies = false
+    r.orders[5] = { _, _, context, root in commit("five.txt", "five\n", context, root) }
+    order("Add five.txt and commit.")
+    r.quiet()
+    let cut = run(5)!.id
+    try! store.update { b in if let i = b.orders.firstIndex(where: { $0.id == 5 }) { b.orders[i].told = false; b.orders[i].runs[0].inLine = Date() } }
+    expect(!r.rooms.ended(r.f.room).contains { $0.id == 5 }, "an order whose merge was in line is not news as plain done")
+    r.f.model.autoMergeCopies = true
+    r.rooms.recover()
+    r.wait(60) { merged(5) != nil && r.rooms.merging.isEmpty }
+    expect(merged(5) != nil && file("five.txt") && run(5)?.id == cut && run(5)?.restarted == true && run(5)?.inLine == nil,
+           "in line again after the restart and merged: \(String(describing: run(5)))")
+    r.wait { r.leadPrompts.contains { $0.contains("cut by an app restart and ran again") } }
+    expect(r.leadPrompts.contains { $0.contains("cut by an app restart and ran again") }, "the coordinator hears it was cut and retried")
+    print("PASS: copy auto merge kinds (legacy hold, busy main waited out or the user's after the cap, failed test back to its AI twice then the user, nothing new in main, copy_retry, restart back in line)")
+}
+
 // A failed batch finds the copy that broke it (CopyAutoMerge.batchSteps, test-flow plan 4c). Three parallel copies, one commits a
 // broken marked.txt: (a) only its changed files match the failed test in tools/test_map.txt, so it is left out and the other two
 // land after one more full test, while it keeps its card and goes back to its AI; (b) no file is in the map, so halves on main
@@ -1108,8 +1226,8 @@ private func batchCulpritChecks() {
     batch(1, bad: 2)
     r.wait(90) { merged(1) != nil && merged(3) != nil && merged(4) != nil && r.rooms.merging.isEmpty }
     expect(inMain(merged(1)) && inMain(merged(3)) && merged(1) != merged(3) && file("f1.txt") && file("f3.txt"), "file match: #1 and #3 landed, each with its own merge commit")
-    expect(run(2)?.held?.contains("testBroken") == true && run(2)?.sentBack == true && merged(2) == merged(4) && merged(2) != merged(1),
-           "the culprit keeps its card with the failed test, and lands only with its fix: \(String(describing: run(2)?.held)) \(String(describing: run(2)?.review))")
+    expect(run(2)?.held == nil && run(2)?.sentBack == true && run(2)?.fixCount == 1 && merged(2) == merged(4) && merged(2) != merged(1),
+           "the culprit went back to its AI (its hold cleared as the fix went in line), and lands only with its fix: \(String(describing: run(2)?.held)) \(String(describing: run(2)?.review))")
     expect(r.book.order(4)?.byApp == true && r.book.order(4)?.place == .of(2) && run(4)?.account == run(2)?.account && run(4)?.tier == run(2)?.tier
            && r.prompts(4).first?.prompt.contains("testBroken") == true, "sent back to the same AI in its copy at its tier, with the test's name")
     expect(ran() == ["full", "testBroken", "full", "full"], "batch test, rerun, one full test without #2, then #2's fix alone: \(ran())")
@@ -1124,7 +1242,7 @@ private func batchCulpritChecks() {
     setUp(broken, map: "# nothing listed\n")
     batch(5, bad: 7)
     r.wait(90) { merged(5) != nil && merged(6) != nil && merged(8) != nil && r.rooms.merging.isEmpty }
-    expect(inMain(merged(5)) && inMain(merged(6)) && run(7)?.held?.contains("testBroken") == true && merged(7) == merged(8) && r.book.order(8)?.place == .of(7),
+    expect(inMain(merged(5)) && inMain(merged(6)) && run(7)?.sentBack == true && run(7)?.held == nil && merged(7) == merged(8) && r.book.order(8)?.place == .of(7),
            "split: #5 and #6 landed, #7 keeps its card and was sent back")
     expect(ran() == ["full", "testBroken", "testBroken", "testBroken", "full", "full"], "batch test, rerun, two halves (failed test only), one full test, the fix: \(ran())")
     let b = lines().drop { $0 != L("범인 추정 #2 (변경 파일 일치)", "culprit guess #2 (changed files match)") }
@@ -1223,7 +1341,7 @@ private func closedBatchChecks() {
     r.wait(90) { plan().batch(third ?? 0)?.state == .failed && run(9)?.held != nil && r.rooms.merging.isEmpty }
     expect(sees[9]?.contains("f7.txt") == true && merged(9) == nil && merged(7) == nil && !file("g9.txt") && !file("f7.txt") && !file("fail.txt"),
            "batch failed: nothing landed, #9 not merged")
-    expect(run(9)?.held?.contains(MergePlan.name(third ?? 0)) == true && lines().contains { $0.hasPrefix(L("#9 급한 주문", "#9 urgent")) }, "#9's card stays with the reason: \(String(describing: run(9)?.held))")
+    expect(run(9)?.held?.why.contains(MergePlan.name(third ?? 0)) == true && run(9)?.held?.kind == .user && lines().contains { $0.hasPrefix(L("#9 급한 주문", "#9 urgent")) }, "#9's card stays with the reason: \(String(describing: run(9)?.held))")
     print("PASS: closed batch (after X in a tested batch waits then starts from a new copy of main, urgent starts at once on the temporary copy and lands after the batch, urgent with a failed batch keeps its card)")
 }
 

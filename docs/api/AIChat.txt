@@ -390,6 +390,7 @@ Discussion.autoPicked(_:picks:) | static func autoPicked(_ account: Account, pic
 Discussion.boardProject | @Published var boardProject: String? { get set }
 Discussion.canDeleteAll | var canDeleteAll: Bool { get }
 Discussion.cancelAll() | func cancelAll()
+Discussion.cancelMerges() | func cancelMerges()
 Discussion.chats | var chats: [ProjectChatSummary] { get }
 Discussion.conversation(_:) | func conversation(_ room: UUID) -> Conversation
 Discussion.conversations | var conversations: [Conversation] { get set }
@@ -416,6 +417,7 @@ Discussion.listedConversations | var listedConversations: [Conversation] { get }
 Discussion.markTodoDone(_:) | func markTodoDone(_ id: UUID)
 Discussion.maxAnswering | var maxAnswering: Int { get }
 Discussion.meets(_:) | static func meets(_ account: Account) -> Bool
+Discussion.mergeCount | var mergeCount: Int { get }
 Discussion.model | let model: any ChatSettings
 Discussion.noCrew(_:lock:) | func noCrew(_ allowed: [String], lock: EnterpriseLock?) -> String
 Discussion.open(_:) | func open(_ id: UUID)
@@ -437,6 +439,7 @@ Discussion.stoppingJobsForDeletion | @Published var stoppingJobsForDeletion: Boo
 Discussion.stoppingRooms | @Published var stoppingRooms: Set<UUID> { get set }
 Discussion.toggleActivity() | func toggleActivity()
 Discussion.unreadFile | static var unreadFile: URL?
+Discussion.updateInstalling | var updateInstalling: () -> Bool
 Discussion.useWorkFolder(_:path:name:) | func useWorkFolder(_ key: String, path: String, name: String)
 Discussion.userWrote(_:since:) | func userWrote(_ room: UUID, since: Date) -> Bool
 Discussion.viewingAssistant | @Published var viewingAssistant: Bool { get set }
@@ -636,8 +639,9 @@ ProjectActivity.+(_:_:) | static func + (a: ProjectActivity, b: ProjectActivity)
 ProjectActivity.agents | var agents: Int
 ProjectActivity.all(in:) | static func all(in chats: Discussion) -> [String : ProjectActivity]
 ProjectActivity.folders | var folders: Int
-ProjectActivity.init(agents:waiting:folders:wakes:results:) | init(agents: Int = 0, waiting: Int = 0, folders: Int = 0, wakes: Int = 0, results: Int = 0)
+ProjectActivity.init(agents:waiting:folders:wakes:results:merges:) | init(agents: Int = 0, waiting: Int = 0, folders: Int = 0, wakes: Int = 0, results: Int = 0, merges: Int = 0)
 ProjectActivity.isEmpty | var isEmpty: Bool { get }
+ProjectActivity.merges | var merges: Int
 ProjectActivity.results | var results: Int
 ProjectActivity.summary | var summary: String { get }
 ProjectActivity.total | var total: Int { get }

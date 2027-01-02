@@ -41,20 +41,30 @@ final class CopyAutoMerge {
 
     // MARK: Triggers
 
-    // A copy order ended: each run that finished its work in a copy nobody decided on yet.
+    // A copy order ended. Orders in the merge plan (MergePlan) wait for the rest of their batch; any other copy goes in line
+    // as it ends, as before.
     func orderEnded(_ store: OrderStore, _ id: Int) {
-        guard enabled, let host, let rooms, let order = store.book.order(id), order.state.ended,
-              let project = rooms.project(coordinator: order.coordinator) else { return }
+        guard enabled, let order = store.book.order(id), order.state.ended else { return }
+        if MergePlan.batched(store.book.order(MergePlan.root(id, store.book)) ?? order) { return advance(store, ending: id) }
+        let found = jobs(store, id)
+        if !found.waits { found.jobs.forEach(start) }
+    }
+
+    // Each run of an ended order that finished its work in a copy nobody decided on yet; `waits`: an order still to run in
+    // that copy goes on there first (also one continuing this one), and its own end tries again.
+    private func jobs(_ store: OrderStore, _ id: Int) -> (jobs: [Job], waits: Bool) {
+        guard let host, let rooms, let order = store.book.order(id), order.state.ended,
+              let project = rooms.project(coordinator: order.coordinator) else { return ([], false) }
         // The order that went on in another's copy failed or was stopped: that copy goes in line as if it had ended alone,
         // with what the later one left in it.
-        if order.state != .done, let before = order.continues { return orderEnded(store, before) }
+        if order.state != .done, let before = order.continues { return jobs(store, before) }
+        var found: [Job] = [], waits = false
         for run in order.runs where run.state == .done && order.state == .done && run.rejection == nil && run.review == nil && run.held == nil {
             guard let root = run.root, let branch = run.branch, !working(root),
                   let tree = run.seat.flatMap({ seat in host.conversations.first { $0.id == seat } })?.seatOf?.tree,
                   tree.path == root, tree.branch == branch else { continue }
             let same = store.book.orders.flatMap(\.runs).filter { $0.root == root }
-            // An order still to run in this copy goes on there first (also one continuing this one); its own end tries again.
-            if store.book.orders.contains(where: { o in !o.state.ended && (o.runs.contains { $0.root == root } || o.place == .of(id) || o.continues == id || o.place == .own && o.room == order.room) }) { continue }
+            if store.book.orders.contains(where: { o in !o.state.ended && (o.runs.contains { $0.root == root } || o.place == .of(id) || o.continues == id || o.place == .own && o.room == order.room) }) { waits = true; continue }
             let source = Source.order(coordinator: order.coordinator, id: id, run: run.id)
             if same.contains(where: { $0.review == .requested }) {
                 hold(source, L("수정 요청한 사본이라 자동으로 합치지 않았어요.", "Changes were requested on this copy, so it was not merged automatically.")); continue
@@ -62,8 +72,169 @@ final class CopyAutoMerge {
             guard host.conversation(order.coordinator).workspace?.isFullAuto == true else {
                 hold(source, Self.notFullAuto); continue
             }
-            start(Job(source: source, project: project, tree: tree, owned: [], retried: same.contains { $0.sentBack == true }))
+            found.append(Job(source: source, project: project, tree: tree, owned: [], retried: same.contains { $0.sentBack == true }))
         }
+        return (found, waits)
+    }
+
+    // MARK: Batches (MergePlan)
+
+    private var plans: [String: MergePlanStore] = [:]
+    private var batchOf: [String: (project: String, batch: Int)] = [:]   // a one-copy batch's job, by copy path
+    private var watched: Set<String> = []
+    static var watchGap: TimeInterval = 60
+    static var clock: () -> Date = Date.init   // a test moves it
+
+    // The project's plan, read once per launch: a test that was running then was cut.
+    func plan(_ store: OrderStore) -> MergePlanStore {
+        if let plan = plans[store.project] { return plan }
+        let plan = MergePlanStore(folder: store.folder)
+        plan.update { $0.restarted(now: Self.clock()) }
+        plans[store.project] = plan
+        return plan
+    }
+
+    // The plan again with the orders as they are; each chain whose last order ended is ready (or leaves, with nothing to
+    // merge); a batch whose chains all are closes. One copy: merged as before (start). Several: startBatch.
+    private func advance(_ store: OrderStore, ending: Int? = nil) {
+        guard enabled else { return }
+        let plans = plan(store), now = Self.clock(), book = store.book
+        plans.update { $0.sync(book, now: now, ending: ending) }
+        // Not in an open batch (its batch is closed already): in line alone, as before.
+        if let ending, plans.plan.open(MergePlan.root(ending, book)) == nil {
+            let found = jobs(store, ending)
+            if !found.waits { found.jobs.forEach(start) }
+        }
+        var found: [Int: [Job]] = [:]
+        for batch in plans.plan.batches where batch.state == .open {
+            for chain in batch.chains {
+                guard let first = chain.first, let last = chain.last, book.order(last)?.state.ended == true else { plans.update { $0.unready(chain.first ?? 0) }; continue }
+                let ended = jobs(store, last)
+                if ended.waits { plans.update { $0.unready(first) } }
+                else if ended.jobs.isEmpty { plans.update { $0.leave(first, now: now) } }
+                else { found[first] = ended.jobs; plans.update { $0.ready(first) } }
+            }
+        }
+        for batch in plans.plan.batches where plans.plan.closable(batch) {
+            let all = batch.chains.flatMap { found[$0[0]] ?? [] }
+            if all.count == 1 {
+                plans.update { $0.close(batch.id, branch: nil, now: now) }
+                batchOf[all[0].tree.path] = (store.project, batch.id)
+                start(all[0])
+            } else { startBatch(store, batch, all) }
+        }
+        watch(store)
+    }
+
+    // A batch waiting for a slow copy with others ready: checked again every watchGap, as its end moves with the time.
+    private func watch(_ store: OrderStore) {
+        let key = store.project
+        guard !watched.contains(key), plan(store).plan.batches.contains(where: { $0.state == .open && !$0.ready.isEmpty }) else { return }
+        watched.insert(key)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.watchGap) { [weak self] in self?.watched.remove(key); self?.advance(store) }
+    }
+
+    private static func nothingNew(_ name: String) -> String { L("\(name) 새로 합칠 것 없음 (이미 main에)", "\(name) had nothing new (already in main)") }
+
+    // Every copy of the batch in line at once, tested together in one temporary copy (batchSteps).
+    private func startBatch(_ store: OrderStore, _ batch: MergeBatch, _ jobs: [Job]) {
+        let token = DebateCancellation(), split = "batch\(batch.id)-" + UUID().uuidString.prefix(8).lowercased()
+        plan(store).update { $0.close(batch.id, branch: "sub/\(split)/1", now: Self.clock()) }
+        let shown = jobs.map { job -> MergeProgress? in tokens[job.tree.path] = token; return begin(job.source, job.project, job.tree) }
+        runBatch(store, batch.id, jobs, split: split, token: token, shown: shown)
+    }
+    private func runBatch(_ store: OrderStore, _ batch: Int, _ jobs: [Job], split: String, token: DebateCancellation, shown: [MergeProgress?]) {
+        if token.isCancelled { return jobs.forEach { end($0.tree.path) } }
+        if host?.updateInstalling() == true {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.installingWait) { [weak self] in self?.runBatch(store, batch, jobs, split: split, token: token, shown: shown) }
+            return
+        }
+        let paths = jobs.map(\.tree.path)
+        let report: (MergeProgress.Update) -> Void = { [weak self] update in
+            if case .test(let event) = update { shown.forEach { $0?.feed(event) }; return }
+            DispatchQueue.main.async { for path in paths { self?.rooms?.report(path, update) } }
+        }
+        queue.async { [weak self] in
+            let run = token.isCancelled ? BatchRun() : Self.batchSteps(jobs, split: split, token: token, report: report)
+            DispatchQueue.main.async { self?.finishBatch(store, batch, jobs, run, token: token) }
+        }
+    }
+
+    // What a batch's test did, by job index: `members` merged into the temporary copy (their merge commit there, which
+    // Undo takes back alone once it is in main), `alone` conflicted with those before it and go in line by themselves after,
+    // `held` cannot go (their card's reason). `outcome`: the temporary copy's own steps.
+    struct BatchRun: Equatable {
+        var outcome = Outcome.nothing
+        var members: [Int: String] = [:], alone: [Int] = [], held: [Int: String] = [:]
+    }
+
+    // Off the main thread. A temporary copy from the latest main (`split`, n 1), each copy merged into it in order, then the
+    // same steps as one copy (steps: main again, the full test once, the failed tests' rerun, the merge into main onto the
+    // HEAD it tested). Anything but merged removes the temporary copy; merged, it goes with the tidy after the push.
+    static func batchSteps(_ jobs: [Job], split: String, token: DebateCancellation? = nil, report: ((MergeProgress.Update) -> Void)? = nil) -> BatchRun {
+        var run = BatchRun()
+        guard let project = jobs.first?.project else { return run }
+        report?(.phase(.checking))
+        if let why = SubWork.untestable(project) { for i in jobs.indices { run.held[i] = why }; return run }
+        var take: [Int] = []
+        for (i, job) in jobs.enumerated() {
+            do {
+                let review = try SubWork.review(project, job.tree)
+                if review.dirty { run.held[i] = L("사본에 커밋하지 않은 변경이 있어요.", "The copy has uncommitted changes.") }
+                else if !review.commits.isEmpty { take.append(i) }   // nothing new: already in main, the tidy records it
+            } catch { run.held[i] = error.localizedDescription }
+        }
+        if take.isEmpty { return run }
+        let temp: SubWork.Tree
+        do { temp = try SubWork.create(project, split: split, n: 1, allowDirty: true, token: token) }
+        catch { for i in take { run.held[i] = error.localizedDescription }; return run }
+        func git(_ args: [String]) throws -> String { try ProjectProcess.git(["-c", "core.quotePath=false"] + args, root: temp.path, token: token, timeout: 300) }
+        report?(.phase(.takingMain))
+        for i in take {
+            let branch = jobs[i].tree.branch
+            do {
+                _ = try git(["merge", "--no-ff", "--no-edit", "-m", "Merge \(branch) into \(temp.branch)", "refs/heads/" + branch])
+                run.members[i] = try git(["rev-parse", "HEAD"])
+            } catch {
+                let conflicts = (try? git(["diff", "--name-only", "--diff-filter=U"])) ?? ""
+                _ = try? git(["merge", "--abort"])
+                if conflicts.isEmpty { run.held[i] = error.localizedDescription } else { run.alone.append(i) }
+            }
+        }
+        if !run.members.isEmpty, let lead = run.members.keys.min() {
+            run.outcome = steps(Job(source: jobs[lead].source, project: project, tree: temp, owned: [], retried: true), token: token, report: report)
+        }
+        if case .merged = run.outcome {} else { _ = try? SubWork.discard(project, temp) }
+        return run
+    }
+
+    private func finishBatch(_ store: OrderStore, _ batch: Int, _ jobs: [Job], _ run: BatchRun, token: DebateCancellation) {
+        let landed: Bool = { if case .merged = run.outcome { return true }; return false }()
+        for (i, job) in jobs.enumerated() {
+            rooms?.report(job.tree.path, .phase(run.held[i] != nil || (run.members[i] != nil && !landed) ? .held : .done))
+            end(job.tree.path)
+        }
+        if token.isCancelled { return }   // the app is quitting: the cut test is no result (restarted marks the batch)
+        let plans = plan(store), now = Self.clock(), name = MergePlan.name(batch)
+        switch run.outcome {
+        case .merged(let sha):
+            for (i, member) in run.members { record(jobs[i].source, tree: jobs[i].tree, .autoMerged(member)) }
+            plans.update { $0.settle(batch, merged: true, now: now, L("\(name) main에 들어감 (\(sha.prefix(7)))", "\(name) landed in main (\(sha.prefix(7)))")) }
+        case .held(let why):
+            // Finding the one copy that broke it is step 4c: for now every copy tested keeps its card.
+            for i in run.members.keys { hold(jobs[i].source, L("함께 테스트한 묶음이 멈췄어요: ", "The batch it was tested in stopped: ") + why) }
+            plans.update { $0.settle(batch, merged: false, now: now, L("\(name) 실패 · 아무것도 들어가지 않음", "\(name) failed · nothing landed")) }
+        case .nothing, .sendBack:
+            let some = !run.alone.isEmpty || !run.held.isEmpty
+            plans.update { $0.settle(batch, merged: !some, now: now, some ? L("\(name) 실패 · 아무것도 들어가지 않음", "\(name) failed · nothing landed") : Self.nothingNew(name)) }
+        }
+        for (i, why) in run.held { hold(jobs[i].source, why) }
+        for i in run.alone {
+            if case .order(_, let id, _) = jobs[i].source { plans.update { $0.noteConflict(batch, $0.batch(batch)?.chains.first { $0.contains(id) } ?? [id], now: now) } }
+            start(jobs[i])   // its own steps take the new main in: conflicts go back to its AI as before
+        }
+        for (i, job) in jobs.enumerated() where !run.alone.contains(i) { tell(job.source) }
+        advance(store)
     }
 
     // A sub-room reported and its turn ended.
@@ -265,6 +436,15 @@ final class CopyAutoMerge {
         let shown = rooms?.mergeJobs[job.tree.path]
         end(job.tree.path)
         if token.isCancelled { return }   // the app is quitting: the cut test is no result
+        if let (project, batch) = batchOf.removeValue(forKey: job.tree.path), let plan = plans[project] {
+            let name = MergePlan.name(batch), now = Self.clock()
+            switch outcome {
+            case .merged(let sha): plan.update { $0.settle(batch, merged: true, now: now, L("\(name) main에 들어감 (\(sha.prefix(7)))", "\(name) landed in main (\(sha.prefix(7)))")) }
+            case .sendBack: plan.update { $0.settle(batch, merged: false, now: now, L("\(name) 충돌 · 같은 AI에게 돌려보냄", "\(name) conflicted · sent back to its AI")) }
+            case .nothing: plan.update { $0.settle(batch, merged: true, now: now, Self.nothingNew(name)) }
+            case .held: plan.update { $0.settle(batch, merged: false, now: now, L("\(name) 실패 · 아무것도 들어가지 않음", "\(name) failed · nothing landed")) }
+            }
+        }
         switch outcome {
         case .merged(let sha): record(job.source, tree: job.tree, .autoMerged(sha))
         case .held(let why): hold(job.source, why)

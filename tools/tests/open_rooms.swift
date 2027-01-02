@@ -550,7 +550,7 @@ func testCopyAutoMerge() {
     if case .merged(let sha) = CopyAutoMerge.steps(job) { expect(file("p.txt") && r.f.git(["rev-parse", "HEAD"]) == sha, "inside its part: merged") } else { expect(false, "inside its part: merged") }
 
     let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Auto")
-    func order(_ text: String) { var ask = OpenRooms.Ask(); ask.text = text; ask.place = .copy; try! r.rooms.order(ask, room: room, coordinator: r.f.room) }
+    func order(_ text: String, tier: OrderTier? = nil) { var ask = OpenRooms.Ask(tier: tier); ask.text = text; ask.place = .copy; try! r.rooms.order(ask, room: room, coordinator: r.f.room) }
 
     // Clean copy, passing test: merged into main, the coordinator told, the card keeps Undo.
     r.orders[1] = { _, _, context, root in commit("one.txt", "one\n", context, root) }
@@ -584,8 +584,11 @@ func testCopyAutoMerge() {
         return commit("c.txt", "copy\n", context, root)
     }
     r.orders[4] = { _, _, context, root in commit("c.txt", "resolved\n", context, root) }
-    order("Add c.txt and commit.")
+    order("Add c.txt and commit.", tier: .light)
     r.quiet(); r.wait(60) { merged(4) != nil && r.rooms.merging.isEmpty }
+    expect(OrderTierTable.current.enabled && r.book.order(4)?.tier == .light && run(4)?.tier == .light && run(4)?.model != nil
+           && run(4)?.model == run(3)?.model && run(4)?.effort == run(3)?.effort,
+           "the app's conflict fix keeps the fixed order's tier, model and effort: \(String(describing: run(3)?.tierLine)) → \(String(describing: run(4)?.tierLine))")
     expect(run(3)?.sentBack == true && r.book.order(4)?.byApp == true && r.book.order(4)?.place == .of(3) && run(4)?.account == run(3)?.account
            && r.posts(room).contains { $0.order == 4 && $0.kind == .order && $0.by == "AI Illuminati" }, "conflicts went back to the same AI: \(r.book.orders.map(\.id))")
     expect(merged(4) != nil && (try? String(contentsOfFile: main + "/c.txt", encoding: .utf8)) == "resolved\n", "merged after the fix")

@@ -291,6 +291,8 @@ final class OpenRooms: ObservableObject {
             let floor = OrderTier.floor(ask.kind == .review ? .review : order.kind, source: prior)
             order.floor = floor
             order.tier = max(floor, asked ?? OrderTier.suggested(order.kind))
+            // The app's conflict fix keeps the tier of the order it fixes (CopyAutoMerge.sendBack).
+            if byApp, let tier = ask.tier { order.floor = tier; order.tier = tier }
         }
         order.replyTo = ask.replyTo
         order.originRefs = ask.originRefs ?? host.conversation(coordinator).turns.first { $0.id == batch }?.orderOrigins

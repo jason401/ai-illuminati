@@ -16,6 +16,8 @@ final class ChatNotes: ObservableObject {
     @Published var showArchive = false
     @Published var writing = false     // the open note's text as an editor (else its lines, the AI's marked); no @State with these tools
     @Published var error: String?
+    @Published var askDelete: Int?     // the note the user is asked about deleting (the panel's confirmation)
+    @Published var askEmpty = false    // the archive's "empty it" confirmation
     @Published var title = "" { didSet { if title != oldValue, editing { scheduleSave() } } }
     @Published var text = "" { didSet { if text != oldValue, editing { scheduleSave() } } }
     private var editing = false        // title/text hold the open note (false while they are being filled in)
@@ -26,7 +28,7 @@ final class ChatNotes: ObservableObject {
         guard room != self.room else { return }
         flush()
         self.room = room
-        opened = nil; showArchive = false; error = nil
+        opened = nil; showArchive = false; error = nil; askDelete = nil; askEmpty = false
         reload()
     }
 
@@ -89,6 +91,16 @@ final class ChatNotes: ObservableObject {
             self.error = error.localizedDescription
             return nil
         }
+    }
+
+    // The user's permanent delete: the open note closes first (its typing must not save it back).
+    func delete(_ id: Int) {
+        if opened == id { pending?.cancel(); pending = nil; show(nil) }
+        apply { try $0.delete(id) }
+    }
+    func emptyArchive() {
+        if let id = opened, book?.note(id)?.status == .archived { pending?.cancel(); pending = nil; show(nil) }
+        apply { $0.emptyArchive() }
     }
 
     func create() {

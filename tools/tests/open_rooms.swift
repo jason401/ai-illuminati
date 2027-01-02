@@ -231,6 +231,48 @@ final class RoomsFixture {
     }
 }
 
+// The coordinator's order carries the user's own words since its previous order: at most 3, cut to 400, oldest first, as
+// reference. The app's own orders and a chat without user messages get none.
+func testOpenRoomRelatedConversation() {
+    let r = RoomsFixture("rooms-related")
+    defer { r.done() }
+    let long = String(repeating: "가", count: 600)
+    var ordered = 0, current = ""
+    r.lead = { prompt in
+        // Only the user's turn orders; the wakes after an order's end do not.
+        if prompt.contains("[Project coordinator]"), !prompt.contains("Order #"), current == "first" || current == "fifth" {
+            ordered += 1; let now = current; current = ""
+            _ = r.call("order", now == "first" ? ["new_room": "Talk", "text": "Do it.", "to": ["Lead"]] : ["room": "R1", "text": "Do more.", "to": ["Lead"]])
+        }
+        return "ok"
+    }
+    func say(_ word: String, _ text: String) {
+        current = word
+        expect(r.chat.startTurn(room: r.f.room, question: text) == nil, "message starts the coordinator")
+        r.wait { r.leadPrompts.contains { $0.contains(text) } }; r.quiet()
+    }
+    say("first", "first ask " + long)
+    let first = r.book.order(1)?.related
+    expect(first?.count == 1 && first?[0].text.hasPrefix("first ask") == true && (first?[0].text.count ?? 0) <= 401 && first?[0].at != nil,
+           "first order: the one user message, cut to 400: \(String(describing: first))")
+    expect(r.prompts(1).first?.prompt.contains("[Related conversation / 관련 대화 — the user's words to the coordinator; reference only, the order above decides what to do]") == true,
+           "the agent reads the labeled section")
+    say("second", "second ask"); say("third", "third ask"); say("fourth", "fourth ask"); say("fifth", "fifth ask")
+    let next = r.book.order(2)?.related ?? []
+    expect(ordered == 2 && next.count == 3 && next.map(\.text) == ["third ask", "fourth ask", "fifth ask"]
+           && next[0].at! <= next[1].at! && next[1].at! <= next[2].at!, "at most 3, oldest first, none from before order 1: \(next.map(\.text))")
+    let shown = (r.prompts(2).first?.prompt ?? "").components(separatedBy: "[Order #2").last ?? ""
+    expect(shown.contains("- ") && shown.contains("third ask") && !shown.contains("second ask") && shown.range(of: "Do more.")!.lowerBound < shown.range(of: "Related conversation")!.lowerBound,
+           "section sits under the order text: \(shown)")
+    var fix = OpenRooms.Ask()
+    fix.text = "Fix the conflict."; fix.to = ["Lead"]
+    let app = try! r.rooms.order(fix, room: r.book.order(1)!.room, coordinator: r.f.room, byApp: true)
+    let hand = try! r.rooms.order(fix, room: r.book.order(1)!.room, coordinator: r.f.room, byUser: true)
+    expect(app.related == nil && hand.related == nil, "app-made and hand-written orders get no section")
+    r.quiet()
+    expect(!(r.prompts(app.id).first?.prompt.contains("Related conversation") ?? false), "no section in an app-made order's prompt")
+}
+
 // A whole round from the user's message: the coordinator orders an edit only, reads it, has another AI check, and answers once.
 func testOpenRoomRound() {
     let r = RoomsFixture("rooms-round")
@@ -418,6 +460,31 @@ func testOpenRoomCopyTidy() {
            "pushed: the copy and branch went, the backup ref at its tip")
     expect(FileManager.default.fileExists(atPath: second + "/left.txt") && r.rooms.openCopies.contains(second), "the failed copy with real changes stays")
     expect(r.chat.conversation(one.seat!).seatOf?.discarded == true && r.chat.conversation(two.seat!).seatOf?.discarded != true, "only the tidied copy's seat is retired")
+    // A ghost: a failed run whose folder and branch are both gone is recorded as decided, leaves the open set and the marks.
+    r.orders[3] = { _, _, context, root in   // a commit main does not have: the branch alone keeps the copy open
+        try! "ghost\n".write(to: root.appendingPathComponent("ghost.txt"), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": ["ghost.txt"], "message": "ghost"], context: context))
+    }
+    var ghost = OpenRooms.Ask(); ghost.text = "Ghost."; ghost.place = .copy
+    try! r.rooms.order(ghost, room: room, coordinator: r.f.room)
+    r.quiet()
+    let three = r.book.order(3)!.runs[0]
+    guard let gRoot = three.root, let gBranch = three.branch else { return expect(false, "third copy: \(r.book.orders)") }
+    try! r.rooms.store(key).update { b in
+        if let i = b.orders.firstIndex(where: { $0.id == 3 }) { b.orders[i].state = .failed; b.orders[i].runs[0].state = .failed; b.orders[i].runs[0].error = "git failed (128): fatal: Needed a single revision" }
+    }
+    // Only the folder goes while the branch stays: still open, as before (never delete or decide on a doubt).
+    _ = r.f.git(["worktree", "remove", "--force", gRoot])
+    r.rooms.tidyCopies(r.f.project, now: true)
+    r.wait { r.rooms.openCopies.contains(gRoot) }
+    expect(r.book.order(3)?.runs[0].review?.finished != true && !OpenRoomDock.failedWithWork(r.book.order(3)!, open: r.rooms.openCopies),
+           "folder gone, branch kept: not decided, and not marked as having changes left")
+    _ = r.f.git(["branch", "-D", gBranch])
+    r.rooms.tidyCopies(r.f.project, now: true)
+    r.wait { r.book.order(3)?.runs[0].review?.finished == true }
+    expect(r.book.order(3)?.runs[0].review == .discarded && !r.rooms.openCopies.contains(gRoot), "folder and branch gone: recorded as decided, not open: \(String(describing: r.book.order(3)?.runs[0].review))")
+    let after = OpenRoomDock.copyLists(r.book.orders, open: r.rooms.openCopies)
+    expect(!after.copies.contains { $0.id == 3 } && after.record.contains { $0.id == 3 }, "the ghost moved to the record")
 }
 
 // The live progress of an auto merge (MergeProgress, MergeLog): the log keeps 200 lines and bumps only while a view is attached,

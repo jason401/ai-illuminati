@@ -136,6 +136,14 @@ public enum SubWork {
         (try? state(binding, tree, against: "HEAD", nil)) ?? .open
     }
 
+    // A copy with neither its folder nor its branch left: nothing is there to keep or delete. A Git error is never "gone".
+    public static func isGone(_ binding: ProjectBinding, _ tree: Tree) -> Bool {
+        guard !FileManager.default.fileExists(atPath: standardized(tree.path)), !tree.branch.isEmpty,
+              let head = try? reply(["rev-parse", "-q", "--verify", "HEAD^{commit}"], binding.root, nil), head.status == 0,
+              let branch = try? reply(["rev-parse", "-q", "--verify", "refs/heads/" + tree.branch + "^{commit}"], binding.root, nil) else { return false }
+        return branch.status == 1
+    }
+
     private static func state(_ binding: ProjectBinding, _ tree: Tree, against target: String, _ token: DebateCancellation?) throws -> CopyState {
         let root = binding.root, path = standardized(tree.path)
         let main = try git(["rev-parse", "--verify", target + "^{commit}"], root, token)

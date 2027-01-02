@@ -574,7 +574,7 @@ extension MacControl {
     // Steps one after another through the same checks and cards as alone; the first failure stops the rest.
     @MainActor static func run(_ arguments: [String: Any], scope: UUID?) async -> [String: Any] {
         guard let session = scope.flatMap(session), !session.stopped else { return failure(L("이 답의 맥 조작이 끝났어요.", "Mac control for this answer has ended.")) }
-        guard allowed("mac_run", session.account) else { return failure(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings).")) }
+        guard allowed("mac_run", session.account) else { return failure(L("이 기능은 모든 AI에 꺼져 있어요(설정의 AI가 쓸 수 있는 기능).", "This feature is turned off for all AIs (Settings: What AIs can use).")) }
         let steps: [(tool: String, arguments: [String: Any])]
         do { steps = try runSteps(arguments["steps"]) } catch { return failure((error as? HandError)?.message ?? "steps") }
         let started = Date()
@@ -591,7 +591,7 @@ extension MacControl {
                 failed = true; break
             }
             guard allowed(step.tool, session.account) else {
-                lines.append("\(index + 1). \(step.tool): " + L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "this AI has this feature off (AI Settings).") + left)
+                lines.append("\(index + 1). \(step.tool): " + L("이 기능은 모든 AI에 꺼져 있어요(설정의 AI가 쓸 수 있는 기능).", "this feature is turned off for all AIs (Settings: What AIs can use).") + left)
                 failed = true; break
             }
             let begun = Date()

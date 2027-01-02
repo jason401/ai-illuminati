@@ -415,6 +415,7 @@ import AIWorkspace
         if CommandLine.arguments.contains("--fullscreen") { return try fullScreen(chat: chat, model: model, output: output) }
         if CommandLine.arguments.contains("--right-panel") { return try rightPanel(chat: chat, model: model, output: output) }
         if CommandLine.arguments.contains("--file-links") { return try fileLinks(chat: chat, model: model, output: output) }
+        if CommandLine.arguments.contains("--right-tabs") { return try rightTabs(chat: chat, model: model, output: output) }
         for appearance in [NSAppearance.Name.darkAqua, .aqua] {
             let host = NSHostingController(rootView: ChatView(discussion: chat, model: model).environment(\.colorScheme, appearance == .darkAqua ? .dark : .light))
             host.sizingOptions = []
@@ -1048,6 +1049,51 @@ import AIWorkspace
         window.orderOut(nil); window.contentView = nil
         try phoneFileSheet(chat, room: room, roadmap: roadmap, output: output)
         print("PASS: file links open as right-panel tabs (Markdown, PDF, picture, CSV), the Files list, the rail and the phone sheet")
+    }
+
+    // The panel's tab strip (render_chat.sh --right-tabs), cut to the panel's top: one file tab alone, a file, Notes and
+    // Files, and eight tabs, at the narrowest and a wide panel. Every tab keeps its x and short titles stay whole.
+    private static func rightTabs(chat: Discussion, model: AppModel, output: URL) throws {
+        setvbuf(stdout, nil, _IONBF, 0)
+        NSApp.setActivationPolicy(.accessory)
+        var room = chat.current
+        room.title = L("스티키 노트 계획", "Sticky notes plan")
+        chat.conversations = [room]; chat.currentID = room.id
+        let files = ChatFolders.folder(room.id)
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        let names = ["sticky-notes-plan.md", "coordinator-steer-research.md", "iphone-coordinator-clean-room.png",
+                     "model-tiers-implementation-notes.md", "file-link-impl-05-files.png"]
+        let paths = try names.map { name -> String in
+            let url = files.appendingPathComponent(name)
+            try "# \(name)\n".write(to: url, atomically: true, encoding: .utf8)
+            return url.path
+        }
+        ChatNotes.shared.open(room.id); ChatNotes.shared.text = "- sticky notes"
+        SidebarPin.shared.pinned = false
+        let window = chatWindow(chat, model, .darkAqua)
+        let cases: [(String, [String], Bool)] = [("1-one", [paths[0]], false), ("2-three", [paths[0]], true), ("3-many", paths, true)]
+        for panel: CGFloat in [340, 620] {
+            for (name, open, more) in cases {
+                for tab in RightPanel.tabs(chat) { chat.closeTab(tab) }
+                for path in open.prefix(1) { FileTabs.open(path, in: chat) }
+                if more { chat.openTab(.notes); chat.openTab(.files) }
+                for path in open.dropFirst() { FileTabs.open(path, in: chat) }
+                PanelWidth.shared.drag(to: panel, widest: 760)
+                window.setContentSize(NSSize(width: ChatViewSize.chatMin + 1 + panel + 1, height: 480))
+                settle(window, 0.8)
+                precondition(RightPanel.shown(chat), "\(name): the panel is open")
+                let root = window.contentView!.superview!
+                let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds)!
+                root.cacheDisplay(in: root.bounds, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsWide) / root.bounds.width
+                let cut = CGRect(x: (root.bounds.width - panel - 1) * scale, y: 0, width: (panel + 1) * scale, height: 150 * scale)
+                let image = NSBitmapImageRep(cgImage: bitmap.cgImage!.cropping(to: cut)!)
+                let file = "right-tabs-fix-\(ProcessInfo.processInfo.environment["RIGHT_TABS_STAGE"] ?? "after")-\(Int(panel))-\(name).png"
+                try image.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(file))
+                print(file, RightPanel.tabs(chat).map(\.title))
+            }
+        }
+        window.orderOut(nil); window.contentView = nil
     }
 
     // The phone page's file sheet over the chat list, in dark mode, with the Mac's answer for the roadmap's id.

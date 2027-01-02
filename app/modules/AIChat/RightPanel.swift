@@ -205,18 +205,26 @@ struct PanelTabStrip: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 2) { ForEach(tabs, id: \.self, content: tab) }.padding(.horizontal, 8)
+            // The tabs take the width up to "+" first (a flexible scroll view beside the drag area got half of it and cut
+            // the last tab, its x too); only when even their narrowest does not fit do they scroll.
+            ViewThatFits(in: .horizontal) {
+                row
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) { row }
+                        .onAppear { proxy.scrollTo(front) }
+                        .onChange(of: front) { proxy.scrollTo($0) }
                 }
-                .onAppear { proxy.scrollTo(front) }
-                .onChange(of: front) { proxy.scrollTo($0) }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
             WindowDragRegion().frame(minWidth: 8, maxWidth: .infinity, maxHeight: .infinity)
             PanelAddMenu(discussion: discussion).padding(.trailing, 8)
         }
         .frame(height: 36)
+    }
+
+    private var row: some View {
+        PanelTabRow { ForEach(tabs, id: \.self, content: tab) }.padding(.horizontal, 8)
     }
 
     private func tab(_ tab: PanelTab) -> some View {
@@ -241,6 +249,45 @@ struct PanelTabStrip: View {
         .padding(.horizontal, 6)
         .overlay(alignment: .bottom) { if selected { Color.accentColor.frame(height: 2) } }
         .id(tab)
+    }
+}
+
+// The tabs side by side at their own width while they fit; short of room the longest shrink to one width (their titles cut
+// in the middle), never below `floor` or a shorter tab's own width, so "Files" stays whole. Its ideal width (what a
+// scroll view and ViewThatFits ask) is that narrowest, so the strip scrolls only when even that does not fit.
+struct PanelTabRow: Layout {
+    static let floor: CGFloat = 120
+    static let spacing: CGFloat = 2
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let widths = Self.widths(sizes.map(\.width), room: proposal.width)
+        return CGSize(width: widths.reduce(0, +) + Self.spacing * CGFloat(max(widths.count - 1, 0)), height: sizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let widths = Self.widths(subviews.map { $0.sizeThatFits(.unspecified).width }, room: bounds.width)
+        var x = bounds.minX
+        for (view, width) in zip(subviews, widths) {
+            view.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + Self.spacing
+        }
+    }
+
+    // Each tab's width in `room` (nil: as narrow as allowed): its own when all fit, else the widest cut to the one width
+    // that fills the room, at least `floor`.
+    static func widths(_ own: [CGFloat], room: CGFloat?) -> [CGFloat] {
+        let room = (room ?? 0) - spacing * CGFloat(max(own.count - 1, 0))
+        if own.reduce(0, +) <= room { return own }
+        let narrowest = own.map { min($0, floor) }
+        if narrowest.reduce(0, +) >= room { return narrowest }
+        var rest = room, left = CGFloat(own.count)
+        for width in own.sorted() {
+            let share = (rest / left).rounded(.down)
+            if width > share { return own.map { min($0, share) } }
+            rest -= width; left -= 1
+        }
+        return own
     }
 }
 

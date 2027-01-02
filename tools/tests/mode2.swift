@@ -148,6 +148,7 @@ do {
     expect(AccountStore.home == ProcessInfo.processInfo.environment["AI_ILLUMINATI_TEST_HOME"], "tests must use the folder the script names")
     expect(UserDefaults.app !== UserDefaults.standard, "tests must not use the app's real settings")
 
+    testFreshCoordinatorSkill()   // before any account data or Application Support files exist
     let before = (try? fm.subpathsOfDirectory(atPath: AccountStore.home))?.sorted() ?? []
     let preview = AppModel(persist: false)
     expect(preview.accounts.isEmpty, "a preview model starts without accounts")

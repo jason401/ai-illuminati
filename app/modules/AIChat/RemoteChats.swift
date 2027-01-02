@@ -688,7 +688,9 @@ public enum RemoteChats {
         }
         if let key = chat.coordinatorOf {
             let book = d.openRooms.store(coordinator: room)?.book ?? d.openRooms.books[key]
-            let rows = OrderDockRows.rows(coordinator: room, book: book, conversations: d.conversations)
+            let plan = MergePlanRows.current(d.openRooms, coordinator: room)
+            let rows = OrderDockRows.rows(coordinator: room, book: book, conversations: d.conversations, plan: plan)
+            result["mergePlan"] = MergePlanRows.remote(plan, jobs: OpenRoomDock.mergeJobs(d.openRooms.mergeJobs, coordinator: room))
             result["orders"] = (try? JSONEncoder().encode(rows)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [[String: Any]] ?? []
         }
         result["notes"] = notes(room)

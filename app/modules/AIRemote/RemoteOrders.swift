@@ -50,6 +50,10 @@ enum RemoteOrders {
     .osheet, .rsheet { display:flex; flex-direction:column; flex:1; min-height:0; overflow:hidden; }
     .osheet .ohead, .rsheet .rhead { flex:none; padding-bottom:8px; border-bottom:1px solid var(--line); }
     .osheet .ohead h3 { font-size:16px; }
+    .osheet .oplan { flex:none; padding:8px 4px; border-bottom:1px solid var(--line); font-size:13px; line-height:1.4; font-variant-numeric:tabular-nums; }
+    .osheet .oplan .ophead { font-weight:600; overflow-wrap:anywhere; word-break:keep-all; }
+    .osheet .oplan .opline { color:var(--dim); overflow-wrap:anywhere; word-break:keep-all; }
+    .osheet .oplan .opchange { margin-top:4px; padding:3px 8px; border-radius:8px; background:color-mix(in srgb, #f5c542 18%, transparent); color:#b8860b; font-size:12px; }
     .osheet .olist { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; overscroll-behavior-y:contain; padding-top:2px; }
     .osheet .orow { display:flex; align-items:flex-start; gap:8px; width:100%; padding:10px 4px; border:0; border-bottom:1px solid var(--line);
       background:none; text-align:left; }
@@ -94,7 +98,7 @@ enum RemoteOrders {
     static let script = #"""
     // Coordinator open orders and blank room sheet (RemoteOrders.swift).
     const ORDER_S = __ORDER_STRINGS__;
-    let ordersNow = [], ordersSig = '', roomOpen = null, roomSig = '', roomReq = 0;
+    let ordersNow = [], planNow = null, ordersSig = '', roomOpen = null, roomSig = '', roomReq = 0;
     function roomReset() { roomOpen = null; roomSig = ''; roomReq++; }
     function ordersSummary(rows) {
       const running = rows.filter(r => r.state === 'running').length;
@@ -110,6 +114,13 @@ enum RemoteOrders {
     function orderDetail(r) {
       if (r.state === 'waiting') return (r.room ? r.room + ' ' : '') + (r.title || '');
       return [r.who || '', r.tool || '', r.minutes != null ? ORDER_S.minutes.replace('{m}', r.minutes) : ''].filter(Boolean).join(' · ');
+    }
+    // The merge plan (Mac: MergePlanRows.remote): one text line per batch and the newest plan change, already in the user's language.
+    function planHtml(plan) {
+      if (!plan || !Array.isArray(plan.lines) || !plan.lines.length) return '';
+      return '<div class="oplan"><div class="ophead">' + esc(plan.header || '') + '</div>' +
+        plan.lines.map(l => '<div class="opline">' + esc(l) + '</div>').join('') +
+        (plan.change ? '<div class="opchange">' + esc(plan.change) + '</div>' : '') + '</div>';
     }
     function orderPrompt(text) {
       const flat = String(text || '').replace(/\s+/g, ' ').trim();
@@ -140,16 +151,16 @@ enum RemoteOrders {
         bar.onclick = ordersSheet; ($('goalBar') || $('queueBar')).before(bar);
       }
       if (!data) {
-        ordersNow = []; ordersSig = ''; bar.className = 'hidden';
+        ordersNow = []; planNow = null; ordersSig = ''; bar.className = 'hidden';
         if (sheetOpen && $('sheetBody').querySelector('.osheet, .rsheet')) sheetShow(false);
         else roomReset();
         return;
       }
       const rows = Array.isArray(data.orders) ? data.orders : [];
       const mine = sheetOpen && !!$('sheetBody').querySelector('.osheet');
-      ordersNow = rows;
+      ordersNow = rows; planNow = data.mergePlan || null;
       if (!rows.length) { bar.className = 'hidden'; ordersSig = ''; if (mine) sheetShow(false); return; }
-      const sig = stable(rows);
+      const sig = stable([rows, planNow]);
       if (sig === ordersSig) return;
       ordersSig = sig;
       const running = rows.filter(r => r.state === 'running').length;
@@ -165,7 +176,7 @@ enum RemoteOrders {
       const again = sheetOpen && !!list, top = list ? list.scrollTop : 0;
       roomReset();
       sheetItem = null; sheetMenu = null; opinion = null;
-      $('sheetBody').innerHTML = '<div class="osheet"><div class="ohead"><h3>' + esc(ordersSummary(ordersNow)) + '</h3></div>' +
+      $('sheetBody').innerHTML = '<div class="osheet"><div class="ohead"><h3>' + esc(ordersSummary(ordersNow)) + '</h3></div>' + planHtml(planNow) +
         '<div class="olist">' + ordersNow.map(orderRowHtml).join('') + '</div></div>';
       const next = $('sheetBody').querySelector('.osheet .olist');
       if (next) next.scrollTop = again ? top : 0;

@@ -45,6 +45,11 @@ How to work:
 - [C16] The user wants the result, not the steps. Do not ask what you can decide, do not report each step and never ask the user to
   run, commit or push. Tell the user once, when the goal is reached or only the user can go on.
 - [C17] Something went wrong because of your order: mistake_note, one line, then put it right.
+- [C18] Serial work: when order B depends on order A, give B `after` A. B continues in A's copy, so the full test runs once at the end of the chain, not after each step.
+- [C19] Parallel batching: you only choose parallel or serial (`after`). The app puts parallel orders into batches (up to 4) and runs the full test once per batch in a temp copy.
+  If A is already in a closed or testing batch, a serial follow-up waits for the merge and starts in a fresh copy; mark it `urgent` only if it must start on the temp copy.
+- [C20] Parallel orders need strict boundaries: list the exact file names each may edit (new files too), forbid edits outside that list, and forbid changing shared interfaces
+  (`public` names, signatures, save formats). Dispatch an interface change alone first, then the parallel orders.
 
 ## Lessons
 - [L1] Leave `to` and `model` empty; tier sets how hard the work is, usage picks who works. Tiers: T1 set commands and plain push, T2 default,

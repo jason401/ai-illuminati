@@ -162,6 +162,10 @@ CoordinatorTurnEnd.none | case none
 CoordinatorTurnEnd.stopped(byUser:) | case stopped(byUser: Bool)
 CoordinatorTurnEnd.text(_:) | case text(String)
 CoordinatorTurnEnd.usageLimit | case usageLimit
+CopyTestEvent | enum CopyTestEvent
+CopyTestEvent.current(_:) | case current(String)
+CopyTestEvent.line(_:) | case line(String)
+CopyTestEvent.stage(n:total:name:) | case stage(n: Int, total: Int, name: String)
 DiffFile | struct DiffFile
 DiffFile.Status | enum Status
 DiffFile.Status.added | case added
@@ -740,6 +744,16 @@ RunMode.auto | case auto
 RunMode.checkEach | case checkEach
 RunMode.init(rawValue:) | init?(rawValue: String)
 RunMode.stopOnIssue | case stopOnIssue
+RunTimings | enum RunTimings
+RunTimings.Estimate | struct Estimate
+RunTimings.Estimate.Stage | struct Stage
+RunTimings.Estimate.Stage.name | var name: String
+RunTimings.Estimate.Stage.seconds | var seconds: Double
+RunTimings.Estimate.p50 | var p50: Double
+RunTimings.Estimate.p90 | var p90: Double
+RunTimings.Estimate.samples | var samples: Int
+RunTimings.Estimate.stages | var stages: [RunTimings.Estimate.Stage]
+RunTimings.estimate(root:command:stages:) | static func estimate(root: String, command: String, stages count: Int? = nil) -> RunTimings.Estimate?
 Scope | enum Scope
 Scope.matches(_:_:) | static func matches(_ path: String, _ patterns: [String]) -> Bool
 Scope.overlaps(_:_:) | static func overlaps(_ a: [String], _ b: [String]) -> Bool
@@ -921,7 +935,7 @@ SubWork.review(_:_:) | static func review(_ binding: ProjectBinding, _ tree: Sub
 SubWork.state(_:_:) | static func state(_ binding: ProjectBinding, _ tree: SubWork.Tree) -> SubWork.CopyState
 SubWork.strays(_:known:olderThan:) | static func strays(_ binding: ProjectBinding, known: Set<String>, olderThan: TimeInterval = 3600) -> [SubWork.Tree]
 SubWork.takeMain(_:_:keep:token:) | static func takeMain(_ binding: ProjectBinding, _ tree: SubWork.Tree, keep: Bool = true, token: DebateCancellation? = nil) throws -> (main: String, conflicts: [String])
-SubWork.test(_:_:token:timeout:) | static func test(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil, timeout: TimeInterval = 2700) -> SubWork.CopyTest
+SubWork.test(_:_:token:timeout:events:) | static func test(_ binding: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation? = nil, timeout: TimeInterval = 2700, events: ((CopyTestEvent) -> Void)? = nil) -> SubWork.CopyTest
 SubWork.tidy(_:_:dirty:token:) | @discardableResult static func tidy(_ binding: ProjectBinding, _ tree: SubWork.Tree, dirty: Bool = true, token: DebateCancellation? = nil) throws -> String
 SubWork.untestable(_:) | static func untestable(_ binding: ProjectBinding) -> String?
 TaskLink | final class TaskLink

@@ -39,14 +39,37 @@ final class OpenRooms: ObservableObject {
     private var tidied: [String: Date] = [:], tidying: Set<String> = []
     private var pushes: NSObjectProtocol?
     // Copies the app is checking, testing or merging now, or has in line for it (CopyAutoMerge), by copy path: their cards
-    // wait, their orders' news too, and each holds the update back (activities). `coordinator`: the order's, nil for a
-    // sub-room part or a copy the order store does not know.
-    struct MergeJob: Equatable { var project: String, coordinator: UUID? }
-    @Published private(set) var mergeJobs: [String: MergeJob] = [:] { didSet { changed() } }
+    // wait, their orders' news too, and each holds the update back (activities). Only a job coming or going changes `Shown`
+    // (the sidebar); its phase, stage and log are in the MergeProgress itself, which the sidebar never reads.
+    @Published private(set) var mergeJobs: [String: MergeProgress] = [:] { didSet { changed() } }
     var merging: Set<String> { Set(mergeJobs.keys) }
     var mergeCount: Int { mergeJobs.count }
-    func begin(_ path: String, project: String, coordinator: UUID?) { mergeJobs[path] = MergeJob(project: project, coordinator: coordinator) }
-    func end(_ path: String) { mergeJobs[path] = nil }
+    // `queued`: waits its turn behind the others; else it starts in that phase (the inbox's Merge has no line).
+    @discardableResult
+    func begin(_ path: String, project: String, source: CopyAutoMerge.Source, root: String, phase: MergeProgress.Phase? = nil) -> MergeProgress {
+        let job = MergeProgress(path: path, project: project, source: source, phase: phase ?? .queued(position: 1),
+                                estimate: RunTimings.estimate(root: root, command: "test"))
+        mergeJobs[path] = job
+        if phase == nil { renumber() }
+        return job
+    }
+    // A job known only by its project and coordinator (no copy to read a test estimate for): in line like the others.
+    @discardableResult
+    func begin(_ path: String, project: String, coordinator: UUID?) -> MergeProgress {
+        let source: CopyAutoMerge.Source = coordinator.map { .order(coordinator: $0, id: 0, run: UUID()) } ?? .part(SubRoomLink(room: UUID(), split: "", n: 0))
+        return begin(path, project: project, source: source, root: "")
+    }
+    func end(_ path: String) { mergeJobs[path] = nil; renumber() }
+    // A phase or test event of a job, on the main thread; a job leaving the line moves the ones behind it up.
+    func report(_ path: String, _ update: MergeProgress.Update) {
+        guard let job = mergeJobs[path] else { return }
+        job.apply(update)
+        if case .phase = update { renumber() }
+    }
+    private func renumber() {
+        let line = mergeJobs.values.filter(\.isQueued).sorted { ($0.queuedAt, $0.path) < ($1.queuedAt, $1.path) }
+        for (i, job) in line.enumerated() { job.set(.queued(position: i + 1)) }
+    }
     private(set) lazy var merges = CopyAutoMerge(host: host, rooms: self)
 
     init(host: Discussion) {

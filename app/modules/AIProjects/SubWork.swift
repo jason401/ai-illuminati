@@ -499,7 +499,10 @@ public enum SubWork {
               let test = commands["test"] as? [String: Any], (test["executable"] as? String)?.hasPrefix("/") == true, test["args"] is [String] else { return why }
         return nil
     }
-    public static func test(_ binding: ProjectBinding, _ tree: Tree, token: DebateCancellation? = nil, timeout: TimeInterval = 2700) -> CopyTest {
+    // `events`: the test's output line by line while it runs (CopyTestEvent), from the output pipes' threads, one at a time and in
+    // order. Its time and stages are recorded under main's root, as project_run records them, for later estimates.
+    public static func test(_ binding: ProjectBinding, _ tree: Tree, token: DebateCancellation? = nil, timeout: TimeInterval = 2700,
+                            events: ((CopyTestEvent) -> Void)? = nil) -> CopyTest {
         let name = ".ai-illuminati.json"
         guard let mine = FileManager.default.contents(atPath: binding.root + "/" + name) else {
             return .none(L("프로젝트에 테스트 명령(.ai-illuminati.json의 test)이 없어요.", "The project has no test command (test in .ai-illuminati.json)."))
@@ -510,10 +513,20 @@ public enum SubWork {
         let prepared: ProjectCommands.Prepared
         do { prepared = try ProjectCommands.prepare("test", root: tree.path) }
         catch { return .none(L("프로젝트에 테스트 명령(.ai-illuminati.json의 test)이 없어요.", "The project has no test command (test in .ai-illuminati.json).")) }
+        let progress = RunProgress(command: "test") { _ in }, gate = NSLock()
+        let deadline = Date().addingTimeInterval(timeout)
         do {
-            let reply = try ProjectCommands.run(prepared, token: token, deadline: Date().addingTimeInterval(timeout), guarded: true)
+            let reply = try ProjectCommands.run(prepared, token: token, deadline: deadline, guarded: true, onLine: { raw in
+                gate.lock(); defer { gate.unlock() }   // both pipes call this: one line at a time, in the order it came
+                if let text = CopyTestEvent.clean(raw) { progress.line(text) }
+                if let events, let event = CopyTestEvent.parse(raw) { events(event) }
+            })
+            RunTimings.record(root: binding.root, command: "test", progress.finish(reply.status == 0 ? "ok" : "failed", exit: reply.status))
             return reply.status == 0 ? .passed : .failed(String(reply.output.suffix(1500)))
-        } catch { return .failed(error.localizedDescription) }
+        } catch {
+            RunTimings.record(root: binding.root, command: "test", progress.finish(RunProgress.outcome(timedOut: Date() >= deadline, stopped: token?.isCancelled == true), exit: nil))
+            return .failed(error.localizedDescription)
+        }
     }
 
     // Merges a tested copy into main: its branch tip still `tip` (what was tested; else it throws), only onto `main` (the

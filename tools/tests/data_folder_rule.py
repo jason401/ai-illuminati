@@ -64,11 +64,11 @@ assert [str(f) for f in swift_files('app/modules') if re.search(r'^import AIInte
 assert 'extension ExternalMCP: @retroactive ToolProvider' in Path('app/macos/ExternalMCPTools.swift').read_text(), 'the app makes the outside servers a provider'
 # AI Face is one of the outside servers (the user adds it), started after the bridge's socket; no link or socket of its own.
 assert s.find('ToolHub.shared.start()') < s.find('ExternalMCP.shared.start()') and 'FaceLink' not in s and not Path('app/modules/AIIntegrations/FaceLink.swift').exists()
-# The tool providers in their order (first(where:) picks by it): the app lists them, nine are AIChat's.
+# The tool providers in their order (first(where:) picks by it): the app lists them, ten are AIChat's.
 hub = Path('app/macos/ToolHub.swift').read_text()
 order = re.search(r'static var appProviders: \[ToolProvider\] \{ \[(.*?)\] \}', hub).group(1).replace(' ', '').split(',')
 assert order == ['GitLink.shared', 'PlanLink.shared', 'GoalLink.shared', 'PeerLink.shared', 'ConveneLink.shared', 'DelegateLink.shared', 'ChatLink.shared',
-                 'MemoryLink.shared', 'ProjectMakerLink.shared', 'TaskLink.shared', 'TodoAddLink.shared', 'CoordinatorLink.shared', 'OpenRoomTools.shared', 'StorageLink.shared', 'PictureLink.shared', 'ExternalMCP.shared', 'MendeleyTools.shared', 'SkillLink.shared', 'AskLink.shared', 'JobLink.shared', 'AssistantTools.shared', 'AssistantFiles.shared'], order
+                 'ChatNoteTools.shared', 'MemoryLink.shared', 'ProjectMakerLink.shared', 'TaskLink.shared', 'TodoAddLink.shared', 'CoordinatorLink.shared', 'OpenRoomTools.shared', 'StorageLink.shared', 'PictureLink.shared', 'ExternalMCP.shared', 'MendeleyTools.shared', 'SkillLink.shared', 'AskLink.shared', 'JobLink.shared', 'AssistantTools.shared', 'AssistantFiles.shared'], order
 # Settings stay in UserDefaults.app (the throwaway home's suite outside the app): no .standard writes in tools, no @AppStorage
 # without store:, and a test suite is a path in a temp folder, since a plain name leaves a plist in ~/Library/Preferences.
 grep = lambda pattern, *where: subprocess.run(['grep', '-rnE', '--include=*.swift', pattern, *where], capture_output=True, text=True).stdout.splitlines()

@@ -454,7 +454,7 @@ final class PhoneServer: ObservableObject {
     // GET /api/chats[?n.<list>=<rows>] (with the inbox's 🔴/🟡), GET /api/search?q=, GET /api/chat/<id>[?open=1],
     // GET /api/chat/<id>/room/<room>[?last=N] (a coordinator blank room, read-only), GET /api/image/<chat>/<picture>,
     // POST /api/chat/new {text, images, project?, mentions?, config?} → {id}, GET /api/chat/new[?project=&account=&model=&effort=]
-    // (its message box's @ and / lists and chips), POST /api/chat/<id>/send {text, images, mentions?}, POST /api/chat/<id>/notes {text},
+    // (its message box's @ and / lists and chips), POST /api/chat/<id>/send {text, images, mentions?}, POST /api/chat/<id>/notes {text} (the first note), GET /api/chat/<id>/notes[/<n>], POST /api/chat/<id>/notes/<n|new>[/undo] {text?, title?, status?, pinned?, undo?},
     // POST /api/chat/<id>/pictures {turn} (load again), POST /api/chat/<id>/configure {account|model|effort} ("" = Auto),
     // POST /api/approval/<id> {allow, scope?, always?, split?}, POST /api/inbox/<id>/<do> {text?} (an inbox item's button:
     // dismiss and restore for an AI's request, again, retry, resume, discard, a TODO's answer, delegate, accept, changes, cancel, done),
@@ -611,6 +611,21 @@ final class PhoneServer: ObservableObject {
             guard let room = UUID(uuidString: parts[2]), let text = request.json?["text"] as? String else { return .error(400, "bad request") }
             if let reason = RemoteChats.saveNotes(discussion, room: room, text: text) { return .error(409, reason) }
             return .json(["ok": true])
+        // The chat's sticky notes: the list, one note (text, AI lines, history), the user's change to one ("new" makes one) and undo.
+        case ("GET", "chat", 4) where parts[3] == "notes":
+            guard let room = UUID(uuidString: parts[2]), discussion.conversations.contains(where: { $0.id == room }) else { return .error(404, L("대화를 찾지 못했어요.", "Chat not found.")) }
+            return .json(["notes": RemoteChats.noteList(room)])
+        case ("GET", "chat", 5) where parts[3] == "notes":
+            guard let room = UUID(uuidString: parts[2]), let id = Int(parts[4]), let note = RemoteChats.note(discussion, room: room, id: id) else {
+                return .error(404, L("노트를 찾지 못했어요.", "Note not found."))
+            }
+            return .json(note)
+        case ("POST", "chat", 5) where parts[3] == "notes", ("POST", "chat", 6) where parts[3] == "notes" && parts[5] == "undo":
+            guard let room = UUID(uuidString: parts[2]), parts[4] == "new" || Int(parts[4]) != nil, let body = request.json else { return .error(400, "bad request") }
+            if parts.count == 6 && body["undo"] == nil { return .error(400, "bad request") }
+            let done = RemoteChats.changeNote(discussion, room: room, id: Int(parts[4]), body: body)
+            if let why = done.why { return .error(409, why) }
+            return .json(["ok": true, "id": done.id ?? 0])
         case ("GET", "project", 2):
             guard let info = RemoteChats.projectInfo(discussion, project: request.query["id"] ?? "") else {
                 return .error(404, L("프로젝트를 찾지 못했어요.", "Project not found."))

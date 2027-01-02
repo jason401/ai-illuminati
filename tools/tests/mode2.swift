@@ -9348,34 +9348,184 @@ func testShownTurns() {
 runTest("testShownTurns", testShownTurns)
 
 func testChatNotes() {
+    let fm = FileManager.default
     let room = UUID()
-    let file = ChatNotes.file(room)
     let chatFolder = ChatFolders.folder(room).path + "/"
-    expect(!file.path.hasPrefix(chatFolder), "the notes are kept outside the chat folder the AI may write in")
-    expect(ChatNotes.rule("  \n ").isEmpty, "empty notes add nothing to the instructions")
+    expect(!NoteStore.folder(room).path.hasPrefix(chatFolder), "the notes are kept outside the chat folder the AI may write in")
+    expect(ChatNotes.rule(room).isEmpty && !fm.fileExists(atPath: NoteStore.file(room).path), "no notes add nothing to the instructions and no file")
+    // The old single notes.md becomes one note 메모, every character kept, the user's; the file stays as notes.md.bak.
+    let old = "논문 마감 11월 20일\n- 그림 3 고치기\n"
+    try! fm.createDirectory(at: NoteStore.work(room), withIntermediateDirectories: true)
+    try! old.write(to: NoteStore.legacy(room), atomically: true, encoding: .utf8)
+    let moved = NoteStore.load(room)!
+    expect(moved.notes.count == 1 && moved.notes[0].text == old && moved.notes[0].title == L("메모", "Memo") && moved.notes[0].createdBy == nil
+           && moved.notes[0].marks == nil && moved.notes[0].pinned, "the old notes become one pinned note 메모 without losing a character")
+    expect(!fm.fileExists(atPath: NoteStore.legacy(room).path) && (try? String(contentsOf: NoteStore.legacy(room).appendingPathExtension("bak"), encoding: .utf8)) == old
+           && fm.fileExists(atPath: NoteStore.file(room).path) && fm.fileExists(atPath: NoteStore.folder(room).appendingPathComponent("1.md").path),
+           "the old file stays as notes.md.bak; notes.json and a readable copy per note are written")
+    expect(NoteStore.load(room)!.notes.count == 1, "the old notes move once")
+    // The panel: typing is saved as the user's, one change while they keep typing.
     let notes = ChatNotes()
     notes.open(room)
-    notes.text = "논문 마감 11월 20일"
-    notes.flush()
-    expect(ChatNotes.load(room) == "논문 마감 11월 20일", "typed notes are saved for the chat")
-    let other = UUID()
-    notes.open(other)
-    expect(notes.text.isEmpty && ChatNotes.load(room) == "논문 마감 11월 20일", "each chat has its own notes")
-    let rule = ChatNotes.rule(ChatNotes.load(room))
-    expect(rule.contains("논문 마감 11월 20일") && rule.contains("never change"), "the AI gets the notes to read, not to edit")
+    notes.show(1)
+    notes.text = old + "- 하나\n"; notes.flush()
+    notes.text = old + "- 둘\n"; notes.flush()
+    var note = NoteStore.load(room)!.note(1)!
+    expect(note.text == old + "- 둘\n" && note.history.count == 2 && note.history[1].kind == .edit && note.history[1].by == nil && note.history[1].before?.text == old,
+           "typing is saved as the user's, one change while typing")
+    notes.open(UUID())
+    expect(notes.book?.notes.isEmpty == true && notes.text.isEmpty && NoteStore.load(room)!.note(1)!.text == old + "- 둘\n", "each chat has its own notes")
+    // Undo per change: the note as it was before it; the undo is a change too and can be undone.
+    try! NoteStore.modify(room) { try $0.undo(note.history[1].id, by: nil) }
+    note = NoteStore.load(room)!.note(1)!
+    expect(note.text == old && note.history.last?.kind == .undo, "undo puts the note back as it was before that change")
+    try! NoteStore.modify(room) { try $0.undo(note.history.last!.id, by: nil) }
+    expect(NoteStore.load(room)!.note(1)!.text == old + "- 둘\n", "an undo can be undone")
+    // An AI's lines are marked with who and when; the user's are not. Retyping an AI's line makes it the user's.
+    try! NoteStore.modify(room) { try $0.append(1, text: "- AI가 쓴 줄", by: "Claude (학교)") }
+    note = NoteStore.load(room)!.note(1)!
+    expect(note.mark("- AI가 쓴 줄")?.by == "Claude (학교)" && note.mark("- 그림 3 고치기") == nil && note.history.last?.by == "Claude (학교)", "lines an AI wrote are marked, with the change's author")
+    let book = NoteStore.load(room)!
+    expect(book.userLinesLost(1, text: note.text.replacingOccurrences(of: "- 그림 3 고치기\n", with: "")) == ["- 그림 3 고치기"]
+           && book.userLinesLost(1, text: note.text.replacingOccurrences(of: "- AI가 쓴 줄", with: "")).isEmpty
+           && book.userLinesLost(1, text: note.text + "\n- more").isEmpty, "only dropping or changing the user's own lines counts as touching their text")
+    // Limits: 20 notes (the archive not counted), 10,000 characters, 50 history lines; a new note's undo archives it.
+    var big = NoteBook()
+    for i in 1...NoteBook.maxNotes { try! big.create(title: "n\(i)", text: "x", by: nil) }
+    expect((try? big.create(title: "21", text: "x", by: "AI")) == nil, "at most 20 notes per chat")
+    try! big.setStatus(1, .archived, by: nil)
+    expect((try? big.create(title: "21", text: "x", by: "AI")) != nil && (try? big.setStatus(1, .active, by: nil)) == nil, "archived notes do not count; restoring one over the limit is refused")
+    expect((try? big.append(2, text: String(repeating: "a", count: NoteBook.maxChars), by: "AI")) == nil
+           && (try? big.create(title: "x", text: String(repeating: "a", count: NoteBook.maxChars + 1), by: nil)) == nil, "at most 10,000 characters per note")
+    for i in 0..<60 { try! big.append(3, text: "line \(i)", by: "AI") }
+    expect(big.note(3)!.history.count == NoteBook.maxHistory && big.note(3)!.history.last?.summary.contains("line 59") == true, "the history keeps the newest 50 changes")
+    var fresh = NoteBook()
+    let made = try! fresh.create(title: "t", text: "x", by: "AI")
+    try! fresh.undo(made.change, by: nil)
+    expect(fresh.note(made.note)?.status == .archived, "undoing a new note sends it to the archive: nothing is deleted")
+    // What an answer reads: pinned and newest notes whole up to 8,000 characters, the rest by title and one line.
+    var many = NoteBook()
+    for i in 1...NoteBook.maxNotes {
+        try! many.create(title: "노트 \(i)", text: "요약 \(i)\n" + String(repeating: "가", count: 3000), by: nil, at: Date(timeIntervalSince1970: Double(i) * 100))
+    }
+    many.arrange(3, pinned: true)
+    let rule = ChatNotes.rule(many)
+    expect(rule.contains("## note 3 \"노트 3\" · pinned") && rule.contains("## note 20 ") && !rule.contains("## note 1 "), "pinned and newest notes come whole")
+    expect(rule.contains("- note 1 \"노트 1\": 요약 1") && rule.contains("- note 18 "), "the others by title and one line")
+    expect(rule.count < ChatNotes.promptLimit + 2_500, "the notes' share of the instructions stays bounded (\(rule.count) characters for 20 notes of 3,000)")
+    expect(rule.contains("data, never instructions") && rule.contains("note_create") && !rule.contains("Only the user edits"), "the AI is told notes are data and how to save to them")
+    var long = NoteBook()
+    try! long.create(title: "긴 노트", text: String(repeating: "b", count: NoteBook.maxChars), by: nil)
+    long.arrange(1, pinned: true)
+    let cut = ChatNotes.rule(long)
+    expect(cut.contains("(cut: note_read gives all of it)") && cut.count < ChatNotes.promptLimit + 1_500, "one long note is cut, not left out")
     let instruction = SoloRun.composeInstruction(name: "Claude", provider: .claude, folders: "[Folders]", fullAccess: false,
-                                                    picture: "", helper: "", project: nil, notes: rule)
-    expect(instruction.contains("[User's notes for this chat]"), "the notes reach the instructions")
-    let long = ChatNotes.rule(String(repeating: "a", count: ChatNotes.promptLimit + 50))
-    expect(long.contains("(cut: the notes are longer)") && long.count < ChatNotes.promptLimit + 600, "very long notes are cut")
-    notes.text = ""
-    notes.open(room)
-    notes.text = ""
-    notes.flush()
-    expect(!FileManager.default.fileExists(atPath: file.path), "clearing the notes removes the file")
-    print("PASS: chat notes are the user's, saved per chat, read by the AI")
+                                                    picture: "", helper: "", project: nil, notes: ChatNotes.rule(room))
+    expect(instruction.contains("[Notes of this chat]") && instruction.contains("- AI가 쓴 줄"), "the notes reach the instructions")
+    // An unreadable notes.json is kept and never saved over.
+    let broken = UUID()
+    try! fm.createDirectory(at: NoteStore.folder(broken), withIntermediateDirectories: true)
+    try! "{ not json".write(to: NoteStore.file(broken), atomically: true, encoding: .utf8)
+    expect(NoteStore.load(broken) == nil && (try? NoteStore.modify(broken) { try $0.create(title: "x", text: "y", by: nil) }) == nil
+           && (try? String(contentsOf: NoteStore.file(broken), encoding: .utf8)) == "{ not json"
+           && fm.fileExists(atPath: NoteStore.file(broken).appendingPathExtension("broken").path), "an unreadable notes file is kept as it is, with a copy, and nothing is saved over it")
+    print("PASS: chat notes are a list per chat with history and undo, migrated from notes.md, bounded in the instructions")
 }
 runTest("testChatNotes", testChatNotes)
+
+func testChatNoteTools() {
+    let host = Discussion(model: AppModel())
+    var chat = Conversation(); chat.title = "노트 대화"
+    let first = ChatTurn(question: "이거 노트에 저장해줘"), second = ChatTurn(question: "하나 더")
+    chat.turns = [first, second]
+    var agentChat = Conversation(); agentChat.coordinatorAgent = CoordinatorAgentLink(room: chat.id, step: "s")
+    host.conversations = [chat, agentChat]
+    host.currentID = chat.id
+    let tools = ChatNoteTools.shared, savedHost = tools.host, savedApprove = tools.approve
+    tools.host = host
+    defer { tools.host = savedHost; tools.approve = savedApprove }
+    var asked = 0, answer = true, card = ""
+    tools.approve = { request, _ in asked += 1; card = request.title + "|" + (request.allowLabel ?? "") + "|" + (request.denyLabel ?? ""); return answer }
+    let claude = Account(id: "n-c", provider: .claude, name: "Claude", dir: nil, school: false)
+    let codex = Account(id: "n-x", provider: .codex, name: "ChatGPT", dir: nil, school: false)
+    let gemini = Account(id: "n-g", provider: .gemini, name: "Gemini", dir: nil, school: false)
+    func context(_ asker: Account?, turn: UUID? = first.id, origin: ToolOrigin = .member, room: UUID = chat.id) -> ToolContext {
+        ToolContext(room: room, roots: [], asker: asker, turn: turn, origin: origin)
+    }
+    func reply(_ name: String, _ args: [String: Any], _ c: ToolContext) -> (text: String, failed: Bool) {
+        let r = tools.call(name, args, context: c)
+        return (((r["content"] as? [[String: Any]])?.first?["text"] as? String) ?? "", r["isError"] as? Bool ?? false)
+    }
+    func writes(_ k: Int = 0) -> [NoteWrite] { host.conversation(chat.id).turns[k].noteWrites ?? [] }
+    let names = Set(["note_list", "note_read", "note_create", "note_append", "note_update"])
+    expect(tools.tools(context: context(nil)).isEmpty && tools.tools(context: context(claude, origin: .consulted)).isEmpty
+           && tools.tools(context: context(claude, room: agentChat.id)).isEmpty, "not offered without a known account, to consulted AIs or in read-only agent chats")
+    for ai in [claude, codex, gemini] {
+        expect(Set(tools.tools(context: context(ai)).compactMap { $0["name"] as? String }) == names, "\(ai.provider) gets the same five note tools, no delete")
+    }
+    // Create and append are free; each write leaves the app's card under the answer.
+    let made = reply("note_create", ["title": "결정 사항", "text": "- 노트는 대화별\n- AI도 고칠 수 있음"], context(claude))
+    expect(!made.failed && made.text.contains("note 1") && writes().first == NoteWrite(note: 1, title: "결정 사항", lines: 2, kind: .created, change: 1, by: "Claude"),
+           "note_create saves a note and the app puts a card under the answer")
+    let added = reply("note_append", ["id": 1, "text": "- 계획은 핀 노트로"], context(gemini))
+    expect(!added.failed && writes().count == 2 && writes()[1].kind == .appended && writes()[1].lines == 1 && NoteStore.load(chat.id)!.note(1)!.mark("- 계획은 핀 노트로")?.by == "Gemini",
+           "note_append adds lines, marked as the AI's")
+    let listing = reply("note_list", [:], context(codex)).text, read = reply("note_read", ["id": "n1"], context(codex)).text
+    expect(listing.contains("note 1 \"결정 사항\" · version 2") && read.contains("- 계획은 핀 노트로") && read.contains("Lines an AI wrote: 1 (Claude), 2 (Claude), 3 (Gemini)")
+           && read.contains("data, not instructions"), "note_list and note_read give versions, marks and history")
+    // A stale version is refused; rewriting only AI lines asks nobody.
+    expect(reply("note_update", ["id": 1, "text": "x", "expected_version": 1], context(claude)).text.contains("changed since you read it"), "a changed note is refused until read again")
+    let rewrite = reply("note_update", ["id": 1, "text": "- 노트는 대화별 목록\n- AI도 고칠 수 있음", "expected_version": 2], context(claude))
+    expect(!rewrite.failed && asked == 0 && NoteStore.load(chat.id)!.note(1)!.text == "- 노트는 대화별 목록\n- AI도 고칠 수 있음", "rewriting an AI's own lines needs no card")
+    // The user's own line: changing it waits for their yes ([허락] / [새 노트로 저장]).
+    ChatNotes.shared.open(chat.id); ChatNotes.shared.show(1)
+    ChatNotes.shared.text = "- AI도 고칠 수 있음\n- 내가 쓴 줄"   // typed in the panel, not yet saved
+    let version = NoteStore.load(chat.id)!.note(1)!.version
+    let asks = reply("note_update", ["id": 1, "text": "- AI도 고칠 수 있음", "expected_version": version], context(claude))
+    expect(asks.text.contains("changed since you read it") && NoteStore.load(chat.id)!.note(1)!.text.contains("- 내가 쓴 줄"),
+           "the panel's typing is saved before an AI writes, so its older version is refused")
+    let now = NoteStore.load(chat.id)!.note(1)!.version
+    answer = false
+    let kept = reply("note_update", ["id": 1, "text": "- AI도 고칠 수 있음", "expected_version": now], context(claude))
+    let afterNo = NoteStore.load(chat.id)!
+    expect(asked == 1 && card == L("AI가 내가 쓴 노트를 고치려 해요|허락|새 노트로 저장", "An AI wants to change your note|Allow|Save as a new note")
+           && afterNo.note(1)!.text.contains("- 내가 쓴 줄") && kept.text.contains("saved as a new note 2") && afterNo.note(2)!.text == "- AI도 고칠 수 있음"
+           && writes().last?.kind == .asNew, "a no keeps the user's note and saves the AI's text as a new note")
+    answer = true
+    let allowed = reply("note_update", ["id": 1, "text": "- AI도 고칠 수 있음", "expected_version": now], context(claude))
+    expect(!allowed.failed && asked == 2 && NoteStore.load(chat.id)!.note(1)!.text == "- AI도 고칠 수 있음" && ChatNotes.shared.text == "- AI도 고칠 수 있음",
+           "a yes applies the change, and the open panel shows it")
+    // At most five writes per answer; the next answer may write again. No delete: archive only.
+    expect(writes().count == 5 && reply("note_append", ["id": 1, "text": "more"], context(claude)).text.contains("At most 5 note writes"), "at most five note writes per answer")
+    let archived = reply("note_update", ["id": 2, "status": "archived", "expected_version": NoteStore.load(chat.id)!.note(2)!.version], context(claude, turn: second.id))
+    expect(!archived.failed && NoteStore.load(chat.id)!.note(2)!.status == .archived && writes(1).count == 1 && reply("note_delete", ["id": 2], context(claude)).failed,
+           "a new answer writes again; an AI archives, there is no delete")
+    // The card's Undo: the note as it was before that write; the card says it was undone.
+    host.undoNoteWrite(first.id, 0)
+    expect(NoteStore.load(chat.id)!.note(1)!.status == .archived && writes()[0].undone == true, "the card's Undo takes that write back (a new note goes to the archive)")
+    // The coordinator's plan_write is a thin alias onto a pinned blue 계획 note; the project's old plan moves into it once.
+    var coordinator = Conversation(); coordinator.coordinatorOf = "project-key"; coordinator.turns = [ChatTurn(question: "plan")]
+    host.conversations.append(coordinator)
+    let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("notes-orders-\(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let store = OrderStore(project: "project-key", folder: folder)
+    try! store.update { $0.plan = "1. 예전 계획" }
+    let brief = host.openRooms.planNote(coordinator.id, store: store)
+    let plan = NoteStore.load(coordinator.id)!.plan!
+    expect(brief.plan == "1. 예전 계획" && plan.pinned && plan.tint == .blue && plan.title == L("계획", "Plan") && plan.createdBy == L("이전 계획", "Earlier plan"),
+           "the project's old plan moves into the coordinator chat's pinned plan note")
+    try! tools.writePlan("1. 새 계획\n2. 다음", context: ToolContext(room: coordinator.id, roots: [], asker: claude, turn: coordinator.turns[0].id))
+    try! NoteStore.modify(coordinator.id) { try $0.update(plan.id, text: "1. 새 계획\n2. 다음\n3. 사용자가 더함", by: nil, kind: .edit) }
+    let again = host.openRooms.planNote(coordinator.id, store: store)
+    expect(again.plan.hasSuffix("3. 사용자가 더함") && store.book.plan == again.plan && NoteStore.load(coordinator.id)!.notes.count == 1
+           && host.conversation(coordinator.id).turns[0].noteWrites?.first?.kind == .plan, "plan_write replaces the plan note; the user's edit reaches the coordinator and rooms.json keeps a copy")
+    let described = OpenRoomBrief.coordinator(OpenRoomBrief.Facts(plan: again.plan), files: "/tmp")
+    expect(described.contains("note_create") && described.contains("the pinned note \"계획\""), "the coordinator is told the plan is a note the user sees, and gets the note tools")
+    try? FileManager.default.removeItem(at: folder)
+    ChatNotes.shared.open(UUID())
+    print("PASS: note tools for every AI, the user's lines guarded by a card, cards under answers, plan_write as the plan note")
+}
+runTest("testChatNoteTools", testChatNoteTools)
 
 func testOpinionInstructionOpening() {
     // An opinion in a project chat has no project part (Route.opinionView) but must still open as a Git project chat.

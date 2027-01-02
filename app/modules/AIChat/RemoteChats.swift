@@ -358,6 +358,7 @@ public enum RemoteChats {
     static func card(_ d: Discussion, _ r: ProjectApproval) -> [String: Any] {
         var card: [String: Any] = ["approval": r.id.uuidString, "detail": r.detail]
         if let label = r.allowLabel { card["allowLabel"] = label }
+        if let label = r.denyLabel { card["denyLabel"] = label }
         if !r.scopes.isEmpty { card["scopes"] = Self.scopes(r) }
         if r.alwaysAllow != nil { card["always"] = L("항상 허용", "Always Allow") }
         if let link = d.subLink(r.room) {
@@ -681,6 +682,7 @@ public enum RemoteChats {
             result["orders"] = (try? JSONEncoder().encode(rows)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [[String: Any]] ?? []
         }
         result["notes"] = notes(room)
+        result["noteList"] = noteList(room)
         result["goal"] = GoalDock.remote(d, room)
         let config = d.configuration(of: room)
         let plain = config.mode == 0 && chat.meetingOf == nil
@@ -899,19 +901,66 @@ public enum RemoteChats {
         return result
     }
 
-    // The chat's notes (the Mac's 메모 panel, ChatNotes): what the Mac's panel holds now when it shows this chat, typing
-    // not yet saved included, else the saved file. Read without saving, since the page asks for them every poll.
-    static func notes(_ room: UUID) -> String {
-        ChatNotes.shared.room == room ? ChatNotes.shared.text : ChatNotes.load(room)
+    // The chat's notes (the Mac's Notes panel, ChatNotes): the first note's text, for a page of an older version.
+    static func notes(_ room: UUID) -> String { ChatNotes.load(room) }
+
+    // The list the page shows (GET /api/chat/<id>/notes, and "noteList" with the chat): the Mac's order, two lines of each.
+    public static func noteList(_ room: UUID) -> [[String: Any]] {
+        guard let book = NoteStore.load(room) else { return [] }
+        return book.ordered.map { note in
+            let preview = note.text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.prefix(2).joined(separator: "\n")
+            return ["id": note.id, "title": note.title, "preview": String(preview.prefix(200)), "tint": note.tint.rawValue, "pinned": note.pinned,
+                    "done": note.status == .done, "plan": note.isPlan, "by": note.updatedBy ?? L("나", "Me"), "ai": note.updatedBy != nil,
+                    "at": Int(note.updated.timeIntervalSince1970 * 1000), "version": note.version]
+        }
     }
 
-    // Notes edited on the phone: into the Mac's open panel when it shows this chat (so its next save keeps them), else
-    // the file. Only the user writes them (the AIs only read). Returns why they were not saved.
+    // One note opened on the page: its text with the lines an AI wrote, and its history with the changes that can be undone.
+    public static func note(_ d: Discussion, room: UUID, id: Int) -> [String: Any]? {
+        guard d.conversations.contains(where: { $0.id == room }) else { return nil }
+        ChatNotes.settle(room)
+        guard let note = NoteStore.load(room)?.note(id) else { return nil }
+        let lines = note.text.components(separatedBy: "\n").map { line -> [String: Any] in
+            var row: [String: Any] = ["text": line]
+            if let mark = note.mark(line) { row["by"] = mark.by; row["at"] = Int(mark.at.timeIntervalSince1970 * 1000) }
+            return row
+        }
+        let history = note.history.reversed().map { change -> [String: Any] in
+            ["id": change.id, "by": change.by ?? L("나", "Me"), "ai": change.by != nil, "at": Int(change.at.timeIntervalSince1970 * 1000), "summary": change.summary]
+        }
+        return ["id": note.id, "title": note.title, "text": note.text, "lines": lines, "tint": note.tint.rawValue, "pinned": note.pinned,
+                "status": note.status.rawValue, "version": note.version, "by": note.updatedBy ?? L("나", "Me"), "ai": note.updatedBy != nil,
+                "at": Int(note.updated.timeIntervalSince1970 * 1000), "history": history, "readOnly": d.conversation(room).coordinatorAgent != nil]
+    }
+
+    // A change made on the phone, the user's own: text/title (one change while typing, as on the Mac), done, archive,
+    // pin or undo. Written through the Mac's panel when it shows this chat, so its open note follows. Returns why not.
+    public static func changeNote(_ d: Discussion, room: UUID, id: Int?, body: [String: Any]) -> (id: Int?, why: String?) {
+        guard d.isHost, d.conversations.contains(where: { $0.id == room }) else { return (nil, L("대화를 찾지 못했어요.", "Chat not found.")) }
+        if d.conversation(room).coordinatorAgent != nil { return (nil, L("읽기 전용 대화예요.", "This chat is read only.")) }
+        ChatNotes.settle(room)
+        do {
+            let made = try NoteStore.modify(room) { book -> Int in
+                guard let id else { return try book.create(title: body["title"] as? String ?? L("새 노트", "New note"), text: body["text"] as? String ?? "", by: nil).note }
+                guard book.note(id) != nil else { throw NoteError(L("노트를 찾지 못했어요.", "Note not found.")) }
+                if let change = (body["undo"] as? Int) ?? (body["undo"] as? Double).map(Int.init) { return try book.undo(change, by: nil).note }
+                if body["text"] != nil || body["title"] != nil {
+                    try book.update(id, text: body["text"] as? String, title: body["title"] as? String, by: nil, kind: .edit)
+                }
+                if let status = (body["status"] as? String).flatMap(ChatNote.Status.init(rawValue:)) { try book.setStatus(id, status, by: nil) }
+                if let pinned = body["pinned"] as? Bool { book.arrange(id, pinned: pinned) }
+                return id
+            }
+            ChatNotes.written(room)
+            return (made, nil)
+        } catch { return (nil, error.localizedDescription) }
+    }
+
+    // A page of an older version sends one text: it goes to the first note, or a new 메모 when there is none.
     public static func saveNotes(_ d: Discussion, room: UUID, text: String) -> String? {
-        guard d.isHost, d.conversations.contains(where: { $0.id == room }) else { return L("대화를 찾지 못했어요.", "Chat not found.") }
-        if d.conversation(room).coordinatorAgent != nil { return L("읽기 전용 대화예요.", "This chat is read only.") }
-        if ChatNotes.shared.room == room { ChatNotes.shared.text = text; ChatNotes.shared.flush() } else { ChatNotes.save(text, room: room) }
-        return nil
+        let first = NoteStore.load(room)?.ordered.first?.id
+        if first == nil, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return d.conversations.contains(where: { $0.id == room }) ? nil : L("대화를 찾지 못했어요.", "Chat not found.") }
+        return changeNote(d, room: room, id: first, body: first == nil ? ["title": L("메모", "Memo"), "text": text] : ["text": text]).why
     }
 
     // What the page's message box lists while @ or a first "/" is typed, as the Mac's does: "mentions" the accounts this

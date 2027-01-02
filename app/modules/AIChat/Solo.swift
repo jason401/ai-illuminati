@@ -943,7 +943,7 @@ struct SoloPrompt {
                                 fullAccess: binding.fullAccess == true, picture: input.picture, helper: helper,
                                 terminalAllowed: AICapabilities.rule(account, .terminal) != .off, webAllowed: AICapabilities.rule(account, .web) != .off,
                                 project: project,
-                                notes: id.map { ChatNotes.rule(ChatNotes.current($0)) } ?? "",
+                                notes: id.map { ChatNotes.rule($0) } ?? "",
                                 space: input.spaceRule
                                     ? Discussion.spaceRule(question, draws: input.drawers,
                                                            folder: account.isCloud && project == nil

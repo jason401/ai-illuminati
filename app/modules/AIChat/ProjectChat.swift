@@ -37,7 +37,7 @@ struct ProjectApprovalView: View {
                     }
                     ScrollView { Text(request.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 120)
                     HStack {
-                        Button(L("거절", "Deny")) { center.decide(request.id, allow: false) }
+                        Button(request.denyLabel ?? L("거절", "Deny")) { center.decide(request.id, allow: false) }
                         Spacer()
                         if let always = request.alwaysAllow {
                             Button(L("항상 허용", "Always Allow")) { always(); center.decide(request.id, allow: true) }
@@ -183,7 +183,7 @@ struct ApprovalBanner: View {
                 if request.deadline != nil {
                     Text(Self.approvalLeft(request, now: now)).font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 }
-                Button(L("거절", "Deny")) { center.decide(request.id, allow: false) }
+                Button(request.denyLabel ?? L("거절", "Deny")) { center.decide(request.id, allow: false) }
                 Button(L("열기", "Open")) { discussion.open(discussion.approvalHome(request.room)) }.buttonStyle(.borderedProminent)
             }
         case .todo(let item):
@@ -287,7 +287,7 @@ public struct ApprovalListView: View {
             Text(request.title).font(.headline)
             ScrollView { Text(request.detail).font(.system(size: 11, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }.frame(maxHeight: 120)
             HStack {
-                Button(L("거절", "Deny")) { center.decide(request.id, allow: false) }
+                Button(request.denyLabel ?? L("거절", "Deny")) { center.decide(request.id, allow: false) }
                 Button(L("채팅 열기", "Open chat")) { openChat(request.room) }
                 Spacer()
                 ApprovalScopeButtons(request: request)

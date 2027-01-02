@@ -70,7 +70,7 @@ private final class ScreenTools: ToolProvider {
 // One app-side gateway. Per-answer capabilities keep other chat modes and arbitrary local
 // pointer paths out; they grant the CLI no credentials and no network access.
 final class ToolHub {
-    static var appProviders: [ToolProvider] { [GitLink.shared, PlanLink.shared, GoalLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, CoordinatorLink.shared, OpenRoomTools.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared, AssistantTools.shared, AssistantFiles.shared] }
+    static var appProviders: [ToolProvider] { [GitLink.shared, PlanLink.shared, GoalLink.shared, PeerLink.shared, ConveneLink.shared, DelegateLink.shared, ChatLink.shared, ChatNoteTools.shared, MemoryLink.shared, ProjectMakerLink.shared, TaskLink.shared, TodoAddLink.shared, CoordinatorLink.shared, OpenRoomTools.shared, StorageLink.shared, PictureLink.shared, ExternalMCP.shared, MendeleyTools.shared, SkillLink.shared, AskLink.shared, JobLink.shared, AssistantTools.shared, AssistantFiles.shared] }
     static let shared: ToolHub = {
         let hub = ToolHub(providers: { appProviders })
         MacControl.approve = ScreenTools.approve
@@ -156,7 +156,7 @@ final class ToolHub {
         if scope != nil && context.origin == .member { available.append(ScreenTools.shared) }
         if assistant != nil { available = providers }
         // Restrict both listing and direct calls by provider identity, including after screen tools were added.
-        if session.coordinatorOnly { available = available.filter { $0 === OpenRoomTools.shared } }
+        if session.coordinatorOnly { available = available.filter { $0 === OpenRoomTools.shared || $0 === ChatNoteTools.shared } }   // the chat's notes too
         // The assistant: its own tools by AssistantPolicy.allows, every other tool by the user's table (AssistantToolTable).
         let center = AssistantCenter.shared, present = assistant == .user
         func tableRule(_ name: String) -> AssistantToolRule? {

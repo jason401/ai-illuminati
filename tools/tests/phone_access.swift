@@ -1079,23 +1079,43 @@ func testPhoneServer() {
     expect(call("POST", "/api/fold", ["key": "devices", "folded": true]).0 == 400 && call("POST", "/api/fold", ["key": "recents"]).0 == 400,
            "phone server: other keys and a missing state are refused")
     if wasFolded { _ = RemoteChats.fold("recents", folded: true) }
-    // The chat's notes (the Mac's 메모): they come with the chat, the phone saves them into the file, and into the Mac's
-    // open panel when it shows the chat (so the panel's next save keeps them); unknown chats and missing text are refused.
-    expect(call("POST", "/api/chat/\(room.uuidString)/notes", ["text": "from the phone\n- one"]).0 == 200
+    // The chat's sticky notes: a page of an older version still sends one text (the first note, or a new 메모); the list comes
+    // with the chat and on its own, one note opens with its lines and history, the phone edits (into the Mac's open note),
+    // makes, finishes and undoes; unknown chats, notes and bodies are refused.
+    let notesPath = "/api/chat/\(room.uuidString)/notes"
+    expect(call("POST", notesPath, ["text": "from the phone\n- one"]).0 == 200
            && ChatNotes.load(room) == "from the phone\n- one" && call("GET", "/api/chat/\(room.uuidString)").1["notes"] as? String == "from the phone\n- one",
-           "phone server: notes saved from the phone come back with the chat")
-    ChatNotes.shared.open(room)
-    expect(call("POST", "/api/chat/\(room.uuidString)/notes", ["text": "while the Mac shows them"]).0 == 200
-           && ChatNotes.shared.text == "while the Mac shows them" && ChatNotes.load(room) == "while the Mac shows them",
-           "phone server: notes saved while the Mac's panel shows the chat go into the panel too")
+           "phone server: the old single notes text becomes the first note and comes back with the chat")
+    let listed = call("GET", notesPath).1["notes"] as? [[String: Any]] ?? []
+    let withChat = call("GET", "/api/chat/\(room.uuidString)").1["noteList"] as? [[String: Any]] ?? []
+    let firstID = listed.first?["id"] as? Int ?? 0
+    expect(listed.count == 1 && withChat.count == 1 && listed.first?["title"] as? String == L("메모", "Memo") && listed.first?["preview"] as? String == "from the phone\n- one"
+           && listed.first?["ai"] as? Bool == false, "phone server: the notes list, on its own and with the chat")
+    let madeNote = call("POST", notesPath + "/new", ["title": "할 일", "text": "- iPhone 확인"])
+    let madeID = madeNote.1["id"] as? Int ?? 0
+    expect(madeNote.0 == 200 && madeID > firstID && NoteStore.load(room)?.note(madeID)?.title == "할 일", "phone server: a new note from the phone")
+    ChatNotes.shared.open(room); ChatNotes.shared.show(madeID)
+    expect(call("POST", notesPath + "/\(madeID)", ["text": "- iPhone 확인\n- 되돌리기"]).0 == 200 && ChatNotes.shared.text == "- iPhone 확인\n- 되돌리기",
+           "phone server: an edit while the Mac shows that note goes into the Mac's panel too")
     ChatNotes.shared.text = "typed on the Mac"
-    expect(call("GET", "/api/chat/\(room.uuidString)").1["notes"] as? String == "typed on the Mac", "phone server: the Mac's typing not yet saved shows on the phone")
-    ChatNotes.shared.text = ""; ChatNotes.shared.flush(); ChatNotes.shared.open(UUID())   // the panel off this chat again
-    expect(call("POST", "/api/chat/\(UUID().uuidString)/notes", ["text": "x"]).0 == 409 && call("POST", "/api/chat/\(room.uuidString)/notes", [:]).0 == 400
-           && !FileManager.default.fileExists(atPath: ChatNotes.file(room).path), "phone server: notes for unknown chats or without text are refused; empty notes leave no file")
+    let openedNote = call("GET", notesPath + "/\(madeID)").1
+    let history = openedNote["history"] as? [[String: Any]] ?? []
+    expect(openedNote["text"] as? String == "typed on the Mac" && (openedNote["lines"] as? [[String: Any]])?.count == 1 && history.count == 2
+           && history.first?["ai"] as? Bool == false, "phone server: an opened note has the Mac's typing, its lines and its history, newest first")
+    let change = history.first?["id"] as? Int ?? 0
+    expect(call("POST", notesPath + "/\(madeID)/undo", ["undo": change]).0 == 200 && NoteStore.load(room)?.note(madeID)?.text == "- iPhone 확인"
+           && ChatNotes.shared.text == "- iPhone 확인", "phone server: undo from the phone puts the note back, on the Mac's panel too")
+    expect(call("POST", notesPath + "/\(madeID)", ["status": "done"]).0 == 200 && NoteStore.load(room)?.note(madeID)?.status == .done,
+           "phone server: a note marked done from the phone")
+    ChatNotes.shared.open(UUID())   // the panel off this chat again
+    expect(call("POST", "/api/chat/\(UUID().uuidString)/notes", ["text": "x"]).0 == 409 && call("POST", notesPath, [:]).0 == 400
+           && call("GET", notesPath + "/999").0 == 404 && call("POST", notesPath + "/999", ["text": "x"]).0 == 409
+           && call("POST", notesPath + "/abc", ["text": "x"]).0 == 400 && call("POST", notesPath + "/\(madeID)/undo", [:]).0 == 400
+           && call("GET", "/api/chat/\(UUID().uuidString)/notes").0 == 404, "phone server: unknown chats or notes and bad bodies are refused")
     let notesPage = String(decoding: RemotePage.html(), as: UTF8.self)
     expect(notesPage.contains("id=\"notesTool\"") && notesPage.contains("<aside id=\"notes\"") && notesPage.contains("notesFrom(data)")
-           && notesPage.contains("'/notes', { text }") && notesPage.contains("drag.notes = true"), "phone page: the notes button, the sliding notes and the swipe to the left")
+           && notesPage.contains("id=\"notesList\"") && notesPage.contains("'/notes/' + ") && notesPage.contains("'/undo'")
+           && notesPage.contains("drag.notes = true"), "phone page: the notes button, the list and an open note with undo, the swipe to the left")
     // A project's info, only to read (GET /api/project?id=): what the Mac's Project info tab shows, the remote without its
     // password, the rules file by name (its text stays on the Mac), the ★ work folder, links, how many memory notes are in use and the TODOs left.
     let repo = FileManager.default.temporaryDirectory.appendingPathComponent("phone-info-\(UUID().uuidString)").path

@@ -175,38 +175,6 @@ struct AnswersPanel: View {
     }
 }
 
-// The chat's notes, a tab of the right panel: only the user edits them; each answer reads them (see ChatNotes).
-struct NotesPanel: View {
-    let room: UUID
-    @ObservedObject var notes = ChatNotes.shared
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $notes.text)
-                    .font(.system(size: 13))
-                    .scrollContentBackground(.hidden)
-                    .accessibilityLabel(L("이 대화의 메모", "Notes for this chat"))
-                if notes.text.isEmpty {
-                    Text(L("이 대화의 메모예요. 나만 고칠 수 있고, AI는 답할 때 읽기만 해요.",
-                           "Notes for this chat. Only you edit them; the AI reads them when it answers."))
-                        .font(.system(size: 13)).foregroundColor(.secondary)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
-                }
-            }
-            .padding(.horizontal, 10).padding(.vertical, 10)
-            Text(L("AI는 읽기만 해요", "The AI only reads these"))
-                .font(.system(size: 11)).foregroundColor(.secondary)
-                .padding(.horizontal, 14).padding(.bottom, 12)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { notes.open(room) }
-        .onChange(of: room) { notes.open($0) }
-        .onDisappear { notes.flush() }
-    }
-}
-
 // Pictures an AI made: a row of thumbnails, each opening large over the chat (PhotoOverlay).
 private struct PictureStrip: View {
     let images: [ChatImage]

@@ -210,21 +210,32 @@ struct SelectableAnswer: NSViewRepresentable {
     var code = false
     func makeCoordinator() -> Links { Links() }
     // A click on a link goes where SwiftUI's Text sends it (the chat window's openURL: files to the right panel).
+    // It also measures: its own layout of the same text, so a width SwiftUI only asks about never touches the drawn one.
     final class Links: NSObject, NSTextViewDelegate {
         var open: OpenURLAction?
+        let measure = NSLayoutManager(), container = NSTextContainer(size: .zero)
+        override init() {
+            super.init()
+            container.lineFragmentPadding = 0; container.widthTracksTextView = false
+            measure.addTextContainer(container)
+        }
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             guard let open, let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
             open(url); return true
         }
     }
     func makeNSView(context: Context) -> QuoteTextView {
-        let view = QuoteTextView()
+        // TextKit 1, as the measuring layout below: the same line heights. SwiftUI alone sizes the view and its text
+        // wraps at the frame's width. Vertically resizable, the view grew itself while measuring, which reset its
+        // container and left the layout empty: a 0 high reply on a narrower pane, its text over the next turns.
+        let view = QuoteTextView(usingTextLayoutManager: false)
         view.delegate = context.coordinator
         view.linkTextAttributes = [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
         view.isEditable = false; view.isSelectable = true; view.drawsBackground = false
         view.textContainerInset = .zero; view.textContainer?.lineFragmentPadding = 0
-        view.isHorizontallyResizable = false; view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false; view.isVerticallyResizable = false
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.textStorage?.addLayoutManager(context.coordinator.measure)
         return view
     }
     func updateNSView(_ view: QuoteTextView, context: Context) {
@@ -249,7 +260,8 @@ struct SelectableAnswer: NSViewRepresentable {
         if view.attributedString() != text { view.textStorage?.setAttributedString(text) }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: QuoteTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, let container = nsView.textContainer, let layout = nsView.layoutManager else { return nil }
+        guard let width = proposal.width, width.isFinite else { return nil }
+        let layout = context.coordinator.measure, container = context.coordinator.container
         container.containerSize = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
         return CGSize(width: width, height: ceil(layout.usedRect(for: container).height))

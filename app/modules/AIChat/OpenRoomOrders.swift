@@ -46,6 +46,7 @@ struct RoomOrder: Codable, Equatable, Identifiable {
     enum Kind: String, Codable, CaseIterable { case work, research, review, merge, ship, push, risk, correction }
     var tier: OrderTier?, floor: OrderTier?, nextTier: OrderTier?
     var kind: Kind?, sourceOrder: Int?, cancelled: Bool?
+    var tierReason: String?       // why the coordinator asked for T3 or T4 (shown on the card)
     var place = Place.main
     var see = See.all
     var rounds = 1, round = 1

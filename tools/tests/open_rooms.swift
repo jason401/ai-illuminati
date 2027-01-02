@@ -530,14 +530,28 @@ private func orderTierChecks() {
     let claude = Account(id: "t-claude", provider: .claude, name: "Claude")
     let codex = Account(id: "t-gpt", provider: .codex, name: "ChatGPT")
     let gemini = Account(id: "t-gem", provider: .gemini, name: "Gemini")
-    expect(table[.codex, .highest] == OrderChoice("gpt-6.3-astra", "ultra") && table[.claude, .highest] == OrderChoice("fable", "max"), "T4 defaults")
-    expect(table.resolve(.normal, account: codex, model: nil, effort: nil, listed: ["gpt-6-luna", "gpt-6.1-sol"]) == OrderChoice("gpt-6.1-sol", "medium"), "Terra to Sol")
-    expect(table.resolve(.highest, account: claude, model: nil, effort: nil, listed: ["opus", "sonnet"]) == OrderChoice("opus", "max"), "Fable to Opus")
+    expect(OrderTier.allCases.map { table[.claude, $0] } == [OrderChoice("haiku", "low"), OrderChoice("sonnet", "medium"), OrderChoice("opus", "medium"), OrderChoice("opus", "high")]
+        && OrderTier.allCases.map { table[.codex, $0] } == [OrderChoice("gpt-6-luna", "low"), OrderChoice("gpt-6.2-sol", "medium"), OrderChoice("gpt-6.3-astra", "medium"), OrderChoice("gpt-6.3-astra", "high")]
+        && OrderTier.allCases.map { table[.gemini, $0] } == ["gemini-helium-low", "gemini-helium-high", "gemini-4-neon-high", "gemini-4-neon-xhigh"].map { OrderChoice($0) }, "new tier defaults")
+    let codexList = ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna"]
+    let geminiList = ["gemini-4-carbon-high", "gemini-4-carbon-low", "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-xhigh",
+                      "gemini-helium-high", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-xhigh"]
+    expect(OrderTier.allCases.map { table.resolve($0, account: codex, model: nil, effort: nil, listed: codexList) } == OrderTier.allCases.map { table[.codex, $0] }
+        && OrderTier.allCases.map { table.resolve($0, account: gemini, model: nil, effort: nil, listed: geminiList) } == OrderTier.allCases.map { table[.gemini, $0] }
+        && OrderTier.allCases.map { table.resolve($0, account: claude, model: nil, effort: nil, listed: []) } == OrderTier.allCases.map { table[.claude, $0] },
+        "each tier resolves to its default from the catalogs")
+    expect(table.resolve(.normal, account: codex, model: nil, effort: nil, listed: ["gpt-6-luna", "gpt-6.1-sol"]) == OrderChoice("gpt-6.1-sol", "medium"), "another Sol")
+    expect(table.resolve(.hard, account: codex, model: nil, effort: nil, listed: ["gpt-6.2-sol", "gpt-6-luna"]) == OrderChoice("gpt-6.2-sol", "medium")
+        && table.resolve(.highest, account: codex, model: nil, effort: nil, listed: ["gpt-6.2-sol", "gpt-6-luna"]) == nil, "T3 falls to Sol, T4 only Astra")
+    expect(table.resolve(.highest, account: claude, model: nil, effort: nil, listed: ["fable", "opus", "sonnet"]) == OrderChoice("opus", "high")
+        && table.resolve(.highest, account: claude, model: nil, effort: nil, listed: ["fable", "sonnet"]) == nil
+        && table.resolve(.hard, account: claude, model: nil, effort: nil, listed: ["fable", "sonnet"]) == nil, "never Fable on its own")
+    expect(table.resolve(.normal, account: gemini, model: nil, effort: nil, listed: ["gemini-4-carbon-high", "gemini-helium-medium"]) == OrderChoice("gemini-helium-medium"), "T2 Gemini stays Helium")
     expect(table.resolve(.hard, account: claude, model: nil, effort: nil, listed: ["haiku"]) == nil, "risky work held")
     expect(table.resolve(.hard, account: gemini, model: nil, effort: nil, listed: []) == OrderChoice("gemini-4-neon-high"), "no duplicate thinking flag")
     expect(table.resolve(.hard, account: claude, model: "sonnet", effort: "medium", listed: []) == OrderChoice("sonnet", "medium"), "explicit wins")
-    expect(OrderTier.floor("List paths. Do not edit, commit or push.") == .light, "negative constraints are not commands")
-    expect(OrderTier.floor("review, merge and push") == .hard && OrderTier.floor("large rewrite") == .highest && OrderTier.floor("데이터 손실 위험") == .highest, "minimums")
+    expect(OrderTier.floor(.push) == .light && OrderTier.floor(.ship) == .light && OrderTier.floor(.merge) == .normal && OrderTier.floor(.review) == .normal
+        && OrderTier.floor(.risk) == .highest && OrderTier.floor(nil) == .light && OrderTier.suggested() == .normal && OrderTier.suggested(.push) == .light, "kind floors, T2 default")
     expect(["permission denied", "429", "network error", "사용량 부족", "cancelled", "connection reset"].allSatisfy { !OrderTier.qualityFailure($0) }, "no environment escalation")
     let credits = "Model fable · Fable 5.1 requires usage credits. Switch to another model, or manage usage credits."
     let plan = "403: This model is not available on your current plan"
@@ -547,10 +561,15 @@ private func orderTierChecks() {
     expect(["usage limit", "insufficient credits", "permission denied", "service unavailable", "Web search is unavailable on your plan",
             "Model fable · Web search requires usage credits", "failed assertion"]
         .allSatisfy { !OrderTier.modelUnavailable($0) }, "account limits and unrelated failures do not block a model")
-    expect(OrderTier.floor("Hide old chats. Do not delete data. No merge, no push.") == .light
-        && OrderTier.floor("데이터는 삭제하지 마. 목록에서 숨기기만 해.") == .light
-        && OrderTier.floor("Do not delete data. Fix concurrent writes.") == .highest
-        && OrderTier.floor("Delete all old chats") == .highest, "negated deletion alone is not a high-risk operation")
+    var source = RoomOrder(id: 1, room: UUID(), coordinator: UUID(), text: "", slots: []); source.tier = .highest
+    expect(OrderTier.floor(.review, source: source) == .hard, "a review of T4 work stays at T3")
+    source.tier = .light
+    expect(OrderTier.floor(.review, source: source) == .normal, "a review is at least T2")
+    expect(OrderTierTable.usageCap(left: 30) == nil && OrderTierTable.usageCap(left: 29)! == (.hard, "medium") && OrderTierTable.usageCap(left: 14)! == (.normal, nil), "usage caps")
+    expect(OrderTierTable.raised(OrderChoice("opus", "medium"), account: claude, listed: []) == OrderChoice("opus", "high")
+        && OrderTierTable.raised(OrderChoice("opus", "high"), account: claude, listed: []) == nil
+        && OrderTierTable.raised(OrderChoice("gemini-helium-low"), account: gemini, listed: geminiList) == OrderChoice("gemini-helium-medium")
+        && OrderTierTable.raised(OrderChoice("gemini-helium-high"), account: gemini, listed: geminiList) == nil, "a retry thinks more, up to high")
     let time = Date(timeIntervalSince1970: 10_000)
     OrderModelAccess.remember("fable", account: claude.id, now: time)
     expect(OrderModelAccess.refused(claude.id, now: time.addingTimeInterval(5 * 3600)) == ["fable"]
@@ -558,12 +577,24 @@ private func orderTierChecks() {
         && OrderModelAccess.refused(claude.id, now: time.addingTimeInterval(6 * 3600)).isEmpty, "six hours, only this account")
     expect(OrderTierTable.lower(than: "gpt-6.3-astra", effort: "high", account: codex,
         listed: ["gpt-6-luna", "gpt-6.1-terra"], refused: []) == OrderChoice("gpt-6.1-terra", "high"), "next lower family")
+    expect(OrderTierTable.lower(than: "gpt-6.3-astra", effort: "ultra", account: codex, listed: codexList, refused: []) == OrderChoice("gpt-6.2-sol", "high")
+        && OrderTierTable.lower(than: "fable", effort: "max", account: claude, listed: [], refused: []) == OrderChoice("opus", "high"), "Astra falls to Sol, fallback thinking at most high")
     expect(OrderTierTable.lower(than: "gemini-4-neon-xhigh", effort: nil, account: gemini,
         listed: ["gemini-4-neon-high", "gemini-4-carbon-low", "gemini-4-carbon-high"], refused: []) == OrderChoice("gemini-4-carbon-high"), "closest thinking in lower family")
     let legacy = RoomOrder(id: 1, room: UUID(), coordinator: UUID(), text: "push", slots: [])
     expect((try! JSONDecoder().decode(RoomOrder.self, from: JSONEncoder().encode(legacy))).tier == nil, "no migration of older orders")
     table[.claude, .light] = OrderChoice("sonnet", "low"); OrderTierTable.current = table
     expect(OrderTierTable.current == table, "settings saved")
+    var old = OrderTierTable(); old.version = nil
+    old[.claude, .light] = OrderChoice("sonnet", "low"); old[.claude, .hard] = OrderChoice("opus", "high"); old[.claude, .highest] = OrderChoice("fable", "max")
+    old[.codex, .normal] = OrderChoice("gpt-6.1-terra", "medium"); old[.gemini, .light] = OrderChoice("gemini-4-carbon-low")
+    OrderTierTable.current = old
+    let migrated = OrderTierTable.current
+    expect(migrated[.claude, .light] == OrderChoice("sonnet", "low") && migrated[.claude, .hard] == OrderChoice("opus", "medium") && migrated[.claude, .highest] == OrderChoice("opus", "high")
+        && migrated[.codex, .normal] == OrderChoice("gpt-6.2-sol", "medium") && migrated[.gemini, .light] == OrderChoice("gemini-helium-low") && migrated.overrides.count == 1,
+        "old saved defaults give way to the new ones, own picks stay")
+    var chosen = OrderTierTable(); chosen[.claude, .hard] = OrderChoice("opus", "high"); OrderTierTable.current = chosen
+    expect(OrderTierTable.current[.claude, .hard] == OrderChoice("opus", "high"), "a pick saved after the change stays")
     OrderTierTable.current = OrderTierTable()
     let r = RoomsFixture("rooms-tiers")
     defer { r.done() }
@@ -578,23 +609,28 @@ private func orderTierChecks() {
     try! r.rooms.order(ask, room: room, coordinator: lead)
     var then = OpenRooms.Ask(tier: .light, to: ["Reviewer"], text: "ship", after: [1])
     try! r.rooms.order(then, room: room, coordinator: lead)
-    expect(RemoteChats.sendInRoom(r.chat, coordinator: lead, room: room, body: ["changeTier": 2, "tier": "T1"]) != nil, "phone cannot lower a ship")
+    expect(r.book.order(2)?.tier == .light && r.book.order(2)?.minimum == .light, "the word ship raises nothing")
     expect(RemoteChats.sendInRoom(r.chat, coordinator: lead, room: room, body: ["changeTier": 2, "tier": "T4"]) == nil, "phone changes waiting order")
     r.quiet()
-    expect(r.prompts(1).count == 2 && r.book.order(1)?.tier == .normal && r.book.order(1)?.runs.first?.model == "sonnet", "one retry up in the same seat")
+    let first = r.book.order(1)?.runs.first
+    expect(r.prompts(1).count == 2 && r.book.order(1)?.tier == .light && first?.model == "haiku" && first?.effort == "medium",
+        "one retry with more thinking at the same tier: \(String(describing: first))")
     expect(r.prompts(2).count == 1 && r.book.order(2)?.tier == .highest, "dependent starts once after retry")
     try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
     expect(r.prompts(3).count == 1 && r.book.order(3)?.state == .failed, "permission error stays put")
     try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
     expect(r.prompts(4).count == 2 && r.book.order(4)?.state == .failed, "no second retry")
-    var work = ask; work.tier = .hard
+    var work = ask; work.tier = .hard; work.tierReason = "Design across modules"
     try! r.rooms.order(work, room: room, coordinator: lead); r.quiet()
     r.orders[6] = { _, _, _, _ in "Verified defect\n[REJECT #5]" }
     then.kind = .review; then.sourceOrder = 5; then.text = "Check result"; then.after = [5]
     try! r.rooms.order(then, room: room, coordinator: lead); r.quiet()
-    expect(r.book.order(6)?.state == .failed && r.book.order(7)?.sourceOrder == 5 && r.book.order(7)?.tier == .highest && r.prompts(7).count == 1, "review rejection creates one linked correction")
+    expect(r.book.order(6)?.tier == .hard, "a review of T3 work is T3")
+    expect(r.book.order(6)?.state == .failed && r.book.order(7)?.sourceOrder == 5 && r.book.order(7)?.tier == .hard && r.prompts(7).count == 1,
+        "review rejection creates one linked correction at the same tier")
     let phone = RemoteChats.openRoom(r.chat, coordinator: lead, room: "R1")?["posts"] as? [[String: Any]]
-    expect(phone?.contains { ($0["tierLabel"] as? String)?.hasPrefix("T3 · opus · high") == true } == true, "phone shows resolved order")
+    expect(phone?.contains { ($0["tierLabel"] as? String)?.hasPrefix("T3 · opus · medium") == true } == true, "phone shows resolved order")
+    expect(r.book.order(5)?.tierDetails.contains("Design across modules") == true, "the card shows the tier reason")
     table.enabled = false; OrderTierTable.current = table
     try! r.rooms.order(ask, room: room, coordinator: lead); r.quiet()
     expect(r.book.order(8)?.tier == nil && r.book.order(8)?.runs.first?.model == nil, "disabled orders keep old defaults")
@@ -607,24 +643,25 @@ private func orderTierChecks() {
         let ref = DiffTarget.Order(coordinator: lead, id: 9, run: copy.id)
         expect(try! r.rooms.correctCopy(ref, feedback: "Fix contrast"), "copy rejection")
         r.quiet()
-        expect(r.book.order(10)?.tier == .highest && r.book.order(10)?.runs.first?.root == copy.root, "same copy at T4")
+        expect(r.book.order(10)?.tier == .hard && r.book.order(10)?.runs.first?.root == copy.root, "same copy at the same tier")
         expect(!(try! r.rooms.correctCopy(ref, feedback: "Twice")), "no duplicate correction")
     } else { expect(false, "copy did not start") }
     r.agentError = { id, account, _ in id == 11 && account.id == "co-lead" ? "usage limit" : nil }
     let automatic = OpenRooms.Ask(tier: .normal, text: "Research")
     try! r.rooms.order(automatic, room: room, coordinator: lead); r.quiet()
     let picked = r.book.order(11)?.runs.first
-    expect(picked?.account == "co-reviewer" && picked?.tier == .normal && picked?.model == "gpt-6.1-terra", "usage fallback keeps tier and remaps model")
+    expect(picked?.account == "co-reviewer" && picked?.tier == .normal && picked?.model == "gpt-6.2-sol", "usage fallback keeps tier and remaps model")
     r.agentError = { [unowned r] id, _, _ in
         if id == 12 && r.prompts(id).count == 1 { return "unknown model" }
         return id == 13 ? "failed assertion" : nil
     }
-    var highest = ask; highest.tier = .highest
+    var highest = ask; highest.tier = .highest; highest.tierReason = "The user asked for T4"
     try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
-    expect(r.book.order(12)?.runs.first?.model == "opus" && r.book.order(12)?.runs.first?.effort == "max", "refused Fable stays at T4 with Opus")
+    expect(r.book.order(12)?.tier == .highest && r.book.order(12)?.runs.first?.model == "sonnet" && r.book.order(12)?.runs.first?.effort == "high",
+        "refused Opus stays at T4 with Sonnet high, never Fable: \(String(describing: r.book.order(12)?.runs.first))")
     try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
     expect(r.prompts(13).count == 1 && r.book.order(13)?.state == .failed, "T4 stops after a quality failure")
-    expect(r.book.order(13)?.runs.first?.model == "opus", "skip a previously refused model")
+    expect(r.book.order(13)?.runs.first?.model == "sonnet", "skip a previously refused model")
 
     UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
     let fresh = try! r.rooms.openRoom(coordinator: lead, title: "Plan")
@@ -636,36 +673,72 @@ private func orderTierChecks() {
         if id == 18 { return attempt == 1 ? "failed assertion" : attempt == 2 ? credits : nil }
         return nil
     }
-    let auto = OpenRooms.Ask(tier: .highest, text: "Investigate")
+    let auto = OpenRooms.Ask(tier: .highest, tierReason: "T3 failed twice", text: "Investigate")
     try! r.rooms.order(auto, room: fresh, coordinator: lead); r.quiet()
     let fallback = r.book.order(14)!, run = fallback.runs.first!
     expect(r.prompts(14).map(\.account) == ["co-lead", "co-lead"] && fallback.state == .done
-        && run.tier == .highest && run.model == "opus" && run.effort == "max" && run.retried != true
-        && run.modelRetried == true && fallback.tierLabel?.contains(L("fable 사용 불가 → opus", "fable unavailable → opus")) == true,
-        "credits retry on the same auto-picked account, T4 and max, visible on the card")
+        && run.tier == .highest && run.model == "sonnet" && run.effort == "high" && run.retried != true
+        && run.modelRetried == true && fallback.tierLabel?.contains(L("opus 사용 불가 → sonnet", "opus unavailable → sonnet")) == true,
+        "credits retry on the same auto-picked account, T4 and high, visible on the card: \(run)")
     try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
     let skip = r.book.order(15)?.runs.first
-    expect(r.prompts(15).count == 1 && skip?.model == "opus" && skip?.effort == "max"
-        && skip?.unavailableModel == "fable" && skip?.modelRetried != true, "skip directly in another room")
+    expect(r.prompts(15).count == 1 && skip?.model == "sonnet" && skip?.effort == "high"
+        && skip?.unavailableModel == "opus" && skip?.modelRetried != true, "skip directly in another room")
 
     var normal = ask; normal.tier = .normal
     try! r.rooms.order(normal, room: room, coordinator: lead); r.quiet()
     let later = r.book.order(16)?.runs.first
-    expect(r.prompts(16).count == 3 && later?.tier == .hard && later?.modelRetried == true && later?.retried == true && later?.state == .done,
-        "one higher-tier retry after substitution: \(r.prompts(16).map(\.account)), \(String(describing: later))")
+    expect(r.prompts(16).count == 3 && later?.tier == .normal && later?.model == "haiku" && later?.effort == "high"
+        && later?.modelRetried == true && later?.retried == true && later?.state == .done,
+        "one more-thinking retry after substitution, same tier: \(r.prompts(16).map(\.account)), \(String(describing: later))")
     UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
-    var hide = ask; hide.tier = .hard; hide.text = "Hide legacy rows. Do not delete data."
+    var hide = ask; hide.tier = .hard; hide.tierReason = "Cause unknown"; hide.text = "Hide legacy rows. Do not delete data."
     try! r.rooms.order(hide, room: room, coordinator: lead); r.quiet()
     let refused = r.book.order(17)?.runs.first
     expect(r.prompts(17).count == 2 && refused?.tier == .hard && refused?.model == "sonnet"
-        && refused?.effort == "high" && refused?.retried != true && refused?.state == .failed
+        && refused?.effort == "medium" && refused?.retried != true && refused?.state == .failed
         && OrderModelAccess.refused("co-lead") == ["opus", "sonnet"], "second refusal stops: \(r.prompts(17).count), \(String(describing: refused))")
     UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
     try! r.rooms.order(hide, room: room, coordinator: lead); r.quiet()
     let upgraded = r.book.order(18)?.runs.first
-    expect(r.prompts(18).count == 3 && upgraded?.tier == .highest && upgraded?.model == "opus"
-        && upgraded?.effort == "max" && upgraded?.state == .done && upgraded?.retried == true && upgraded?.modelRetried == true,
-        "credits on the higher-tier retry can still substitute Opus")
+    expect(r.prompts(18).count == 3 && upgraded?.tier == .hard && upgraded?.model == "sonnet"
+        && upgraded?.effort == "high" && upgraded?.state == .done && upgraded?.retried == true && upgraded?.modelRetried == true,
+        "credits after the more-thinking retry substitute Sonnet at the same tier: \(String(describing: upgraded))")
+    UserDefaults.app.removeObject(forKey: OrderModelAccess.key)
+
+    // Words never raise a tier; only kind and an explicit tier (T3/T4 with a reason) do.
+    r.agentError = { _, _, _ in nil }
+    let words = OpenRooms.Ask(to: ["Lead"], text: "Fix testCopyAutoMerge after the auto-merge: data loss risk. Review, merge and push later.")
+    let plain = try! r.rooms.order(words, room: room, coordinator: lead)
+    expect(plain.tier == .normal && plain.minimum == .light, "no keyword tier bump, T2 default: \(String(describing: plain.tier))")
+    let push = try! r.rooms.order(OpenRooms.Ask(kind: .push, to: ["Lead"], text: "git push main"), room: room, coordinator: lead)
+    expect(push.tier == .light, "a plain push is T1")
+    let bare = try! r.rooms.order(OpenRooms.Ask(tier: .highest, to: ["Lead"], text: "Look again"), room: room, coordinator: lead)
+    expect(bare.tier == .normal && bare.tierReason?.contains("T4") == true, "T4 without tier_reason runs as T2")
+    let mine = try! r.rooms.order(OpenRooms.Ask(tier: .highest, to: ["Lead"], text: "Look again"), room: room, coordinator: lead, byUser: true)
+    expect(mine.tier == .highest, "the user's own T4 needs no reason")
+    let review = try! r.rooms.order(OpenRooms.Ask(kind: .review, sourceOrder: 14, to: ["Reviewer"], text: "Check #14"), room: fresh, coordinator: lead)
+    expect(review.tier == .hard && review.minimum == .hard, "a review of T4 work is capped at T3")
+    r.quiet()
+
+    // Little usage left lowers the ceiling of the coordinator's orders, never the user's.
+    func usage(_ left: Double) -> AIUsage {
+        var u = AIUsage(name: "u"); u.fiveHour = UsageWindow(usedPercent: 100 - left, resetsAt: nil); u.weekly = UsageWindow(usedPercent: 100 - left, resetsAt: nil)
+        return u
+    }
+    r.f.model.latestUsage["co-lead"] = usage(20)
+    let saver = L("한도 절약", "Usage saver")
+    let capped = try! r.rooms.order(highest, room: room, coordinator: lead); r.quiet()
+    let low = r.book.order(capped.id)?.runs.first
+    expect(low?.tier == .hard && low?.model == "opus" && low?.effort == "medium" && low?.reason?.contains(saver) == true, "15–30% left: T3, medium: \(String(describing: low))")
+    r.f.model.latestUsage["co-lead"] = usage(12)
+    let lower = try! r.rooms.order(hide, room: room, coordinator: lead); r.quiet()
+    let two = r.book.order(lower.id)?.runs.first
+    expect(two?.tier == .normal && two?.model == "sonnet" && two?.reason?.contains(saver) == true, "under 15% left: T2: \(String(describing: two))")
+    let own = try! r.rooms.order(hide, room: room, coordinator: lead, byUser: true); r.quiet()
+    let kept = r.book.order(own.id)?.runs.first
+    expect(kept?.tier == .hard && kept?.model == "opus" && kept?.reason?.contains(saver) != true, "the user's pick is not capped")
+    r.f.model.latestUsage["co-lead"] = nil
     print("PASS: order tiers, per-provider choices, waiting edit, retry, model refusal and review rejection")
 }
 
@@ -905,8 +978,13 @@ private func openRoomDisplay() {
 
     // The brief: the last snapshot, never git on main; the brief reads it again for the next turn.
     try! "1\n".write(to: r.f.root.appendingPathComponent("snap-one.txt"), atomically: true, encoding: .utf8)
+    // Plain git status holds .git/index.lock while it runs (a commit in main then failed) and, after this changed
+    // timestamp, writes the index: an unchanged index shows the status took no lock.
+    try! FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: root + "/README.md")
+    let index = r.f.root.appendingPathComponent(".git/index"), saved = try! Data(contentsOf: index)
     r.rooms.readMain(root)
     expect(r.wait { r.rooms.mainSnapshot(root)?.contains("snap-one.txt") == true }, "the main folder's state is read off the main thread")
+    expect((try! Data(contentsOf: index)) == saved, "the coordinator's background status leaves the main index untouched")
     try! "2\n".write(to: r.f.root.appendingPathComponent("snap-two.txt"), atomically: true, encoding: .utf8)
     let first = r.rooms.brief(coordinator: lead, question: "hi")
     expect(first.contains("snap-one.txt") && !first.contains("snap-two.txt"), "the brief uses the snapshot, not git status run then")

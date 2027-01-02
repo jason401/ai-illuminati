@@ -52,7 +52,8 @@ public final class OpenRoomTools: ToolProvider {
                       "text": ["type": "string", "description": "What to do, how far to go and what to answer. The agent never saw this chat."],
                       "to": ["type": "array", "items": string, "description": "Who, by name (an AI, its kind or a model) or \"auto\"; one entry per agent. Left out: one, picked by usage"],
                       "origin_questions": strings,
-                      "tier": ["type": "string", "enum": OrderTier.allCases.map(\.label)],
+                      "tier": ["type": "string", "enum": OrderTier.allCases.map(\.label), "description": "T2 by default. T1: a set command, copy or plain push. T3: design across modules, a bug of unknown cause, an important plan. T4: only after T3 failed twice on a severe problem, or when the user asked"],
+                      "tier_reason": ["type": "string", "description": "Why T3 or T4 is needed; without it T3/T4 runs as T2"],
                       "kind": ["type": "string", "enum": RoomOrder.Kind.allCases.filter { $0 != .correction }.map(\.rawValue)],
                       "source_order": ["type": "integer", "description": "Original work order number for review, merge, ship or push"],
                       "except": ["type": "array", "items": string, "description": "AIs an automatic pick leaves out"],
@@ -142,6 +143,7 @@ public final class OpenRoomTools: ToolProvider {
                     guard let tier = OrderTier.parse(String(describing: raw)) else { throw MaterialReader.error("tier must be T1–T4.") }
                     ask.tier = tier
                 }
+                ask.tierReason = Self.text(arguments, "tier_reason").isEmpty ? nil : Self.text(arguments, "tier_reason")
                 if arguments["kind"] != nil {
                     guard let kind = RoomOrder.Kind(rawValue: Self.text(arguments, "kind")), kind != .correction else { throw MaterialReader.error("Unknown order kind.") }
                     ask.kind = kind
@@ -179,7 +181,11 @@ public final class OpenRoomTools: ToolProvider {
                 let id = new.isEmpty ? try room(key).id : try rooms.openRoom(coordinator: chat, title: new)
                 let order = try rooms.order(ask, room: id, coordinator: chat, batch: context.turn)
                 let who = order.runs.map { $0.name + ($0.error.map { ": " + $0 } ?? "") }.joined(separator: ", ")
-                return "Order #\(order.id) in \(OpenRooms.name(host.conversation(id))): \(order.state.rawValue)\(who.isEmpty ? "" : " (" + who + ")"). Send other orders now, or end this answer at once; you are woken as each order ends."
+                var lowered = ""
+                if let asked = ask.tier, asked >= .hard, ask.tierReason == nil, let ran = order.tier, ran < asked {
+                    lowered = " \(asked.label) had no tier_reason: it runs as \(ran.label)."
+                }
+                return "Order #\(order.id) in \(OpenRooms.name(host.conversation(id))): \(order.state.rawValue)\(who.isEmpty ? "" : " (" + who + ")"). Send other orders now, or end this answer at once; you are woken as each order ends." + lowered
             case "order_tell":
                 guard let id = Self.int(arguments["order"]), !Self.text(arguments, "text").isEmpty else { throw MaterialReader.error("Give the order's number and a text.") }
                 return try rooms.tell(id, Self.text(arguments, "text"), coordinator: chat)

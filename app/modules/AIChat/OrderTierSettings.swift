@@ -8,6 +8,7 @@ public struct OrderTierSettings: View {
     private let accounts: [Account]
     private final class Editor: ObservableObject {
         @Published var table = OrderTierTable.current { didSet { OrderTierTable.current = table } }
+        @Published var stats = OrderTierStats()
     }
     @StateObject private var editor = Editor()
     public init(accounts: [Account]) { self.accounts = accounts }
@@ -34,11 +35,27 @@ public struct OrderTierSettings: View {
                     ForEach(OrderTierTable.providers, id: \.self) { p in cell(p, tier) }
                 }
             }
-            Text(L("검토·병합·배포는 최소 T3, 데이터 손실 위험은 T4예요.", "Reviews, merges and releases require T3 or higher. Data-loss risk requires T4."))
+            Text(L("기본은 T2예요. push는 T1, 병합·검토는 T2부터, 위험 작업(risk)만 T4예요. T3·T4는 코디네이터가 이유를 적어야 하고, 남은 사용량이 30% 아래면 자동 지시의 단계를 낮춰요.",
+                   "T2 by default. Push is T1, merges and reviews start at T2, only risk work starts at T4. T3 and T4 need the coordinator's reason, and under 30% usage left automatic orders run lower."))
                 .font(.system(size: 11)).foregroundStyle(.secondary)
+            Divider()
+            usage
         }
         .controlSize(.small).font(.system(size: 12)).padding(12)
+        .onAppear { editor.stats = OrderTierStats.read() }
         .onReceive(NotificationCenter.default.publisher(for: ModelHub.modelsChanged)) { _ in editor.objectWillChange.send() }
+    }
+
+    private var usage: some View {
+        HStack(spacing: 10) {
+            Text(L("최근 7일", "Last 7 days")).fontWeight(.medium)
+            ForEach(OrderTier.allCases, id: \.self) { tier in Text(tier.label + " \(editor.stats.counts[tier] ?? 0)") }
+            Spacer()
+            Text(L("T4 비율 ", "T4 share ") + "\(Int((editor.stats.highestShare * 100).rounded()))%")
+                .fontWeight(editor.stats.tooHigh ? .semibold : .regular)
+                .foregroundStyle(editor.stats.tooHigh ? Color.orange : Color.secondary)
+                .help(editor.stats.tooHigh ? L("T4가 10%를 넘어요. 코디네이터가 T4를 너무 자주 고르는지 확인해 주세요.", "T4 is above 10%. Check whether the coordinator picks T4 too often.") : "")
+        }.font(.system(size: 11))
     }
 
     private func cell(_ provider: Account.Provider, _ tier: OrderTier) -> some View {

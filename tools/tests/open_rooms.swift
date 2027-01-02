@@ -420,6 +420,109 @@ func testOpenRoomCopyTidy() {
     expect(r.chat.conversation(one.seat!).seatOf?.discarded == true && r.chat.conversation(two.seat!).seatOf?.discarded != true, "only the tidied copy's seat is retired")
 }
 
+// The live progress of an auto merge (MergeProgress, MergeLog): the log keeps 200 lines and bumps only while a view is attached,
+// the time left comes from stage medians and never goes negative, jobs in line move up, and steps() reports its phases and the
+// test's lines (its time recorded under main's root). Only counts reach the sidebar's Shown.
+func testMergeProgress() {
+    // MergeLog: ring buffer, cleaning, coalescing.
+    let log = MergeLog()
+    for i in 0..<500 { log.append("line \(i)") }
+    log.append("\u{1B}[31mred\u{1B}[0m \(NSHomeDirectory())/file " + String(repeating: "y", count: 400))
+    log.append("two\nlines")
+    let tail = log.tail
+    expect(tail.count == 200 && tail.first == "line 303" && tail.last == "lines" && tail[197].hasPrefix("red ~/file ") && tail[197].count == 300 && !tail[197].contains("\u{1B}"),
+           "200 lines of 300 characters, ANSI removed, home as ~: \(tail.count) \(tail.first ?? "")")
+    let quietLog = MergeLog()
+    var revisions = 0
+    let watch = quietLog.$revision.dropFirst().sink { _ in revisions += 1 }
+    quietLog.append("a"); coordinatorSpin(0.7) { false }
+    expect(revisions == 0 && !quietLog.isTicking, "nobody attached: no timer, no revision")
+    quietLog.attach(); quietLog.attach()
+    for i in 0..<300 { quietLog.append("burst \(i)") }
+    coordinatorSpin(1.3) { false }
+    expect(quietLog.isTicking && revisions >= 1 && revisions <= 3, "a burst while attached is coalesced: \(revisions) revisions")
+    let settled = revisions
+    coordinatorSpin(1.1) { false }
+    expect(revisions == settled, "no new lines: no new revision")
+    quietLog.detach()
+    expect(quietLog.isTicking, "one viewer left: still ticking")
+    quietLog.detach()
+    quietLog.append("late"); coordinatorSpin(0.7) { false }
+    expect(!quietLog.isTicking && revisions == settled, "detached: the timer is gone and lines make no revision")
+    _ = watch
+
+    // Weighted progress and time left.
+    let estimate = RunTimings.Estimate(stages: [.init(name: "a", seconds: 10), .init(name: "b", seconds: 20), .init(name: "c", seconds: 30)], p50: 60, p90: 90, samples: 3)
+    let second = MergeProgress.Stage(n: 2, total: 3, name: "b")
+    let mid = MergeProgress.forecast(estimate, stage: second, stageElapsed: 10, testElapsed: 25)
+    expect(mid.map { abs($0.fraction - 20.0 / 60) < 1e-9 && abs($0.remaining - 40) < 1e-9 && !$0.overdue } == true, "inside stage 2: weighted by medians: \(String(describing: mid))")
+    let over = MergeProgress.forecast(estimate, stage: second, stageElapsed: 500, testElapsed: 600)
+    expect(over.map { $0.fraction <= 0.99 && $0.fraction > 0.4 && $0.remaining >= 0 && $0.remaining <= 31 && $0.overdue } == true, "an overrunning stage stops at 99% of itself: \(String(describing: over))")
+    let blind = MergeProgress.forecast(estimate, stage: nil, stageElapsed: nil, testElapsed: 1000)
+    expect(blind.map { $0.fraction == 0.99 && $0.remaining >= 0 && $0.overdue } == true, "no stage yet, past the total: 99%, never negative: \(String(describing: blind))")
+    expect(MergeProgress.forecast(estimate, stage: .init(n: 1, total: 9, name: "x"), stageElapsed: 1, testElapsed: 1)?.fraction == 1.0 / 60, "another stage count: the whole test against its median")
+    expect(MergeProgress.forecast(.init(stages: [], p50: 0, p90: 0, samples: 1), stage: nil, stageElapsed: nil, testElapsed: 5) == nil, "no time in the estimate: indeterminate")
+    let now = Date(), part = SubRoomLink(room: UUID(), split: "Q", n: 1)
+    let job = MergeProgress(path: "/x", project: "p", source: .part(part), phase: .queued(position: 1), estimate: estimate, now: now)
+    expect(job.forecast(now: now) == nil, "not testing: no forecast")
+    job.set(.testing, now: now); job.apply(.stage(n: 1, total: 3, name: "a"), now: now)
+    expect(job.testStarted == now && job.stage?.name == "a" && job.forecast(now: now.addingTimeInterval(5))?.remaining == 55, "testing: stage and time left")
+    job.apply(.current("testX")); job.apply(.line("noise"))
+    expect(job.current == "testX", "a current test is kept, a plain line changes nothing")
+    let none = MergeProgress(path: "/y", project: "p", source: .part(part), phase: .testing, estimate: nil)
+    expect(none.forecast() == nil, "no samples: indeterminate")
+
+    // OpenRooms: the line moves up; only counts reach Shown.
+    let r = RoomsFixture("rooms-mergeprogress")
+    defer { r.done() }
+    var published = 0
+    let sink = r.rooms.objectWillChange.sink { published += 1 }
+    func link(_ n: Int) -> CopyAutoMerge.Source { .part(SubRoomLink(room: r.f.room, split: "Q", n: n)) }
+    let one = r.rooms.begin("/c/1", project: "p", source: link(1), root: r.f.root.path)
+    let two = r.rooms.begin("/c/2", project: "p", source: link(2), root: r.f.root.path)
+    let three = r.rooms.begin("/c/3", project: "p", source: link(3), root: r.f.root.path)
+    expect(one.phase == .queued(position: 1) && two.phase == .queued(position: 2) && three.phase == .queued(position: 3) && r.rooms.mergeCount == 3, "jobs in line are numbered")
+    coordinatorSpin(0.3) { false }
+    let shown = r.rooms.shownActivity
+    expect(shown.projects["p"]?.merges == 3, "each job counts for the update hold: \(String(describing: shown.projects["p"]))")
+    published = 0
+    r.rooms.report("/c/1", .phase(.checking)); r.rooms.report("/c/1", .phase(.testing))
+    r.rooms.report("/c/1", .test(.stage(n: 2, total: 3, name: "b"))); r.rooms.report("/c/1", .test(.current("t")))
+    coordinatorSpin(0.3) { false }
+    expect(one.phase == .testing && one.stage?.n == 2 && one.current == "t" && two.phase == .queued(position: 1) && three.phase == .queued(position: 2), "the line moves up when one starts")
+    expect(published == 0 && r.rooms.shownActivity == shown, "phase, stage and current test do not touch OpenRooms or Shown (sidebar): \(published)")
+    r.rooms.end("/c/1")
+    expect(two.phase == .queued(position: 1) && r.rooms.merging == ["/c/2", "/c/3"], "ended: gone from merging, the rest stay in line")
+    r.rooms.end("/c/2"); r.rooms.end("/c/3")
+    coordinatorSpin(0.3) { false }
+    expect(r.rooms.mergeCount == 0 && r.rooms.shownActivity.projects["p"] == nil, "all ended: nothing held")
+    _ = sink
+
+    // steps(): its phases and the test's lines, its time under main's root.
+    let main = r.f.root.path
+    let config: [String: Any] = ["version": 1, "commands": ["test": ["executable": "/bin/sh", "args": ["-c",
+        "echo '[1/2] Compile'; echo '▶ one'; printf '\\033[31mred\\033[0m\\n'; echo 'still running after 60.0 s: shard 1 ▶ two'; echo '[2/2] Run'"]]]]
+    try! JSONSerialization.data(withJSONObject: config).write(to: URL(fileURLWithPath: main + "/.ai-illuminati.json"))
+    _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Streaming test"]); _ = r.f.git(["push", "-q", "origin", "main"])
+    let copy = try! SubWork.create(r.f.project, split: "Q", n: 9)
+    try! "q\n".write(toFile: copy.path + "/q.txt", atomically: true, encoding: .utf8)
+    _ = r.f.git(["add", "q.txt"], at: URL(fileURLWithPath: copy.path)); _ = r.f.git(["commit", "-qm", "Q"], at: URL(fileURLWithPath: copy.path))
+    let lock = NSLock(); var seen: [MergeProgress.Update] = []
+    let source = CopyAutoMerge.Source.part(SubRoomLink(room: r.f.room, split: "Q", n: 9))
+    let outcome = CopyAutoMerge.steps(CopyAutoMerge.Job(source: source, project: r.f.project, tree: copy, owned: [], retried: false)) { update in lock.lock(); seen.append(update); lock.unlock() }
+    lock.lock(); let got = seen; lock.unlock()
+    var merged = false; if case .merged = outcome { merged = true }
+    expect(merged, "the copy merged: \(outcome)")
+    let phases: [MergeProgress.Phase] = got.compactMap { if case .phase(let p) = $0 { return p }; return nil }
+    let events: [CopyTestEvent] = got.compactMap { if case .test(let e) = $0 { return e }; return nil }
+    expect(phases == [.checking, .takingMain, .testing, .merging], "phases in order: \(got)")
+    expect(events == [.stage(n: 1, total: 2, name: "Compile"), .current("one"), .line("red"), .current("shard 1 ▶ two"), .stage(n: 2, total: 2, name: "Run")],
+           "the test's lines as events, in order: \(got)")
+    let next = RunTimings.estimate(root: main, command: "test")
+    expect(next?.samples == 1 && next?.stages.map(\.name) == ["Compile", "Run"] && RunTimings.estimate(root: copy.path, command: "test") == nil, "the run is recorded under main's root, not the copy's: \(String(describing: next))")
+    print("PASS: merge progress (log ring buffer and coalescing, weighted time left, queue positions, steps phases and test events)")
+}
+
 // Copies the app merges by itself (docs/WORKTREES.md "Auto merge"): a clean copy merges after its test passes and the
 // coordinator hears it; a failing test, main with uncommitted changes, no test command and the switch off leave the card
 // (the inbox's Merge, also on the phone); conflicts go back to the same AI and merge after its fix; Undo is a revert commit.

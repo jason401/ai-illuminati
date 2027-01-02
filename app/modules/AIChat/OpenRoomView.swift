@@ -328,10 +328,10 @@ struct OpenRoomDock: View {
     @ObservedObject private var layout = ChatLayout.shared
     static let rowHeight: CGFloat = 64, recordHeight: CGFloat = 24
 
-    // Its copy is still open (tidy's last look) and its run failed or stopped.
+    // Its copy is still open (tidy's last look), on disk, and its run failed or stopped.
     static func failedWithWork(_ order: RoomOrder, open: Set<String>) -> Bool {
         order.runs.contains { run in
-            run.branch != nil && run.review?.finished != true && (run.state == .failed || run.state == .stopped) && run.root.map(open.contains) == true
+            run.branch != nil && run.review?.finished != true && (run.state == .failed || run.state == .stopped) && run.root.map { open.contains($0) && FileManager.default.fileExists(atPath: $0) } == true
         }
     }
     // Ended copy orders: those with a run to decide (failed with work left first, then the newest), and the decided ones.
@@ -436,7 +436,9 @@ struct OpenRoomDock: View {
                 .buttonStyle(.plain).help(order.text)
                 OrderDiffMenu(discussion: discussion, order: order)
             }
-            let preview = OrderDockRows.resultPreview(order)
+            // A git error about a copy that is not on disk is no use to the user: tidy records such a run as decided.
+            let ghost = order.runs.contains { $0.branch != nil && $0.post == nil && $0.error != nil && $0.root.map { !FileManager.default.fileExists(atPath: $0) } == true }
+            let preview = ghost ? "" : OrderDockRows.resultPreview(order)
             if !preview.isEmpty {
                 Text(preview).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
             }

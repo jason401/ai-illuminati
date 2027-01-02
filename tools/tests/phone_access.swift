@@ -109,7 +109,7 @@ private func testRemoteCoordinator(_ chat: Discussion, _ project: ProjectBinding
     let path = "/api/chat/\(parent.id)", agentPath = "/api/chat/\(agent.id)"
     let coordinator = call("GET", path, nil).1, step = call("GET", agentPath, nil).1, finished = call("GET", "/api/chat/\(done.id)", nil).1
     let plan = (coordinator["plan"] as? [Row])?.first, steps = plan?["steps"] as? [Row]
-    expect(plan?["goal"] as? String == "Ship <phone>" && steps?.count == 2 && steps?.last?["room"] as? String == agent.id.uuidString,
+    expect(plan?["goal"] as? String == "Ship <phone>" && steps?.count == 1 && steps?.last?["room"] as? String == agent.id.uuidString,
            "phone coordinator: active plan links to its agents")
     expect(call("POST", path + "/rename", ["title": "overwrite"]).0 == 409 && chat.conversation(parent.id).title == parent.title,
            "phone coordinator: cannot rename")
@@ -212,13 +212,19 @@ private func testRemoteReconcile(_ chat: Discussion, call: (String, String, [Str
         let steps = ((call("GET", "/api/chat/\(parent.id)", nil).1["plan"] as? [Row])?.first?["steps"] as? [Row]) ?? []
         return Dictionary(uniqueKeysWithValues: steps.compactMap { row in (row["id"] as? String).map { ($0, row["state"] as? String ?? "") } })
     }
-    _ = states()   // the phone's first read starts the reconcile off the main thread
+    _ = states()   // the first read starts reconciliation off the main thread
     let end = Date().addingTimeInterval(5)
     while store.load()?.step("S25")?.state != .done && Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
     RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     let after = states()
-    expect(after["S25"] == "done" && after["S26"] == "review" && store.load()?.step("S25")?.merged == git(["rev-parse", "HEAD"]),
-           "phone coordinator: a step merged by hand is done from the phone's read alone, one not on main stays in review: \(after)")
+    expect(after["S25"] == nil && after["S26"] == "review" && store.load()?.step("S25")?.merged == git(["rev-parse", "HEAD"]),
+           "phone coordinator: merged step disappears, unmerged step stays in review: \(after)")
+    try! store.update { try $0.move("S26", to: .done) }
+    let final = call("GET", "/api/chat/\(parent.id)", nil).1
+    let row = RemoteChats.list(chat).flatMap { $0["chats"] as? [Row] ?? [] }
+        .first { $0["id"] as? String == parent.id.uuidString && $0["depth"] as? Int == 1 }
+    expect((final["plan"] as? [Row])?.isEmpty == true && row != nil && row?["progress"] == nil,
+           "phone coordinator: no card or badge after the last step finishes")
 }
 
 // Coordinator open orders and blank rooms on the phone (RemoteChats.chat "orders", RemoteChats.list "subtitle",
@@ -267,7 +273,20 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     }
     let r9 = makeRoom(r9ID, 9, "Diff panel"), r14 = makeRoom(r14ID, 14, "Orders dock")
     let s1 = makeSeat("작업 중… (Bash)", minutes: 128), s2 = makeSeat(L("파일 쓰는 중…", "Writing files…"), minutes: 4)
-    chat.conversations += [coordinator, r9, r14, s1, s2]
+    // A retained, fully merged plan and its chats must not displace the current rooms.
+    let link = MeetingLink(room: coordinator.id, turn: UUID())
+    var step = Conversation(title: "S25 PhotoOverlay", meetingOf: link)
+    step.coordinatorAgent = CoordinatorAgentLink(room: coordinator.id, step: "S25")
+    var split = Conversation(title: "Goal of W6", meetingOf: link)
+    split.subOf = SubRoomLink(room: coordinator.id, split: "old", n: 1)
+    let ledger = CoordinatorCenter.shared.store(project: key)
+    try! ledger.update(new: Ledger(project: key, room: coordinator.id)) { plan in
+        for _ in 1...6 { let id = plan.addItem(goal: "Past"); plan.archive(item: id, sha: "abc1234") }
+        let item = plan.addItem(goal: "PhotoOverlay")
+        plan.steps = [LedgerStep(id: "S25", item: item, title: "PhotoOverlay", brief: "", scope: [])]
+        try plan.move("S25", to: .running); try plan.move("S25", to: .review); try plan.move("S25", to: .done)
+    }
+    chat.conversations += [coordinator, r9, r14, s1, s2, step, split]
 
     func makeOrder(_ id: Int, _ text: String, room: UUID, _ state: RoomOrder.State, after: [Int] = [], runs: [RoomOrder.Run] = [], told: Bool = false) -> RoomOrder {
         var o = RoomOrder(id: id, room: room, coordinator: coordinator.id, text: text, slots: [])
@@ -318,6 +337,20 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
     let sections = listData["sections"] as? [Row] ?? []
     let projChats = sections.first { $0["fold"] as? String == "projects" }?["chats"] as? [Row] ?? []
     let coordRow = projChats.first { $0["id"] as? String == coordinator.id.uuidString } ?? [:]
+    let children = coordRow["children"] as? [Row] ?? []
+    expect(coordResp.1["plan"] == nil && coordRow["progress"] == nil && coordRow["childCount"] as? Int == 2
+           && coordRow["history"] == nil && coordRow["more"] == nil
+           && Set(children.compactMap { $0["title"] as? String }) == ["R9 Diff panel", "R14 Orders dock"]
+           && children.allSatisfy { $0["roomParent"] as? String == coordinator.id.uuidString && $0["working"] as? Bool == true },
+           "phone coordinator: only rooms count, no seats, old steps, badge or plan")
+    let historyKey = "history." + coordinator.id.uuidString
+    let withHistory = call("GET", "/api/chats?n.\(historyKey)=5", nil).1
+    let old = (withHistory["sections"] as? [Row] ?? []).flatMap { $0["chats"] as? [Row] ?? [] }
+        .first { $0["id"] as? String == coordinator.id.uuidString && $0["history"] != nil }
+    let history = old?["history"] as? [Row] ?? []
+    expect(Set(history.compactMap { $0["id"] as? String }) == [step.id.uuidString, split.id.uuidString]
+           && call("GET", "/api/chat/\(step.id)", nil).1["readOnly"] as? Bool == true
+           && ledger.load()?.step("S25")?.state == .done, "phone coordinator: history remains readable and intact")
     let wantSub = L("지시 6개 진행 중 · 결과 도착 1", "6 orders in progress · 1 result in")
     expect(coordRow["subtitle"] as? String == wantSub && coordRow["arrived"] as? Int == 1 && coordRow["working"] as? Bool == true,
            "phone orders: coordinator list subtitle matches Mac sidebar: \(coordRow)")
@@ -418,17 +451,17 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
 
     // 4) RemotePage smoke test at iPhone 15 Pro dimensions (393x852).
     let payload = String(decoding: try! JSONSerialization.data(withJSONObject: [
-        listData, regular.1, coordResp.1, manyResp, emptyResp, emptyRoomResp.1, r9Resp.1, r9Updated, badRoom.1, otherResp,
+        listData, regular.1, coordResp.1, manyResp, emptyResp, emptyRoomResp.1, r9Resp.1, r9Updated, badRoom.1, otherResp, withHistory,
     ]), as: UTF8.self)
     let wantSubJSON = String(decoding: try! JSONEncoder().encode(wantSub), as: UTF8.self)
     let results = exerciseRemotePage(html, """
         (async () => {
-        const [listData, regularData, sixData, manyData, emptyData, emptyRoomData, r9Data, r9NextData, badRoomData, cats] = \(payload);
+        const [listData, regularData, sixData, manyData, emptyData, emptyRoomData, r9Data, r9NextData, badRoomData, cats, withHistory] = \(payload);
         let r9Calls = 0, roomCalls = [];
         api = async path => {
           roomCalls.push(path);
           if (path === '/api/chat/' + sixData.id + '/room/R9') { r9Calls++; return r9Calls === 1 ? r9Data : r9NextData; }
-          if (path === '/api/chat/' + sixData.id + '/room/R14') return emptyRoomData;
+          if (path === '/api/chat/' + sixData.id + '/room/R14' || path === '/api/chat/' + sixData.id + '/room/' + emptyRoomData.id) return emptyRoomData;
           if (path === '/api/chat/' + sixData.id + '/room/R99') { const e = new Error(badRoomData.error); e.status = 404; throw e; }
           if (path.startsWith('/api/chat/' + sixData.id)) return sixData;
           if (path.startsWith('/api/chat/' + cats.id)) return cats;
@@ -538,14 +571,32 @@ private func testRemoteOrders(_ chat: Discussion, _ regularRoom: UUID, _ html: S
         const catRows = $('sheetBody').querySelectorAll('.osheet .orow');
         const catsOnly = catRows.length === 1 && catRows[0].textContent.includes('Cat animation');
 
+        sheetShow(false);
+        const toggle = $('list').querySelector('[data-children="' + sixData.id + '"]');
+        toggle.click();
+        const branch = toggle.closest('.branch'), family = branch.querySelector('.family');
+        const clean = !family.classList.contains('hidden') && !branch.querySelector('.progressChip, .stepDot')
+          && family.querySelectorAll('.nested').length === 2 && family.querySelector('[data-more]').textContent === S.olderChats;
+        loadList = () => {};
+        family.querySelector('[data-more]').click();
+        const requested = listPath().includes('n.history.' + sixData.id + '=5');
+        renderList(withHistory);
+        const expanded = $('list').querySelector('[data-children="' + sixData.id + '"]').closest('.branch');
+        const historyOK = requested && !!expanded.querySelector('.stepDot.done') && expanded.textContent.includes('Goal of W6');
+        expanded.querySelector('[data-less]').click();
+        renderList(listData);
+        $('list').querySelector('[data-id="' + emptyRoomData.id + '"]').click();
+        await wait();
+        const fromList = chatId === sixData.id && roomOpen?.room === emptyRoomData.id && $('plan').classList.contains('hidden')
+          && !!$('sheetBody').querySelector('.rsheet .rinput textarea') && !!$('sheetBody').querySelector('.rnote');
         window.webkit.messageHandlers.testPage.postMessage([
-          listSub, hiddenForRegular, barShown, sheetOk && deletedNonTappable, capped, keptScroll,
+          clean, historyOK && !listPath().includes('n.history.'), fromList, listSub, hiddenForRegular, barShown, sheetOk && deletedNonTappable, capped, keptScroll,
           roomOpened, roomComposer, pollRefreshed, backToOrders && emptyRoomOk, errRoomOk, closedRoom && closedOnEmpty, switched && catsOnly
         ]);
         })();
         """, width: 393, height: 852)
-    expect(results == Array(repeating: true, count: 13),
-           "phone orders/room page: list subtitle, hidden, bar, rows, 60vh scroll, keep scroll, room md+bottom, composer, poll refresh, back+empty, 404 error, close, project switch: \(String(describing: results))")
+    expect(results == Array(repeating: true, count: 16),
+           "phone orders/room page: room list, history, open from list, list subtitle, hidden, bar, rows, 60vh scroll, keep scroll, room md+bottom, composer, poll refresh, back+empty, 404 error, close, project switch: \(String(describing: results))")
 }
 
 private func testRemoteComposerKeys(_ html: String) {
@@ -1104,8 +1155,10 @@ func testPhoneServer() {
                && listed.hidden == projectIDs.count - count && listed.oldPinInPinned,
                "phone server: \(path) returns \(count) rows in recency order, the page, step and hidden count, with the older pin still in Pinned")
     }
+    coordinatorLedger(true)
     testRemoteCoordinator(chat, projectChats[0].workspace!.project!, markdown, call: call)
     testRemoteReconcile(chat, call: call)
+    coordinatorLedger(false)
     testRemoteOrders(chat, room, markdown, call: call)
     expectProject("/api/chats", count: 3, page: 3)
     expectProject("/api/chats?n.\(folderKey)=8", count: 8, page: 3)

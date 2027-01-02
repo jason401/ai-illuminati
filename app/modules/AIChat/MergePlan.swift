@@ -17,6 +17,7 @@ struct MergeBatch: Codable, Equatable, Identifiable {
     var ready: [Int] = []          // chains (by their first order) whose copy finished and waits for the others
     var etaEnd: Date?              // the end it promised: a join or a chain may move it by `slack`, no more
     var tempBranch: String?        // the temporary copy it is tested in
+    var dropped: [Int]?            // a batch that landed without the chain of its culprit: that chain's orders
     var members: [Int] { chains.flatMap { $0 } }
 }
 
@@ -85,6 +86,8 @@ struct MergePlan: Codable, Equatable {
     }
 
     func batch(_ id: Int) -> MergeBatch? { batches.first { $0.id == id } }
+    // The closed batch being tested that holds order `x` (rule 4: a serial order after x cannot go on in x's copy).
+    func testing(_ x: Int) -> MergeBatch? { batches.first { $0.state == .testing && $0.members.contains(x) } }
     // The open batch holding the chain that starts with `root`.
     func open(_ root: Int) -> Int? { batches.first { $0.state == .open && $0.chains.contains { $0.first == root } }?.id }
     static func label(_ chain: [Int]) -> String { chain.map { "#\($0)" }.joined(separator: "→") }
@@ -213,9 +216,10 @@ struct MergePlan: Codable, Equatable {
         let labels = batches[b].chains.map(Self.label).joined(separator: ", ")
         note(now, L("\(Self.name(id)) 닫힘 · 전체 테스트 1회: \(labels)", "\(Self.name(id)) closed · one full test: \(labels)"))
     }
-    mutating func settle(_ id: Int, merged: Bool, now: Date, _ text: String) {
+    mutating func settle(_ id: Int, merged: Bool, now: Date, dropped: [Int]? = nil, _ text: String) {
         guard let b = index(id), batches[b].state == .testing else { return }
         batches[b].state = merged ? .merged : .failed
+        batches[b].dropped = dropped
         note(now, text)
     }
     // A step of a failed batch's culprit hunt (CopyAutoMerge.batchSteps), one line each.

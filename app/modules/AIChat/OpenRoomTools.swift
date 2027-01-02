@@ -61,7 +61,8 @@ public final class OpenRoomTools: ToolProvider {
                       "where": ["type": "string", "description": "main (default): the project's main folder. copy: a new copy (work tree) for each agent. own: the copy that agent already has in this room. #N: the folder order N's agent worked in"],
                       "see": ["type": "string", "description": "all (default): the room's posts. order: only this order, not the room. Or post numbers, e.g. \"3,7\""],
                       "rounds": ["type": "integer", "description": "How many times they answer each other (default 1). It ends early when nobody has more to add"],
-                      "after": ["type": "array", "items": number, "description": "Orders that must end first. If one failed, this does not start"]], ["text"]),
+                      "after": ["type": "array", "items": number, "description": "Orders that must end first. If one failed, this does not start"],
+                      "urgent": ["type": "boolean", "description": "With one after order whose copy is in a batch already being tested: start now on that batch's temporary copy instead of waiting for it to merge. The card stays for the user if that batch fails or leaves the after order out"]], ["text"]),
                 tool("order_tell", "Say something to the agents of a running order without stopping them.", ["order": number, "text": string], ["order", "text"]),
                 tool("order_stop", "Stop an order. What its agents changed so far stays in the folder; say in the next order (after: [this one]) whether to keep or undo it.", ["order": number], ["order"]),
                 tool("room_read", "Read posts of a room: the newest, by number, or those containing a text.", ["room": string, "posts": numbers, "query": string, "last": number], ["room"]),
@@ -157,6 +158,7 @@ public final class OpenRoomTools: ToolProvider {
                 ask.model = Self.text(arguments, "model").isEmpty ? nil : Self.text(arguments, "model")
                 ask.effort = Self.text(arguments, "effort").isEmpty ? nil : Self.text(arguments, "effort")
                 ask.rounds = Self.int(arguments["rounds"]) ?? 1; ask.after = Self.ints(arguments["after"])
+                ask.urgent = arguments["urgent"] as? Bool == true
                 switch Self.text(arguments, "where").lowercased() {
                 case "", "main": ask.place = .main
                 case "copy": ask.place = .copy

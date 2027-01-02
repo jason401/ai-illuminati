@@ -5435,6 +5435,7 @@ runTest("testCoordinatorNudge", testCoordinatorNudge)
 runTest("testRoomLog", testRoomLog)
 runTest("testOrderDockRows", testOrderDockRows)
 runTest("testOpenRoomRound", testOpenRoomRound)
+runTest("testOpenRoomRelatedConversation", testOpenRoomRelatedConversation)
 runTest("testOpenRoomParallelAndMerge", testOpenRoomParallelAndMerge)
 runTest("testOpenRoomCopyTidy", testOpenRoomCopyTidy)
 runTest("testCopyAutoMerge", testCopyAutoMerge)
@@ -9434,6 +9435,32 @@ func testChatNotes() {
     expect(NoteStore.load(broken) == nil && (try? NoteStore.modify(broken) { try $0.create(title: "x", text: "y", by: nil) }) == nil
            && (try? String(contentsOf: NoteStore.file(broken), encoding: .utf8)) == "{ not json"
            && fm.fileExists(atPath: NoteStore.file(broken).appendingPathExtension("broken").path), "an unreadable notes file is kept as it is, with a copy, and nothing is saved over it")
+    // The user's permanent delete: an active and an archived note, their .md copies and history are gone; the AIs have no way to it.
+    let gone = UUID()
+    try! NoteStore.modify(gone) { b in
+        try b.create(title: "keep", text: "k", by: nil); try b.create(title: "live", text: "l", by: nil)
+        try b.create(title: "old", text: "o", by: nil); try b.create(title: "old2", text: "o2", by: nil)
+        try b.setStatus(3, .archived, by: nil); try b.setStatus(4, .archived, by: nil)
+    }
+    let mdFolder = NoteStore.folder(gone)
+    expect(fm.fileExists(atPath: mdFolder.appendingPathComponent("2.md").path) && fm.fileExists(atPath: mdFolder.appendingPathComponent("3.md").path), "the notes have their copies for people before delete")
+    try! NoteStore.modify(gone) { try $0.delete(2); try $0.delete(3) }
+    let left = NoteStore.load(gone)!
+    let json = (try? String(contentsOf: NoteStore.file(gone), encoding: .utf8)) ?? ""
+    expect(left.notes.map(\.id) == [1, 4] && left.note(2) == nil && left.note(3) == nil && !json.contains("\"live\"") && !json.contains("\"old\"")
+           && !fm.fileExists(atPath: mdFolder.appendingPathComponent("2.md").path) && !fm.fileExists(atPath: mdFolder.appendingPathComponent("3.md").path)
+           && fm.fileExists(atPath: mdFolder.appendingPathComponent("1.md").path), "delete removes an active and an archived note, its history and its copy, and keeps the others")
+    expect((try? NoteStore.modify(gone) { try $0.delete(99) }) == nil, "deleting a missing note is an error")
+    let panel = ChatNotes()
+    panel.open(gone); panel.show(4)
+    panel.delete(4)
+    expect(panel.opened == nil && panel.book?.note(4) == nil && NoteStore.load(gone)!.note(4) == nil, "deleting the open note closes it and it stays gone")
+    try! NoteStore.modify(gone) { try $0.create(title: "a", text: "a", by: nil); try $0.setStatus(5, .archived, by: nil) }
+    panel.reload(); panel.emptyArchive()
+    expect(NoteStore.load(gone)!.notes.map(\.id) == [1] && NoteStore.load(gone)!.archived.isEmpty, "empty archive removes every archived note and only those")
+    panel.open(UUID())
+    expect(!ChatNoteTools.names.contains { $0.contains("delete") || $0.contains("remove") || $0.contains("empty") }
+           && ChatNoteTools.names == Set(["note_list", "note_read", "note_create", "note_append", "note_update"]), "the AI note tools still have no delete")
     print("PASS: chat notes are a list per chat with history and undo, migrated from notes.md, bounded in the instructions")
 }
 runTest("testChatNotes", testChatNotes)

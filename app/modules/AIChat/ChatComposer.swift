@@ -31,13 +31,13 @@ struct ChatComposer<Model: ChatSettings>: View {
     private func meetingBar(_ link: MeetingLink) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "person.3").foregroundColor(.secondary)
-            Text(discussion.current.seatOf != nil ? L("백지 방 에이전트의 작업 기록 · 읽기 전용", "A blank room agent's work · read only")
+            Text(discussion.current.seatOf != nil ? L("방 R\(discussion.conversation(discussion.current.seatOf!.room).openRoom?.number ?? 0) 실행 과정 · 읽기 전용", "Room R\(discussion.conversation(discussion.current.seatOf!.room).openRoom?.number ?? 0) run steps · read only")
                  : discussion.current.coordinatorAgent != nil ? L("Coordinator의 에이전트 대화 · 읽기 전용", "Coordinator's agent chat · read only")
                  : discussion.current.agentOf != nil ? L("에이전트 기록 · 읽기 전용", "Agent record · read only")
                  : L("회의 기록 · 읽기 전용", "Meeting record · read only")).font(.system(size: 13)).foregroundColor(.secondary)
             Spacer()
             if let seat = discussion.current.seatOf, discussion.conversations.contains(where: { $0.id == seat.room }) {
-                Button(L("← 백지 방으로", "← Back to the room")) { discussion.open(seat.room) }.buttonStyle(.link).font(.system(size: 13))
+                Button(L("← 방으로", "← Back to the room")) { discussion.open(seat.room) }.buttonStyle(.link).font(.system(size: 13))
             } else if discussion.conversations.contains(where: { $0.id == link.room }) {
                 Button(L("← 원래 채팅으로", "← Back to the chat")) {
                     discussion.open(link.room); discussion.navigation.jumpTurn = link.turn; discussion.navigation.jumpCount += 1

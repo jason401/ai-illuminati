@@ -1468,6 +1468,8 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   record names (made by hand in a chat's files folder), older than an hour so a copy being made is never one; they go
   only through `tidy(dirty: false)`. Public because the order book, seats and triggers (push, app start, the dock) are
   AIChat's while the Git steps stay with the other SubWork steps under the same locks (`testCopyTidy`, `testOpenRoomCopyTidy`).
+  `SubWork.isGone` (a copy whose folder and branch are both missing; a Git error is never gone) lets the tidy record such a
+  ghost run as decided instead of leaving it open; Git steps stay in SubWork (`testOpenRoomCopyTidy`).
 - Auto merge (2027-01-01, order #32; docs/WORKTREES.md "Auto merge"): AIChat's CopyAutoMerge runs a fixed sequence for a
   finished copy and these are its Git steps. `SubWork.outside` lists the files a sub-room's copy changed outside its part
   (refused before anything is touched). `SubWork.takeMain` is `resync` also returning the main HEAD it merged in, and with

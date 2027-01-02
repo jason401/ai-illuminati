@@ -14,6 +14,7 @@ struct RoomOrder: Codable, Equatable, Identifiable {
     enum Place: Codable, Equatable { case main, copy, own, of(Int) }
     // How much of the room its agents get: all posts, only the order, or these posts.
     enum See: Codable, Equatable { case all, order, posts([Int]) }
+    struct Related: Codable, Equatable { var at: Date?; var text: String }
     struct Slot: Codable, Equatable { var account: String?; var model: String? }   // account nil: picked by usage when it starts
     // One agent's work on it, in the current round.
     struct Run: Codable, Equatable, Identifiable {
@@ -40,6 +41,7 @@ struct RoomOrder: Codable, Equatable, Identifiable {
     var byUser = false
     var byApp: Bool?              // given by the app itself (CopyAutoMerge: conflicts back to the copy's AI)
     var text: String
+    var related: [Related]?       // the user's own words to the coordinator since its previous order (reference only; nil: none)
     var slots: [Slot]
     var except: [String] = []     // accounts an automatic pick leaves out
     var effort: String?

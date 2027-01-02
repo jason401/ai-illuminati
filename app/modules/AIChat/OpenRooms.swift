@@ -29,7 +29,7 @@ final class OpenRooms: ObservableObject {
     private var timers: [UUID: UUID] = [:] { didSet { changed() } }
     private var parked: Set<UUID> = [] { didSet { changed() } }     // waits for a usage reset or the user: holds no update (activity)
     private var preparing: Set<UUID> = [] { didSet { changed() } }  // runs whose folder is being made
-    private var opened: Set<String> = [] { didSet { changed() } }   // "project#order": results the user saw in their room
+    private(set) var opened: Set<String> = [] { didSet { changed() } }   // "project#order": results the user saw in their room
     private var refreshing = false
     private var traces: [UUID: [String]] = [:]
     private var mains: [String: String] = [:]     // the main folder's git state by root, made off the main thread (mainState)
@@ -293,6 +293,11 @@ final class OpenRooms: ObservableObject {
             order.tier = max(floor, asked ?? OrderTier.suggested(order.kind))
             // The app's conflict fix keeps the tier of the order it fixes (CopyAutoMerge.sendBack).
             if byApp, let tier = ask.tier { order.floor = tier; order.tier = tier }
+        }
+        // The coordinator's order can leave out a condition the user said: the user's own words come along, for reference only.
+        if !byUser, !byApp {
+            let since = book.orders.filter { $0.coordinator == coordinator && !$0.byUser && $0.byApp != true }.map(\.at).max()
+            order.related = OpenRoomBrief.related(host.conversation(coordinator).turns, since: since)
         }
         order.replyTo = ask.replyTo
         order.originRefs = ask.originRefs ?? host.conversation(coordinator).turns.first { $0.id == batch }?.orderOrigins
@@ -1095,19 +1100,21 @@ final class OpenRooms: ObservableObject {
         for main in SplitStore.shared.rooms() { for split in SplitStore.shared.splits(main) { known.formUnion(split.parts.compactMap { $0.tree?.path }) } }
         let strays = preparing.isEmpty
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            var states: [String: SubWork.CopyState] = [:], removed: Set<String> = []
+            var states: [String: SubWork.CopyState] = [:], removed: Set<String> = [], gone: Set<String> = []
             for check in checks {
                 let state = SubWork.state(project, check.tree)
                 states[check.root] = state
+                // Folder and branch both gone: the run is recorded as decided (nothing left to delete).
+                if !check.busy, state == .open, SubWork.isGone(project, check.tree) { gone.insert(check.root); removed.insert(check.root); continue }
                 if !check.busy, check.decided || state != .open, (try? SubWork.tidy(project, check.tree)) != nil { removed.insert(check.root) }
             }
             for tree in steps where FileManager.default.fileExists(atPath: tree.path) { _ = try? SubWork.tidy(project, tree) }
             if strays { for tree in SubWork.strays(project, known: known) { _ = try? SubWork.tidy(project, tree, dirty: false) } }
-            DispatchQueue.main.async { self?.finishTidy(key, states: states, removed: removed) }
+            DispatchQueue.main.async { self?.finishTidy(key, states: states, removed: removed, gone: gone) }
         }
     }
 
-    private func finishTidy(_ key: String, states: [String: SubWork.CopyState], removed: Set<String>) {
+    private func finishTidy(_ key: String, states: [String: SubWork.CopyState], removed: Set<String>, gone: Set<String> = []) {
         tidying.remove(key)
         guard let host else { return }
         try? store(key).update { book in
@@ -1115,6 +1122,7 @@ final class OpenRooms: ObservableObject {
                 for j in book.orders[i].runs.indices {
                     let run = book.orders[i].runs[j]
                     guard run.branch != nil, run.review?.finished != true, let root = run.root, !merging.contains(root), let state = states[root] else { continue }
+                    if gone.contains(root) { book.orders[i].runs[j].review = .discarded; continue }
                     switch state {
                     case .inMain: book.orders[i].runs[j].review = .alreadyInMain
                     case .superseded(let sha): book.orders[i].runs[j].review = .superseded(sha)

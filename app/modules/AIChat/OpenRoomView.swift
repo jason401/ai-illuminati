@@ -16,10 +16,12 @@ final class OpenRoomDrafts: ObservableObject {
     @Published var target: [UUID: Int] = [:]
     @Published var back: [UUID: Int] = [:]
     @Published var error: [UUID: String] = [:]
+    @Published var steps: Set<String> = []       // answers whose run steps are unfolded ("room/post")
+    @Published var fullSteps: Set<String> = []   // steps shown whole instead of one line
 }
 
 // A blank room (docs/OPEN_ROOM_PLAN.md): every post in order, whoever wrote it, and a box to write in it. An answer's
-// work (tools, commands, files) is in the agent's own chat, one click away.
+// work (tools, commands, files) is folded under it (RunSteps), read from the agent's own chat.
 struct OpenRoomView: View {
     let discussion: Discussion
     @ObservedObject var rooms: OpenRooms
@@ -53,7 +55,7 @@ struct OpenRoomView: View {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
                                 Text(run.name + L(" 작업 중", " is working")).foregroundStyle(.secondary)
-                                if let seat = run.seat { openWork(seat) }
+                                if let seat = run.seat { RunSteps(discussion: discussion, seat: seat, key: "\(room.id)/\(run.id)", at: nil) }
                             }
                             .font(.system(size: 12))
                         }
@@ -99,7 +101,6 @@ struct OpenRoomView: View {
                    let item = rooms.books.values.lazy.compactMap({ $0.order(number) }).first(where: { $0.room == room.id }) {
                     OrderDiffMenu(discussion: discussion, order: item)
                 }
-                if let seat = post.seat { openWork(seat) }
                 Text(ChatTime.stamp(post.at)).font(.system(size: 11)).foregroundStyle(.secondary)
             }
             if let ref = post.replyTo {
@@ -120,20 +121,28 @@ struct OpenRoomView: View {
                 }
             }
             else { Text(post.text).font(.system(size: order ? 13 : 14)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+            if post.kind == .answer, let seat = post.seat {
+                RunSteps(discussion: discussion, seat: seat, key: "\(room.id)/\(post.id)", at: post.at)
+            }
             if post.kind == .order, let number = post.order,
                let item = rooms.books.values.lazy.compactMap({ $0.order(number) }).first(where: { $0.room == room.id }) {
+                if let related = item.related, !related.isEmpty {
+                    DisclosureGroup(L("관련 대화", "Related conversation") + " (\(related.count))") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(L("사용자가 코디네이터에게 한 말 · 참고용, 위 지시가 우선", "The user's words to the coordinator · reference only, the order above decides")).font(.system(size: 11)).foregroundStyle(.secondary)
+                            ForEach(Array(related.enumerated()), id: \.offset) { _, item in
+                                Text(OpenRoomBrief.relatedStamp(item.at) + item.text).font(.system(size: 12)).foregroundStyle(.secondary).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }.padding(.top, 3)
+                    }.font(.system(size: 12))
+                }
                 OrderTierMenu(rooms: rooms, order: item)
                 OrderReviews(discussion: discussion, order: item)
             }
         }
         .padding(order || post.kind == .user ? 10 : 0)
         .background(RoundedRectangle(cornerRadius: 10).fill(order || post.kind == .user ? Color.primary.opacity(0.05) : .clear))
-    }
-
-    @ViewBuilder private func openWork(_ seat: UUID) -> some View {
-        if discussion.conversations.contains(where: { $0.id == seat }) {
-            Button(L("작업 보기", "See the work")) { discussion.open(seat) }.buttonStyle(.link).font(.system(size: 11))
-        }
     }
 
     private var box: some View {
@@ -147,7 +156,7 @@ struct OpenRoomView: View {
                          jump: { visit(ref, from: OpenRooms.log(room.id).posts.last?.id ?? ref) },
                          cancel: { drafts.reply[room.id] = nil })
             }
-            TextField(to == nil ? L("Coordinator에게 말하기", "Write to the coordinator") : L("\(discussion.label(to!))에게 바로 지시하기", "Give \(discussion.label(to!)) an order"), text: text, axis: .vertical)
+            TextField(to == nil ? L("방 R\(room.openRoom?.number ?? 0)에 지시", "Message Room R\(room.openRoom?.number ?? 0)") : L("\(discussion.label(to!))에게 바로 지시하기", "Give \(discussion.label(to!)) an order"), text: text, axis: .vertical)
                 .focused($writing).textFieldStyle(.plain).font(.system(size: 14)).lineLimit(1...8).onSubmit(send)
             HStack {
                 Menu(to.map(discussion.label) ?? "Coordinator") {
@@ -184,6 +193,72 @@ struct OpenRoomView: View {
         guard !text.isEmpty else { return }
         drafts.error[room.id] = rooms.userSays(text, to: drafts.to[room.id], room: room.id, replyTo: drafts.reply[room.id], tier: drafts.tier[room.id])
         if drafts.error[room.id] == nil { drafts.text[room.id] = ""; drafts.reply[room.id] = nil; drafts.tier[room.id] = nil }
+    }
+}
+
+// Under an answer: the agent's run, folded. It reads the agent's own chat (its turn's project steps and changed files), so
+// nothing is copied. A step is one line, whole on a click. No @State: what is unfolded lives in OpenRoomDrafts.
+private struct RunSteps: View {
+    let discussion: Discussion
+    let seat: UUID
+    let key: String
+    let at: Date?       // an answer's time picks the seat's turn it came from (a follow-up is a turn of its own); nil: the newest
+    @ObservedObject private var drafts = OpenRoomDrafts.shared
+
+    // The newest turn asked before the answer; an older chat without times: the newest.
+    static func turn(_ chat: Conversation, at: Date?) -> ChatTurn? {
+        guard let at else { return chat.turns.last }
+        return chat.turns.last { ($0.askedAt ?? .distantFuture) <= at } ?? chat.turns.last
+    }
+
+    // "steps 12 · files edited 3 · PASS · 4m 20s": only the parts the turn has. PASS/FAIL is the last project_run's exit code.
+    static func summary(_ turn: ChatTurn) -> String {
+        let log = turn.projectLog ?? []
+        var parts: [String] = []
+        if !log.isEmpty { parts.append(L("단계 \(log.count)개", "\(log.count) steps")) }
+        if let changes = turn.workspaceChanges, !changes.isEmpty { parts.append(L("수정 파일 \(changes.count)개", "\(changes.count) files edited")) }
+        if let line = log.last(where: { $0.hasPrefix("project_run") && $0.contains("exit=") }), let range = line.range(of: "exit="),
+           let code = Int(line[range.upperBound...].prefix { $0.isNumber || $0 == "-" }) {
+            parts.append(code == 0 ? "PASS" : "FAIL")
+        }
+        if let from = turn.askedAt, let to = turn.answeredAt, to > from {
+            let seconds = Int(to.timeIntervalSince(from))
+            parts.append(seconds < 60 ? L("\(seconds)초", "\(seconds)s") : L("\(seconds / 60)분 \(seconds % 60)초", "\(seconds / 60)m \(seconds % 60)s"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        if let chat = discussion.conversations.first(where: { $0.id == seat }), let turn = Self.turn(chat, at: at),
+           !(turn.projectLog ?? []).isEmpty || !(turn.workspaceChanges ?? []).isEmpty {
+            let open = drafts.steps.contains(key)
+            let log = turn.projectLog ?? [], changes = turn.workspaceChanges ?? []
+            VStack(alignment: .leading, spacing: 4) {
+                Button { if open { drafts.steps.remove(key) } else { drafts.steps.insert(key) } } label: {
+                    HStack(spacing: 6) {
+                        Text((open ? "▾ " : "▸ ") + L("실행 과정", "Run steps")).font(.system(size: 12, weight: .medium))
+                        Text(Self.summary(turn)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                if open {
+                    let list = VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(log.enumerated()), id: \.offset) { index, line in
+                            let whole = drafts.fullSteps.contains("\(key)#\(index)")
+                            Button { if whole { drafts.fullSteps.remove("\(key)#\(index)") } else { drafts.fullSteps.insert("\(key)#\(index)") } } label: {
+                                Text(line).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                                    .lineLimit(whole ? nil : 1).frame(maxWidth: .infinity, alignment: .leading)
+                            }.buttonStyle(.plain).help(whole ? L("한 줄로 접기", "Fold to one line") : L("전체 보기", "Show whole"))
+                        }
+                        ForEach(changes) { change in
+                            Text(change.kind + " " + change.path).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading).help(change.path)
+                        }
+                    }.padding(.leading, 12)
+                    if log.count + changes.count > 10 { ScrollView { list }.frame(maxHeight: 220) } else { list }
+                }
+            }
+        }
     }
 }
 
@@ -253,10 +328,10 @@ struct OpenRoomDock: View {
     @ObservedObject private var layout = ChatLayout.shared
     static let rowHeight: CGFloat = 64, recordHeight: CGFloat = 24
 
-    // Its copy is still open (tidy's last look) and its run failed or stopped.
+    // Its copy is still open (tidy's last look), on disk, and its run failed or stopped.
     static func failedWithWork(_ order: RoomOrder, open: Set<String>) -> Bool {
         order.runs.contains { run in
-            run.branch != nil && run.review?.finished != true && (run.state == .failed || run.state == .stopped) && run.root.map(open.contains) == true
+            run.branch != nil && run.review?.finished != true && (run.state == .failed || run.state == .stopped) && run.root.map { open.contains($0) && FileManager.default.fileExists(atPath: $0) } == true
         }
     }
     // Ended copy orders: those with a run to decide (failed with work left first, then the newest), and the decided ones.
@@ -361,7 +436,9 @@ struct OpenRoomDock: View {
                 .buttonStyle(.plain).help(order.text)
                 OrderDiffMenu(discussion: discussion, order: order)
             }
-            let preview = OrderDockRows.resultPreview(order)
+            // A git error about a copy that is not on disk is no use to the user: tidy records such a run as decided.
+            let ghost = order.runs.contains { $0.branch != nil && $0.post == nil && $0.error != nil && $0.root.map { !FileManager.default.fileExists(atPath: $0) } == true }
+            let preview = ghost ? "" : OrderDockRows.resultPreview(order)
             if !preview.isEmpty {
                 Text(preview).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
             }

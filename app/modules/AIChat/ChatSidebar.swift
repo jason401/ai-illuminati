@@ -711,7 +711,7 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
     }
 
     private func openRoomRow(_ room: Conversation, depth: Int) -> some View {
-        ChildRoomRow(room: room, title: OpenRooms.name(room), help: room.title, key: "room." + room.id.uuidString,
+        ChildRoomRow(room: room, title: OpenRooms.rowLabel(room), help: room.title, key: "room." + room.id.uuidString,
                      discussion: discussion, feed: feed, hover: sidebarHover, depth: depth) {
             Image(systemName: "rectangle.and.pencil.and.ellipsis").font(.system(size: 9)).foregroundColor(.secondary)
         } trailing: {

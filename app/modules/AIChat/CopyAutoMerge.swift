@@ -137,9 +137,12 @@ final class CopyAutoMerge {
                 case .failed(let tail):
                     // Only when the output names the failed tests; else (or a rerun that fails) as before: the card / sent back.
                     guard let names = trace.failed, !names.isEmpty else { return .held(L("테스트가 실패했어요.", "The test failed.") + "\n" + tail) }
-                    guard rerun(names, project, tree, token: token, report: report) else {
+                    guard let again = runOnly(names, project, tree, token: token, report: report, stage: L("실패한 테스트 다시 실행", "Rerunning failed tests"), timeout: rerunTimeout), again.ok else {
                         return .held(L("테스트가 실패했어요. 실패한 테스트만 다시 실행해도 실패했어요: ", "The test failed, and failed again when only the failed tests were rerun: ") + names.joined(separator: ", ") + "\n" + tail)
                     }
+                    for name in names { flakyRecorder(tree.path, name, "passed on automatic rerun") }
+                    // The failure stopped the run: tests that never finished passing in it never ran (or not to the end). One more run for them.
+                    if let why = unfinished(names, trace, project, tree, token: token, report: report) { return .held(why) }
                 case .passed: break
                 }
                 report?(.phase(.merging))
@@ -158,25 +161,57 @@ final class CopyAutoMerge {
                                     extra: ProcessInfo.processInfo.environment.filter { $0.key == "AI_ILLUMINATI_TEST_RUNS" })
     }
 
-    // The failed tests alone, once, one at a time: the project's own `test` command (main's config, checked again: the test ran
-    // the copy's code) under env, as the test script's AI_ILLUMINATI_TEST_ONLY and AI_ILLUMINATI_TEST_JOBS=1 ask. true: it
-    // exited 0 and really started each of them (a command that ignores the names proves nothing), and each is noted flaky.
-    private static func rerun(_ names: [String], _ project: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation?,
-                              report: ((MergeProgress.Update) -> Void)?) -> Bool {
+    // The tests named alone, in one run, one at a time: the project's own `test` command (main's config, checked again: the test
+    // ran the copy's code) under env, as the test script's AI_ILLUMINATI_TEST_ONLY and AI_ILLUMINATI_TEST_JOBS=1 ask. ok: it exited 0
+    // and really started each of them (a command that ignores the names proves nothing). nil: the command cannot be run safely.
+    private static func runOnly(_ names: [String], _ project: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation?,
+                                report: ((MergeProgress.Update) -> Void)?, stage: String, timeout: TimeInterval) -> (ok: Bool, trace: TestTrace)? {
         let config = ".ai-illuminati.json"
         guard let mine = FileManager.default.contents(atPath: project.root + "/" + config), FileManager.default.contents(atPath: tree.path + "/" + config) == mine,
-              let prepared = try? ProjectCommands.prepare("test", root: tree.path) else { return false }
-        report?(.test(.stage(n: 1, total: 1, name: L("실패한 테스트 다시 실행", "Rerunning failed tests"))))
+              let prepared = try? ProjectCommands.prepare("test", root: tree.path) else { return nil }
+        report?(.test(.stage(n: 1, total: 1, name: stage)))
         report?(.test(.line(names.joined(separator: ", "))))
         let trace = TestTrace(), gate = NSLock()
         let reply = try? ProjectProcess.run("/usr/bin/env", ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=" + names.joined(separator: ","), prepared.executable] + prepared.args,
-                                            cwd: tree.path, token: token, deadline: Date().addingTimeInterval(rerunTimeout), guarded: true, onLine: { raw in
+                                            cwd: tree.path, token: token, deadline: Date().addingTimeInterval(timeout), guarded: true, onLine: { raw in
             gate.lock(); defer { gate.unlock() }
             if let event = TestTrace.event(raw) { trace.feed(event); report?(.test(event)) }
         })
-        guard reply?.status == 0, names.allSatisfy(trace.started.contains) else { return false }
-        for name in names { flakyRecorder(tree.path, name, "passed on automatic rerun") }
-        return true
+        return (reply?.status == 0 && names.allSatisfy(trace.started.contains), trace)
+    }
+
+    // Every test of the copy's test program, in order: the runTest("name", …) lines of tools/tests/mode2.swift, the file
+    // run_mode2.sh compiles and AI_ILLUMINATI_TEST_ONLY selects from. nil: no such file or no names in it.
+    static func allTests(_ tree: SubWork.Tree) -> [String]? {
+        guard let text = try? String(contentsOfFile: tree.path + "/tools/tests/mode2.swift", encoding: .utf8) else { return nil }
+        var seen = Set<String>()
+        let names = text.split(separator: "\n").compactMap { line -> String? in
+            let rest = line.dropFirst(9)
+            guard line.hasPrefix("runTest(\""), let end = rest.firstIndex(of: "\"") else { return nil }
+            let name = String(rest[..<end])
+            return seen.insert(name).inserted ? name : nil
+        }
+        return names.isEmpty ? nil : names
+    }
+
+    // After the failed tests passed alone: the tests the first run did not finish passing (stopped shards, never claimed, after the
+    // failure), in one run. nil: none left, or all passed; else the card's reason (also when the list of tests is not known).
+    private static func unfinished(_ failed: [String], _ first: TestTrace, _ project: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation?,
+                                   report: ((MergeProgress.Update) -> Void)?) -> String? {
+        guard let all = allTests(tree), failed.allSatisfy(all.contains) else {
+            return L("실패한 테스트는 다시 실행하면 통과했지만, 전체 테스트 목록을 알 수 없어 첫 실행에서 멈춘 나머지 테스트를 확인하지 못했어요.",
+                     "The failed test passed when rerun, but the full test list is unknown, so the tests the first run stopped before finishing were not checked.")
+        }
+        let passed = first.passed, rest = all.filter { !passed.contains($0) && !failed.contains($0) }
+        if rest.isEmpty { return nil }
+        let label = L("나머지 테스트 실행", "Running the tests that did not finish")
+        guard let run = runOnly(rest, project, tree, token: token, report: report, stage: label, timeout: testTimeout) else {
+            return L("나머지 테스트를 실행하지 못했어요: ", "The remaining tests could not be run: ") + rest.prefix(20).joined(separator: ", ")
+        }
+        if run.ok { return nil }
+        let bad = run.trace.failed ?? rest.filter { !run.trace.started.contains($0) }
+        return L("실패한 테스트는 다시 실행하면 통과했지만, 첫 실행에서 끝나지 않은 나머지 테스트가 실패했어요: ", "The failed test passed when rerun, but tests that had not finished in the first run failed: ")
+            + (bad.isEmpty ? rest : bad).prefix(20).joined(separator: ", ")
     }
 
     // The tests a run left failed, read from the lines of its output (run_mode2.sh): "▶ name" before a test, "name: 1.2 s" after
@@ -186,8 +221,9 @@ final class CopyAutoMerge {
     final class TestTrace {
         private let lock = NSLock()
         private var open: [Int: String] = [:], shard = 0, sharded = false, failedShard: Int?
-        private var begun: Set<String> = []
+        private var begun: Set<String> = [], done: Set<String> = []
         var started: Set<String> { lock.lock(); defer { lock.unlock() }; return begun }
+        var passed: Set<String> { lock.lock(); defer { lock.unlock() }; return done }
         var failed: [String]? {
             lock.lock(); defer { lock.unlock() }
             if let failedShard { return open[failedShard].map { [$0] } }
@@ -213,7 +249,7 @@ final class CopyAutoMerge {
                 if text.range(of: "^shard [0-9]+( \\(.*\\))?:$", options: .regularExpression) != nil, let k = Self.number("[0-9]+", text) { shard = k; sharded = true; open[k] = nil }
                 else if text.hasPrefix("FAIL: shard "), let k = Self.number("^FAIL: shard [0-9]+", text) { failedShard = k }
                 else if let colon = text.firstIndex(of: ":"), text.range(of: "^[A-Za-z_][A-Za-z0-9_]*: [0-9.]+ s$", options: .regularExpression) != nil,
-                        open[shard] == String(text[..<colon]) { open[shard] = nil }
+                        open[shard] == String(text[..<colon]) { done.insert(String(text[..<colon])); open[shard] = nil }
             case .stage: break
             }
         }

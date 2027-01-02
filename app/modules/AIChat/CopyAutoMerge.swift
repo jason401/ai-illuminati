@@ -60,6 +60,18 @@ final class CopyAutoMerge {
         if order.state != .done, let before = order.continues { return jobs(store, before) }
         var found: [Job] = [], waits = false
         for run in order.runs where run.state == .done && order.state == .done && run.rejection == nil && run.review == nil && run.held == nil {
+            // An urgent order's copy holds the unlanded batch's work: it goes on only once that batch landed whole (the tested copy it
+            // stands on is then in main); failed, or landed without its culprit (maybe the order before it), its card stays.
+            if let head = store.book.order(MergePlan.root(id, store.book)), let on = head.urgentOn, let b = plan(store).plan.batch(on) {
+                let source = Source.order(coordinator: order.coordinator, id: id, run: run.id)
+                if b.state == .open || b.state == .testing { waits = true; continue }
+                if b.state == .failed || b.dropped != nil {
+                    hold(source, L("급한 주문이라 \(MergePlan.name(on))의 임시 사본 위에서 시작했는데, 그 묶음이 \(b.state == .failed ? "실패해서" : "범인을 빼고 들어가서") 이 사본은 main에 없는 작업을 품고 있어요. 자동으로 합치지 않았어요: 카드에서 확인해 주세요.",
+                                   "This urgent order started on the temporary copy of \(MergePlan.name(on)), which \(b.state == .failed ? "failed" : "landed without its culprit"), so this copy holds work that is not in main. It was not merged automatically: check the card."))
+                    plan(store).update { $0.add(L("#\(id) 급한 주문 · \(MergePlan.name(on))이 온전히 들어가지 않아 카드로 남음", "#\(id) urgent · \(MergePlan.name(on)) did not land whole; its card stays"), now: Self.clock()) }
+                    continue
+                }
+            }
             guard let root = run.root, let branch = run.branch, !working(root),
                   let tree = run.seat.flatMap({ seat in host.conversations.first { $0.id == seat } })?.seatOf?.tree,
                   tree.path == root, tree.branch == branch else { continue }
@@ -126,6 +138,33 @@ final class CopyAutoMerge {
         watch(store)
     }
 
+    // Rule 4 (test-flow plan, 2): a serial order whose order before it sits in a batch already being tested cannot go on in that
+    // copy. It waits for the batch to land (batchSettled starts it again: a new copy of the latest main, which then has it) or,
+    // when urgent, starts on a copy of the batch's temporary copy. A batch that failed is no reason to wait: as for any failed one.
+    func closedBatch(_ store: OrderStore, _ order: RoomOrder) -> (batch: MergeBatch, x: Int)? {
+        guard enabled, order.place == .copy, order.round == 1, order.byApp != true else { return nil }
+        for id in order.after {
+            guard let x = store.book.order(id), x.state == .done, MergePlan.batched(x), let batch = plan(store).plan.testing(id) else { continue }
+            return (batch, id)
+        }
+        return nil
+    }
+    // The branch an urgent order starts from: the batch's temporary copy, or the copy itself when the batch is one copy tested in
+    // place. nil: the branch does not exist yet (the batch is closed before its temporary copy is made).
+    func urgentBase(_ store: OrderStore, _ order: RoomOrder, _ closed: (batch: MergeBatch, x: Int)) -> String? {
+        guard let branch = closed.batch.tempBranch ?? store.book.order(closed.x)?.runs.first?.branch, let root = rooms?.project(coordinator: order.coordinator)?.root,
+              (try? ProjectProcess.git(["rev-parse", "--verify", "-q", "refs/heads/" + branch], root: root)) != nil else { return nil }
+        return branch
+    }
+    private var noted: Set<Int> = []
+    func noteWait(_ store: OrderStore, _ order: RoomOrder, _ closed: (batch: MergeBatch, x: Int)) {
+        guard noted.insert(order.id).inserted else { return }
+        plan(store).update { $0.add(L("#\(order.id): #\(closed.x) 묶음이 닫혀 merge 후 새 사본에서 시작", "#\(order.id): #\(closed.x)'s batch is closed; starts from a new copy after it merges"), now: Self.clock()) }
+    }
+    func noteUrgent(_ store: OrderStore, _ order: RoomOrder, _ closed: (batch: MergeBatch, x: Int)) {
+        plan(store).update { $0.add(L("#\(order.id): 급함 · #\(closed.x) 묶음(\(MergePlan.name(closed.batch.id)))의 임시 사본 위에서 바로 시작", "#\(order.id): urgent · starts now on the temporary copy of #\(closed.x)'s batch (\(MergePlan.name(closed.batch.id)))"), now: Self.clock()) }
+    }
+
     // A batch waiting for a slow copy with others ready: checked again every watchGap, as its end moves with the time.
     private func watch(_ store: OrderStore) {
         let key = store.project
@@ -162,8 +201,10 @@ final class CopyAutoMerge {
         let note: (String) -> Void = { [weak self] text in
             DispatchQueue.main.async { guard let self, !token.isCancelled else { return }; self.plan(store).update { $0.add(text, now: Self.clock()) } }
         }
+        // Its temporary copy exists: an urgent order that waited for it starts now.
+        let made: () -> Void = { [weak self] in DispatchQueue.main.async { guard let self, !token.isCancelled else { return }; self.rooms?.startReady(store) } }
         queue.async { [weak self] in
-            let run = token.isCancelled ? BatchRun() : Self.batchSteps(jobs, split: split, labels: labels, token: token, report: report, note: note)
+            let run = token.isCancelled ? BatchRun() : Self.batchSteps(jobs, split: split, labels: labels, token: token, report: report, note: note, tempMade: made)
             DispatchQueue.main.async { self?.finishBatch(store, batch, jobs, labels, run, token: token) }
         }
     }
@@ -185,7 +226,7 @@ final class CopyAutoMerge {
     // tested once more without it (test-flow plan, principle 5). Anything but merged removes the temporary copies; merged,
     // the landed one goes with the tidy after the push. `labels`: each job's chain in the plan's lines (`note`).
     static func batchSteps(_ jobs: [Job], split: String, labels: [String] = [], token: DebateCancellation? = nil,
-                           report: ((MergeProgress.Update) -> Void)? = nil, note: ((String) -> Void)? = nil) -> BatchRun {
+                           report: ((MergeProgress.Update) -> Void)? = nil, note: ((String) -> Void)? = nil, tempMade: (() -> Void)? = nil) -> BatchRun {
         var run = BatchRun()
         guard let project = jobs.first?.project else { return run }
         func label(_ i: Int) -> String { i < labels.count ? labels[i] : "#\(i + 1)" }
@@ -229,6 +270,7 @@ final class CopyAutoMerge {
         report?(.phase(.takingMain))
         let first: (tree: SubWork.Tree, merged: [Int: String], conflicted: [Int], broken: [Int: String])
         do { first = try copy(1, take) } catch { for i in take { run.held[i] = error.localizedDescription }; return run }
+        tempMade?()
         (run.members, run.alone, run.tested) = (first.merged, first.conflicted, first.merged.keys.sorted())
         run.held.merge(first.broken) { a, _ in a }
         if run.members.isEmpty { _ = try? SubWork.discard(project, first.tree); return run }
@@ -308,7 +350,8 @@ final class CopyAutoMerge {
                 plans.update { $0.settle(batch, merged: true, now: now, L("\(name) main에 들어감 (\(sha.prefix(7)))", "\(name) landed in main (\(sha.prefix(7)))")) }
                 break
             }
-            plans.update { $0.settle(batch, merged: true, now: now, L("\(name) \(culprit) 빼고 main에 들어감 (\(sha.prefix(7)))", "\(name) landed in main without \(culprit) (\(sha.prefix(7)))")) }
+            let chain = { () -> [Int] in if case .order(_, let id, _) = jobs[c].source { return plans.plan.batch(batch)?.chains.first { $0.contains(id) } ?? [id] }; return [] }()
+            plans.update { $0.settle(batch, merged: true, now: now, dropped: chain, L("\(name) \(culprit) 빼고 main에 들어감 (\(sha.prefix(7)))", "\(name) landed in main without \(culprit) (\(sha.prefix(7)))")) }
             // The culprit keeps its card with the failed tests and goes back to its AI, as a conflict does.
             let list = run.failed.joined(separator: ", ")
             hold(jobs[c].source, (run.found == .files ? L("함께 테스트한 묶음에서 이 사본의 변경 파일이 실패한 테스트와 맞아 빠졌어요: ", "Left out of the batch it was tested in: its changed files match the failed tests: ")
@@ -330,7 +373,12 @@ final class CopyAutoMerge {
             start(jobs[i])   // its own steps take the new main in: conflicts go back to its AI as before
         }
         for (i, job) in jobs.enumerated() where !run.alone.contains(i) { tell(job.source) }
+        settled(store)
+    }
+    // A batch left testing: the orders that waited for it (closedBatch) look again, and the urgent ones ended on its temporary copy.
+    private func settled(_ store: OrderStore) {
         advance(store)
+        rooms?.startReady(store)
     }
 
     // The tests a copy's changed files need, as tools/affected_tests.py picks them from main's tools/test_map.txt; nil: all, or
@@ -581,6 +629,7 @@ final class CopyAutoMerge {
             case .nothing: plan.update { $0.settle(batch, merged: true, now: now, Self.nothingNew(name)) }
             case .held: plan.update { $0.settle(batch, merged: false, now: now, L("\(name) 실패 · 아무것도 들어가지 않음", "\(name) failed · nothing landed")) }
             }
+            if case .order(let coordinator, _, _) = job.source, let store = rooms?.store(coordinator: coordinator) { settled(store) }
         }
         switch outcome {
         case .merged(let sha): record(job.source, tree: job.tree, .autoMerged(sha))

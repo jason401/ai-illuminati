@@ -245,7 +245,7 @@ final class OpenRooms: ObservableObject {
         var originRefs: [UUID]?
         var replyTo: AnswerReply?
         var to: [String] = [], except: [String] = [], model: String?, effort: String?
-        var text = "", place = RoomOrder.Place.main, see = RoomOrder.See.all, rounds = 1, after: [Int] = []
+        var text = "", place = RoomOrder.Place.main, see = RoomOrder.See.all, rounds = 1, after: [Int] = [], urgent = false
     }
 
     // Posts an order and starts it once what it waits for has ended. Throws only when it cannot be understood or saved.
@@ -307,6 +307,7 @@ final class OpenRooms: ObservableObject {
             order.byApp = true
             if case .of(let earlier) = ask.place { order.originRefs = book.order(earlier)?.originRefs }
         }
+        order.urgent = ask.urgent && !byApp ? true : nil
         order.place = ask.place; order.see = ask.see; order.rounds = max(1, ask.rounds); order.after += ask.after; order.batch = batch
         try store.update { $0.nextOrder = id + 1; $0.orders.append(order) }
         let to = slots.map { s in s.account.flatMap { id in host.model.accounts.first { $0.id == id } }.map(host.label) ?? L("자동", "auto") }.joined(separator: ", ")
@@ -415,7 +416,7 @@ final class OpenRooms: ObservableObject {
 
     // Starts every order whose earlier ones have ended. One that failed leaves nothing to go on from: the later order fails
     // too and the coordinator is told. A stopped one was stopped on purpose: the order after it is the new one.
-    private func startReady(_ store: OrderStore) {
+    func startReady(_ store: OrderStore) {
         for order in store.book.orders where order.state == .waiting {
             guard store.book.order(order.id)?.state == .waiting else { continue }
             let before = order.after.compactMap { store.book.order($0) }
@@ -423,6 +424,17 @@ final class OpenRooms: ObservableObject {
             if let failed = before.first(where: { $0.state == .failed }) {
                 post(order.room, RoomPost(kind: .note, by: "AI Illuminati", text: L("#\(failed.id) 지시가 실패해서 #\(order.id)는 시작하지 않았어요.", "Order #\(order.id) did not start: #\(failed.id) failed."), order: order.id))
                 finish(store, order.id, .failed)
+                continue
+            }
+            // Rule 4 of the test-flow plan: the order before it is in a batch already being tested, so its copy cannot be gone on in.
+            // Default: wait until that batch lands (CopyAutoMerge.batchSettled starts it again), then a new copy of the latest main.
+            // Urgent: at once, on a copy of that batch's temporary copy (its card stays if that batch does not land whole).
+            if let closed = merges.closedBatch(store, order) {
+                guard order.urgent == true, order.after.count == 1 else { merges.noteWait(store, order, closed); continue }
+                guard let base = merges.urgentBase(store, order, closed) else { continue }   // its temporary copy is not made yet: tempMade tries again
+                merges.noteUrgent(store, order, closed)
+                change(store, order.id) { $0.urgentOn = closed.batch.id; $0.urgentBase = base }
+                if let ready = store.book.order(order.id) { launch(store, ready) }
                 continue
             }
             // The orders it waited for never lend it their tier.
@@ -544,6 +556,8 @@ final class OpenRooms: ObservableObject {
                     // Its preparation (.worktreeinclude, worktreeSetup) is part of this step, so it counts in `folders`.
                     if tree == nil, copies.contains(where: { $0.run == run.id }) {
                         tree = try SubWork.create(project, split: "room-\(order.room.uuidString.prefix(8).lowercased())-\(run.id.uuidString.prefix(8).lowercased())", n: 1, allowDirty: true)
+                        // Urgent: main plus the tested batch's temporary copy (it has the order before it).
+                        if let base = order.urgentBase, let path = tree?.path { _ = try ProjectProcess.git(["merge", "--no-edit", base], root: path) }
                         setup = tree?.setupNote
                     }
                     if let tree { binding = try ProjectProcess.inspect(tree.path) }

@@ -865,6 +865,7 @@ func testCopyAutoMerge() {
     mergePlanReplay()
     mergeBatchChecks()
     batchCulpritChecks()
+    closedBatchChecks()
 }
 
 // Serial copy orders (OpenRooms.continuation): B after A goes on in A's copy, tested and merged once after B; B failing lets
@@ -1143,6 +1144,87 @@ private func batchCulpritChecks() {
     expect(lines().suffix(3) == [L("실패 testFlaky · 재실행 중", "failed testFlaky · rerunning"), L("testFlaky 재실행 통과 · flaky로 기록", "testFlaky passed on rerun · noted flaky")]
            + [lines().last ?? ""] && lines().last?.hasPrefix(L("묶음3 main에 들어감", "batch 3 landed in main")) == true, "the plan's lines for (c): \(lines().suffix(4))")
     print("PASS: batch culprit (file match leaves only the broken copy out after one more full test, split finds it with two failed-test runs, the culprit keeps its card and goes back to its AI, a flaky failure lands everything)")
+}
+
+// Rule 4 of the test-flow plan: an order after X whose batch is already being tested cannot go on in X's copy. (a) Default: it
+// waits until that batch landed, then starts from a new copy of the latest main, which has X. (b) Urgent: it starts at once
+// on a copy of the batch's temporary copy and lands after the batch. (c) Urgent, and the batch fails: its card stays, nothing lands.
+private func closedBatchChecks() {
+    let r = RoomsFixture("rooms-closed")
+    let saved = (MergePlan.estimate, CopyAutoMerge.clock)
+    defer { r.done(); (MergePlan.estimate, CopyAutoMerge.clock) = saved }
+    r.f.model.autoMergeCopies = true
+    MergePlan.estimate = { _, _ in 600 }
+    let main = r.f.root.path, hold = NSTemporaryDirectory() + "closed-hold-\(UUID().uuidString)"
+    defer { try? FileManager.default.removeItem(atPath: hold) }
+    func file(_ name: String) -> Bool { FileManager.default.fileExists(atPath: main + "/" + name) }
+    func commit(_ name: String, _ context: ToolContext, _ root: URL) -> String {
+        try! "\(name)\n".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": [name], "message": name], context: context))
+    }
+    func run(_ id: Int) -> RoomOrder.Run? { r.book.order(id)?.runs.first }
+    func merged(_ id: Int) -> String? { if case .autoMerged(let sha) = run(id)?.review { return sha }; return nil }
+    func plan() -> MergePlan { r.rooms.merges.plan(r.rooms.store(r.f.project.groupKey)).plan }
+    func lines() -> [String] { plan().revisions.map(\.text) }
+    // The batch's full test blocks while `hold` exists, so the test can order while it is being tested.
+    let command = #"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["-c","while [ -e '"# + hold + #"' ]; do sleep 0.1; done; test ! -e fail.txt"]}}}"#
+    try! command.write(toFile: main + "/.ai-illuminati.json", atomically: true, encoding: .utf8)
+    _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Test command"]); _ = r.f.git(["push", "-q", "origin", "main"])
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Closed")
+    func order(_ text: String, after: [Int] = [], urgent: Bool = false) {
+        var ask = OpenRooms.Ask(); ask.text = text; ask.place = .copy; ask.after = after; ask.urgent = urgent
+        try! r.rooms.order(ask, room: room, coordinator: r.f.room)
+    }
+    // Two parallel copies of the batch `n`, held in their test; `n`'s orders are x and x + 1 (the fix of the second: fail.txt).
+    var sees: [Int: [String]] = [:]
+    @discardableResult func twoInTest(_ x: Int, breaking: Bool = false) -> Int? {
+        FileManager.default.createFile(atPath: hold, contents: Data())
+        r.orders[x] = { _, _, context, root in commit("f\(x).txt", context, root) }
+        r.orders[x + 1] = { _, _, context, root in commit(breaking ? "fail.txt" : "f\(x + 1).txt", context, root) }
+        order("Copy \(x)"); order("Copy \(x + 1)")
+        r.wait(60) { plan().batches.last?.state == .testing }
+        return plan().batches.last?.id
+    }
+    func follower(_ y: Int, _ x: Int) {
+        r.orders[y] = { _, _, context, root in
+            sees[y] = ["f\(x).txt", "f\(x + 1).txt"].filter { FileManager.default.fileExists(atPath: root.path + "/" + $0) }
+            return commit("g\(y).txt", context, root)
+        }
+    }
+
+    // (a) Default: waits for the batch, then a new copy of the latest main that has X.
+    twoInTest(1); follower(3, 1)
+    order("After 1", after: [1])
+    coordinatorSpin(1.0) { false }
+    expect(r.book.order(3)?.state == .waiting && r.book.order(3)?.continues == nil && sees[3] == nil, "closed batch: #3 waits while #1's batch is tested: \(String(describing: r.book.order(3)?.state))")
+    try? FileManager.default.removeItem(atPath: hold)
+    r.wait(90) { merged(3) != nil && merged(1) != nil && r.rooms.merging.isEmpty }
+    expect(sees[3]?.contains("f1.txt") == true && run(3)?.root != run(1)?.root && file("f1.txt") && file("g3.txt"), "then a new copy of main that has #1: \(String(describing: sees[3]))")
+    expect(lines().contains(L("#3: #1 묶음이 닫혀 merge 후 새 사본에서 시작", "#3: #1's batch is closed; starts from a new copy after it merges")), "the plan's line: \(lines())")
+    r.quiet()
+
+    // (b) Urgent: starts at once on the batch's temporary copy (X's work is in it, main has none of it yet), lands after the batch.
+    let second = twoInTest(4); follower(6, 4)
+    order("Urgent after 4", after: [4], urgent: true)
+    r.wait(60) { r.book.order(6)?.state.ended == true }
+    expect(sees[6]?.contains("f4.txt") == true && !file("f4.txt") && r.book.order(6)?.urgentOn == second && merged(6) == nil,
+           "urgent: #6 ran at once on the temporary copy with #4's work, while main lacks it: \(String(describing: sees[6])) \(String(describing: r.book.order(6)?.state)) \(String(describing: run(6)?.error))")
+    expect(lines().contains { $0.hasPrefix(L("#6: 급함", "#6: urgent")) } && run(6)?.held == nil, "urgent line in the plan, and #6 waits for the batch: \(lines().suffix(3))")
+    try? FileManager.default.removeItem(atPath: hold)
+    r.wait(90) { merged(6) != nil && merged(4) != nil && r.rooms.merging.isEmpty }
+    expect(file("f4.txt") && file("f5.txt") && file("g6.txt") && run(6)?.held == nil, "the batch landed whole, then urgent #6 landed too")
+    r.quiet()
+
+    // (c) Urgent, and the batch fails: #9's card stays with a clear reason, nothing of the batch or #9 lands.
+    let third = twoInTest(7, breaking: true); follower(9, 7)
+    order("Urgent after 7", after: [7], urgent: true)
+    r.wait(60) { r.book.order(9)?.state.ended == true }
+    try? FileManager.default.removeItem(atPath: hold)
+    r.wait(90) { plan().batch(third ?? 0)?.state == .failed && run(9)?.held != nil && r.rooms.merging.isEmpty }
+    expect(sees[9]?.contains("f7.txt") == true && merged(9) == nil && merged(7) == nil && !file("g9.txt") && !file("f7.txt") && !file("fail.txt"),
+           "batch failed: nothing landed, #9 not merged")
+    expect(run(9)?.held?.contains(MergePlan.name(third ?? 0)) == true && lines().contains { $0.hasPrefix(L("#9 급한 주문", "#9 urgent")) }, "#9's card stays with the reason: \(String(describing: run(9)?.held))")
+    print("PASS: closed batch (after X in a tested batch waits then starts from a new copy of main, urgent starts at once on the temporary copy and lands after the batch, urgent with a failed batch keeps its card)")
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.

@@ -54,6 +54,9 @@ struct RoomOrder: Codable, Equatable, Identifiable {
     var rounds = 1, round = 1
     var after: [Int] = []
     var continues: Int?           // a copy order that goes on in the copy of the one it waited for (OpenRooms.continuation)
+    var urgent: Bool?             // the coordinator's flag: after an order in a batch being tested, start at once on that batch's temporary copy
+    var urgentOn: Int?            // the batch whose temporary copy it started on (CopyAutoMerge.jobs holds it unless that batch landed whole)
+    var urgentBase: String?       // the branch its new copy was reset to
     var state = State.waiting
     var runs: [Run] = []
     var originRefs: [UUID]?

@@ -909,6 +909,8 @@ final class OpenRooms: ObservableObject {
     }
     // The main folder's state for the coordinator's brief, read off the main thread: git status can take seconds in a big
     // folder, and the brief is made on main as the turn starts. The brief uses the last one read (nil before the first).
+    // Without optional locks: a plain status holds .git/index.lock while it runs, so a commit or merge in main at that
+    // moment (the user's, CopyAutoMerge's) failed with "index.lock: File exists".
     func readMain(_ root: String) {
         guard !reading.contains(root) else { return }
         reading.insert(root)
@@ -922,7 +924,7 @@ final class OpenRooms: ObservableObject {
     }
     func mainSnapshot(_ root: String) -> String? { mains[root] }
     static func mainState(_ root: String) -> String? {
-        guard let status = try? ProjectProcess.git(["status", "--porcelain", "--untracked-files=normal"], root: root),
+        guard let status = try? ProjectProcess.git(["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], root: root),
               let head = try? ProjectProcess.git(["log", "-1", "--format=%h %s"], root: root) else { return nil }
         let branch = (try? ProjectProcess.git(["branch", "--show-current"], root: root)) ?? ""
         let lines = status.split(whereSeparator: \.isNewline).map(String.init)

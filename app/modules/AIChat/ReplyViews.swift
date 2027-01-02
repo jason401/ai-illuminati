@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import AIChatRecords
 import AILocalization
@@ -90,6 +91,18 @@ extension EnvironmentValues {
     }
 }
 
+// The answer and Reply button use SwiftUI focus, but selected answer text handles ⌘⇧R in AppKit.
+enum ReplyFocus {
+    static let cleared = PassthroughSubject<UUID, Never>()
+
+    static func release(in room: UUID) {
+        if let text = NSApp?.keyWindow?.firstResponder as? QuoteTextView, text.reply?.source.room == room {
+            text.window?.makeFirstResponder(nil)
+        }
+        cleared.send(room)
+    }
+}
+
 struct ReplyButton: View {
     @Environment(\.replyAction) private var action
     @Environment(\.replyVisible) private var visible
@@ -101,6 +114,9 @@ struct ReplyButton: View {
             }
             .buttonStyle(.plain).foregroundColor(visible || focused ? .blue : .secondary)
             .focused($focused).opacity(visible || focused ? 1 : 0)
+            .onReceive(ReplyFocus.cleared) { room in
+                if focused && action.source.room == room { focused = false }
+            }
             .accessibilityLabel(action.source.name + " " + action.label)
         }
     }
@@ -120,6 +136,12 @@ private struct Replyable: ViewModifier {
             .contentShape(Rectangle())
             .onHover { hover.inside = $0 }
             .focusable().quietFocus().focused($focused)
+            .onReceive(ReplyFocus.cleared) { room in
+                guard action.source.room == room else { return }
+                if focused { focused = false }
+                // The overlay can cover the pointer without an onHover exit.
+                if hover.inside { hover.inside = false }
+            }
             .contextMenu { Button(action.label) { action.perform(nil) }.keyboardShortcut("r", modifiers: [.command, .shift]) }
             .background {
                 if focused || hover.inside {

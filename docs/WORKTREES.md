@@ -104,3 +104,14 @@ With Settings → Chat → "사본 작업 자동 합치기" on (the default), th
   with uncommitted changes, not on main or busy, no test command, a changed config, not full auto. The switch off: cards
   as before, nothing recorded. Discard and "restore files to before this turn" stay the user's.
 - Not kept across a restart: a sequence running when the app quits leaves the card without a reason.
+- The update waits: a copy in line or running counts as work (`OpenRooms.mergeJobs` → `ProjectActivity.merges`), so the
+  updater holds its swap ("자동 merge N") until the line is empty; quitting cancels the tests (`CopyAutoMerge.cancelAll`).
+- Live progress (`MergeProgress`, `MergeProgressViews.swift`; memory only): the coordinator's dock shows a card per job
+  even with no order open: six steps (in line, checking, taking main in, testing, merging, done), the test's `[n/m]` stage,
+  the test last seen (its name comes about every minute from the test's heartbeat, so it is labeled so), time so far and
+  the time left from past runs (p50, tooltip p90; no past run: an indeterminate bar; past the estimate: 99% and "taking
+  longer than expected"), and the place in line with the work ahead. "Show log" opens the last 200 lines (`MergeLog`:
+  copy, pause scroll; its 0.5 s timer runs only while the log is on screen). Only `MergeRow` and the compact line use a
+  1 s `TimelineView`; the sidebar sees counts only. A copy's own card (`CopyReview`) shows the same as one line and keeps
+  its buttons locked. The iPhone's coordinator row shows one line (phase, stage, time; `RemoteChats.mergeStatus`); the log
+  never goes to the phone. A conflict that cannot be sent back ends as held (the card stays with the reason).

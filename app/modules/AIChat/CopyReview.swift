@@ -100,7 +100,7 @@ struct CopyReview: View {
     var owned: [String] = []
     var name = ""
     var held: String?               // why the app did not merge it by itself (CopyAutoMerge)
-    var merging = false             // the app is merging it now: the buttons wait
+    var merging: MergeProgress?     // the app is merging it now (its progress line shows): the buttons wait
     var source: CopyAutoMerge.Source?   // for Undo on an automatic merge
 
     private final class State: ObservableObject {
@@ -121,9 +121,8 @@ struct CopyReview: View {
                     if case .autoMerged(let sha) = decision, let source { AutoMergeUndo(discussion: discussion, source: source, merge: sha) }
                 }
             }
-            if merging {
-                Text([name, L("자동으로 합치는 중 · 최신 main 넣기, 테스트, 합치기", "Merging by itself · latest main, test, merge")].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
+            if let merging {
+                MergeCompactStatus(job: merging, name: name)
             } else if let held, decision?.finished != true {
                 Text(L("자동으로 합치지 않음: ", "Not merged by itself: ") + held).font(.caption).foregroundStyle(.orange).lineLimit(4)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true).help(held)
@@ -136,7 +135,7 @@ struct CopyReview: View {
                         HStack(spacing: 6) { buttons(actions, review) }.fixedSize()
                         VStack(alignment: .leading) { buttons(actions, review) }
                     }
-                    .controlSize(.small).disabled(state.working || merging)
+                    .controlSize(.small).disabled(state.working || merging != nil)
                     if review.dirty {
                         Text(L("사본에 커밋하지 않은 변경이 있어요.", "The copy has uncommitted changes.")).font(.caption).foregroundStyle(.secondary)
                     }
@@ -217,7 +216,7 @@ struct CopyReview: View {
     }
 
     private func perform(_ review: SubWork.Review, discard: Bool) {
-        guard !running, !merging, !state.working else { return }
+        guard !running, merging == nil, !state.working else { return }
         state.working = true
         state.error = nil
         state.confirming = false

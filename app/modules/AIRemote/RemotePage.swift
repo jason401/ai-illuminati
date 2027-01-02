@@ -1105,7 +1105,8 @@ function chatRow(c, child) {
   const sub = c.subtitle || c.detail || c.activity || '';
   const hash = '#c=' + encodeURIComponent(c.roomParent || c.id) + (c.roomParent ? '&room=' + encodeURIComponent(c.id) : '');
   const row = '<a class="row' + (c.depth === 2 ? ' nested' : child || c.depth ? ' child' : '') + '" href="' + hash + '" data-id="' + esc(c.id) + '"><span class="mark">' + mark + '</span>' +
-    '<span class="name"><div>' + esc(c.title) + '</div>' + (sub ? '<div class="sub">' + esc(sub) + '</div>' : '') + '</span>' +
+    '<span class="name"><div>' + esc(c.title) + '</div>' + (sub ? '<div class="sub">' + esc(sub) + '</div>' : '') +
+    (c.merge && c.merge.line ? '<div class="sub">⇄ ' + esc(c.merge.line) + '</div>' : '') + '</span>' +
     (c.progress ? '<span class="progressChip">' + esc(c.progress) + '</span>' : '') +
     (c.arrived && !c.subtitle ? '<span class="badge arrived" aria-label="' + esc(c.arrivedLabel || '') + '">' + esc(c.arrivedLabel || c.arrived) + '</span>' : '') +
     (c.approvals ? '<span class="badge">' + c.approvals + '</span>' : '') + '</a>';

@@ -147,6 +147,7 @@ final class CopyAutoMerge {
         case .held: rooms?.report(job.tree.path, .phase(.held))
         case .sendBack: break
         }
+        let shown = rooms?.mergeJobs[job.tree.path]
         end(job.tree.path)
         if token.isCancelled { return }   // the app is quitting: the cut test is no result
         switch outcome {
@@ -154,6 +155,7 @@ final class CopyAutoMerge {
         case .held(let why): hold(job.source, why)
         case .sendBack(let conflicts):
             if sendBack(job, conflicts) { return }   // the fix's end tries again, and is told then
+            shown?.set(.held)   // it could not be sent: the card says held, not "sent back"
             hold(job.source, L("충돌 파일: ", "Conflicting files: ") + conflicts.joined(separator: ", "))
         case .nothing: break
         }

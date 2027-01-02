@@ -329,6 +329,7 @@ mkdir -p "$TEST_DIR/resources"
 cp app/resources/workspace_mcp.py app/resources/project_process.py app/resources/local_models.json app/resources/mlx_cluster.py app/resources/mlx_stream.py app/resources/searxng_helper.py "$TEST_DIR/resources/"
 rsync -a --exclude __pycache__ app/resources/mlx_image "$TEST_DIR/resources/"
 rsync -a --exclude __pycache__ app/resources/mlx_eye "$TEST_DIR/resources/"
+cp -R app/resources/skills "$TEST_DIR/resources/"
 limit 300 xcrun swiftc -swift-version 5 $J -module-cache-path "$CACHE" -o "$TEST_DIR/resources/WorkspaceDocument" tools/workspace_document.swift
 stage "[5/12] Installer tests"
 PYTHONDONTWRITEBYTECODE=1 limit 600 python3 tools/tests/test_install_app.py

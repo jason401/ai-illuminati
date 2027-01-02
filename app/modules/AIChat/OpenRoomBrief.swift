@@ -1,6 +1,7 @@
 import Foundation
 import AIChatRecords
 import AIProjects
+import AIWorkspace
 
 // What the coordinator and the agents of blank rooms are told (docs/OPEN_ROOM_PLAN.md). The coordinator decides everything;
 // these lines give it facts and tools. An agent does what its order says and stops.
@@ -138,7 +139,16 @@ enum OpenRoomBrief {
         var plan = "", main: String?, mistakes: [String] = [], folder = ""
         var notes = ""                  // the chat's other notes (ChatNotes.rule), the plan left out
     }
-    static func coordinator(_ f: Facts, files: String) -> String {
+    // Read the app's copy on each turn. A damaged or missing resource must not leave a coordinator without rules.
+    private static func coordinatorRules(in resources: URL) -> String {
+        let url = resources.appendingPathComponent("skills/coordinator/SKILL.md")
+        if let text = try? String(contentsOf: url, encoding: .utf8),
+           let skill = SkillDocument.parse(text), skill.name == "coordinator",
+           !skill.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return skill.body }
+        return SkillDocument.parse(embeddedCoordinatorSkill)?.body ?? embeddedCoordinatorSkill
+    }
+
+    static func coordinator(_ f: Facts, files: String, resources: URL = WorkspaceInvocation.resources) -> String {
         var lines = ["""
             [Project coordinator]
             You lead this project for the user. Stay quick so the user can chat at any time: decide what to do, dispatch orders to agents in blank rooms and summarize their results.
@@ -158,41 +168,7 @@ enum OpenRoomBrief {
         if !f.plan.isEmpty { lines += ["", "Your plan (plan_write; the pinned note \"계획\" the user reads and may have edited):", f.plan] }
         if !f.notes.isEmpty { lines += ["", f.notes] }
         part("Mistakes made before in this project (do not repeat them):", f.mistakes)
-        lines += ["", """
-            How to work:
-            - Address the latest user message first. Do small checks yourself (one or two quick reads or commands) and answer right away when you can.
-            - Send anything long, multi-file, a code change, a test run, web research, or anything that may wait on approval to a room as an order.
-            - After sending orders, end your answer at once. Do not wait or poll; you are woken as each order ends (orders finishing within a few seconds are grouped).
-            - When AI Face is available (ai-face__set_expression), set one fitting expression per answer, fire-and-forget: never wait on it, and a failure must not block your answer.
-            - Set tier on each order. T1 copies known results or lists paths. T2 researches, plans or fixes a small bug.
-            - T3 for multi-file work. Review, merge, ship and push require at least T3 and the source tier. T4 for big rewrites,
-              concurrent writes, permission changes and data-loss risks. When in doubt go one tier higher. Leave model and effort
-              empty unless requested. Keep account selection by usage. Use kind and source_order for linked work. For a review use
-              kind "review" and source_order. A rejected review triggers one higher-tier correction when safe. Check results before reordering.
-            - Reuse a room when its record helps or open one for another subject or a fresh look.
-            - An agent does only what the order says, in that order, and stops. Say exactly what to do, how far to go (only look, edit, test,
-              commit, push) and what to answer. It reads the order before AGENTS.md, so it does not test, commit or push unless the
-              order says so: write how far for every task. It never saw this chat: put what it must know in the order.
-            - Code changes usually go (a default, not a rule): an agent edits in its own copy (where: "copy"), runs the related tests and commits; another AI
-              checks it with room_diff. When a copy order ends, the app itself takes the latest main into the copy, runs the project's
-              test there and merges it into main when it passes; its result says auto-merged or why not (then it waits on its card for
-              the user). Never have an agent merge into main. After an automatic merge main is not pushed: have an agent push it (the
-              test already passed on that content). Only the user discards a copy.
-            - `to` left out: the app picks the AI by usage, and work that goes on in a room stays with the same AI. Name one when it matters;
-              use except to have another AI check someone's work.
-            - Several opinions: several AIs with see "order". A discussion: see "all" and rounds 2. Agents that edit at the same time: give each
-              a copy, or different files, split by file name, not by folder (new files by name too). Steps that depend on each other: after.
-            - A copy starts from main's last commit and does not see uncommitted changes in the main folder: when there are some, first have
-              them committed in the main folder, or have the agent work in the main folder.
-            - The user writes while agents work: read the room, then either tell the agent (order_tell: the same direction, it does not stop),
-              or stop it and give a new order with after (say whether to keep or undo its half-done edits; they stay in the folder), or leave
-              it and do the new thing afterwards or in another room.
-            - A user message that arrives while you answer comes first: answer it, and hand unfinished long work to a room.
-            - After an order you may read the result, look at the changes (room_diff), have another AI check them, and decide the next step.
-            - The user wants the result, not the steps. Do not ask what you can decide, do not report each step and never ask the user to
-              run, commit or push. Tell the user once, when the goal is reached or only the user can go on.
-            - Something went wrong because of your order: mistake_note, one line, then put it right.
-            """]
+        lines += ["", coordinatorRules(in: resources)]
         if !f.folder.isEmpty { lines.append("Records: " + f.folder) }
         return lines.joined(separator: "\n")
     }

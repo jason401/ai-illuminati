@@ -229,13 +229,20 @@ struct AnswerRun {
                 : Discussion.routeNote(route, by: by, names: answering.map(name), forced: forced != nil)
             worker.changeTurn(id, index, save: true) { $0.route = route.route; $0.routeOne = route == .one ? true : nil; $0.routeNote = note; $0.routeJudged = judgedBy != nil ? true : nil }
             let binding = context.workspace ?? worker.soloBinding(id)
-            if route != .work {
+            if route != .work && !(coordinator && CoordinatorCenter.openRooms) {
                 var turn = context; turn.digestViews = route == .all; turn.workspace = Route.opinionView(binding, chatFolder: ChatFolders.folder(id).path)
                 // Whoever answers this chat now (Auto, or the one checked): no name, so Solo picks it as for any message (AccountRule, kept, noted).
                 SoloRun(config: config, mentions: mentions,
                         id: id, index: index, extra: coordinator ? extra : Route.opinionNote(project: binding.project?.root ?? "", alone: answering.count == 1),
                         peer: ([], turn.workspace ?? binding))
                     .run(turn, question: input, history: history, rules: rules, solo: worker)
+            } else if coordinator && CoordinatorCenter.openRooms {
+                // Full project tools and safety (folder scope, approvals, Undo backup) like blank-room agents,
+                // without acquiring the repository lock so room orders and auto-merge stay unblocked.
+                SoloRun(config: config, mentions: mentions,
+                        id: id, index: index, extra: extra,
+                        peer: ([], binding))
+                    .run(context, question: input, history: history, rules: rules, solo: worker)
             } else {
                 SoloRun(config: config, mentions: options.doers, pickedBy: plan.pickedBy, reviewers: options.checkers,
                         id: id, index: index, extra: (waited ? Route.waitedNote : "") + (forced == nil ? Route.workNote() : "") + extra,

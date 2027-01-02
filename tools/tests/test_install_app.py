@@ -48,6 +48,15 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse((self.support / 'updates/transaction.json').exists())
         self.assertEqual(json.loads((self.support / 'update.json').read_text())['previous'], 'revision')
 
+    def test_update_replaces_bundled_coordinator_skill(self):
+        path = Path('Contents/Resources/skills/coordinator/SKILL.md')
+        for app, version in [(self.target, 'old'), (self.staged, 'new')]:
+            (app / path).parent.mkdir(parents=True)
+            (app / path).write_text(version)
+        with patch.object(m.subprocess, 'run', self.started):
+            self.run_install()
+        self.assertEqual((self.target / path).read_text(), 'new')
+
     def test_running_companion_keeps_requested_revision(self):
         with patch.object(m.subprocess, 'run', self.started), patch.object(m, 'install_companion', return_value='running'):
             self.run_install()

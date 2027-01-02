@@ -119,7 +119,7 @@ private struct Replyable: ViewModifier {
             .background(Color.blue.opacity(highlight == action.source.key ? 0.18 : 0), in: RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
             .onHover { hover.inside = $0 }
-            .focusable().focused($focused)
+            .focusable().quietFocus().focused($focused)
             .contextMenu { Button(action.label) { action.perform(nil) }.keyboardShortcut("r", modifiers: [.command, .shift]) }
             .background {
                 if focused || hover.inside {
@@ -132,6 +132,11 @@ private struct Replyable: ViewModifier {
 }
 
 extension View {
+    // The answer takes focus for ⌘⇧R, but the system's blue ring around the whole answer stayed after a click on a picture.
+    @ViewBuilder func quietFocus() -> some View {
+        if #available(macOS 14, *) { focusEffectDisabled() } else { self }
+    }
+
     @ViewBuilder func replyable(_ turn: ChatTurn, _ part: String, _ discussion: Discussion?) -> some View {
         if let discussion, discussion.current.meetingOf == nil, discussion.current.coordinatorAgent == nil,
            discussion.currentID != Discussion.legacyHistoryRoom, discussion.viewingRemote == nil,

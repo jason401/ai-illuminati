@@ -92,7 +92,7 @@ public enum MacControl {
         if handNames.contains(name) { return await hand(name, arguments, session: scope.flatMap(session)) }
         // Viewing is "on" only: a name left out of the list is refused when called anyway.
         if let account = scope.flatMap(session)?.account, !allowed(name, account) {
-            return failure(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings)."))
+            return failure(L("이 기능은 모든 AI에 꺼져 있어요(설정의 AI가 쓸 수 있는 기능).", "This feature is turned off for all AIs (Settings: What AIs can use)."))
         }
         // Accessibility only, no screen recording: the window's elements as text.
         if name == "mac_ui" || name == "mac_wait" { return await look(name, arguments, memory: scope.flatMap(session)?.ui ?? UIMemory()) }
@@ -316,7 +316,7 @@ extension MacControl {
 
     /// What one action may do. own: the target is AI Illuminati; secure: typing would go into a password field.
     static func verdict(rule: CapabilityRule, bundle: String, own: Bool, secure: Bool, allowed: Set<String>, refused: Set<String>) -> Verdict {
-        if rule == .off { return .block(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings).")) }
+        if rule == .off { return .block(L("이 기능은 모든 AI에 꺼져 있어요(설정의 AI가 쓸 수 있는 기능).", "This feature is turned off for all AIs (Settings: What AIs can use).")) }
         if own {
             return .block(L("AI Illuminati 자기 창은 누르거나 입력할 수 없어요. 다른 앱을 쓰세요.",
                             "AI Illuminati's own windows cannot be clicked or typed into. Use another app."))
@@ -354,7 +354,7 @@ extension MacControl {
 
     @MainActor static func hand(_ name: String, _ arguments: [String: Any], session: Session?) async -> [String: Any] {
         guard let session, !session.stopped else { return failure(L("이 답의 맥 조작이 끝났어요.", "Mac control for this answer has ended.")) }
-        guard allowed(name, session.account) else { return failure(L("이 AI는 이 기능이 꺼져 있어요(AI별 설정).", "This AI has this feature off (AI Settings).")) }
+        guard allowed(name, session.account) else { return failure(L("이 기능은 모든 AI에 꺼져 있어요(설정의 AI가 쓸 수 있는 기능).", "This feature is turned off for all AIs (Settings: What AIs can use).")) }
         guard AXIsProcessTrusted() else {
             return failure(L("손쉬운 사용 권한이 꺼져 있어요: AI별 설정 ▸ 손쉬운 사용에서 AI Illuminati를 켜 주세요.",
                              "Accessibility access is off. In AI Settings, turn on Accessibility for AI Illuminati."))

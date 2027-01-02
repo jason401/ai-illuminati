@@ -81,7 +81,7 @@ arg: "--effort"
 arg: "medium"
 dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: stateless/.agents/hooks.json 308 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
 == web-rule-off
 result: captured
 exec: <cli>
@@ -103,7 +103,7 @@ arg: "--effort"
 arg: "medium"
 dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: stateless/.agents/hooks.json 308 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
 == terminal-rule-off
 result: captured
 exec: <cli>
@@ -125,7 +125,7 @@ arg: "--effort"
 arg: "medium"
 dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 241 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input\"}]}}"
+file: stateless/.agents/hooks.json 274 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input\"}]}}"
 == both-rules-off
 result: captured
 exec: <cli>
@@ -147,7 +147,7 @@ arg: "--effort"
 arg: "medium"
 dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 306 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: stateless/.agents/hooks.json 339 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
 == session-new
 result: captured
 exec: <cli>
@@ -199,7 +199,7 @@ arg: "--effort"
 arg: "medium"
 dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: stateless/.agents/hooks.json 308 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
 == images
 result: captured
 exec: <cli>
@@ -258,7 +258,7 @@ arg: "--effort"
 arg: "medium"
 dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: stateless/.agents/hooks.json 308 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
 file: pictures/image-1.png 70 bytes
 == images-session
 result: captured
@@ -329,7 +329,7 @@ arg: "--effort"
 arg: "medium"
 dir: $ROOT/linked/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 306 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: stateless/.agents/hooks.json 339 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
 file: pictures/image-1.png 70 bytes
 file: pictures/image-2.png 3 bytes
 left: linked/stateless-<uuid>
@@ -480,7 +480,7 @@ arg: "--effort"
 arg: "medium"
 dir: $ROOT/linked/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 306 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: stateless/.agents/hooks.json 339 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
 left: linked/stateless-<uuid>
 == folders-session-progress
 result: captured
@@ -564,7 +564,7 @@ arg: "--effort"
 arg: "medium"
 dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 275 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: stateless/.agents/hooks.json 308 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
 == screen-session
 result: captured
 exec: <cli>
@@ -658,7 +658,7 @@ arg: "--effort"
 arg: "medium"
 dir: $TEST_HOME/.ai-illuminati/chat/stateless-<uuid>
 group: false
-file: stateless/.agents/hooks.json 306 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is disabled for this AI account.\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
+file: stateless/.agents/hooks.json 339 bytes "{\"illuminati-capabilities\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"/usr/bin/printf '%s\\\\n' '{\\\"decision\\\":\\\"deny\\\",\\\"reason\\\":\\\"This tool is turned off for all AIs in the app settings (What AIs can use).\\\"}'\",\"type\":\"command\"}],\"matcher\":\"run_command|send_command_input|search_web|read_url_content|read_url|browser_.*|open_browser_url\"}]}}"
 file: pictures/image-1.png 70 bytes
 == wrapper-group-environment
 result: captured

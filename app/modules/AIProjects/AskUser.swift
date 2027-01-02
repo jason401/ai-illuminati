@@ -191,7 +191,7 @@ public final class AskLink: ToolProvider {
         guard let asker else { return true }
         return AICapabilities.rule(asker, .terminal) != .off && AICapabilities.rule(asker, .outside) != .off
     }
-    static let outsideOff = "Running outside the sandbox is turned off for this AI in Settings by AI (Outside sandbox or Terminal). Do not try another way: continue without it and list the command at the end of your reply for the user."
+    static let outsideOff = "Running outside the sandbox is turned off for all AIs in the app's settings (What AIs can use: the Outside sandbox or Terminal switch). Do not try another way: continue without it and list the command at the end of your reply for the user."
 
     public func tools(context: ToolContext) -> [[String: Any]] {
         guard context.origin == .member else { return [] }

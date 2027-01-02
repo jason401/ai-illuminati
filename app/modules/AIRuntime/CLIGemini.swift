@@ -187,7 +187,7 @@ public enum GeminiLinks {
             deny += ["read_url(*)", "execute_url(*)"]
         }
         let hook: [String: Any] = ["matcher": blocked.joined(separator: "|"), "hooks": [
-            ["type": "command", "command": #"/usr/bin/printf '%s\n' '{"decision":"deny","reason":"This tool is disabled for this AI account."}'"#]
+            ["type": "command", "command": #"/usr/bin/printf '%s\n' '{"decision":"deny","reason":"This tool is turned off for all AIs in the app settings (What AIs can use)."}'"#]
         ]]
         let folder = directory.appendingPathComponent(".agents", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

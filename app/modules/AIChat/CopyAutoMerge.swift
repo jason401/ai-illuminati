@@ -260,20 +260,24 @@ final class CopyAutoMerge {
     }
 
     // Merge from the inbox (Mac panel, phone): as the card's Merge, on what the copy holds now. nil: started.
+    // A copy still worked on, with uncommitted changes or nothing new is refused here, so the pressed button says why:
+    // refused later, it only wrote the card's reason again, often the same one, and the button seemed to do nothing.
     func merge(_ item: CopyWaiting) -> String? {
         guard let host, let (project, tree, owned) = place(item.source) else { return L("사본을 찾지 못했어요.", "The copy was not found.") }
         guard !working(tree.path) else { return L("자동으로 합치는 중이에요.", "It is being merged automatically.") }
+        if busy(item.source, tree) { return L("AI가 아직 이 사본에서 작업 중이에요. 끝난 뒤 다시 눌러 주세요.", "An AI is still working in this copy. Press Merge again when it is done.") }
+        let review: SubWork.Review
+        do { review = try SubWork.review(project, tree) } catch { return error.localizedDescription }
+        if review.dirty { return L("사본에 커밋하지 않은 변경이 있어 아직 합칠 수 없어요. 그 사본의 AI가 커밋한 뒤 다시 눌러 주세요.",
+                                   "The copy has uncommitted changes, so it cannot be merged yet. Have its AI commit them, then press Merge again.") }
+        if review.commits.isEmpty { return L("합칠 커밋이 없어요.", "Nothing to merge.") }
+        // Counted as a merge job only once it passes, so a refused press leaves nothing in line (OpenRooms.mergeJobs).
         begin(item.source, project, tree, phase: .merging)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var why: String?, merged: SubWork.Merge?
             do {
-                let review = try SubWork.review(project, tree)
-                if review.dirty { why = L("사본에 커밋하지 않은 변경이 있어요.", "The copy has uncommitted changes.") }
-                else if review.commits.isEmpty { why = L("합칠 커밋이 없어요.", "Nothing to merge.") }
-                else {
-                    merged = try SubWork.mergeReviewed(project, tree, review: review, owned: owned)
-                    if merged?.merged == nil { why = L("충돌 파일: ", "Conflicting files: ") + (merged?.conflicts ?? []).joined(separator: ", ") }
-                }
+                merged = try SubWork.mergeReviewed(project, tree, review: review, owned: owned)
+                if merged?.merged == nil { why = L("충돌 파일: ", "Conflicting files: ") + (merged?.conflicts ?? []).joined(separator: ", ") }
             } catch { why = error.localizedDescription }
             DispatchQueue.main.async {
                 self?.end(tree.path)
@@ -307,6 +311,16 @@ final class CopyAutoMerge {
             }
             if let root = rooms?.project(coordinator: coordinator)?.root { rooms?.readMain(root) }
         case .part(let link): SplitStore.shared.changePart(link) { if $0.review == .autoMerged(sha) { $0.review = .reverted(revert) } }
+        }
+    }
+
+    // An order not ended that runs in the copy, or the sub-room's turn still running.
+    private func busy(_ source: Source, _ tree: SubWork.Tree) -> Bool {
+        switch source {
+        case .order(let coordinator, _, _):
+            return rooms?.store(coordinator: coordinator)?.book.orders.contains { o in !o.state.ended && o.runs.contains { $0.root == tree.path } } == true
+        case .part(let link):
+            return SplitStore.shared.split(link.room, link.split)?.parts.first { $0.n == link.n }.map { $0.live || !$0.ended } == true
         }
     }
 

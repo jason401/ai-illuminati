@@ -657,6 +657,13 @@ func testCopyAutoMerge() {
     let waiting = Inbox.of(r.chat).check.compactMap { if case .copy(let c) = $0, c.room == r.f.room { return c }; return nil }
     let phone = RemoteChats.inbox(r.chat).first { $0["kind"] as? String == "copy" && $0["room"] as? String == r.f.room.uuidString }
     expect(waiting.count == 1 && (phone?["actions"] as? [[String: Any]])?.contains { $0["do"] as? String == "merge" } == true, "in the inbox with Merge, also on the phone: \(waiting.map(\.name)) / \(RemoteChats.inbox(r.chat).map { $0["kind"] ?? "" })")
+    // Uncommitted changes in the copy: the pressed Merge says why at once (Mac panel and phone), nothing merged.
+    let copyDirty = (run(2)?.root ?? "") + "/uncommitted.txt"
+    try! "u\n".write(toFile: copyDirty, atomically: true, encoding: .utf8)
+    let refused = RemoteChats.inboxAction(r.chat, id: waiting[0].id, do: "merge")
+    expect(refused?.contains(L("커밋하지 않은 변경", "uncommitted changes")) == true && !file("fail.txt"),
+           "dirty copy: Merge refused with its reason: \(String(describing: refused))")
+    try! FileManager.default.removeItem(atPath: copyDirty)
     expect(RemoteChats.inboxAction(r.chat, id: waiting[0].id, do: "merge") == nil, "Merge from the inbox starts")
     r.wait { if case .merged = run(2)?.review { return true }; return false }
     expect(file("fail.txt") && Inbox.of(r.chat).check.allSatisfy { if case .copy(let c) = $0 { return c.room != r.f.room }; return true }, "merged by hand, out of the inbox")

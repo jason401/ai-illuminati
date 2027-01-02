@@ -418,6 +418,31 @@ func testOpenRoomCopyTidy() {
            "pushed: the copy and branch went, the backup ref at its tip")
     expect(FileManager.default.fileExists(atPath: second + "/left.txt") && r.rooms.openCopies.contains(second), "the failed copy with real changes stays")
     expect(r.chat.conversation(one.seat!).seatOf?.discarded == true && r.chat.conversation(two.seat!).seatOf?.discarded != true, "only the tidied copy's seat is retired")
+    // A ghost: a failed run whose folder and branch are both gone is recorded as decided, leaves the open set and the marks.
+    r.orders[3] = { _, _, context, root in   // a commit main does not have: the branch alone keeps the copy open
+        try! "ghost\n".write(to: root.appendingPathComponent("ghost.txt"), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": ["ghost.txt"], "message": "ghost"], context: context))
+    }
+    var ghost = OpenRooms.Ask(); ghost.text = "Ghost."; ghost.place = .copy
+    try! r.rooms.order(ghost, room: room, coordinator: r.f.room)
+    r.quiet()
+    let three = r.book.order(3)!.runs[0]
+    guard let gRoot = three.root, let gBranch = three.branch else { return expect(false, "third copy: \(r.book.orders)") }
+    try! r.rooms.store(key).update { b in
+        if let i = b.orders.firstIndex(where: { $0.id == 3 }) { b.orders[i].state = .failed; b.orders[i].runs[0].state = .failed; b.orders[i].runs[0].error = "git failed (128): fatal: Needed a single revision" }
+    }
+    // Only the folder goes while the branch stays: still open, as before (never delete or decide on a doubt).
+    _ = r.f.git(["worktree", "remove", "--force", gRoot])
+    r.rooms.tidyCopies(r.f.project, now: true)
+    r.wait { r.rooms.openCopies.contains(gRoot) }
+    expect(r.book.order(3)?.runs[0].review?.finished != true && !OpenRoomDock.failedWithWork(r.book.order(3)!, open: r.rooms.openCopies),
+           "folder gone, branch kept: not decided, and not marked as having changes left")
+    _ = r.f.git(["branch", "-D", gBranch])
+    r.rooms.tidyCopies(r.f.project, now: true)
+    r.wait { r.book.order(3)?.runs[0].review?.finished == true }
+    expect(r.book.order(3)?.runs[0].review == .discarded && !r.rooms.openCopies.contains(gRoot), "folder and branch gone: recorded as decided, not open: \(String(describing: r.book.order(3)?.runs[0].review))")
+    let after = OpenRoomDock.copyLists(r.book.orders, open: r.rooms.openCopies)
+    expect(!after.copies.contains { $0.id == 3 } && after.record.contains { $0.id == 3 }, "the ghost moved to the record")
 }
 
 // The live progress of an auto merge (MergeProgress, MergeLog): the log keeps 200 lines and bumps only while a view is attached,

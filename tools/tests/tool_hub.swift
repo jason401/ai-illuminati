@@ -183,24 +183,24 @@ func testAskUser() {
     let asker = Account(id: "ask-outside-" + UUID().uuidString, provider: .claude, name: "Asker")
     var mine = context; mine.asker = asker
     expect(AICapabilities.rule(asker, .outside) == .on && names(mine) == ["ask_user", "run_outside_sandbox"], "on by default for every account")
-    AICapabilities.set(.off, for: asker, .outside)
+    AICapabilities.set(.off, .outside)
     let none = call("run_outside_sandbox", ["command": "echo x > off.txt", "why": "test"], mine, answer: true)
     expect(names(mine) == ["ask_user"] && none.error && none.card == nil && none.text.contains("turned off")
            && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("off.txt").path), "switched off: no tool, no card, nothing runs")
-    AICapabilities.set(.on, for: asker, .outside); AICapabilities.set(.off, for: asker, .terminal)
+    AICapabilities.set(.on, .outside); AICapabilities.set(.off, .terminal)
     expect(names(mine) == ["ask_user"] && call("run_outside_sandbox", ["command": "pwd", "why": "x"], mine, answer: true).card == nil,
            "the terminal off turns it off too")
-    AICapabilities.set(.on, for: asker, .terminal)
+    AICapabilities.set(.on, .terminal)
     let late = call("run_outside_sandbox", ["command": "echo late > late.txt", "why": "test"], mine, answer: true,
-                    onCard: { AICapabilities.set(.off, for: asker, .outside) })
+                    onCard: { AICapabilities.set(.off, .outside) })
     expect(late.error && late.card != nil && late.text.contains("Not run") && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("late.txt").path),
            "switched off while the card waits: allowed but not run: \(late.text)")
     // Off and on again while it waits: the card closed when it went off, so allowing afterwards runs nothing.
-    AICapabilities.set(.on, for: asker, .outside)
+    AICapabilities.set(.on, .outside)
     let again = call("run_outside_sandbox", ["command": "echo again > again.txt", "why": "test"], mine, answer: true, onCard: {
-        AICapabilities.set(.off, for: asker, .outside)
+        AICapabilities.set(.off, .outside)
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
-        AICapabilities.set(.on, for: asker, .outside)
+        AICapabilities.set(.on, .outside)
     })
     expect(again.error && again.text.contains("Not run") && !ProjectCenter.shared.requests.contains { $0.room == mine.room }
            && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("again.txt").path),
@@ -235,9 +235,9 @@ func testAskUser() {
     expect(no.card?.detail.contains("$ sudo ls") == true && no.card?.autoApprove == false, "a user-only command is never auto-approved")
     let edit = native(NativePermission(tool: "Edit", input: ["file_path": "/x"]), mine, readsOnly: true, answer: true)
     expect(edit.card == nil && edit.verdict != .allow, "opinion mode refuses a file edit without a card")
-    AICapabilities.set(.off, for: asker, .outside)
+    AICapabilities.set(.off, .outside)
     expect(native(NativePermission(tool: "Bash", input: ["command": "ls"]), mine, answer: true).card == nil, "switched off: refused without a card")
-    AICapabilities.set(.on, for: asker, .outside)
+    AICapabilities.set(.on, .outside)
     var ended = false
     let over = native(NativePermission(tool: "Bash", input: ["command": "make"], over: { ended }), mine, answer: nil, onCard: { ended = true })
     expect(over.verdict != .allow && !ProjectCenter.shared.requests.contains { $0.room == mine.room }, "an answer that ended closes its card")
@@ -255,8 +255,8 @@ func testAskUser() {
     expect(card("Edit", ["file_path": "/x", "diff": "-old\n+new"])?.detail.contains("+new") == true, "a change shows its diff")
     // Switched off at the moment the user allows: nothing is allowed and nothing remembered.
     let racing = native(NativePermission(tool: "Bash", input: ["command": "make race"], call: "race", suggestions: ["Bash(make race)"]), mine,
-                        answer: true, scope: .chat, onCard: { AICapabilities.set(.off, for: asker, .outside) })
-    AICapabilities.set(.on, for: asker, .outside)
+                        answer: true, scope: .chat, onCard: { AICapabilities.set(.off, .outside) })
+    AICapabilities.set(.on, .outside)
     expect(racing.verdict != .allow && !PermissionRules.shared.rules(room: mine.room, project: nil, asker: asker).contains("Bash(make race)"),
            "switched off while the user allows: denied, nothing saved")
     if case .deny(let why)? = over.verdict { expect(why.contains("answer ended") && !why.contains("turned off"), "an ended answer says so: \(why)") }
@@ -275,9 +275,9 @@ func testAskUser() {
     expect(codexHost.card?.allowLabel == L("이 답 동안", "For this answer") && codexHost.card?.autoApprove == true, "Codex's host allow says it holds for the answer")
     // This AI's web off: a host remembered (here for another AI) is not taken, and none is remembered.
     PermissionRules.shared.remember(["WebFetch(domain:example.net)"], .chat, room: mine.room, project: nil, card: nil)
-    AICapabilities.set(.off, for: asker, .web)
+    AICapabilities.set(.off, .web)
     let webOff = native(NativePermission(tool: "SandboxNetworkAccess", input: ["host": "example.net"], call: "web-off", suggestions: ["WebFetch(domain:example.net)"]), mine, answer: false)
-    AICapabilities.set(.on, for: asker, .web)
+    AICapabilities.set(.on, .web)
     expect(webOff.card != nil && webOff.card?.scopes == [], "web off: a remembered host still asks and is not remembered")
     PermissionRules.shared.revoke("WebFetch(domain:example.net)", room: mine.room)
     // The limit of cards is per Claude call: a call that used it up does not take another call's in the same turn.
@@ -309,9 +309,9 @@ func testAskUser() {
     expect(nextAsk.card == nil && nextAsk.verdict == .allow, "the chat's next answer runs the same command without a card")
     // Settings by AI turning the outside sandbox off takes the remembered rules away too: Claude must not skip the card
     // that refuses it.
-    AICapabilities.set(.off, for: asker, .outside)
+    AICapabilities.set(.off, .outside)
     expect(PermissionRules.shared.rules(room: mine.room, project: nil, asker: asker).isEmpty, "switched off: no remembered rules for the next call")
-    AICapabilities.set(.on, for: asker, .outside)
+    AICapabilities.set(.on, .outside)
     // The next answer in the same chat: Claude starts with the rule allowed, so it does not ask (RunConditions.app).
     func launchRules(_ run: RunConditions) -> [String]? {
         var launched: [String] = []
@@ -724,15 +724,15 @@ func testJobs() {
     // running can still be checked and stopped.
     context.turn = UUID()
     let late = id(call("job_start", ["command": "sleep 60", "why": "test"], context, answer: true).text)
-    AICapabilities.set(.off, for: asker, .outside)
+    AICapabilities.set(.off, .outside)
     let off = call("job_start", ["command": "echo x > off.txt", "why": "test"], context, answer: true)
     expect(names(context) == ["job_status", "job_stop"] && off.error && off.card == nil && off.text.contains("turned off")
            && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("off.txt").path), "switched off: no job_start, no card, nothing runs")
     expect(call("job_status", ["id": late], context).text.contains("running"), "a running job is still checked with the switch off")
-    AICapabilities.set(.on, for: asker, .outside); AICapabilities.set(.off, for: asker, .terminal)
+    AICapabilities.set(.on, .outside); AICapabilities.set(.off, .terminal)
     expect(names(context) == ["job_status", "job_stop"], "the terminal off takes job_start away too")
     expect(call("job_stop", ["id": late], context).text.contains("Stopped"), "and the job is still stopped with it off")
-    AICapabilities.set(.on, for: asker, .terminal)
+    AICapabilities.set(.on, .terminal)
 
     // The chat folder is the AI's: a jobs/ swapped for a link to another folder is neither written nor read.
     let jobs = AccountStore.supportDir + "/chats/\(context.room.uuidString).work/files/jobs"

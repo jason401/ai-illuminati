@@ -187,7 +187,7 @@ The **MCP** tab of Settings lists the built-in and added servers.
 - **Remote MCP servers:** add a server URL (Streamable HTTP) and sign in with OAuth when it asks. Each tool can be always allowed, asked or blocked; tools that only read are allowed at first, others ask. Enterprise chats get only the read tools of outside servers.
 - **Mendeley:** built in, no outside server. Reading is allowed; writes ask first unless you choose Always allow, and deleting for good always asks. Details: [MENDELEY.md](MENDELEY.md).
 - **AI Face:** connects when the AI Face display is there; see [AI_FACE.md](AI_FACE.md).
-- **Mac control:** screenshots, clicks, keys and typing in other apps. Off by default; set it per AI to **ask** (a card once per app per answer) or **on** (settings, Keychain, terminals and code editors still ask). AI Illuminati's own windows and password fields are always refused, and your own mouse or keys pause the AI.
+- **Mac control:** screenshots, clicks, keys and typing in other apps. On by default for all AIs (Settings by AI → For all AIs → What AIs can use); **View screen** is on or off, **Mouse & keyboard** and **Open apps** can also **ask** (a card once per app per answer); on, settings, Keychain, terminals and code editors still ask. AI Illuminati's own windows and password fields are always refused, and your own mouse or keys pause the AI.
 
 ## iPhone page
 

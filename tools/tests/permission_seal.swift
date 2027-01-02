@@ -51,15 +51,15 @@ func testPermissionSeal() {
     PermissionSwitches.onChange = { key, before, after in told.append((key, "\(before ?? "nil")", "\(after ?? "nil")")) }
     defer { PermissionSwitches.onChange = nil }
 
-    AICapabilities.set(.on, for: account, .screen)
-    AICapabilities.set(.off, for: account, .terminal)
-    expect(AICapabilities.rule(account, .screen) == .on && AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(other, .screen) == .off
-           && AICapabilities.rule(other, .terminal) == .on, "the app's own changes hold; the others keep their defaults")
+    AICapabilities.set(.ask, .screen)
+    AICapabilities.set(.off, .terminal)
+    expect(AICapabilities.rule(account, .screen) == .ask && AICapabilities.rule(account, .terminal) == .off && AICapabilities.rule(other, .screen) == .ask
+           && AICapabilities.rule(other, .terminal) == .off && AICapabilities.rule(account, .web) == .on, "the app's own changes hold for every AI; the others keep their defaults")
     AutoApproval.setWait(60); AutoApproval.start(3600)
     expect(AutoApproval.active() && AutoApproval.wait == 60, "auto-approval set by the app holds")
     AutoApproval.stop()
     expect(!AutoApproval.active(), "stopped")
-    expect(told.count == 5 && told[0].0 == AICapabilities.key(account, .screen) && told[0].1 == "nil" && told[0].2 == "on"
+    expect(told.count == 5 && told[0].0 == AICapabilities.key(.screen) && told[0].1 == "nil" && told[0].2 == "ask"
            && told[4].0 == AutoApproval.untilKey && told[4].2 == "nil", "each change is told at once on the main thread, with before and after: \(told)")
     var off: [String] = []
     PermissionSwitches.onChange = { key, _, _ in off.append(key) }
@@ -69,10 +69,11 @@ func testPermissionSeal() {
     expect(AutoApproval.scope == .safe && off.isEmpty, "a change off the main thread is stored at once and told on the main thread later")
     RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     expect(off == [AutoApproval.scopeKey], "told: \(off)")
-    expect(PermissionSwitches.isSwitch(AICapabilities.key(other, .web)) && PermissionSwitches.isSwitch(AutoApproval.waitKey)
+    expect(PermissionSwitches.isSwitch(AICapabilities.key(.web)) && PermissionSwitches.isSwitch(AutoApproval.waitKey)
+           && AutoApproval.floor("defaults write local.aiilluminati capability.screen on")
            && !PermissionSwitches.isSwitch(AutoApproval.choiceKey), "which keys are switches")
 
-    for key in [AICapabilities.key(account, .screen), AICapabilities.key(account, .terminal),
+    for key in [AICapabilities.key(.screen), AICapabilities.key(.terminal),
                 AutoApproval.untilKey, AutoApproval.waitKey, AutoApproval.scopeKey] { PermissionSwitches.set(nil, forKey: key) }
     defaults.removeObject(forKey: "permissionSeal")
     expect(AutoApproval.scope == .safe && AutoApproval.wait == 300, "cleaned up: the defaults")
@@ -101,18 +102,20 @@ func testPhonePermissions() {
         return (response.status, (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any] ?? [:])
     }
     AutoApproval.stop(); AutoApproval.setScope(.safe); AutoApproval.setWait(300)
-    AICapabilities.set(.off, for: account, .screen)
+    AICapabilities.set(.off, .screen)
+    defer { PermissionSwitches.set(nil, forKey: AICapabilities.key(.screen)) }
     settle(); pushes = []; banners = []
 
     let (status, view) = call("GET", [])
-    let ai = (view["ais"] as? [[String: Any]])?.first, rows = ai?["rows"] as? [[String: Any]] ?? []
+    let rows = (view["tools"] as? [String: Any])?["rows"] as? [[String: Any]] ?? []
     expect(status == 200 && view["device"] as? String == "Mini" && view["canChange"] as? Bool == false && view["paired"] as? Bool == false
            && (view["version"] as? String)?.count == 12 && (view["live"] as? [Any])?.isEmpty == true
            && view["eye"] == nil && (view["auto"] as? [String: Any])?["on"] as? Bool == false
-           && ai?["name"] as? String == "Claude (Perm)" && rows.count == AICapability.allCases.count
+           && view["ais"] == nil && rows.count == AICapability.allCases.count
+           && rows.first { $0["capability"] as? String == "screen" }?["value"] as? String == "off"
            && rows.first { $0["capability"] as? String == "input" }?["choices"] as? [String] == ["off", "ask", "on"]
            && (view["mac"] as? [[String: Any]])?.map { $0["ok"] is NSNull ? "?" : "\($0["ok"]!)" } == ["1", "0", "?"],
-           "the snapshot: view only without a key, every section, AI rows with their choices: \(view.keys.sorted())")
+           "the snapshot: view only without a key, every section, the app-wide rows with their choices: \(view.keys.sorted())")
     let (denied, why) = call("POST", [], ["version": view["version"]!, "change": ["what": "autoOff"]])
     expect(denied == 403 && why["pair"] as? Bool == true, "no permission key: no change")
 
@@ -133,11 +136,15 @@ func testPhonePermissions() {
     }
     expect(change(["what": "eye", "value": "full"], confirm: true).0 == 400, "a legacy phone cannot change another app’s permissions")
     expect(change(["what": "autoLength", "value": 3600]).0 == 409 && change(["what": "autoScope", "value": "all"]).0 == 409
-           && change(["what": "ai", "account": account.id, "capability": "screen", "value": "on"]).0 == 409
+           && change(["what": "capability", "capability": "screen", "value": "on"]).0 == 409
            && change(["what": "autoWait", "value": 0]).0 == 409, "turning on, a wider scope, a feature and a shorter wait ask first")
     expect(change(["what": "autoLength", "value": 3600], confirm: true).0 == 200 && change(["what": "autoScope", "value": "all"], confirm: true).0 == 200
            && AutoApproval.active() && AutoApproval.scope == .all, "confirmed they hold")
-    expect(change(["what": "autoLength", "value": 1234], confirm: true).0 == 400 && change(["what": "ai", "account": "nobody", "capability": "screen", "value": "on"], confirm: true).0 == 400,
+    expect(change(["what": "capability", "capability": "screen", "value": "on"], confirm: true).0 == 200
+           && AICapabilities.rule(account, .screen) == .on && perms.title(AICapabilities.key(.screen)).hasPrefix(L("모든 AI", "All AIs")),
+           "a confirmed capability holds for every AI, logged as all AIs'")
+    expect(change(["what": "autoLength", "value": 1234], confirm: true).0 == 400 && change(["what": "capability", "capability": "screen", "value": "sometimes"], confirm: true).0 == 400
+           && change(["what": "capability", "capability": "terminal", "value": "ask"], confirm: true).0 == 400,
            "a value the page does not offer is refused")
     expect(change(["what": "autoOff"], version: "stale").0 == 409 && change(["what": "autoOff"], version: "stale").1["stale"] as? Bool == true && AutoApproval.active(),
            "a stale version changes nothing")

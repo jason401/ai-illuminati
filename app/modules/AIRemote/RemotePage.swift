@@ -151,7 +151,7 @@ public enum RemotePage {
             "perm": L("권한", "Permissions"), "permLive": L("지금 카드 없이 실행 중", "Now running without cards"), "permOff": L("끄기", "Off"),
             "permAuto": L("자동 승인", "Auto-approval"), "permLength": L("기간", "Length"), "permScope": L("범위", "Scope"),
             "permWait": L("대기", "Wait"), "permRecent": L("최근 자동 승인", "Recent auto-approvals"),
-            "permAI": L("AI별 설정", "Settings by AI"), "permLocked": L("잠김", "Locked"), "permMac": L("macOS 권한", "macOS permissions"),
+            "permTools": L("AI가 쓸 수 있는 기능 (모든 AI 공통)", "What AIs can use (all AIs)"), "permMac": L("macOS 권한", "macOS permissions"),
             "permMacNote": L("Mac의 시스템 설정에서 바꿀 수 있어요.", "Change these permissions in System Settings on the Mac."), "permUnknown": L("확인 불가", "Unknown"),
             "permOn": L("켜기", "Turn on"), "permView": L("보기 전용", "View only"),
             "permPair": L("이 iPhone으로 바꾸기", "Use this iPhone"), "permCode": L("Mac의 iPhone 창에 이 숫자를 입력해 주세요.", "Type this number in the Mac's iPhone window."),
@@ -1009,7 +1009,6 @@ function go(hash) { navAnimate = true; pushed = true; location.hash = hash; }
 function back() {
   const step = chatId && cache[chatId];
   if (step && step.step && step.parent) { switchChat('#c=' + encodeURIComponent(step.parent)); return; }
-  if (current === 'perm' && permAI !== null) { permDetail(null); return; }
   setOpen(false, true);
   navAnimate = true;
   if (pushed) { pushed = false; history.back(); }
@@ -1041,7 +1040,7 @@ function route() {
     if (sheetOpen) sheetShow(false);
     $('chatScroll').classList.toggle('permissions', isPerm);
     $('backText').textContent = S.list;
-    permRequest++; permBusy = false; permAI = null; permRecent = false;
+    permRequest++; permBusy = false; permRecent = false;
     perm = null; permOffline = ''; permNotice = '';
   }
   if (key !== current) { notesLeave(); if (opinion) sheetShow(false); goalFrom(null); ordersFrom(null); planFrom(null); }
@@ -1797,24 +1796,19 @@ usageRefresh.addEventListener('click', () => loadUsage(true));
 document.addEventListener('visibilitychange', () => loadUsage());
 // Permissions. A read begun before a write (or before leaving this screen) cannot replace its answer.
 let perm = null, permRequest = 0, permBusy = false, permOffline = '', permNotice = '', permPair = null;
-let permAI = null, permScroll = 0, permRecent = false;
+let permRecent = false;
 $('listTitle').addEventListener('click', () => go('#perm'));
 // RemotePush forwards notification hashes. A second notification while already here has no hashchange.
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
   if (!e.data || e.data.open !== '#perm') return;
   if (current === 'perm') {
     if (sheetOpen) sheetShow(false);
-    permDetail(null); $('chatScroll').scrollTop = 0; poll();
+    $('chatScroll').scrollTop = 0; poll();
   } else {
     if (current) pushed = false;
     if (location.hash !== '#perm') location.hash = '#perm';
   }
 });
-function permDetail(id) {
-  if (id !== null) permScroll = $('chatScroll').scrollTop;
-  permAI = id; renderPerm();
-  $('chatScroll').scrollTop = id === null ? permScroll : 0;
-}
 function permWritable() { return perm && perm.canChange && !permOffline && !permBusy; }
 function permAccept(data) {
   if (!data.version || !data.auto) throw new Error();
@@ -1827,7 +1821,7 @@ function permAccept(data) {
 }
 function permError(e) {
   if (e.status === 403 && e.data.pair && perm) {
-    perm.canChange = false; permOffline = ''; permAI = null; $('chatScroll').scrollTop = 0;
+    perm.canChange = false; permOffline = ''; $('chatScroll').scrollTop = 0;
   } else if (!e.status || e.status === 401 || e.status >= 500) {
     permOffline = e.status === 401 ? S.noKey : S.offline;
   } else permNotice = e.data.error || S.permFailed;
@@ -1909,18 +1903,17 @@ function permSegments(title, options, value, change, enabled) {
     options.map(o => '<button aria-pressed="' + (o.value === value) + '"' + permChange({ ...change, value:o.value }, enabled) +
       '>' + esc(o.title) + '</button>').join('') + '</div>';
 }
-function permRows(ai) {
-  return '<div class="group">' + ai.rows.map(r => {
-    const change = { what:'ai', account:ai.id, capability:r.capability };
+// What AIs can use: one app-wide row per tool, the same for every AI.
+function permRows(tools) {
+  return '<div class="group">' + tools.rows.map(r => {
+    const change = { what:'capability', capability:r.capability };
     const on = r.value === 'on', triple = r.choices.length === 3;
-    let control;
-    if (!r.applies || r.locked) control = '<span class="value">' + (r.applies ? esc(S.permLocked) : '—') + '</span>';
-    else if (triple) control = permSegments(r.title, r.choices.map(value => ({ value, title:perm.choiceTitles[value] })), r.value, change, r.enabled);
-    else control = '<button class="sw" role="switch" aria-label="' + esc(r.title) + '" aria-checked="' + on + '"' +
-      permChange({ ...change, value:on ? 'off' : 'on' }, r.enabled) + '></button>';
+    const control = triple ? permSegments(r.title, r.choices.map(value => ({ value, title:perm.choiceTitles[value] })), r.value, change, r.enabled)
+      : '<button class="sw" role="switch" aria-label="' + esc(r.title) + '" aria-checked="' + on + '"' +
+        permChange({ ...change, value:on ? 'off' : 'on' }, r.enabled) + '></button>';
     return '<div class="pr' + (triple ? ' choices' : '') + (r.enabled ? '' : ' dim') + '"><div class="label">' +
       esc(r.title) + (r.help ? '<small>' + esc(r.help) + '</small>' : '') + '</div>' + control + '</div>';
-  }).join('') + '</div>' + ai.notes.map(n => '<div class="foot">' + esc(n) + '</div>').join('');
+  }).join('') + '</div>' + tools.notes.map(n => '<div class="foot">' + esc(n) + '</div>').join('');
 }
 function permGroups() {
   const a = perm.auto;
@@ -1940,9 +1933,7 @@ function permGroups() {
     '</span><span class="value">' + a.recent.length + '</span>' + ICON_CHEV + '</button>';
   if (permRecent) h += a.recent.map(i => '<div class="pr"><div class="label">' + esc(i.title) +
     '<small>' + esc(new Date(i.at).toLocaleString()) + '\n' + esc(i.detail) + '</small></div></div>').join('');
-  h += '</div><h3>' + esc(S.permAI) + '</h3><div class="group">' + perm.ais.map(ai =>
-    '<button class="pr" data-ai="' + esc(ai.id) + '"><span class="label">' + esc(ai.name) +
-    '</span><span class="value">' + esc(ai.summary) + '</span>' + ICON_CHEV + '</button>').join('') + '</div>';
+  h += '</div><h3>' + esc(S.permTools) + '</h3>' + permRows(perm.tools);
   h += '<h3>' + esc(S.permMac) + '</h3><div class="group">' + perm.mac.map(m =>
     '<div class="pr"><span class="label">' + esc(m.title) + '</span>' + (m.ok === null ? '<span class="value">—</span>' : '') +
     '<span class="status' + (m.ok === true ? ' ok' : '') + '" role="img" aria-label="' +
@@ -1954,10 +1945,8 @@ function permGroups() {
 function renderPerm() {
   const box = $('perm');
   if (!box) return;
-  const ai = perm && perm.ais.find(a => a.id === permAI);
-  if (!ai) permAI = null;
-  $('backText').textContent = ai ? S.perm : S.list;
-  $('chatTitle').textContent = ai ? ai.name : [perm && perm.device || macName, S.perm].filter(Boolean).join(' · ');
+  $('backText').textContent = S.list;
+  $('chatTitle').textContent = [perm && perm.device || macName, S.perm].filter(Boolean).join(' · ');
   $('chatSub').textContent = '';
   if (permPair && Date.now() >= permPair.until) { permPair = null; permNotice = S.permExpired; }
   let h = permOffline || permNotice ? '<div class="foot warning" role="alert">' + esc(permOffline || permNotice) + '</div>' : '';
@@ -1967,14 +1956,13 @@ function renderPerm() {
       '<div class="digits">' + esc(permPair.code) + '</div>' + esc(S.permCode) + '<small>' + esc(S.permExpires.replace('{n}', permPair.minutes)) + '</small>' :
       '<button id="permPair"' + (permBusy || permOffline ? ' disabled' : '') + '>' + esc(S.permPair) + '</button>') + '</div>';
   }
-  if (perm) h += ai ? permRows(ai) : permGroups();
+  if (perm) h += permGroups();
   if (box._html !== h) { box._html = h; box.innerHTML = h; }
 }
 $('turns').addEventListener('click', e => {
   const b = e.target.closest('#perm button');
   if (!b || b.disabled || current !== 'perm' || !perm || sheetOpen) return;
   if (b.id === 'permRecent') { permRecent = !permRecent; renderPerm(); return; }
-  if (b.dataset.ai) { permDetail(b.dataset.ai); return; }
   if (b.id === 'permPair') {
     const key = Array.from(crypto.getRandomValues(new Uint8Array(32)), n => n.toString(16).padStart(2, '0')).join('');
     permPost('/api/perm/pair', { key }); return;

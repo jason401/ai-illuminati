@@ -7,7 +7,7 @@ import Foundation
 // read off and nothing could be saved, with no way back from the app.
 public enum PermissionSwitches {
     static let names: Set<String> = ["autoApprovalUntil", "autoApprovalWait", "autoApprovalScope", "modelHubClients"]
-    static let prefixes = ["aiCapabilities."]
+    static let prefixes = ["capability."]
     public static func isSwitch(_ key: String) -> Bool { names.contains(key) || prefixes.contains { key.hasPrefix($0) } }
 
     // Every change the app makes (key, the value that held before, the new one), on the main thread: the App logs it and

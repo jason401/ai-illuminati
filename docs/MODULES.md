@@ -427,13 +427,18 @@ Guard changes (run_mode2's module block, guard files) are recorded with date and
 | `isSchool`: the setting wins, else the name | Solo, Meeting, Todo, Peer, Enterprise, Settings UI | contract | "school accounts", plain chat (Enterprise), Enterprise lock |
 | New account: private (0700) folder, Codex login in a file there, one Gemini entry | Settings `AppModel.add` | contract: new accounts | none |
 | `EnterpriseLock` (a stored value only; the rules stay in Enterprise.swift): here so `SpaceManifest` can keep it | Enterprise, Discussion, Solo, Todo, SpaceView, AISpaces | none | "an Enterprise Space is changed only by its organization", Enterprise lock |
-| Capability choices are saved in `UserDefaults.app` per account ID and capability. Missing or unknown choices use defaults (terminal, outside-the-sandbox requests and web on, the others off). | Settings by AI | contract: defaults, account and capability isolation, fresh process read | none |
-| Permission switches (`PermissionSwitches`; the Keychain seal of 2026-12-27 taken out 2026-12-28): `aiCapabilities.*`, `autoApprovalUntil`/`Wait`/`Scope`, `modelHubClients` are plain `UserDefaults.app` values; every change the app makes goes through `set`, told to `onChange` with before and after on the main thread (at once when made there); values an older version sealed read as they are | AICapabilities, AutoApproval, LocalIlluminati, PhonePermissions, ModelHubApp | none | `permission_seal.swift` testPermissionSeal, testPhonePermissions, testModelHubAPI |
+| Capability choices (2027-01-01: app-wide, one `capability.<name>` value per capability in `UserDefaults.app`, the same for every AI). Missing or unknown choices use defaults (all on but My Claude Code settings). Per account only: Claude in Chrome and My Claude Code settings are Claude's, the latter never Enterprise; outside the sandbox is off while the terminal is. The old per-account values are dropped once (`migrateToAppWide`). | Settings by AI, PhonePermissions | contract: defaults, app-wide value, Claude-only and Enterprise rules, outside with the terminal off, migration, fresh process read | none |
+| Permission switches (`PermissionSwitches`; the Keychain seal of 2026-12-27 taken out 2026-12-28): `capability.*`, `autoApprovalUntil`/`Wait`/`Scope`, `modelHubClients` are plain `UserDefaults.app` values; every change the app makes goes through `set`, told to `onChange` with before and after on the main thread (at once when made there); values an older version sealed read as they are | AICapabilities, AutoApproval, LocalIlluminati, PhonePermissions, ModelHubApp | none | `permission_seal.swift` testPermissionSeal, testPhonePermissions, testModelHubAPI |
 | `Account.Provider.traits` (2026-12-25, A1): one table of what each provider does (kind, streams, searchOnly, pictures, effort, sessions, ephemeral, userSettings, catalog, maxPromptBytes, paints, youtube); the only `switch` over the provider for these questions; `Account.isCloud`/`isLocal` read its kind | Answerer, ScreenCloudPolicy, CloudModels, Local, LocalHands, LocalServer, ModelSources, AICapabilities | contract: provider traits | testModelHubList, every Answerer path per provider |
 
 `AICapability` and `CapabilityRule` are public so Settings by AI can list the choices and AIRuntime and AIWorkspace
-can share the same types. `AICapabilities.rule` is the shared read API and `AICapabilities.set` is the settings
-screen's write API. The settings screen decides which choices to offer each provider.
+can share the same types. `AICapabilities.rule(_:_:)` (account, capability) is the shared read API: what that AI gets of
+the app-wide value. Since 2027-01-01 (the user's decision) the choices are app-wide, not per AI:
+`AICapabilities.rule(_:)` (capability only) reads the app-wide value for Settings by AI's "For all AIs" list and the
+phone's 권한 screen, and `AICapabilities.set(_:_:)` (rule, capability) is their write API. `AICapabilities.allows`: whether
+a capability exists for an account at all (Claude in Chrome and My Claude Code settings are Claude's only, the latter
+never for Enterprise), so the screens say "Claude only" without their own rule. `AICapabilities.migrateToAppWide` and
+`migratedKey`: the App's start drops the old per-account values (`aiCapabilities.<capability>.<account id>`) once.
 `AICapability.outside` (2026-12-04): Settings by AI's "Outside sandbox" switch, read by AIProjects' `AskLink` before
 it offers `run_outside_sandbox` and again before it runs an allowed card.
 `PermissionSwitches` (`value`, `set`, `isSwitch`, `onChange`; 2026-12-28, replacing 2026-12-27's `SealedSettings` and
@@ -444,9 +449,10 @@ decision: once the Keychain could not be read every switch read off, nothing cou
 with no way back from the app. An AI's command that would change a switch still waits for the user (`AutoApproval.switches`).
 `set` writes on the caller's thread and tells `onChange` on the main thread (at once when called there, so the App
 knows who made it; later otherwise), so no caller waits for the main thread.
-`AICapabilities.key` (2026-12-27): the stored key of one switch, so Illuminati's migration and the tests write it.
+`AICapabilities.key` (2026-12-27; 2027-01-01 per capability only): the stored key of one switch, so PhonePermissions
+names a logged change and the tests clear it.
 `AICapability.userSettings` (2026-12-04): Settings by AI's Claude-only "My Claude Code settings" switch (off by default;
-always `.off` for Enterprise and non-Claude accounts, enforced in both `AICapabilities.rule` and `AICapabilities.set`).
+always `.off` for Enterprise and non-Claude accounts, enforced in `AICapabilities.rule(_:_:)`; the app-wide value may be on).
 Read by AIWorkspace's `WorkspaceInvocation.arguments` to optionally merge hooks, `permissions.allow`/`deny` and personal
 `mcpServers` from `AccountStore.home` (`~/.claude/settings.json` and `~/.claude.json`, isolated to `AI_ILLUMINATI_TEST_HOME`
 in tests).
@@ -994,8 +1000,9 @@ streams `LocalStream`/`PullStream`, `LocalModel.ask` and the Ollama requests):
   answer's model (Answerer does it for every answer; the chat calls it first only to build a prompt that fits the model);
   `ready` says whether the app may hand it work by itself (AutoPick, meetings, ask_ai); `pin`/`setPin` are the model a
   chat keeps (the title bar chip; the app start keeps an old chat's model). `alias`/`isOld` read ids saved before (AIChat's
-  chats, AIProjects' TODOs); `migrate`, `migrateSettings`, `importedOff`/`importedOffKey`/`clearImportedOff`,
-  `defaultModel`: the app start moves the old list once, and Settings by AI shows what came over off and the model pick.
+  chats, AIProjects' TODOs); `migrate`, `migrateSettings`,
+  `defaultModel`: the app start moves the old list once, and Settings by AI shows the model pick (what AIs can use is
+  app-wide since 2027-01-01, so nothing of it moves and the "came over off" note went).
   Picking by memory (`choose`, `Room`, `needGB`) stays internal. `RunConditions.room` with `picking(model:effort:room:)`:
   the chat or TODO whose model stays. `CloudModels.Choice.init`: the chat's model menu lists Illuminati's models.
   2026-12-05: `checks()` with `Check` (`need`, `fit`, `here`, `peer`, `loaded`), `Fit` and `Free` (`free`, `limit`): the chat's
@@ -1089,7 +1096,7 @@ Public names and why (everything else stays internal: `AutoGuard` whole, `Worksp
   `codexApprovalPolicyForRequests` lets the app pass an allowed asking policy to AIRuntime, or disable
   requests when the managed requirements allow none. The app and the launch arguments use the same
   managed policy for each answer. Checked in run_conditions, workspace_contract and runtime_contract.
-  Per-AI `AICapability.userSettings` (2026-12-04, internal `ClaudeUserSettings`): off by default and locked off for
+  `AICapability.userSettings` (2026-12-04, app-wide since 2027-01-01, internal `ClaudeUserSettings`): off by default and locked off for
   Enterprise accounts. When on for a personal Claude account, `arguments` reads `AccountStore.home/.claude/settings.json`
   (`hooks` unless `disableAllHooks: true`, `permissions.allow`, `permissions.deny`) and `AccountStore.home/.claude.json`
   (top-level `mcpServers`, never overwriting `"illuminati"`) and merges them into `--settings` and a `0600` session file

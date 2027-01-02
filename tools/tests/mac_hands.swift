@@ -64,20 +64,20 @@ func testMacHands() {
 
     // Which tools each setting offers (Gemini too: agy gets the bridge as a plugin; Ollama never).
     func names(_ a: Account) -> Set<String> { Set(MacControl.tools(a).compactMap { $0["name"] as? String }) }
-    for capability in [AICapability.screen, .input, .apps] { AICapabilities.set(.off, for: account, capability) }
+    for capability in [AICapability.screen, .input, .apps] { AICapabilities.set(.off, capability) }
     expect(!MacControl.enabled(account) && names(account).isEmpty, "everything off: no Mac tools")
-    AICapabilities.set(.ask, for: account, .input)
+    AICapabilities.set(.ask, .input)
     expect(MacControl.enabled(account) && names(account) == ["mac_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_run"], "mouse and keyboard on ask")
-    AICapabilities.set(.on, for: account, .apps)
-    AICapabilities.set(.on, for: account, .screen)
+    AICapabilities.set(.on, .apps)
+    AICapabilities.set(.on, .screen)
     expect(names(account) == MacControl.handNames.union(["mac_screenshot", "mac_windows", "mac_ui", "mac_wait"]), "every Mac tool")
-    AICapabilities.set(.ask, for: account, .screen)
+    AICapabilities.set(.ask, .screen)
     expect(!names(account).contains("mac_screenshot"), "screen viewing has no ask yet: ask offers no screenshot")
     let gemini = Account(id: "mac-hands-gemini-\(UUID())", provider: .gemini, name: "Gemini")
-    AICapabilities.set(.on, for: gemini, .input)
+    AICapabilities.set(.on, .input); AICapabilities.set(.off, .apps)
     expect(MacControl.enabled(gemini) && names(gemini) == ["mac_click", "mac_drag", "mac_scroll", "mac_type", "mac_key", "mac_run"], "Gemini gets Mac tools like the others")
     let local = Account(id: "mac-hands-local-\(UUID())", provider: .ollama, name: "Gemma")
-    AICapabilities.set(.on, for: local, .input)
+    AICapabilities.set(.on, .input)
     expect(!MacControl.enabled(local) && names(local).isEmpty, "the local model gets no Mac tools")
 
     // A call outside a live answer, or after Esc, does nothing.

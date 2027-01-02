@@ -502,29 +502,12 @@ public enum Illuminati {
     }
 
     // The settings saved by the old models' ids become Illuminati's (once, at app start, before the list is saved).
-    // Turned off on purpose for any model stays off, so nothing opens by itself; those are returned ("Web (Gemma 4 E4B)")
-    // for Settings by AI to show once with a switch to turn them all on. "Picked automatically" starts on, as for the
-    // other AIs, unless every old model was turned off; hands, picture maker and the menu bar: on when any was.
+    // "Picked automatically" starts on, as for the other AIs, unless every old model was turned off; hands, picture maker
+    // and the menu bar: on when any was. What AIs can use is app-wide now (AICapabilities), so nothing of it moves.
     // Thinking and the instructions choice are not moved (by size now). Old keys stay, unread.
-    public static let importedOffKey = "illuminatiImportedOff"
-    @discardableResult
-    public static func migrateSettings(_ old: [Account], defaults: UserDefaults = .app) -> [String] {
+    public static func migrateSettings(_ old: [Account], defaults: UserDefaults = .app) {
         let ids = old.map(\.id)
-        guard !ids.isEmpty else { return [] }
-        func title(_ oldID: String) -> String { old.first { $0.id == oldID }.map { spec($0).title } ?? oldID }
-        var off: [String] = []
-        for capability in AICapability.allCases {
-            let key = { (who: String) in "aiCapabilities.\(capability.rawValue).\(who)" }
-            let saved = ids.compactMap { who in defaults.string(forKey: key(who)).map { (who, $0) } }
-            guard defaults.string(forKey: key(id)) == nil, !saved.isEmpty else { continue }
-            // The strictest kept: off before ask before on.
-            let order = ["off", "ask", "on"]
-            guard let strictest = saved.min(by: { (order.firstIndex(of: $0.1) ?? 2) < (order.firstIndex(of: $1.1) ?? 2) }) else { continue }
-            PermissionSwitches.set(strictest.1, forKey: key(id), defaults: defaults)
-            if strictest.1 == "off", ["terminal", "web"].contains(capability.rawValue) {
-                off += saved.filter { $0.1 == "off" }.map { "\(capability.rawValue)|\(title($0.0))" }
-            }
-        }
+        guard !ids.isEmpty else { return }
         if var servers = defaults.dictionary(forKey: "mcpOffAccounts") as? [String: [String]] {
             for (server, list) in servers where list.contains(where: ids.contains) && !list.contains(id) { servers[server] = list + [id] }
             defaults.set(servers, forKey: "mcpOffAccounts")
@@ -542,22 +525,5 @@ public enum Illuminati {
         if let hidden = defaults.stringArray(forKey: "menuBarHidden"), ids.allSatisfy(hidden.contains), !hidden.contains(id) {
             defaults.set((hidden + [id]).sorted(), forKey: "menuBarHidden")
         }
-        if !off.isEmpty { defaults.set(Array(Set((defaults.stringArray(forKey: importedOffKey) ?? []) + off)).sorted(), forKey: importedOffKey) }
-        return off
-    }
-    // What came over off from the old models, for Settings by AI: "Web (Gemma 4 E4B)".
-    public static var importedOff: [String] {
-        (defaults.stringArray(forKey: importedOffKey) ?? []).map { line in
-            let parts = line.split(separator: "|", maxSplits: 1).map(String.init)
-            let what = parts.first == "web" ? L("인터넷", "Web") : L("터미널", "Terminal")
-            return parts.count == 2 ? "\(what) (\(parts[1]))" : line
-        }
-    }
-    // "Turn them on": Illuminati's web and terminal back to on, and the note goes.
-    public static func clearImportedOff() {
-        for line in defaults.stringArray(forKey: importedOffKey) ?? [] {
-            if let what = line.split(separator: "|").first.flatMap({ AICapability(rawValue: String($0)) }) { AICapabilities.set(.on, for: account, what) }
-        }
-        defaults.removeObject(forKey: importedOffKey)
     }
 }

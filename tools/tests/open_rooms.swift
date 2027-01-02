@@ -905,8 +905,13 @@ private func openRoomDisplay() {
 
     // The brief: the last snapshot, never git on main; the brief reads it again for the next turn.
     try! "1\n".write(to: r.f.root.appendingPathComponent("snap-one.txt"), atomically: true, encoding: .utf8)
+    // Plain git status holds .git/index.lock while it runs (a commit in main then failed) and, after this changed
+    // timestamp, writes the index: an unchanged index shows the status took no lock.
+    try! FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: root + "/README.md")
+    let index = r.f.root.appendingPathComponent(".git/index"), saved = try! Data(contentsOf: index)
     r.rooms.readMain(root)
     expect(r.wait { r.rooms.mainSnapshot(root)?.contains("snap-one.txt") == true }, "the main folder's state is read off the main thread")
+    expect((try! Data(contentsOf: index)) == saved, "the coordinator's background status leaves the main index untouched")
     try! "2\n".write(to: r.f.root.appendingPathComponent("snap-two.txt"), atomically: true, encoding: .utf8)
     let first = r.rooms.brief(coordinator: lead, question: "hi")
     expect(first.contains("snap-one.txt") && !first.contains("snap-two.txt"), "the brief uses the snapshot, not git status run then")

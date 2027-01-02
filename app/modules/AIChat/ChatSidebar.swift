@@ -653,17 +653,21 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
             let active = working.union(state.runningRooms)
             if let project = conversation.coordinatorOf, !steps.isEmpty {
                 CoordinatorChildren(project: project, root: conversation.workspace?.project?.root) { ledger in
-                    childRows(attached, key: key, shown: shown, working: active, ledger: ledger, depth: depth)
+                    childRows(attached, key: key, shown: shown, working: active, ledger: ledger, depth: depth, coordinator: conversation.id)
                 }
             } else {
-                childRows(attached, key: key, shown: shown, working: active, ledger: nil, depth: depth)
+                childRows(attached, key: key, shown: shown, working: active, ledger: nil, depth: depth, coordinator: conversation.id)
             }
         }
     }
 
     @ViewBuilder private func childRows(_ rooms: [Conversation], key: String, shown: Bool, working: Set<UUID>,
-                                        ledger: Ledger?, depth: Int) -> some View {
-        let listed = SidebarChild.listed(rooms, ledger: ledger, working: working, limit: shown ? folds.limit(key) : 0,
+                                        ledger: Ledger?, depth: Int, coordinator: UUID) -> some View {
+        // Finished blank rooms leave the list for one closed row under it (a running or unread one stays on top).
+        let openRooms = discussion.openRooms
+        let active = SidebarRooms.active(openRooms.books, opened: openRooms.opened).union(working)
+        let parts = SidebarRooms.split(rooms, active: active, open: feed.state.currentID)
+        let listed = SidebarChild.listed(parts.top, ledger: ledger, working: working, limit: shown ? folds.limit(key) : 0,
                                          open: feed.state.currentID)
         ForEach(listed) { child in
             let room = child.room
@@ -679,7 +683,31 @@ struct ChatSidebar<Model: ChatSettings>: View, Equatable {
                 meetingRow(room, depth: depth)
             }
         }
-        if shown { folds.moreRow(key, total: rooms.count, listed: listed.count, depth: depth + 1) }
+        if shown { folds.moreRow(key, total: parts.top.count, listed: listed.count, depth: depth + 1) }
+        if shown, !parts.finished.isEmpty { finishedRooms(parts.finished, coordinator: coordinator, depth: depth) }
+    }
+
+    // "▸ 끝난 방 N개": closed unless the user opened it (kept per coordinator chat), newest first, paged like the other lists.
+    @ViewBuilder private func finishedRooms(_ rooms: [Conversation], coordinator: UUID, depth: Int) -> some View {
+        let fold = SidebarRooms.foldKey(coordinator)
+        let open = folds.isOpened(fold)
+        Button(action: { folds.toggle(fold) }) {
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).rotationEffect(.degrees(open ? 90 : 0)).frame(width: 10)
+                Text(L("끝난 방 \(rooms.count)개", "\(rooms.count) finished rooms"))
+                Spacer(minLength: 0)
+            }
+            .font(.system(size: 11)).foregroundColor(.secondary)
+            .padding(.leading, ChatViewSize.titleInset(depth: depth + 1) - 12).frame(height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plainHit)
+        .accessibilityValue(open ? L("펼쳐짐", "Expanded") : L("접힘", "Collapsed"))
+        if open {
+            let listed = SidebarFold.listed(rooms, limit: folds.limit(fold + ".page"), open: feed.state.currentID)
+            ForEach(listed) { openRoomRow($0, depth: depth) }
+            folds.moreRow(fold + ".page", total: rooms.count, listed: listed.count, depth: depth + 1)
+        }
     }
 
     private func openRoomRow(_ room: Conversation, depth: Int) -> some View {

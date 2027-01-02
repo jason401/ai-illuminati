@@ -523,6 +523,92 @@ func testMergeProgress() {
     print("PASS: merge progress (log ring buffer and coalescing, weighted time left, queue positions, steps phases and test events)")
 }
 
+// The auto merge's views (MergeProgressViews): the dock shows a coordinator's merge jobs even with no order open (only its own
+// jobs, the running one first), a copy's review card gets the job (its buttons wait), the six steps and the line, and the
+// time ahead of a job in line.
+func testMergeViews() {
+    let r = RoomsFixture("rooms-mergeviews")
+    defer { r.done() }
+    let lead = r.f.room, key = r.f.project.groupKey
+    expect(!OpenRoomDock.visible(hasOpen: false, ended: 0, copies: 0, recent: false, jobs: 0) && OpenRoomDock.visible(hasOpen: false, ended: 0, copies: 0, recent: false, jobs: 1)
+           && OpenRoomDock.visible(hasOpen: true, ended: 0, copies: 0, recent: false, jobs: 0), "the dock shows for a merge job alone, and not for nothing")
+    let first = r.rooms.begin("/v/1", project: key, source: .order(coordinator: lead, id: 1, run: UUID()), root: r.f.root.path)
+    let third = r.rooms.begin("/v/3", project: key, source: .order(coordinator: lead, id: 3, run: UUID()), root: r.f.root.path)
+    _ = r.rooms.begin("/v/2", project: key, source: .order(coordinator: UUID(), id: 2, run: UUID()), root: r.f.root.path)
+    _ = r.rooms.begin("/v/4", project: key, source: .part(SubRoomLink(room: lead, split: "V", n: 1)), root: r.f.root.path)
+    r.rooms.report("/v/3", .phase(.testing))
+    expect(OpenRoomDock.mergeJobs(r.rooms.mergeJobs, coordinator: lead).map(\.path) == ["/v/3", "/v/1"], "only this coordinator's jobs, the running one first")
+    expect(first.isQueued && third.phase == .testing && OpenRoomDock.mergeJobs(r.rooms.mergeJobs, coordinator: UUID()).isEmpty, "a coordinator with no jobs shows none")
+
+    // Steps and the one line.
+    expect(MergeProgress.Phase.steps.count == 6 && MergeProgress.Phase.queued(position: 2).step == 0 && MergeProgress.Phase.testing.step == 3
+           && MergeProgress.Phase.sentBack.step == 2 && MergeProgress.Phase.held.step == 5, "six steps; a conflict sent back sits at taking main in")
+    let now = Date()
+    third.apply(.stage(n: 3, total: 12, name: "Run app tests"), now: now)
+    expect(third.line(now.addingTimeInterval(252)) == [MergeProgress.Phase.testing.label, "[3/12] Run app tests", "4:12"].joined(separator: " · "), "the line: phase, stage, time: \(third.line(now.addingTimeInterval(252)))")
+    expect(MergeProgress.clock(3725) == "1:02:05" && MergeProgress.clock(-3) == "0:00", "clock")
+
+    // Time ahead: the running job's time left and each queued job before it, by p50.
+    let estimate = RunTimings.Estimate(stages: [.init(name: "a", seconds: 60)], p50: 60, p90: 90, samples: 3)
+    let link = SubRoomLink(room: lead, split: "V", n: 9)
+    func job(_ path: String, _ phase: MergeProgress.Phase, _ estimate: RunTimings.Estimate?) -> MergeProgress {
+        MergeProgress(path: path, project: key, source: .part(link), phase: phase, estimate: estimate, now: now)
+    }
+    let running = job("/w/a", .testing, estimate), one = job("/w/b", .queued(position: 1), estimate), two = job("/w/c", .queued(position: 2), estimate)
+    expect(MergeProgress.wait(before: two, in: [running, one, two], now: now) == 120 && MergeProgress.wait(before: one, in: [running, one, two], now: now) == 60
+           && MergeProgress.wait(before: running, in: [running, one, two], now: now) == nil, "time ahead: running p50 + queued before")
+    expect(MergeProgress.wait(before: job("/w/d", .queued(position: 1), nil), in: [job("/w/e", .testing, nil)], now: now) == nil, "no estimate: no time ahead")
+
+    // The review card gets the job: its buttons wait.
+    let copy = try! SubWork.create(r.f.project, split: "V", n: 1)
+    let target = DiffTarget.copy(copy, sub: SubRoomLink(room: lead, split: "V", n: 1))
+    let waiting = CopyReview(discussion: r.chat, project: r.f.project, tree: copy, target: target, decision: nil, running: false, merging: first)
+    let idle = CopyReview(discussion: r.chat, project: r.f.project, tree: copy, target: target, decision: nil, running: false)
+    expect(waiting.merging?.path == "/v/1" && idle.merging == nil, "CopyReview takes the job, not a flag")
+    for path in ["/v/1", "/v/2", "/v/3", "/v/4"] { r.rooms.end(path) }
+    expect(r.rooms.mergeJobs.isEmpty && OpenRoomDock.mergeJobs(r.rooms.mergeJobs, coordinator: lead).isEmpty, "ended: the dock has none")
+
+    // A conflict that cannot be sent back ends as held, not as "sent back".
+    let stuck = r.rooms.begin("/v/5", project: key, source: .order(coordinator: lead, id: 5, run: UUID()), root: r.f.root.path)
+    r.rooms.report("/v/5", .phase(.sentBack))
+    stuck.set(.held)
+    expect(stuck.phase == .held && stuck.phase.label != MergeProgress.Phase.sentBack.label, "held replaces sent back")
+    r.rooms.end("/v/5")
+    print("PASS: merge views (dock visibility, jobs of one coordinator, steps and line, time ahead, review card job, held after a failed send back)")
+}
+
+// The phone gets a copy's merge as phase, stage, start and one line, never its log (RemoteChats.mergeStatus, the coordinator's row).
+func testRemoteMergeStatus() {
+    let r = RoomsFixture("rooms-remotemerge")
+    defer { r.done() }
+    let lead = r.f.room
+    let job = r.rooms.begin("/p/1", project: r.f.project.groupKey, source: .order(coordinator: lead, id: 1, run: UUID()), root: r.f.root.path)
+    job.log.append("SECRET-TOKEN-123 \(NSHomeDirectory())/private.txt")
+    r.rooms.report("/p/1", .phase(.testing)); r.rooms.report("/p/1", .test(.stage(n: 2, total: 3, name: "Run")))
+    job.feed(.line("SECRET-LINE-456"))
+    coordinatorSpin(0.3) { false }
+    func json(_ value: Any) -> String { String(data: try! JSONSerialization.data(withJSONObject: value), encoding: .utf8) ?? "" }
+    let status = RemoteChats.mergeStatus([job])
+    expect(status.map { Set($0.keys) } == ["phase", "stage", "startedAt", "line"] && status?["phase"] as? String == "testing" && status?["stage"] as? String == "[2/3] Run"
+           && (status?["startedAt"] as? Double).map { abs($0 - Date().timeIntervalSince1970) < 60 } == true && (status?["line"] as? String)?.contains("[2/3] Run") == true,
+           "phase, stage, start and a line: \(String(describing: status))")
+    expect(!json(status ?? [:]).contains("SECRET") && !json(status ?? [:]).contains(NSHomeDirectory()), "no log in the status")
+    expect(RemoteChats.mergeStatus([]) == nil, "no job: no status")
+    let queued = MergeProgress(path: "/p/q", project: "p", source: .order(coordinator: lead, id: 2, run: UUID()), phase: .queued(position: 1), estimate: nil)
+    expect(RemoteChats.mergeStatus([queued, job])?["phase"] as? String == "testing", "the running job before the one in line")
+
+    let sections = RemoteChats.list(r.chat)
+    let rows = sections.flatMap { $0["chats"] as? [[String: Any]] ?? [] }
+    let row = rows.first { $0["id"] as? String == lead.uuidString }
+    expect((row?["merge"] as? [String: Any])?["phase"] as? String == "testing" && row?["working"] as? Bool == true, "the coordinator's row carries the merge: \(String(describing: row))")
+    expect(!json(sections).contains("SECRET"), "no log line anywhere in the phone's list")
+    r.rooms.end("/p/1")
+    coordinatorSpin(0.3) { false }
+    let after = RemoteChats.list(r.chat).flatMap { $0["chats"] as? [[String: Any]] ?? [] }.first { $0["id"] as? String == lead.uuidString }
+    expect(after?["merge"] == nil, "ended: no merge on the row")
+    print("PASS: remote merge status (phase, stage, start; no log; coordinator row)")
+}
+
 // Copies the app merges by itself (docs/WORKTREES.md "Auto merge"): a clean copy merges after its test passes and the
 // coordinator hears it; a failing test, main with uncommitted changes, no test command and the switch off leave the card
 // (the inbox's Merge, also on the phone); conflicts go back to the same AI and merge after its fix; Undo is a revert commit.

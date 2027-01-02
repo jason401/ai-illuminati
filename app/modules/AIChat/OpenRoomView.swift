@@ -236,7 +236,7 @@ private struct OrderReviews: View {
                     let target = DiffTarget(root: tree.path, source: .orderRun(base: tree.base), label: label, order: ref)
                     CopyReview(discussion: discussion, project: project, tree: tree, target: target,
                                decision: run.review, running: !order.state.ended, name: label, held: run.held,
-                               merging: discussion.openRooms.merging.contains(tree.path),
+                               merging: discussion.openRooms.mergeJobs[tree.path],
                                source: .order(coordinator: order.coordinator, id: order.id, run: run.id))
                 }
             }
@@ -267,6 +267,12 @@ struct OpenRoomDock: View {
         return (failed + pending.filter { !failedWithWork($0, open: open) }, ended.filter { o in !pending.contains { $0.id == o.id } }.reversed())
     }
 
+    static func visible(hasOpen: Bool, ended: Int, copies: Int, recent: Bool, jobs: Int) -> Bool { hasOpen || ended > 0 || copies > 0 || recent || jobs > 0 }
+    // This coordinator's auto merges, the running one first, then the line in order.
+    static func mergeJobs(_ all: [String: MergeProgress], coordinator: UUID) -> [MergeProgress] {
+        all.values.filter { $0.coordinator == coordinator }.sorted { ($0.isQueued ? 1 : 0, $0.queuedAt, $0.path) < ($1.isQueued ? 1 : 0, $1.queuedAt, $1.path) }
+    }
+
     static func recentAutoMerge(_ record: [RoomOrder], now: Date = Date()) -> Bool {
         record.contains { order in
             (order.ended ?? order.at) > now.addingTimeInterval(-86_400) && order.runs.contains { if case .autoMerged = $0.review { return true }; return false }
@@ -283,9 +289,12 @@ struct OpenRoomDock: View {
         let (copies, record) = Self.copyLists(orders, open: rooms.openCopies)
         // A copy the app merged by itself in the last day keeps the list, folded, for its Undo.
         let recent = Self.recentAutoMerge(record)
+        // Copies the app merges by itself for this coordinator, shown even with no order open (only a job coming or going redraws this).
+        let jobs = Self.mergeJobs(rooms.mergeJobs, coordinator: chat.id)
         Group {
-            if hasOpen || !ended.isEmpty || !copies.isEmpty || recent {
+            if Self.visible(hasOpen: hasOpen, ended: ended.count, copies: copies.count, recent: recent, jobs: jobs.count) {
                 VStack(alignment: .leading, spacing: 4) {
+                    ForEach(jobs) { MergeRow(job: $0, all: Array(rooms.mergeJobs.values)) }
                     if hasOpen {
                         // Each minute, for the minutes a row shows; everything else redraws it when it changes.
                         TimelineView(.periodic(from: .now, by: 60)) { context in

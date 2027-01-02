@@ -60,6 +60,15 @@ public enum RemoteChats {
     // project folder carry "fold" (the sidebar's key) and "folded": one state with the Mac's sidebar (SidebarFold), so
     // every page of this Mac (Safari, the Home Screen app, another Mac's panel) shows the same and nothing is lost when
     // a browser's storage is.
+    // One auto merge of a coordinator for the phone: phase, stage, start and one line of them. Never its log (test output can
+    // hold paths and tokens). The running job first, else the first in line.
+    static func mergeStatus(_ jobs: [MergeProgress], now: Date = Date()) -> [String: Any]? {
+        guard let job = jobs.sorted(by: { ($0.isQueued ? 1 : 0, $0.queuedAt) < ($1.isQueued ? 1 : 0, $1.queuedAt) }).first else { return nil }
+        var status: [String: Any] = ["phase": job.phase.key, "startedAt": job.startedAt.timeIntervalSince1970, "line": job.line(now)]
+        if let stage = job.stage { status["stage"] = "[\(stage.n)/\(stage.total)] \(stage.name)" }
+        return status
+    }
+
     public static func list(_ d: Discussion, limits: [String: Int] = [:]) -> [[String: Any]] {
         let folds = SidebarFold.shared, page = folds.firstPage
         func limit(_ key: String) -> Int { max(limits[key] ?? page, page) }
@@ -84,6 +93,7 @@ public enum RemoteChats {
             if chat.coordinatorOf != nil {
                 row["coordinator"] = true
                 // "지시 2개 진행 중 · 결과 도착 1" under its name (the Mac sidebar's wording and values), with a ring while running.
+                if let merge = mergeStatus(d.openRooms.mergeJobs.values.filter { $0.coordinator == chat.id }) { row["merge"] = merge; row["working"] = true }
                 if let a = blank.coordinators[chat.id] {
                     if a.orders > 0 { row["working"] = true; row["activity"] = a.line }
                     if a.arrived > 0 { row["arrived"] = a.arrived; row["arrivedLabel"] = L("결과 도착 \(a.arrived)", "\(a.arrived) result\(a.arrived == 1 ? "" : "s") in") }

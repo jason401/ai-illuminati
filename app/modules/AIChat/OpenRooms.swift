@@ -29,7 +29,7 @@ final class OpenRooms: ObservableObject {
     private var timers: [UUID: UUID] = [:] { didSet { changed() } }
     private var parked: Set<UUID> = [] { didSet { changed() } }     // waits for a usage reset or the user: holds no update (activity)
     private var preparing: Set<UUID> = [] { didSet { changed() } }  // runs whose folder is being made
-    private var opened: Set<String> = [] { didSet { changed() } }   // "project#order": results the user saw in their room
+    private(set) var opened: Set<String> = [] { didSet { changed() } }   // "project#order": results the user saw in their room
     private var refreshing = false
     private var traces: [UUID: [String]] = [:]
     private var mains: [String: String] = [:]     // the main folder's git state by root, made off the main thread (mainState)
@@ -293,6 +293,11 @@ final class OpenRooms: ObservableObject {
             order.tier = max(floor, asked ?? OrderTier.suggested(order.kind))
             // The app's conflict fix keeps the tier of the order it fixes (CopyAutoMerge.sendBack).
             if byApp, let tier = ask.tier { order.floor = tier; order.tier = tier }
+        }
+        // The coordinator's order can leave out a condition the user said: the user's own words come along, for reference only.
+        if !byUser, !byApp {
+            let since = book.orders.filter { $0.coordinator == coordinator && !$0.byUser && $0.byApp != true }.map(\.at).max()
+            order.related = OpenRoomBrief.related(host.conversation(coordinator).turns, since: since)
         }
         order.replyTo = ask.replyTo
         order.originRefs = ask.originRefs ?? host.conversation(coordinator).turns.first { $0.id == batch }?.orderOrigins

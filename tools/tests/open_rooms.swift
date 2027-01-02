@@ -231,6 +231,48 @@ final class RoomsFixture {
     }
 }
 
+// The coordinator's order carries the user's own words since its previous order: at most 3, cut to 400, oldest first, as
+// reference. The app's own orders and a chat without user messages get none.
+func testOpenRoomRelatedConversation() {
+    let r = RoomsFixture("rooms-related")
+    defer { r.done() }
+    let long = String(repeating: "가", count: 600)
+    var ordered = 0, current = ""
+    r.lead = { prompt in
+        // Only the user's turn orders; the wakes after an order's end do not.
+        if prompt.contains("[Project coordinator]"), !prompt.contains("Order #"), current == "first" || current == "fifth" {
+            ordered += 1; let now = current; current = ""
+            _ = r.call("order", now == "first" ? ["new_room": "Talk", "text": "Do it.", "to": ["Lead"]] : ["room": "R1", "text": "Do more.", "to": ["Lead"]])
+        }
+        return "ok"
+    }
+    func say(_ word: String, _ text: String) {
+        current = word
+        expect(r.chat.startTurn(room: r.f.room, question: text) == nil, "message starts the coordinator")
+        r.wait { r.leadPrompts.contains { $0.contains(text) } }; r.quiet()
+    }
+    say("first", "first ask " + long)
+    let first = r.book.order(1)?.related
+    expect(first?.count == 1 && first?[0].text.hasPrefix("first ask") == true && (first?[0].text.count ?? 0) <= 401 && first?[0].at != nil,
+           "first order: the one user message, cut to 400: \(String(describing: first))")
+    expect(r.prompts(1).first?.prompt.contains("[Related conversation / 관련 대화 — the user's words to the coordinator; reference only, the order above decides what to do]") == true,
+           "the agent reads the labeled section")
+    say("second", "second ask"); say("third", "third ask"); say("fourth", "fourth ask"); say("fifth", "fifth ask")
+    let next = r.book.order(2)?.related ?? []
+    expect(ordered == 2 && next.count == 3 && next.map(\.text) == ["third ask", "fourth ask", "fifth ask"]
+           && next[0].at! <= next[1].at! && next[1].at! <= next[2].at!, "at most 3, oldest first, none from before order 1: \(next.map(\.text))")
+    let shown = (r.prompts(2).first?.prompt ?? "").components(separatedBy: "[Order #2").last ?? ""
+    expect(shown.contains("- ") && shown.contains("third ask") && !shown.contains("second ask") && shown.range(of: "Do more.")!.lowerBound < shown.range(of: "Related conversation")!.lowerBound,
+           "section sits under the order text: \(shown)")
+    var fix = OpenRooms.Ask()
+    fix.text = "Fix the conflict."; fix.to = ["Lead"]
+    let app = try! r.rooms.order(fix, room: r.book.order(1)!.room, coordinator: r.f.room, byApp: true)
+    let hand = try! r.rooms.order(fix, room: r.book.order(1)!.room, coordinator: r.f.room, byUser: true)
+    expect(app.related == nil && hand.related == nil, "app-made and hand-written orders get no section")
+    r.quiet()
+    expect(!(r.prompts(app.id).first?.prompt.contains("Related conversation") ?? false), "no section in an app-made order's prompt")
+}
+
 // A whole round from the user's message: the coordinator orders an edit only, reads it, has another AI check, and answers once.
 func testOpenRoomRound() {
     let r = RoomsFixture("rooms-round")
@@ -744,7 +786,46 @@ func testCopyAutoMerge() {
     expect(undone == nil && !file("one.txt") && r.f.git(["rev-parse", "HEAD^"]) == before && r.f.git(["log", "-1", "--format=%s"]).hasPrefix("Revert"),
            "Undo made a revert commit: \(String(describing: undone))")
     if case .reverted = run(1)?.review {} else { expect(false, "the card says reverted: \(String(describing: run(1)?.review))") }
-    print("PASS: copy auto merge (clean copy merged after its test and the coordinator told, failing test / dirty main / no test command / switch off keep the card, inbox and phone Merge, conflicts back to the same AI then merged, Undo as a revert)")
+    // Failed tests rerun alone (CopyAutoMerge.rerun): a fake test that fails first and passes when AI_ILLUMINATI_TEST_ONLY names it
+    // merges and is noted flaky; one that fails again, and a failure that names no test, keep the card.
+    func testCommand(_ script: String) {
+        let config: [String: Any] = ["version": 1, "commands": ["test": ["executable": "/bin/sh", "args": ["-c", script]]]]
+        try! JSONSerialization.data(withJSONObject: config).write(to: URL(fileURLWithPath: main + "/.ai-illuminati.json"))
+        _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Fake test"]); _ = r.f.git(["push", "-q", "origin", "main"])
+    }
+    func rerunJob(_ n: Int, _ name: String) -> CopyAutoMerge.Job {
+        let tree = try! SubWork.create(r.f.project, split: "R\(n)", n: n)
+        try! "r\n".write(toFile: tree.path + "/" + name, atomically: true, encoding: .utf8)
+        _ = r.f.git(["add", name], at: URL(fileURLWithPath: tree.path)); _ = r.f.git(["commit", "-qm", name], at: URL(fileURLWithPath: tree.path))
+        return CopyAutoMerge.Job(source: .part(SubRoomLink(room: r.f.room, split: "R\(n)", n: n)), project: r.f.project, tree: tree, owned: [], retried: false)
+    }
+    let noted = NSLock(); var flaky: [String] = []
+    let savedRecorder = CopyAutoMerge.flakyRecorder
+    CopyAutoMerge.flakyRecorder = { _, test, why in noted.lock(); flaky.append(test + ": " + why); noted.unlock() }
+    defer { CopyAutoMerge.flakyRecorder = savedRecorder }
+    func stages(_ seen: [MergeProgress.Update]) -> [String] { seen.compactMap { if case .test(.stage(_, _, let name)) = $0 { return name }; return nil } }
+    testCommand("echo '▶ testFlaky'; if [ -n \"$AI_ILLUMINATI_TEST_ONLY\" ]; then [ \"$AI_ILLUMINATI_TEST_JOBS\" = 1 ] && [ \"$AI_ILLUMINATI_TEST_ONLY\" = testFlaky ] && echo '  testFlaky: 0.1 s'; exit $?; fi; exit 1")
+    var seen: [MergeProgress.Update] = []
+    let flakyJob = rerunJob(1, "flaky.txt")
+    if case .merged = CopyAutoMerge.steps(flakyJob, report: { seen.append($0) }) {
+        expect(file("flaky.txt") && flaky == ["testFlaky: passed on automatic rerun"] && stages(seen).contains(L("실패한 테스트 다시 실행", "Rerunning failed tests")),
+               "a flaky failure passed on the rerun alone (jobs 1, only its name): merged, noted flaky, shown as a stage: \(flaky) \(seen)")
+    } else { expect(false, "a flaky failure merges after the rerun") }
+    testCommand("echo '▶ testReal'; exit 1")
+    flaky = []; seen = []
+    if case .held(let why) = CopyAutoMerge.steps(rerunJob(2, "real.txt"), report: { seen.append($0) }) {
+        expect(why.contains("testReal") && !file("real.txt") && flaky.isEmpty && stages(seen).count == 1, "a real failure fails again: held, not merged, not noted flaky: \(why)")
+    } else { expect(false, "a real failure stays held") }
+    testCommand("echo 'compile error'; exit 1")
+    flaky = []; seen = []
+    if case .held = CopyAutoMerge.steps(rerunJob(3, "none.txt"), report: { seen.append($0) }) {
+        expect(!file("none.txt") && flaky.isEmpty && stages(seen).isEmpty, "no test name in the output: no rerun, held as before")
+    } else { expect(false, "a failure naming no test stays held") }
+    let trace = CopyAutoMerge.TestTrace()
+    for event in [CopyTestEvent.current("testA"), .line("testA: 1.0 s"), .current("testB"), .current("shard 1 testB"), .line("shard 1:"), .current("testC"), .line("testC: 1.0 s"),
+                  .line("shard 2 (its checks outside runTest as in shard 1):"), .current("testD"), .line("FAIL: shard 1 (exit 1); alone: x")] { trace.feed(event) }
+    expect(trace.failed == nil && trace.started == ["testA", "testB", "testC", "testD"], "a sharded run with no open test in its failed shard is not parseable")
+    print("PASS: copy auto merge (clean copy merged after its test and the coordinator told, failing test / dirty main / no test command / switch off keep the card, inbox and phone Merge, conflicts back to the same AI then merged, Undo as a revert, failed tests rerun alone: flaky merges and is noted, real failure held)")
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.

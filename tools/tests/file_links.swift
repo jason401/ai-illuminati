@@ -147,6 +147,20 @@ func testFileLinks() {
     d.open(chat.id)
     d.closeTab(.files)
     expect(!tabs().contains(.files), "× closes the Files tab")
+    // The only tab left keeps its x (the strip no longer cuts it); closed, the panel goes to its rail as with any last tab.
+    for tab in tabs() where tab != guideTab { d.closeTab(tab) }
+    expect(tabs() == [guideTab] && RightPanel.wanted(d), "one file tab alone: \(tabs())")
+    d.closeTab(guideTab)
+    expect(tabs().isEmpty && !RightPanel.wanted(d) && RightPanel.railTabs(d).contains(.notes), "the last tab closed, the rail stays with Notes to open")
+    FileTabs.open(guide.path, in: d)
+    // The strip's widths: own widths while they fit; short of room the longest shrink alike, short titles stay whole;
+    // asked for its narrowest (a scroll view), each long tab is `floor` wide.
+    let floor = PanelTabRow.floor, gap = PanelTabRow.spacing
+    expect(PanelTabRow.widths([180, 66, 60], room: 400) == [180, 66, 60], "tabs that fit keep their own width")
+    expect(PanelTabRow.widths([180, 66, 60], room: 250 + 2 * gap) == [124, 66, 60], "short of room only the long one shrinks, Files stays whole")
+    expect(PanelTabRow.widths([200, 190, 66], room: 366 + 2 * gap) == [150, 150, 66], "two long tabs shrink to one width")
+    expect(PanelTabRow.widths([200, 190, 66], room: nil) == [floor, floor, 66] && PanelTabRow.widths([200, 190, 66], room: 100) == [floor, floor, 66],
+           "at most down to the floor: the strip scrolls past it")
     // A file tab shows only while its chat may: the folder unlinked, the tab shows nothing.
     expect(FileTabs.allowed(FileTab(room: chat.id, path: real(guide)), in: d), "the linked folder's file may show")
     d.change(chat.id) { $0.workspace = nil }

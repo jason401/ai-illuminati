@@ -22,6 +22,7 @@ struct RoomOrder: Codable, Equatable, Identifiable {
         var account: String?, model: String?
         var effort: String?, actual: String?, tier: OrderTier?
         var reason: String?, retried: Bool?, pushAttempted: Bool?, rejection: String?
+        var modelRetried: Bool?, unavailableModel: String?
         var name = ""
         var state = State.running
         var base: String?         // the folder's HEAD when it started (room_diff)
@@ -131,6 +132,7 @@ final class SeatRuns {
         var copy: Bool
         var see: RoomOrder.See
         var upTo: Int                 // the room's newest post when it started (`see` posts and later ones it may not read)
+        var named = false             // the coordinator named the account: a hand-over tries its provider first
 
         // A shared destination only for the live order. Never follow a redirected .work or files folder.
         func deliverableRoot() throws -> WorkspaceRoot {

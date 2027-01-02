@@ -200,13 +200,13 @@ public final class OpenRoomTools: ToolProvider {
     }
 
     private func agents(_ host: Discussion, _ chat: UUID, _ book: OrderBook) -> String {
-        let off = ChatPicks.autoOff(host.model)
+        let off = ChatPicks.autoOff(host.model), credits = OrderModelAccess.blocked()
         let lines = host.openRooms.agents(chat).map { account -> String in
             let busy = book.orders.filter { $0.runs.contains { $0.account == account.id && $0.state == .running } }.map { "#\($0.id)" }
             let models = ChatModelChoices.listed(account).map(\.id)
             let usage = host.model.latestUsage[account.id].map { "\(Int(min($0.leftNow ?? 100, 100)))% left (\(AutoPick.usageLine($0)))" } ?? "usage not read"
             return "- \(host.label(account)) (\(account.provider.title)): \(usage)"
-                + (off.contains(account.id) ? "; only when named" : "") + (busy.isEmpty ? "" : "; working on " + busy.joined(separator: ", "))
+                + (credits.contains(account.id) ? "; out of credits for now (named: another stands in)" : off.contains(account.id) ? "; only when named" : "") + (busy.isEmpty ? "" : "; working on " + busy.joined(separator: ", "))
                 + (models.isEmpty ? "" : "; models: " + models.joined(separator: ", "))
         }
         return lines.isEmpty ? "No AI is signed in for this chat." : lines.joined(separator: "\n")

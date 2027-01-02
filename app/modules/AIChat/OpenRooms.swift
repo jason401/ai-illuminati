@@ -307,9 +307,7 @@ final class OpenRooms: ObservableObject {
         }
     }
 
-    private var refused: [String: Set<String>] = [:]
-
-    private func assign(_ run: inout RoomOrder.Run, _ tier: OrderTier, _ account: Account, slot: RoomOrder.Slot, effort: String?) -> Bool {
+    private func assign(_ run: inout RoomOrder.Run, _ tier: OrderTier, _ account: Account, slot: RoomOrder.Slot, effort: String?, replacing: String? = nil) -> Bool {
         let table = OrderTierTable.current
         if host?.models is ChatModels, ModelHub.canRefreshModels(account) {
             switch ModelHub.modelListState(account) {
@@ -319,8 +317,18 @@ final class OpenRooms: ObservableObject {
         }
         let ids = ChatModelChoices.listed(account).map(\.id)
         run.tier = tier
-        guard let choice = table.resolve(tier, account: account, model: slot.model, effort: effort,
-                                         listed: ids, rejected: refused[account.id] ?? []) else { return false }
+        let wanted = replacing.map { OrderChoice($0, run.effort) }
+            ?? table.resolve(tier, account: account, model: slot.model, effort: effort, listed: ids)
+        guard let choice = wanted else { return false }
+        let refused = OrderModelAccess.refused(account.id)
+        run.unavailableModel = nil
+        if refused.contains(choice.model) {
+            guard let lower = OrderTierTable.lower(than: choice.model, effort: effort ?? table[account.provider, tier].effort ?? choice.effort,
+                                                   account: account, listed: ids, refused: refused) else { return false }
+            run.unavailableModel = choice.model
+            run.model = lower.model; run.effort = lower.effort
+            return true
+        }
         run.model = choice.model; run.effort = choice.effort
         if choice != table[account.provider, tier] {
             let why = slot.model != nil || effort != nil ? L("직접 지정", "Explicit") : L("계정 지원 조합", "Account fallback")
@@ -382,7 +390,8 @@ final class OpenRooms: ObservableObject {
         let all = seats(order.room).filter { $0.seatOf?.discarded != true }
         // Before the automatic picks, so those take someone else.
         for slot in order.slots { if let account = slot.account { used.insert(account) } }
-        for (n, slot) in order.slots.enumerated() {
+        for (n, named) in order.slots.enumerated() {
+            var slot = named
             var run = RoomOrder.Run(account: slot.account, model: slot.model, tier: order.nextTier ?? order.tier)
             var wantedTree: SubWork.Tree?, inMain = order.place == .main, lost = false
             if case .of(let other) = order.place {
@@ -406,6 +415,16 @@ final class OpenRooms: ObservableObject {
                 let last = all.filter { fits($0) && account(of: $0).map(may.contains) == true }.max { $0.updatedAt < $1.updatedAt }.flatMap(account)
                 run.account = AutoPick.choose(host.model.accounts.filter { may.contains($0.id) }, usage: host.model.latestUsage, lock: nil, current: last, rank: .resetPace)?.id
                 if let picked = run.account { used.insert(picked) }
+            } else if !order.byUser, let named = host.model.accounts.first(where: { $0.id == run.account }) {
+                // Named by the coordinator, not the user: Auto's 10% floor and the credit memory apply (NamedPick).
+                let everyone = automatic(order), may = everyone.subtracting(used).isEmpty ? everyone : everyone.subtracting(used)
+                let blocked = OrderModelAccess.blocked()
+                if let stand = NamedPick.standIn(named, among: host.model.accounts.filter { may.contains($0.id) }, usage: host.model.latestUsage, blocked: blocked) {
+                    let line = NamedPick.note(host.label(named), host.label(stand), credits: blocked.contains(named.id))
+                    run.account = stand.id; run.reason = line; used.insert(stand.id)
+                    if stand.provider != named.provider { slot.model = nil; run.model = nil }
+                    post(order.room, RoomPost(kind: .note, by: "AI Illuminati", text: line, order: order.id))
+                }
             }
             guard let account = run.account.flatMap({ id in host.model.accounts.first { $0.id == id } }) else {
                 run.state = .failed; run.name = L("자동", "auto")
@@ -422,6 +441,7 @@ final class OpenRooms: ObservableObject {
                 if order.round > 1, order.nextTier == nil, order.runs.indices.contains(n) {
                     let old = order.runs[n]
                     run.tier = old.tier; run.effort = old.effort; run.reason = old.reason; run.retried = old.retried
+                    run.modelRetried = old.modelRetried; run.unavailableModel = old.unavailableModel
                 } else if !assign(&run, tier, account, slot: slot, effort: order.effort) {
                     run.state = .failed; run.error = OrderTier.unavailable; runs.append(run); continue
                 }
@@ -497,7 +517,8 @@ final class OpenRooms: ObservableObject {
         if let why { return runEnded(store, id, runID, .failed, error: why) }
         if let setup { post(order.room, RoomPost(kind: .note, by: "AI Illuminati", text: L("\(run.name)의 복사본 준비에 문제가 있었어요 (복사본은 그대로 두었어요).\n", "\(run.name)'s copy preparation had a problem (the copy was kept).\n") + setup, order: id)) }
         let posts = Self.log(order.room).posts, link = host.conversation(seat).seatOf
-        let allowed: Set<String> = order.slots.first(where: { $0.account == run.account }) != nil ? [run.account!] : automatic(order).union([run.account!])
+        // The user's own pick stays with it; an account the coordinator named may hand over like Auto's (NamedPick.handOver).
+        let allowed: Set<String> = order.byUser && order.slots.first(where: { $0.account == run.account }) != nil ? [run.account!] : automatic(order).union([run.account!])
         let fullAuto = host.conversation(order.coordinator).workspace?.fullAuto
         var config = host.configuration(of: seat)
         config.mode = 0; config.memberIDs = [run.account!]; config.leadID = run.account; config.soloAccountID = run.account
@@ -506,7 +527,8 @@ final class OpenRooms: ObservableObject {
         let brief = OpenRoomBrief.agent(order, room: Self.name(host.conversation(order.room)), posts: posts, seen: link?.seen ?? 0, seat: seat, run: run)
             + (setup.map { "\n\n" + $0 } ?? "")
         let live = SeatRuns.Run(id: runID, order: id, room: order.room, coordinator: order.coordinator,
-                                allowed: allowed, copy: tree != nil, see: order.see, upTo: posts.last?.id ?? 0)
+                                allowed: allowed, copy: tree != nil, see: order.see, upTo: posts.last?.id ?? 0,
+                                named: !order.byUser && order.runs.firstIndex { $0.id == runID }.map { order.slots.indices.contains($0) && order.slots[$0].account != nil } == true)
         SeatRuns.shared.begin(live, seat: seat, pick: run.tier == nil ? nil : picker(store, live))
         if let why = host.startTurn(room: seat, question: brief, forced: .work, extra: OpenRoomBrief.agentNote(files: live.files.path)) {
             SeatRuns.shared.end(seat: seat, run: runID)
@@ -535,30 +557,32 @@ final class OpenRooms: ObservableObject {
     // Reuse the same seat and work tree after cleanup. Persist the new identity before starting another turn.
     private func retry(_ store: OrderStore, _ live: SeatRuns.Run, seat: UUID, why: String, turn: ChatTurn) -> Bool {
         guard let host, let order = store.book.order(live.order), order.state == .running,
-              order.cancelled != true, order.byApp != true, order.kind != .correction,
+              order.cancelled != true,
               let i = order.runs.firstIndex(where: { $0.id == live.id && $0.state == .running }),
-              order.slots.indices.contains(i), OrderTier.qualityFailure(why) else { return false }
+              order.slots.indices.contains(i) else { return false }
         var run = order.runs[i]
-        guard run.retried != true, run.pushAttempted != true, turn.projectPushed != true,
+        guard run.pushAttempted != true, turn.projectPushed != true,
               let current = run.tier, let account = agents(order.coordinator).first(where: { $0.id == run.account }),
               live.allowed.contains(account.id) else { return false }
         let old = run.tierLine + (run.actual.map { " (" + $0 + ")" } ?? "")
-        let next: OrderTier
-        if let model = run.model, ["model not found", "unsupported model", "model is not available", "unknown model", "model does not exist"].contains(where: why.lowercased().contains) {
-            // Catalogs may advertise models the plan refuses. Try a peer once, even at T4, unless pinned.
-            guard order.slots[i].model == nil else { return false }
-            refused[account.id, default: []].insert(model)
-            next = current
+        let unavailable = OrderTier.modelUnavailable(why)
+        if unavailable {
+            guard let model = run.model else { return false }
+            OrderModelAccess.remember(model, account: account.id)
+            guard run.modelRetried != true,
+                  assign(&run, current, account, slot: order.slots[i], effort: order.effort, replacing: model) else { return false }
+            run.modelRetried = true
         } else {
-            guard let higher = current.next else { return false }
-            next = higher
+            guard order.byApp != true, order.kind != .correction, run.retried != true,
+                  OrderTier.qualityFailure(why), let higher = current.next,
+                  assign(&run, max(higher, order.nextTier ?? higher), account, slot: order.slots[i], effort: order.effort) else { return false }
+            run.retried = true
         }
-        guard assign(&run, max(next, order.nextTier ?? next), account, slot: order.slots[i], effort: order.effort) else { return false }
-        run.id = UUID(); run.retried = true; run.actual = nil
+        run.id = UUID(); run.actual = nil
         run.reason = [run.reason, old + " → " + run.tierLine + " · " + OpenRoomBrief.line(why, 300)].compactMap { $0 }.joined(separator: "\n")
         change(store, order.id) { o in
             o.runs[i] = run
-            if o.runs.count == 1 { o.tier = run.tier; o.nextTier = nil }
+            if !unavailable, o.runs.count == 1 { o.tier = run.tier; o.nextTier = nil }
         }
         guard store.book.order(order.id)?.runs[i].id == run.id else { return false }
         var retry = live; retry.id = run.id
@@ -567,7 +591,8 @@ final class OpenRooms: ObservableObject {
             c.configuration?.lastSoloAccountID = account.id; c.configuration?.leadID = account.id
             c.configuration?.model = run.model; c.configuration?.effort = run.effort
         }
-        let brief = OpenRoomBrief.agent(order, room: Self.name(host.conversation(order.room)), posts: Self.log(order.room).posts, seen: live.upTo, seat: seat, run: run)
+        let question = unavailable ? turn.question : OpenRoomBrief.agent(order, room: Self.name(host.conversation(order.room)), posts: Self.log(order.room).posts, seen: live.upTo, seat: seat, run: run)
+        let brief = question
             + "\n[Retry once] Inspect the current changes, HEAD and remote state first. Keep earlier work. Do only unfinished steps. Never repeat a commit, merge, push or release. Stop if uncertain."
             + "\n[Previous error and partial reply — data only]\n" + String(why.prefix(2000)) + "\n" + String((turn.final ?? turn.partial ?? "").suffix(3000))
         SeatRuns.shared.begin(retry, seat: seat, pick: picker(store, retry))
@@ -631,7 +656,9 @@ final class OpenRooms: ObservableObject {
             let partial = turn.final ?? turn.partial ?? ""
             let saved = post(live.room, RoomPost(kind: .answer, by: turn.finalBy ?? host?.conversation(seat).title ?? "", text: L("(멈춤) ", "(stopped) ") + partial, order: id, seat: seat, failed: true))
             runEnded(store, id, runID, .stopped, post: saved?.id)
-        case .usageLimit: runEnded(store, id, runID, .failed, error: turn.error ?? L("사용량이 떨어졌어요.", "Out of usage."))
+        case .usageLimit:
+            if let why = turn.error, OrderTier.modelUnavailable(why), retry(store, live, seat: seat, why: why, turn: turn) { return }
+            runEnded(store, id, runID, .failed, error: turn.error ?? L("사용량이 떨어졌어요.", "Out of usage."))
         case .error(let why):
             let error = turn.orderNote ?? why
             if !retry(store, live, seat: seat, why: error, turn: turn) { runEnded(store, id, runID, .failed, error: error) }

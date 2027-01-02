@@ -29,16 +29,18 @@ public enum RemoteChats {
 
         static func list(_ ledger: Ledger) -> [PlanItem] {
             let steps = Dictionary(grouping: ledger.steps.filter { $0.state != .dropped }, by: \.item)
-            return ledger.items.map { item in
+            return ledger.items.compactMap { item in
                 // A refused ship returns to active. The gate event records which item failed.
                 let refused = ledger.events.last { $0.kind == .gate && ($0.text == "ship started for " + item.id ||
                     $0.text.hasPrefix("not shipped \(item.id):")) }?.text.hasPrefix("not shipped ") == true
-                return PlanItem(item: item, steps: steps[item.id] ?? [], failedShip: refused)
+                let rows = steps[item.id] ?? []
+                if !refused, item.state != .shipping, !rows.isEmpty, rows.allSatisfy({ $0.state == .done }) { return nil }
+                return PlanItem(item: item, steps: rows, failedShip: refused)
             }
         }
 
         func json(agents: [UUID: String]) -> [String: Any] {
-            let rows = steps.map { step -> [String: Any] in
+            let rows = steps.filter { $0.state != .done }.map { step -> [String: Any] in
                 var row: [String: Any] = ["id": step.id, "title": step.title, "state": step.state.rawValue,
                                           "label": CoordinatorDock.label(step.state)]
                 if let room = step.room, agents[room] == step.id { row["room"] = room.uuidString }
@@ -71,8 +73,8 @@ public enum RemoteChats {
         // Blank-room work as the Mac's sidebar shows it (ProjectActivity): the coordinator does not answer, its agents do, in seats.
         let blank = d.openRooms.shownActivity
         working.formUnion(blank.coordinators.filter { $0.value.orders > 0 }.keys)
-        for chat in d.conversations where chat.seatOf == nil && chat.openRoom == nil {
-            guard let parent = chat.meetingOf?.room else { continue }
+        for chat in d.conversations where chat.seatOf == nil {
+            guard let parent = chat.sidebarParent else { continue }
             children[parent, default: []].append(chat)
             if chat.coordinatorAgent != nil && d.runningRooms.contains(chat.id) { working.insert(parent) }
         }
@@ -97,7 +99,10 @@ public enum RemoteChats {
             var result = row(chat, depth: depth)
             result["child"] = true
             result["working"] = d.childWorking(chat)
-            if let link = chat.coordinatorAgent {
+            if let link = chat.openRoom {
+                result["title"] = OpenRooms.name(chat)
+                result["roomParent"] = link.coordinator.uuidString
+            } else if let link = chat.coordinatorAgent {
                 let state: StepState? = ledger?.anyStep(link.step) ?? (d.runningRooms.contains(chat.id) ? .running : nil)
                 result["step"] = link.step
                 result["state"] = state?.rawValue
@@ -109,6 +114,28 @@ public enum RemoteChats {
         func projectRow(_ chat: Conversation) -> [String: Any] {
             var result = row(chat, depth: 1)
             guard chat.coordinatorOf != nil else { return result }
+            // Match ChatWindow's OpenRoomDock. Retained steps are history, even before the first room is created.
+            if CoordinatorCenter.openRooms {
+                guard let family = children[chat.id] else { return result }
+                let rooms = family.filter { $0.openRoom != nil }, past = family.filter { $0.openRoom == nil }
+                let key = "children." + chat.id.uuidString, history = "history." + chat.id.uuidString
+                let active = Set(rooms.filter { d.childWorking($0) }.map(\.id))
+                let listed = SidebarChild.listed(rooms, ledger: nil, working: active, limit: limit(key), open: nil)
+                result["childCount"] = rooms.count
+                result["children"] = listed.map { childRow($0.room, ledger: nil, depth: 2) }
+                result["more"] = more(key, total: rooms.count, listed: listed.count)
+                if !past.isEmpty {
+                    let count = max(0, limits[history] ?? 0)
+                    if count > 0 {
+                        let plan = ledger(chat)
+                        let old = SidebarChild.listed(past, ledger: plan, working: d.runningRooms, limit: count, open: nil)
+                        result["history"] = old.map { childRow($0.room, ledger: plan, depth: 2) }
+                    }
+                    result["historyMore"] = ["key": history, "page": 0, "step": folds.morePage,
+                                             "hidden": max(0, past.count - count)] as [String: Any]
+                }
+                return result
+            }
             let plan = ledger(chat)
             if let plan {
                 let items = PlanItem.list(plan)
@@ -139,9 +166,10 @@ public enum RemoteChats {
             let chat = entry.conversation
             let parent = row(chat, detail: entry.project)
             guard chat.coordinatorOf != nil else { return [parent] }
+            let agents = (children[chat.id] ?? []).filter { $0.coordinatorAgent != nil && d.runningRooms.contains($0.id) }
+            guard !agents.isEmpty else { return [parent] }
             let plan = ledger(chat)
-            return [parent] + (children[chat.id] ?? []).filter { $0.coordinatorAgent != nil && d.runningRooms.contains($0.id) }
-                .map { childRow($0, ledger: plan, depth: 1) }
+            return [parent] + agents.map { childRow($0, ledger: plan, depth: 1) }
         }, fold: "working")
         let unread = UnreadChats.list(conversations: d.conversations, unread: d.unreadRooms, running: d.runningRooms, todo: todo, names: names)
         let unreadListed = unread.prefix(limit("unread"))
@@ -640,7 +668,7 @@ public enum RemoteChats {
             }
             return result
         }
-        if let plan = ledger(chat) {
+        if !CoordinatorCenter.openRooms, let plan = ledger(chat) {
             var agents: [UUID: String] = [:]
             for child in d.conversations where child.coordinatorAgent?.room == room {
                 agents[child.id] = child.coordinatorAgent?.step

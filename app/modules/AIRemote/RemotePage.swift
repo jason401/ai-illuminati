@@ -364,7 +364,7 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 .quoteLine span,.replyBar span {color:var(--text);font-weight:400}
 .quoteLine:disabled {opacity:.78}
 .replyBar button {border:0;background:none;color:inherit;padding:0;font:inherit;text-align:left;min-width:0}
-.replyBar b,.replyBar span {display:block}
+.replyBar span {display:block}
 .replyBar button:first-child {flex:1}
 .replyBar button:last-child {font-size:22px;width:36px;height:36px}
 .replyStart,.replyMore,.replyPart,.replyReturn {font-size:13px;border:0;background:none;color:var(--accent);padding:6px}
@@ -373,7 +373,11 @@ mark { background:rgba(255,214,10,.45); color:inherit; border-radius:3px; paddin
 @keyframes replyFlash {0%,45% {background:rgba(57,151,255,.25)} 100% {background:transparent}}
 .wakeLine {display:flex;align-items:center;gap:10px;color:var(--dim);font-size:14px;width:100%}
 .wakeLine:after {content:"";height:1px;background:var(--fill);flex:1}
-.replyDrag:before {content:"↩";position:absolute;left:-40px;top:40%;background:var(--accent);color:white;border-radius:50%;padding:6px 9px}
+.replyDrag:before {content:"";position:absolute;right:-44px;top:50%;transform:translateY(-50%);width:34px;height:34px;border-radius:50%;background:var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 14 4 9l5-5'/%3E%3Cpath d='M4 9h10.5a5.5 5.5 0 0 1 0 11H11'/%3E%3C/svg%3E") center/18px 18px no-repeat}
+.turn,.rpost {position:relative}
+.quoteLine svg,.replyStart svg {vertical-align:-2px;flex-shrink:0}
+.replyBar b {display:inline-flex;align-items:center;gap:4px}
+.replyBar b i {font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .replyMenu {display:flex;gap:12px;position:fixed;z-index:9999;top:40%;left:50%;transform:translateX(-50%);padding:10px 14px;border-radius:16px;background:var(--box);box-shadow:0 4px 24px #0006}
 .replyMenu button {border:0;background:none;color:var(--accent);font-size:16px;padding:10px;white-space:nowrap}
 .turn.mine { align-items:flex-end; margin-bottom:22px; } .turn.mine.queued { opacity:.6; }
@@ -806,6 +810,7 @@ const ICON_FOLDER = '<svg width="17" height="15" viewBox="0 0 24 20" fill="none"
 const ICON_CHEV = '<svg class="chev" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m2 3.5 3 3 3-3"/></svg>';
 const ICON_INFO = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><circle cx="12" cy="7.6" r=".6" fill="currentColor"/></svg>';
 const ICON_DOC = '<svg width="14" height="16" viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M3 3.5A1.5 1.5 0 0 1 4.5 2H13l5 5v13.5a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 3 20.5z"/><path d="M13 2v5h5"/></svg>';
+const ICON_REPLY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
 const ICON_CHECK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
 const ICON_PERSON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></svg>';
 const ICON_CPU = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 2.5v3.5M14.5 2.5v3.5M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5"/></svg>';
@@ -2163,12 +2168,12 @@ let returnPoint = null, replyGesture = null, replyTimer = null;
 function quoteHTML(lines) {
   if (!lines || !lines.length) return '';
   const line = q => '<button type="button" class="quoteLine" ' + (q.target ? 'data-jump-reply="' + esc(q.target) + '"' : 'disabled') +
-    '>↩ <b>' + esc(q.title) + '</b><span>' + esc(q.text) + '</span>' + (q.target ? '⌃' : '') + '</button>';
+    '>' + ICON_REPLY + ' <b>' + esc(q.title) + '</b><span>' + esc(q.text) + '</span>' + (q.target ? '⌃' : '') + '</button>';
   return line(lines[0]) + (lines.length === 1 ? '' : '<details class="extraQuotes"><summary class="replyMore">' +
     esc(S.replyMore.replace('{n}', lines.length - 1)) + '</summary>' + lines.slice(1).map(line).join('') + '</details>');
 }
 function replyButton(answer) {
-  return answer ? '<button type="button" class="replyStart">↩ ' + esc(S.reply) + '</button>' : '';
+  return answer ? '<button type="button" class="replyStart">' + ICON_REPLY + ' ' + esc(S.reply) + '</button>' : '';
 }
 function replyPayload(ref) {
   return ref ? {key:ref.key, version:ref.version, selection:ref.selection} : undefined;
@@ -2178,8 +2183,7 @@ function drawReplyBar() {
   bar.innerHTML = ref ? barHTML(ref, ref.key) : '';
 }
 function barHTML(ref, key) {
-  return '<div class="replyBar"><button type="button" data-jump-reply="' + esc(key) + '"><b>↩ ' +
-    esc(S.replyTo.replace('{name}', ref.name)) + '</b><span>' + esc(ref.selection || ref.preview) +
+  return '<div class="replyBar"><button type="button" data-jump-reply="' + esc(key) + '"><b>' + ICON_REPLY + '<i>' + esc(S.replyTo.replace('{name}', ref.name)) + '</i></b><span>' + esc(ref.selection || ref.preview) +
     '</span></button><button type="button" class="replyCancel" aria-label="' + esc(S.replyCancel) + '">×</button></div>';
 }
 function chooseAnswer(el, selection) {
@@ -2278,9 +2282,9 @@ document.addEventListener('touchmove', e => {
   const dx = e.touches[0].clientX - g.x, dy = e.touches[0].clientY - g.y;
   if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && !g.on) return;
   clearTimeout(replyTimer);
-  if (e.touches.length > 1 || !getSelection().isCollapsed || (!g.on && dx <= Math.abs(dy) * 1.4)) { clearGesture(); return; }
-  drag = null; g.on = true; g.dx = Math.max(0, dx); e.preventDefault();
-  g.el.style.transform = 'translateX(' + Math.min(74, g.dx) + 'px)'; g.el.classList.toggle('replyDrag', g.dx > 36);
+  if (e.touches.length > 1 || !getSelection().isCollapsed || (!g.on && !(dx < 0 && -dx > Math.abs(dy) * 1.4))) { clearGesture(); return; }
+  drag = null; g.on = true; g.dx = Math.max(0, -dx); e.preventDefault();
+  g.el.style.transform = 'translateX(-' + Math.min(74, g.dx) + 'px)'; g.el.classList.toggle('replyDrag', g.dx > 36);
 }, {passive:false,capture:true});
 document.addEventListener('touchend', () => {
   const g = replyGesture; clearGesture();
@@ -3541,8 +3545,7 @@ $('notesAdd').setAttribute('aria-label', S.noteNew); $('noteTitle').placeholder 
 $('noteEdit').textContent = S.noteEdit; $('notesHint').textContent = S.notesHint;
 
 // Back by swiping right anywhere on the chat: the chat follows the finger, the list comes along under it, and letting
-// go past a third of the screen (or with a flick) goes back; less springs back. Swiping left brings the notes in the
-// same way. Not from rows that scroll sideways (code, tables, photos), and in Safari not from the edges, which are
+// go past a third of the screen (or with a flick) goes back; less springs back. Not from rows that scroll sideways (code, tables, photos), and in Safari not from the edges, which are
 // Safari's own back and forward swipes.
 let drag = null;
 const shadeMax = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--shade')) || .14;
@@ -3552,8 +3555,7 @@ $('chatView').addEventListener('touchstart', e => {
   const t = e.touches[0];
   if (!standalone && t.clientX < 24) return;
   if (e.target.closest('.code, .tablewrap, #thumbs, textarea, a, .pics, button') || !getSelection().isCollapsed) return;
-  drag = { x: t.clientX, y: t.clientY, on: false, dx: 0, lastX: t.clientX, lastT: e.timeStamp, v: 0, notes: false,
-           edge: !standalone && t.clientX > innerWidth - 24 };
+  drag = { x: t.clientX, y: t.clientY, on: false, dx: 0, lastX: t.clientX, lastT: e.timeStamp, v: 0 };
 }, { passive: true });
 $('chatView').addEventListener('touchmove', e => {
   if (!drag) return;
@@ -3563,13 +3565,9 @@ $('chatView').addEventListener('touchmove', e => {
     if (dx > 0 && Math.abs(dx) > Math.abs(dy) * 1.4) {
       drag.on = true; document.body.classList.add('dragging');
       if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-    } else if (dx < 0 && -dx > Math.abs(dy) * 1.4 && notesChat && !drag.edge) {
-      drag.on = true; drag.notes = true; document.body.classList.add('ndrag');
-      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     } else { drag = null; return; }
   }
   e.preventDefault();
-  if (drag.notes) { notesFollow(drag, t, e.timeStamp, Math.max(-notesWidth(), Math.min(0, dx)) + notesWidth()); return; }
   const w = innerWidth, x = Math.max(0, dx);
   drag.v = (t.clientX - drag.lastX) / Math.max(1, e.timeStamp - drag.lastT); drag.lastX = t.clientX; drag.lastT = e.timeStamp; drag.dx = x;
   $('chatView').style.transform = 'translateX(' + x + 'px)';
@@ -3579,7 +3577,6 @@ $('chatView').addEventListener('touchmove', e => {
 function endDrag() {
   const d = drag; drag = null;
   if (!d || !d.on) return;
-  if (d.notes) { notesLetGo(d, d.x0 < notesWidth() * 0.67 || (d.v < -0.45 && d.x0 < notesWidth() - 30)); return; }
   document.body.classList.remove('dragging');
   $('chatView').style.transform = ''; $('listView').style.transform = ''; $('shade').style.opacity = '';
   if (d.dx > innerWidth * 0.33 || (d.v > 0.45 && d.dx > 30)) back();
@@ -3587,7 +3584,7 @@ function endDrag() {
 $('chatView').addEventListener('touchend', endDrag, { passive: true });
 $('chatView').addEventListener('touchcancel', endDrag, { passive: true });
 
-// The notes: the bar's button or a swipe to the left brings them in; Done, a tap on the shade, Esc or a swipe to the
+// The notes: the bar's button brings them in; Done, a tap on the shade, Esc or a swipe to the
 // right takes them away. They are the Mac's sticky notes for this chat: the list comes with the chat ("noteList"), a card
 // opens one note (GET /api/chat/<id>/notes/<n>) with the lines an AI wrote in blue and its history, each change with Undo.
 // Typing is saved on the Mac half a second after the last key (POST /api/chat/<id>/notes/<n>) and right away when the note
@@ -3743,7 +3740,6 @@ $('chatView').addEventListener('wheel', e => {
   clearTimeout(wheelTimer);
   wheelTimer = setTimeout(() => { wheel = 0; }, 250);
   if (wheel < -140) { wheel = 0; back(); }
-  else if (wheel > 140) { wheel = 0; if (notesChat && !notesOpen) notesShow(true); }
 }, { passive: true });
 
 //__PUSH__

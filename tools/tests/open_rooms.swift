@@ -518,7 +518,6 @@ func testMergeProgress() {
     quietLog.detach()
     quietLog.append("late"); coordinatorSpin(0.7) { false }
     expect(!quietLog.isTicking && revisions == settled, "detached: the timer is gone and lines make no revision")
-    _ = watch
 
     // Weighted progress and time left.
     let estimate = RunTimings.Estimate(stages: [.init(name: "a", seconds: 10), .init(name: "b", seconds: 20), .init(name: "c", seconds: 30)], p50: 60, p90: 90, samples: 3)
@@ -729,16 +728,21 @@ func testCopyAutoMerge() {
     // Only this coordinator's: chats of earlier tests in this process may have their own.
     let waiting = Inbox.of(r.chat).check.compactMap { if case .copy(let c) = $0, c.room == r.f.room { return c }; return nil }
     let phone = RemoteChats.inbox(r.chat).first { $0["kind"] as? String == "copy" && $0["room"] as? String == r.f.room.uuidString }
-    expect(waiting.count == 1 && (phone?["actions"] as? [[String: Any]])?.contains { $0["do"] as? String == "merge" } == true, "in the inbox with Merge, also on the phone: \(waiting.map(\.name)) / \(RemoteChats.inbox(r.chat).map { $0["kind"] ?? "" })")
+    let phoneDo = (phone?["actions"] as? [[String: Any]])?.compactMap { $0["do"] as? String } ?? []
+    expect(waiting.count == 1 && phoneDo == ["dismiss", "mergeUntested", "retry"], "in the inbox with Retry, Merge without test and Remove, also on the phone: \(phoneDo) \(waiting.map(\.name)) / \(RemoteChats.inbox(r.chat).map { $0["kind"] ?? "" })")
     // Uncommitted changes in the copy: the pressed Merge says why at once (Mac panel and phone), nothing merged.
     let copyDirty = (run(2)?.root ?? "") + "/uncommitted.txt"
     try! "u\n".write(toFile: copyDirty, atomically: true, encoding: .utf8)
-    let refused = RemoteChats.inboxAction(r.chat, id: waiting[0].id, do: "merge")
+    let refused = RemoteChats.inboxAction(r.chat, id: waiting[0].id, do: "mergeUntested")
     expect(refused?.contains(L("커밋하지 않은 변경", "uncommitted changes")) == true && !file("fail.txt"),
            "dirty copy: Merge refused with its reason: \(String(describing: refused))")
     try! FileManager.default.removeItem(atPath: copyDirty)
-    expect(RemoteChats.inboxAction(r.chat, id: waiting[0].id, do: "merge") == nil, "Merge from the inbox starts")
+    expect(RemoteChats.inboxAction(r.chat, id: waiting[0].id, do: "mergeUntested") == nil, "Merge without test from the inbox starts")
+    let locked = RemoteChats.inbox(r.chat).first { $0["kind"] as? String == "copy" && $0["room"] as? String == r.f.room.uuidString }
+    expect(locked == nil || (locked?["state"] as? String == "merging" && (locked?["actions"] as? [Any])?.isEmpty == true), "while it merges the phone row is locked: \(String(describing: locked))")
     r.wait { if case .merged = run(2)?.review { return true }; return false }
+    expect(InboxDetails.shared.merged?.name == waiting[0].name, "the panel says it merged (with Undo)")
+    InboxDetails.shared.merged = nil
     expect(file("fail.txt") && Inbox.of(r.chat).check.allSatisfy { if case .copy(let c) = $0 { return c.room != r.f.room }; return true }, "merged by hand, out of the inbox")
     _ = r.f.git(["rm", "-q", "fail.txt"]); _ = r.f.git(["commit", "-qm", "No fail"])
     r.quiet()
@@ -1175,6 +1179,86 @@ func testCopyAutoMergeKinds() {
     r.wait { r.leadPrompts.contains { $0.contains("cut by an app restart and ran again") } }
     expect(r.leadPrompts.contains { $0.contains("cut by an app restart and ran again") }, "the coordinator hears it was cut and retried")
     print("PASS: copy auto merge kinds (legacy hold, busy main waited out or the user's after the cap, failed test back to its AI twice then the user, nothing new in main, copy_retry, restart back in line)")
+}
+
+// The inbox's copy cards (CopyAutoMerge.waiting): one per copy, only the user's (C) and not dismissed, hidden while an order works in
+// the copy or the app has it in line; Remove from inbox keeps the copy and its hold; Retry is the app's tested sequence (the card
+// stays locked with its stage, then goes), Merge without test is its own call; InboxWatch tells only what is in that list.
+func testCopyInboxCards() {
+    let r = RoomsFixture("rooms-inbox-cards")
+    defer { r.done(); r.f.model.autoMergeCopies = true }
+    r.f.model.autoMergeCopies = false   // the orders end without the app's sequence: the holds below are set by hand
+    let main = r.f.root.path
+    try! #"{"version":1,"commands":{"test":{"executable":"/bin/sh","args":["-c","true"]}}}"#.write(toFile: main + "/.ai-illuminati.json", atomically: true, encoding: .utf8)
+    _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Test command"]); _ = r.f.git(["push", "-q", "origin", "main"])
+    func file(_ name: String) -> Bool { FileManager.default.fileExists(atPath: main + "/" + name) }
+    func commit(_ name: String, _ text: String, _ context: ToolContext, _ root: URL) -> String {
+        try! text.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        return coordinatorText(GitLink.shared.call("git_commit", ["paths": [name], "message": name], context: context))
+    }
+    func run(_ id: Int) -> RoomOrder.Run? { r.book.order(id)?.runs.first }
+    func mine() -> [CopyWaiting] { r.rooms.merges.waiting().filter { $0.room == r.f.room } }
+    func hold(_ id: Int, _ held: CopyHold?) { try! r.rooms.store(r.f.project.groupKey).update { b in if let i = b.orders.firstIndex(where: { $0.id == id }) { b.orders[i].runs[0].held = held } } }
+    let room = try! r.rooms.openRoom(coordinator: r.f.room, title: "Cards")
+    func order(_ text: String, place: RoomOrder.Place = .copy) { var ask = OpenRooms.Ask(); ask.text = text; ask.place = place; try! r.rooms.order(ask, room: room, coordinator: r.f.room) }
+    r.orders[1] = { _, _, context, root in commit("one.txt", "one\n", context, root) }
+    order("Add one.txt and commit.")
+    r.quiet()
+
+    // A, B and a dismissed C are not in the inbox; C is, once.
+    hold(1, CopyHold(.wait, "Another job is writing the main folder."))
+    expect(mine().isEmpty, "a passing block (A) is no card")
+    hold(1, CopyHold(.fix, "The test failed.", attempts: 1))
+    expect(mine().isEmpty, "what an AI fixes (B) is no card")
+    hold(1, CopyHold(.user, "The test failed."))
+    expect(mine().count == 1 && mine()[0].why == "The test failed.", "C is a card: \(mine().map(\.name))")
+
+    // One card per copy: a later order in the same copy replaces the earlier one's card.
+    r.orders[2] = { _, _, context, root in commit("two.txt", "two\n", context, root) }
+    order("Add two.txt in the same copy.", place: .of(1))
+    r.quiet()
+    hold(2, CopyHold(.user, "Second reason."))
+    let cards = mine()
+    expect(cards.count == 1 && cards[0].why == "Second reason." && cards[0].name.contains("#2"), "one card per copy, its latest state: \(cards.map { $0.name + ":" + $0.why })")
+
+    // Hidden while an order works in the copy.
+    let open = r.book.order(2)!.id
+    try! r.rooms.store(r.f.project.groupKey).update { b in if let i = b.orders.firstIndex(where: { $0.id == open }) { b.orders[i].state = .running } }
+    expect(mine().isEmpty, "an order still working in the copy hides its card")
+    try! r.rooms.store(r.f.project.groupKey).update { b in if let i = b.orders.firstIndex(where: { $0.id == open }) { b.orders[i].state = .done } }
+
+    // Remove from inbox: the card goes, the copy and its hold stay; a new hold shows again.
+    let item = mine()[0]
+    r.rooms.merges.dismiss(item)
+    expect(mine().isEmpty && run(2)?.held?.dismissed == true && run(2)?.held?.kind == .user && FileManager.default.fileExists(atPath: run(2)?.root ?? ""),
+           "dismissed: off the inbox, the copy and the hold kept: \(String(describing: run(2)?.held))")
+    struct Saved: Codable { var held: CopyHold? }
+    let back = try? JSONDecoder().decode(Saved.self, from: JSONEncoder().encode(Saved(held: run(2)?.held)))
+    expect(back?.held?.dismissed == true, "the dismissal survives a save")
+    hold(2, CopyHold(.user, "Again."))
+    expect(mine().count == 1, "a new hold is a new card")
+
+    // InboxWatch tells only what the list has: not the dismissed, not a copy the app works on.
+    let ids = Set(RemoteChats.inbox(r.chat).compactMap { $0["id"] as? String })
+    expect(ids.contains(mine()[0].id.uuidString), "the user's card reaches the notification list")
+    r.rooms.merges.dismiss(mine()[0])
+    expect(!Set(RemoteChats.inbox(r.chat).compactMap { $0["id"] as? String }).contains(item.id.uuidString), "a dismissed card is not in the notification list")
+
+    // Retry (test & merge): locked with a stage at once, then gone when it merged; nothing is left held.
+    hold(2, CopyHold(.user, "Again."))
+    r.f.model.autoMergeCopies = true
+    let card = mine()[0]
+    expect(r.rooms.merges.retry(card: card) == nil, "Retry starts the app's sequence")
+    let locked = mine().first
+    expect(locked?.busy != nil, "the card is locked with a stage while the app works: \(String(describing: locked?.busy))")
+    let lockedRow = RemoteChats.inbox(r.chat).first { $0["kind"] as? String == "copy" && $0["room"] as? String == r.f.room.uuidString }
+    expect(lockedRow?["state"] as? String == "merging" && (lockedRow?["actions"] as? [Any])?.isEmpty == true, "the phone row says it merges and has no buttons")
+    expect(r.rooms.merges.retry(card: card) != nil, "a second press is refused")
+    r.wait(60) { r.rooms.merging.isEmpty && { if case .autoMerged = run(2)?.review { return true }; return false }() }
+    expect(file("two.txt") && mine().isEmpty && [1, 2].allSatisfy { run($0)?.held == nil }, "retried: merged, the card is gone")
+    expect(InboxDetails.shared.merged != nil, "and the panel says it merged")
+    InboxDetails.shared.merged = nil
+    print("PASS: inbox copy cards (A/B hidden, one per copy, hidden while working, dismiss keeps the copy, locked Retry then gone)")
 }
 
 // A failed batch finds the copy that broke it (CopyAutoMerge.batchSteps, test-flow plan 4c). Three parallel copies, one commits a

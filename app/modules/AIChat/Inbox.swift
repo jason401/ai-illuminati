@@ -199,6 +199,7 @@ final class InboxDetails: ObservableObject {
     @Published var failed: [UUID: String] = [:]   // why Apply or Reject did nothing (the item stays)
     @Published var notice: String?                // a review's change that closed without applying (changed since)
     @Published var undo: (room: UUID, name: String)?   // the request just taken out by hand, until Undo or the next one
+    @Published var merged: MergedNote?            // the copy just merged from a card: "Merged into main · sha · Undo", until closed or the next
 }
 
 // The inbox, a tab of the chat window's right panel (RightPanel.swift), opened by the bell in the sidebar. A panel,
@@ -233,6 +234,21 @@ struct InboxPanel: View {
                     Spacer(minLength: 4)
                     Button(L("되돌리기", "Undo")) { restore(undo.room) }.buttonStyle(.plainHit).foregroundColor(.accentColor)
                     Button(action: { details.undo = nil }) { Image(systemName: "xmark").font(.system(size: 9)) }
+                        .buttonStyle(.plainHit).foregroundColor(.secondary).help(L("닫기", "Close"))
+                }
+                .font(.system(size: 11)).padding(.horizontal, 14).padding(.bottom, 4)
+            }
+            if let merged = details.merged {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(L("main에 합쳤어요 · ", "Merged into main · ") + merged.sha.prefix(7)).lineLimit(1).truncationMode(.middle).foregroundColor(.secondary)
+                        .help(merged.name)
+                    Spacer(minLength: 4)
+                    Button(L("되돌리기", "Undo")) {
+                        discussion.openRooms.merges.undo(merged.source, merge: merged.sha) { why in
+                            if let why { details.notice = why } else { details.merged = nil }
+                        }
+                    }.buttonStyle(.plainHit).foregroundColor(.accentColor)
+                    Button(action: { details.merged = nil }) { Image(systemName: "xmark").font(.system(size: 9)) }
                         .buttonStyle(.plainHit).foregroundColor(.secondary).help(L("닫기", "Close"))
                 }
                 .font(.system(size: 11)).padding(.horizontal, 14).padding(.bottom, 4)
@@ -400,10 +416,26 @@ struct InboxPanel: View {
             }
         case .copy(let copy):
             VStack(alignment: .leading, spacing: 0) {
-                row(copy.id, .yellow, name: copy.name, line: L("사본 합치기 대기 · ", "Copy waits for merge · ") + (Inbox.line(copy.why) ?? ""), time: nil,
-                    help: copy.why) { discussion.open(copy.room) }
+                row(copy.id, .yellow, name: copy.name, line: copy.busy.map { L("합치는 중… · ", "Merging… · ") + $0 } ?? L("사용자 결정 필요 · ", "Needs your decision · ") + (Inbox.line(copy.why) ?? ""),
+                    time: nil, help: copy.why) { discussion.open(copy.room) }
+                // A late failure is red here, not only the reason line written over; while the app works the buttons are locked.
+                if let error = copy.error, copy.busy == nil {
+                    Text(error).font(.system(size: 11)).foregroundColor(.red).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 23).padding(.trailing, 8).padding(.bottom, 4)
+                }
                 actions(copy.id) {
-                    Button(L("합치기", "Merge")) { act(copy.id) { discussion.openRooms.merges.merge(copy) } }.buttonStyle(.borderedProminent)
+                    if copy.busy != nil {
+                        ProgressView().controlSize(.small)
+                        Button(L("합치는 중…", "Merging…")) {}.buttonStyle(.borderedProminent).disabled(true)
+                    } else {
+                        Button(L("알림함에서 빼기", "Remove from inbox")) { discussion.openRooms.merges.dismiss(copy) }
+                        Menu {
+                            Button(L("test 없이 합치기…", "Merge without test…")) {
+                                if Self.confirmUntested(copy.name) { act(copy.id) { discussion.openRooms.merges.mergeUntested(copy) } }
+                            }
+                        } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).fixedSize()
+                        Button(L("다시 시도 (test 후 합치기)", "Retry (test & merge)")) { act(copy.id) { discussion.openRooms.merges.retry(card: copy) } }.buttonStyle(.borderedProminent)
+                    }
                 }
             }
         case .failed(let room, let name, let text, _):
@@ -458,6 +490,14 @@ struct InboxPanel: View {
     }
     private func act(_ id: UUID, _ run: () -> String?) { details.failed[id] = run() }
 
+    static func confirmUntested(_ name: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = L("test 없이 main에 합칠까요?", "Merge into main without the test?")
+        alert.informativeText = name + "\n" + L("테스트를 통과하지 못한 코드가 그대로 main에 들어갈 수 있어요. 되돌리기는 합친 뒤 카드에서 할 수 있어요.",
+                                               "Code that did not pass the test can go into main as it is. You can undo it after the merge.")
+        alert.addButton(withTitle: L("test 없이 합치기", "Merge without test")); alert.addButton(withTitle: L("취소", "Cancel"))
+        return alert.runModal() == .alertFirstButtonReturn
+    }
     static func confirmDiscard() -> Bool {
         let alert = NSAlert()
         alert.messageText = L("하위 작업을 버릴까요?", "Discard the sub-rooms' work?")

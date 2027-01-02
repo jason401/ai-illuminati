@@ -313,11 +313,21 @@ public enum RemoteChats {
                                   action("resume", L("이어하기", "Continue"), primary: true)]
                 return row
             case .copy(let copy):
-                // A copy the app did not merge by itself (CopyAutoMerge): the reason, and Merge as the card's.
-                var row = entry(copy.id, "yellow", "copy", name: copy.name, line: L("사본 합치기 대기 · ", "Copy waits for merge · ") + (Inbox.line(copy.why) ?? ""),
-                                time: nil, room: chat(copy.room))
-                row["detail"] = copy.why
-                row["actions"] = [action("merge", L("합치기", "Merge"), primary: true, confirm: L("이 사본을 main에 합칠까요? (테스트 없이)", "Merge this copy into main? (without a test)") + "\n" + copy.name)]
+                // A copy the user decides on (CopyAutoMerge.waiting: a user hold, one card per copy). Retry is the app's own sequence
+                // (latest main, the test, the merge); Merge without test is its own button, with a confirmation. While the app works
+                // after a press the row says the stage and has no buttons (the page polls, so it follows); a late failure leads the line.
+                let head = copy.busy.map { L("합치는 중… · ", "Merging… · ") + $0 }
+                    ?? copy.error.map { L("합치지 못했어요 · ", "Not merged · ") + (Inbox.line($0) ?? "") }
+                    ?? L("사용자 결정 필요 · ", "Needs your decision · ") + (Inbox.line(copy.why) ?? "")
+                var row = entry(copy.id, copy.error == nil ? "yellow" : "red", "copy", name: copy.name, line: head, time: nil, room: chat(copy.room))
+                row["detail"] = [copy.error, copy.why].compactMap { $0 }.joined(separator: "\n\n")
+                if copy.busy != nil { row["state"] = "merging"; row["actions"] = [] }
+                else {
+                    row["actions"] = [action("dismiss", L("알림함에서 빼기", "Remove from inbox")),
+                                      action("mergeUntested", L("test 없이 합치기", "Merge without test"),
+                                             confirm: L("test 없이 main에 합칠까요? 테스트를 통과하지 못한 코드가 들어갈 수 있어요.", "Merge into main without the test? Code that did not pass it can go in.") + "\n" + copy.name),
+                                      action("retry", L("다시 시도 (test 후 합치기)", "Retry (test & merge)"), primary: true)]
+                }
                 return row
             case .failed(let room, let name, let text, _):
                 var row = entry(room, "yellow", "failed", name: name, line: L("답변 실패 · ", "Failed · ") + text, time: nil, room: room.uuidString)
@@ -419,7 +429,9 @@ public enum RemoteChats {
         case (.expired(let r), "again"): return d.askAgain(r, open: false)
         case (.split(let s), "resume"): d.splits.resumeSplit(s.room, s.id); return nil
         case (.split(let s), "discard"): d.splits.discardSplitLater(s.room, s.id); return nil
-        case (.copy(let copy), "merge"): return d.openRooms.merges.merge(copy)
+        case (.copy(let copy), "retry"), (.copy(let copy), "merge"): return d.openRooms.merges.retry(card: copy)   // "merge": an older page's button: the tested way
+        case (.copy(let copy), "mergeUntested"): return d.openRooms.merges.mergeUntested(copy)
+        case (.copy(let copy), "dismiss"): d.openRooms.merges.dismiss(copy); return nil
         case (.failed(let room, _, _, _), "dismiss"): d.markSeen(room); return nil
         case (.failed(let room, _, _, _), "retry"): return d.retryAnswer(room)
         case (.job(let room, _, _, _, _), "dismiss"): d.dismissJobFailures(room); return nil

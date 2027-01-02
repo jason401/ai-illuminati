@@ -42,6 +42,10 @@ final class CopyAutoMerge {
     }
     private func end(_ path: String) { tokens[path] = nil; waitSince[path] = nil; rooms?.end(path) }
     private var waitSince: [String: Date] = [:]   // a copy waiting out a passing block, since
+    // A copy the user pressed Retry or Merge on in the inbox, by copy path: its card stays (locked, with the stage) while the job
+    // runs, though a copy being merged is otherwise hidden; what it ended in is shown there (`failures`, InboxDetails.merged).
+    private var pressed: [String: CopyWaiting] = [:]
+    private var failures: [UUID: String] = [:]   // why the last press ended held, by card id: red on the card until the next press
 
     // Quitting: every copy in line or testing stops, and its test's child processes die with the token. Nothing is recorded
     // for them (finish), so the next launch's tidy finds them as before.
@@ -638,6 +642,9 @@ final class CopyAutoMerge {
         end(job.tree.path)
         if token.isCancelled { return }   // the app is quitting: the cut test is no result, and inLine stays for the next launch
         lined(job.source, tree: job.tree, false)
+        var pressedNote: (text: String, failed: Bool)?
+        let pressedCard = pressed.removeValue(forKey: job.tree.path)
+        defer { if let pressedCard { pressedEnded(pressedCard, job, outcome, pressedNote) } }
         if let (project, batch) = batchOf.removeValue(forKey: job.tree.path), let plan = plans[project] {
             let name = MergePlan.name(batch), now = Self.clock()
             switch outcome {
@@ -651,9 +658,10 @@ final class CopyAutoMerge {
         switch outcome {
         case .merged(let sha): record(job.source, tree: job.tree, .autoMerged(sha))
         case .held(let why):
-            if settle(job, why, waited: since) { shown?.set(.sentBack); return }   // the fix's end tries again, and is told then
+            if settle(job, why, waited: since) { shown?.set(.sentBack); pressedNote = (L("같은 AI에게 고치라고 돌려보냈어요. 끝나면 앱이 다시 합쳐요.", "Sent back to its AI to fix; the app merges again when it ends."), false); return }   // the fix's end tries again, and is told then
+            pressedNote = (why, true)
         case .sendBack(let conflicts):
-            if sendBack(job, Self.conflictAsk(conflicts), conflicts: conflicts) { return }
+            if sendBack(job, Self.conflictAsk(conflicts), conflicts: conflicts) { pressedNote = (L("충돌을 같은 AI에게 돌려보냈어요.", "Conflicts sent back to its AI."), false); return }
             shown?.set(.held)   // it could not be sent: the card says held, not "sent back"
             hold(job.source, CopyHold(.fix, L("충돌 파일: ", "Conflicting files: ") + conflicts.joined(separator: ", "), attempts: fixes(job.source)))
         case .nothing: record(job.source, tree: job.tree, .alreadyInMain)   // not a failure: the card closes
@@ -820,38 +828,93 @@ final class CopyAutoMerge {
 
     // MARK: The user's buttons
 
-    // Copies the app left for the user (a user hold: CopyHold.forUser), for the inbox here and on the phone. A copy the app is
-    // merging, waiting on or has sent back to its AI is not in it.
+    // Copies the app left for the user (a user hold that is not dismissed: CopyHold.listed), for the inbox here and on the phone:
+    // one card per copy (its latest order's state, so an older order's hold does not show beside it). A copy with an order still
+    // working in it, in line or being merged by the app, waiting on a passing block or sent back to its AI is not in it. A copy
+    // the user pressed Retry or Merge on stays, locked, with its stage (`busy`) until that ends.
     func waiting() -> [CopyWaiting] {
         guard let host, let rooms else { return [] }
         var all: [CopyWaiting] = []
         for chat in host.conversations where chat.coordinatorOf != nil {
             guard let book = rooms.store(coordinator: chat.id)?.book else { continue }
-            for order in book.orders where order.coordinator == chat.id && order.state.ended {
-                for run in order.runs where run.review?.finished != true && run.branch != nil {
-                    guard let held = run.held, held.forUser, let root = run.root, !working(root), FileManager.default.fileExists(atPath: root) else { continue }
-                    all.append(CopyWaiting(source: .order(coordinator: chat.id, id: order.id, run: run.id), room: chat.id,
-                                           name: chat.displayTitle() + " · #\(order.id) " + run.name, why: held.why, at: order.ended ?? order.at))
-                }
+            var roots: [String] = []
+            for order in book.orders where order.coordinator == chat.id { for run in order.runs { if let root = run.root, run.branch != nil, !roots.contains(root) { roots.append(root) } } }
+            for root in roots {
+                let here = book.orders.filter { $0.coordinator == chat.id && $0.runs.contains { $0.root == root && $0.branch != nil } }
+                guard here.allSatisfy({ $0.state.ended }), !busyRoot(root), FileManager.default.fileExists(atPath: root) else { continue }
+                // The copy's latest order that ended done (the others failed or were stopped and say nothing of the copy).
+                guard let order = here.last(where: { o in o.runs.contains { $0.root == root && $0.state == .done } }),
+                      let run = order.runs.last(where: { $0.root == root && $0.state == .done }), run.review?.finished != true, run.inLine == nil,
+                      let held = run.held, held.listed else { continue }
+                all.append(CopyWaiting(source: .order(coordinator: chat.id, id: order.id, run: run.id), room: chat.id,
+                                       name: chat.displayTitle() + " · #\(order.id) " + run.name, why: held.why, at: order.ended ?? order.at, error: failures[Self.cardID(chat.id, order.id, run.id)]))
             }
         }
         for (room, splits) in host.splitRecords where host.conversations.contains(where: { $0.id == room }) {
             for split in splits where !split.closed {
                 for part in split.parts where !part.removed && part.state != .merged && part.review?.finished != true && part.tree != nil {
-                    guard let held = part.held, held.forUser, let tree = part.tree, !working(tree.path) else { continue }
-                    all.append(CopyWaiting(source: .part(SubRoomLink(room: room, split: split.id, n: part.n)), room: room,
+                    guard let held = part.held, held.listed, let tree = part.tree, !busyRoot(tree.path) else { continue }
+                    let link = SubRoomLink(room: room, split: split.id, n: part.n)
+                    all.append(CopyWaiting(source: .part(link), room: room,
                                            name: host.conversation(room).displayTitle() + L(" · 하위방 \(part.n)", " · sub-room \(part.n)"), why: held.why,
-                                           at: part.finished ?? split.created))
+                                           at: part.finished ?? split.created, error: failures[CopyWaiting(source: .part(link), room: room, name: "", why: "", at: Date()).id]))
                 }
             }
         }
+        for (path, card) in pressed.sorted(by: { $0.key < $1.key }) where working(path) && !all.contains(where: { $0.id == card.id }) {
+            var busy = card
+            busy.busy = rooms.mergeJobs[path].map { $0.waiting ?? $0.line() } ?? L("합치는 중…", "Merging…")
+            busy.error = nil
+            all.append(busy)
+        }
         return all
     }
+    // The app has the copy in line, merging or waiting on a passing block, or the user's press on it is still under way.
+    private func busyRoot(_ root: String) -> Bool { working(root) || pressed[root] != nil }
+    private static func cardID(_ coordinator: UUID, _ id: Int, _ run: UUID) -> UUID { CopyWaiting(source: .order(coordinator: coordinator, id: id, run: run), room: coordinator, name: "", why: "", at: Date()).id }
 
-    // Merge from the inbox (Mac panel, phone): as the card's Merge, on what the copy holds now. nil: started.
-    // A copy still worked on, with uncommitted changes or nothing new is refused here, so the pressed button says why:
-    // refused later, it only wrote the card's reason again, often the same one, and the button seemed to do nothing.
-    func merge(_ item: CopyWaiting) -> String? {
+    // Retry on a card: the app's own sequence (latest main, the full test, the merge) for that copy. nil: started, and the card
+    // stays locked with its stage; else why not. What it ends in: pressedEnded.
+    func retry(card item: CopyWaiting) -> String? {
+        failures[item.id] = nil
+        if let why = retry(item) { return why }
+        if let path = path(item.source), working(path) { pressed[path] = item; rooms?.objectWillChange.send() }
+        return nil
+    }
+    private func path(_ source: Source) -> String? { place(source)?.1.path }
+
+    // What a pressed card's job ended in: merged (a line that says so, with Undo), sent back to its AI, or held again (red on the
+    // card; when the hold is no longer the user's, the inbox panel's notice says it).
+    private func pressedEnded(_ card: CopyWaiting, _ job: Job, _ outcome: Outcome, _ note: (text: String, failed: Bool)?) {
+        switch outcome {
+        case .merged(let sha): InboxDetails.shared.merged = MergedNote(name: card.name, sha: sha, source: card.source)
+        case .nothing: InboxDetails.shared.notice = L("합칠 커밋이 없어요. 이미 main에 있어요.", "Nothing to merge: it is already in main.") + " " + card.name
+        case .sendBack, .held:
+            guard let note else { break }
+            if note.failed, listed(card.source) { failures[card.id] = note.text }
+            else { InboxDetails.shared.notice = card.name + " · " + note.text }
+        }
+        rooms?.objectWillChange.send()
+    }
+    private func listed(_ source: Source) -> Bool { waiting().contains { $0.source == source } }
+
+    // "Remove from inbox": the card goes, the copy, its branch and its hold stay (copy_retry and Retry still work on it).
+    func dismiss(_ item: CopyWaiting) {
+        failures[item.id] = nil
+        switch item.source {
+        case .order(let coordinator, _, _):
+            guard let root = place(item.source)?.1.path else { return }
+            try? rooms?.store(coordinator: coordinator)?.update { book in
+                for i in book.orders.indices { for j in book.orders[i].runs.indices where book.orders[i].runs[j].root == root { book.orders[i].runs[j].held?.dismissed = true } }
+            }
+        case .part(let link): SplitStore.shared.changePart(link) { $0.held?.dismissed = true }
+        }
+        rooms?.objectWillChange.send()
+    }
+
+    // Merge without the test (the card's menu, after a confirmation; the phone's too): as the copy's own Merge, on what it holds
+    // now, with no test and no line. Refused at once (nil: started) when it cannot go; a later failure is the card's red line.
+    func mergeUntested(_ item: CopyWaiting) -> String? {
         guard let host, let (project, tree, owned) = place(item.source) else { return L("사본을 찾지 못했어요.", "The copy was not found.") }
         guard !working(tree.path) else { return L("자동으로 합치는 중이에요.", "It is being merged automatically.") }
         if busy(item.source, tree) { return L("AI가 아직 이 사본에서 작업 중이에요. 끝난 뒤 다시 눌러 주세요.", "An AI is still working in this copy. Press Merge again when it is done.") }
@@ -864,7 +927,10 @@ final class CopyAutoMerge {
             return L("합칠 커밋이 없어요. 이미 main에 있어요.", "Nothing to merge: it is already in main.")
         }
         // Counted as a merge job only once it passes, so a refused press leaves nothing in line (OpenRooms.mergeJobs).
+        failures[item.id] = nil
         begin(item.source, project, tree, phase: .merging)
+        pressed[tree.path] = item
+        rooms?.objectWillChange.send()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             var why: String?, merged: SubWork.Merge?
             do {
@@ -872,9 +938,18 @@ final class CopyAutoMerge {
                 if merged?.merged == nil { why = L("충돌 파일: ", "Conflicting files: ") + (merged?.conflicts ?? []).joined(separator: ", ") }
             } catch { why = error.localizedDescription }
             DispatchQueue.main.async {
-                self?.end(tree.path)
-                if let why { self?.hold(item.source, CopyHold(.user, why)); return }
-                if let sha = merged?.merged { try? CopyReviewRecord(discussion: host).record(.merged(sha), for: Self.target(item.source, tree: tree), merge: merged) }
+                guard let self else { return }
+                self.end(tree.path)
+                self.pressed[tree.path] = nil
+                if let why {
+                    self.hold(item.source, CopyHold(.user, why))
+                    self.failures[item.id] = why
+                } else if let sha = merged?.merged {
+                    try? CopyReviewRecord(discussion: host).record(.merged(sha), for: Self.target(item.source, tree: tree), merge: merged)
+                    InboxDetails.shared.merged = MergedNote(name: item.name, sha: sha, source: item.source)
+                    self.tell(item.source)   // the coordinator hears it, so its push can follow
+                }
+                self.rooms?.objectWillChange.send()
             }
         }
         return nil
@@ -985,15 +1060,19 @@ struct CopyHold: Codable, Equatable {
     var kind: Kind
     var why: String
     var attempts = 0            // the copy's fixes when it was held (CopyAutoMerge.fixLimit)
+    var dismissed = false       // the user took its card out of the inbox; the copy and the hold stay (a new hold shows again)
     init(_ kind: Kind, _ why: String, attempts: Int = 0) { self.kind = kind; self.why = why; self.attempts = attempts }
-    private enum CodingKeys: String, CodingKey { case kind, why, attempts }
+    private enum CodingKeys: String, CodingKey { case kind, why, attempts, dismissed }
     init(from decoder: Decoder) throws {
         if let text = try? decoder.singleValueContainer().decode(String.self) { self.init(.user, text); return }
         let c = try decoder.container(keyedBy: CodingKeys.self)
         // A kind from a newer app is the user's: nothing is merged on a guess.
         self.init((try? c.decode(Kind.self, forKey: .kind)) ?? .user, try c.decode(String.self, forKey: .why), attempts: (try? c.decode(Int.self, forKey: .attempts)) ?? 0)
+        dismissed = (try? c.decode(Bool.self, forKey: .dismissed)) ?? false
     }
     var forUser: Bool { kind == .user }
+    // What the inbox and the phone show: the user's, and not taken out.
+    var listed: Bool { forUser && !dismissed }
 
     // The kind of a reason the sequence gave (CopyAutoMerge.steps, SubWork), read in both languages from its first line (a failed
     // test's output follows it and may say anything); anything not known is the user's.
@@ -1040,10 +1119,18 @@ struct CopyWaiting: Equatable {
     let source: CopyAutoMerge.Source
     let room: UUID          // the coordinator chat or the split's main room
     let name: String, why: String, at: Date
+    var error: String? = nil   // why the last Retry or Merge on it ended held (red on the card)
+    var busy: String? = nil    // the app works on it after a press: the stage (the card is locked)
     var id: UUID {
         switch source {
         case .order(let coordinator, let id, let run): return Inbox.uuid("copy.\(coordinator.uuidString).\(id).\(run.uuidString)")
         case .part(let link): return Inbox.uuid("copy.\(link.room.uuidString).\(link.split).\(link.n)")
         }
     }
+}
+
+// The line after a merge from the inbox: "Merged into main · <sha> · Undo" (InboxDetails.merged).
+struct MergedNote: Equatable {
+    let name: String, sha: String
+    let source: CopyAutoMerge.Source
 }

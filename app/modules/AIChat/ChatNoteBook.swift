@@ -230,6 +230,20 @@ struct NoteBook: Codable, Equatable {
         for (k, note) in list.enumerated() { if let i = notes.firstIndex(where: { $0.id == note.id }) { notes[i].order = k + 1 } }
     }
 
+    // The user's permanent delete (the panel only; ChatNoteTools has no way here): the note, its text and its history are gone,
+    // and so is the copy for people, when the book is saved.
+    @discardableResult
+    mutating func delete(_ id: Int) throws -> ChatNote {
+        let i = try index(id)
+        return notes.remove(at: i)
+    }
+    @discardableResult
+    mutating func emptyArchive() -> Int {
+        let n = archived.count
+        notes.removeAll { $0.status == .archived }
+        return n
+    }
+
     // Puts back the note as it was before that change (a new note goes to the archive); the undo is a change too.
     @discardableResult
     mutating func undo(_ change: Int, by: String?, at: Date = Date()) throws -> (note: Int, change: Int) {

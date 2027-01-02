@@ -12,6 +12,27 @@ enum OpenRoomBrief {
     }
     static func cut(_ text: String, _ most: Int) -> String { text.count > most ? String(text.prefix(most)) + "\n… (cut; room_read shows the whole post)" : text }
 
+    static let relatedMost = 3, relatedCut = 400
+    static let relatedTitle = "Related conversation / 관련 대화"
+    static let relatedNote = "the user's words to the coordinator; reference only, the order above decides what to do"
+
+    // The user's own messages in the coordinator chat since its previous order (at least the latest one), oldest first.
+    static func related(_ turns: [ChatTurn], since: Date?) -> [RoomOrder.Related]? {
+        let asked = turns.filter { !$0.isWake && !$0.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        var fresh = since.map { since in asked.filter { ($0.askedAt ?? .distantPast) > since } } ?? asked
+        if fresh.isEmpty, let last = asked.last { fresh = [last] }
+        let picked = fresh.suffix(relatedMost).map { RoomOrder.Related(at: $0.askedAt, text: line($0.question.trimmingCharacters(in: .whitespacesAndNewlines), relatedCut)) }
+        return picked.isEmpty ? nil : picked
+    }
+    static func relatedStamp(_ at: Date?) -> String {
+        guard let at else { return "" }
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: at) + " "
+    }
+    static func relatedSection(_ items: [RoomOrder.Related]) -> String {
+        "[\(relatedTitle) — \(relatedNote)]\n" + items.map { "- \(relatedStamp($0.at))\($0.text)" }.joined(separator: "\n")
+    }
+
     // In place of the project's work instruction for the coordinator chat (SoloRun.composeInstruction).
     static func coordinatorProject(root: String, documents: Bool = false) -> String {
         documents ? """
@@ -87,6 +108,7 @@ enum OpenRoomBrief {
     // An agent's message: the order, where it works and what it may see of the room.
     static func agent(_ order: RoomOrder, room: String, posts: [RoomPost], seen: Int, seat: UUID, run: RoomOrder.Run) -> String {
         var text = "[Order #\(order.id) · \(room) · from the \(order.byUser ? "user" : "coordinator")]\n" + (order.replyTo?.prompt(order.text) ?? order.text)
+        if let related = order.related, !related.isEmpty { text += "\n\n" + relatedSection(related) }
         if let branch = run.branch, let root = run.root {
             text += "\n\n[Where] A copy of the project (a Git work tree): \(root), branch \(branch). Uncommitted changes of the main folder are not in it; the main folder is read only for you."
                 + " When the order ends, the app runs the project's test in the copy and merges what you committed into main by itself; do not merge into main yourself."

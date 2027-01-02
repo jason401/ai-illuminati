@@ -316,7 +316,7 @@ struct InboxPanel: View {
                     .buttonStyle(.plainHit).foregroundColor(.accentColor).frame(minHeight: 22)
                 }
                 Spacer()
-                Button(L("거절", "Deny")) { center.decide(request.id, allow: false) }
+                Button(request.denyLabel ?? L("거절", "Deny")) { center.decide(request.id, allow: false) }
                 Button(request.allowLabel ?? L("허용", "Allow")) { center.decide(request.id, allow: true) }.buttonStyle(.borderedProminent)
             }
             .font(.system(size: 12)).controlSize(.small)

@@ -2920,10 +2920,11 @@ private func checkNotesPanel() {
     expect(!tabs().contains(.notes), "the board shows no chat's Notes")
     chat.open(a.id)
     ChatNotes.shared.open(a.id)
+    ChatNotes.shared.create()
     ChatNotes.shared.text = "Pending notes"
     expect(chat.removeChats([a, b]) == 0, "test chats were deleted")
     ChatNotes.shared.flush()
-    expect(!FileManager.default.fileExists(atPath: ChatNotes.file(a.id).path), "deleting a chat cancels any pending notes save")
+    expect(!FileManager.default.fileExists(atPath: NoteStore.file(a.id).path), "deleting a chat cancels any pending notes save")
     UserDefaults.app.removeObject(forKey: "chat.closedNotesPanels")
 }
 

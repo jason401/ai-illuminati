@@ -8,8 +8,9 @@ Feature and design notes live in `docs/`; read them only when the task needs the
 ## Commands (registered in `.ai-illuminati.json`; run them with `project_run`)
 - Before asking for review, use `test-quick` (`python3 -B tools/tests/pre_review.py`) on uncommitted changes.
   It checks the diff, module rules and data isolation, and runs offscreen screen tests for isolated chat UI edits
-  or parses changed Swift files for other edits. Run focused behavior checks as needed. If --affected selects ALL,
-  reserve the full suite for the final changes after review. A quick pass never counts as the final test.
+  or parses changed Swift files for other edits. Run focused behavior checks as needed. Agents run only `test-quick`
+  and `--affected <paths>`; never run the full suite yourself, even when --affected selects ALL (then run test-quick
+  plus the focused tests you can name). The app runs the full test once when it merges the copy.
 - Test: `zsh tools/tests/run_mode2.sh` (`test`). Compiles the app sources with `tools/tests/*.swift` into a
   temp folder, runs the Python tests (`tools/tests/test_*.py`) and checks that the real `accounts.json` is unchanged.
   Quicker while working: `--affected <changed paths>` runs only the tests `tools/test_map.txt` picks (unclear: all);

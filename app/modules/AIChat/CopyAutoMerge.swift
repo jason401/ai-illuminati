@@ -131,9 +131,15 @@ final class CopyAutoMerge {
                 }
                 let tip = try SubWork.review(project, tree).tip
                 report?(.phase(.testing))
-                switch SubWork.test(project, tree, token: token, timeout: testTimeout, events: report.map { report in { report(.test($0)) } }) {
+                let trace = TestTrace()
+                switch SubWork.test(project, tree, token: token, timeout: testTimeout, events: { trace.feed($0); report?(.test($0)) }) {
                 case .none(let why): return .held(why)
-                case .failed(let tail): return .held(L("테스트가 실패했어요.", "The test failed.") + "\n" + tail)
+                case .failed(let tail):
+                    // Only when the output names the failed tests; else (or a rerun that fails) as before: the card / sent back.
+                    guard let names = trace.failed, !names.isEmpty else { return .held(L("테스트가 실패했어요.", "The test failed.") + "\n" + tail) }
+                    guard rerun(names, project, tree, token: token, report: report) else {
+                        return .held(L("테스트가 실패했어요. 실패한 테스트만 다시 실행해도 실패했어요: ", "The test failed, and failed again when only the failed tests were rerun: ") + names.joined(separator: ", ") + "\n" + tail)
+                    }
                 case .passed: break
                 }
                 report?(.phase(.merging))
@@ -141,6 +147,76 @@ final class CopyAutoMerge {
             }
             return .held(L("테스트하는 동안 main이 또 바뀌었어요.", "Main moved again while the copy was tested."))
         } catch { return .held(error.localizedDescription) }
+    }
+
+    // MARK: Rerun of failed tests
+
+    static var rerunTimeout: TimeInterval = 900
+    // Each test that failed and passed on the rerun is noted flaky (tools/tests/run_log.py flaky); a test sets this.
+    static var flakyRecorder: (_ tree: String, _ test: String, _ why: String) -> Void = { tree, test, why in
+        _ = try? ProjectProcess.run("/usr/bin/python3", ["-B", "tools/tests/run_log.py", "flaky", test, "--why", why], cwd: tree, guarded: true,
+                                    extra: ProcessInfo.processInfo.environment.filter { $0.key == "AI_ILLUMINATI_TEST_RUNS" })
+    }
+
+    // The failed tests alone, once, one at a time: the project's own `test` command (main's config, checked again: the test ran
+    // the copy's code) under env, as the test script's AI_ILLUMINATI_TEST_ONLY and AI_ILLUMINATI_TEST_JOBS=1 ask. true: it
+    // exited 0 and really started each of them (a command that ignores the names proves nothing), and each is noted flaky.
+    private static func rerun(_ names: [String], _ project: ProjectBinding, _ tree: SubWork.Tree, token: DebateCancellation?,
+                              report: ((MergeProgress.Update) -> Void)?) -> Bool {
+        let config = ".ai-illuminati.json"
+        guard let mine = FileManager.default.contents(atPath: project.root + "/" + config), FileManager.default.contents(atPath: tree.path + "/" + config) == mine,
+              let prepared = try? ProjectCommands.prepare("test", root: tree.path) else { return false }
+        report?(.test(.stage(n: 1, total: 1, name: L("실패한 테스트 다시 실행", "Rerunning failed tests"))))
+        report?(.test(.line(names.joined(separator: ", "))))
+        let trace = TestTrace(), gate = NSLock()
+        let reply = try? ProjectProcess.run("/usr/bin/env", ["AI_ILLUMINATI_TEST_JOBS=1", "AI_ILLUMINATI_TEST_ONLY=" + names.joined(separator: ","), prepared.executable] + prepared.args,
+                                            cwd: tree.path, token: token, deadline: Date().addingTimeInterval(rerunTimeout), guarded: true, onLine: { raw in
+            gate.lock(); defer { gate.unlock() }
+            if let event = TestTrace.event(raw) { trace.feed(event); report?(.test(event)) }
+        })
+        guard reply?.status == 0, names.allSatisfy(trace.started.contains) else { return false }
+        for name in names { flakyRecorder(tree.path, name, "passed on automatic rerun") }
+        return true
+    }
+
+    // The tests a run left failed, read from the lines of its output (run_mode2.sh): "▶ name" before a test, "name: 1.2 s" after
+    // it passed. A failing test never prints its end, so the one left open is it. A sharded run (stage 9) prints each shard's log
+    // at its end under "shard K:" and the failed one as "FAIL: shard K": the other shards' open tests were only stopped. Nothing
+    // open (a failure in another stage or outside runTest) is not parseable: `failed` is nil.
+    final class TestTrace {
+        private let lock = NSLock()
+        private var open: [Int: String] = [:], shard = 0, sharded = false, failedShard: Int?
+        private var begun: Set<String> = []
+        var started: Set<String> { lock.lock(); defer { lock.unlock() }; return begun }
+        var failed: [String]? {
+            lock.lock(); defer { lock.unlock() }
+            if let failedShard { return open[failedShard].map { [$0] } }
+            return sharded ? nil : open[0].map { [$0] }
+        }
+        private static func number(_ pattern: String, _ text: String) -> Int? {
+            guard let range = text.range(of: pattern, options: .regularExpression) else { return nil }
+            return Int(text[range].filter(\.isNumber))
+        }
+        // The rerun's own raw lines (CopyTestEvent.parse is not public): ANSI out, trimmed; "▶ name" is a start.
+        static func event(_ raw: String) -> CopyTestEvent? {
+            let text = raw.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[ -/]*[@-~]", with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { return nil }
+            return text.hasPrefix("▶ ") ? .current(text.dropFirst().trimmingCharacters(in: .whitespaces)) : .line(String(text.prefix(300)))
+        }
+        func feed(_ event: CopyTestEvent) {
+            lock.lock(); defer { lock.unlock() }
+            switch event {
+            case .current(let name):   // "still running after …" lines also come as current: they hold spaces
+                guard name.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil else { return }
+                open[shard] = name; begun.insert(name)
+            case .line(let text):
+                if text.range(of: "^shard [0-9]+( \\(.*\\))?:$", options: .regularExpression) != nil, let k = Self.number("[0-9]+", text) { shard = k; sharded = true; open[k] = nil }
+                else if text.hasPrefix("FAIL: shard "), let k = Self.number("^FAIL: shard [0-9]+", text) { failedShard = k }
+                else if let colon = text.firstIndex(of: ":"), text.range(of: "^[A-Za-z_][A-Za-z0-9_]*: [0-9.]+ s$", options: .regularExpression) != nil,
+                        open[shard] == String(text[..<colon]) { open[shard] = nil }
+            case .stage: break
+            }
+        }
     }
 
     private func finish(_ job: Job, _ outcome: Outcome, token: DebateCancellation) {

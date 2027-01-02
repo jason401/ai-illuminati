@@ -258,6 +258,8 @@ final class OpenRooms: ObservableObject {
             }
             order.floor = floor
             order.tier = max(floor, ask.tier ?? (ask.kind == .research ? .normal : OrderTier.suggested(text)))
+            // The app's conflict fix keeps the tier of the order it fixes (CopyAutoMerge.sendBack).
+            if byApp, let tier = ask.tier { order.floor = tier; order.tier = tier }
         }
         order.replyTo = ask.replyTo
         order.originRefs = ask.originRefs ?? host.conversation(coordinator).turns.first { $0.id == batch }?.orderOrigins
@@ -370,7 +372,7 @@ final class OpenRooms: ObservableObject {
             var ready = order
             if let tier = order.tier {
                 var floor = order.minimum
-                if floor >= .hard {
+                if floor >= .hard, order.byApp != true {
                     for parent in before + [order.sourceOrder.flatMap(store.book.order)].compactMap({ $0 }) {
                         floor = max(floor, parent.effectiveTier ?? .light)
                     }

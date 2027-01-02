@@ -186,7 +186,8 @@ struct OrderTierTable: Codable, Equatable {
 }
 
 extension RoomOrder {
-    var minimum: OrderTier { kind == .correction ? (floor ?? .light) : max(floor ?? .light, OrderTier.floor(text)) }
+    // The app's own conflict fix: its text says "merge", but it keeps the tier of the order it fixes.
+    var minimum: OrderTier { kind == .correction || byApp == true ? (floor ?? .light) : max(floor ?? .light, OrderTier.floor(text)) }
     var effectiveTier: OrderTier? { runs.compactMap(\.tier).max() ?? tier }
     var tierLabel: String? {
         guard let tier = effectiveTier else { return nil }

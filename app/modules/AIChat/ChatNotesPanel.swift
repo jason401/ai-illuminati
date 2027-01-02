@@ -16,6 +16,19 @@ struct NotesPanel: View {
         .onAppear { notes.open(room) }
         .onChange(of: room) { notes.open($0) }
         .onDisappear { notes.flush() }
+        .confirmationDialog(deleteTitle, isPresented: Binding(get: { notes.askDelete != nil }, set: { if !$0 { notes.askDelete = nil } }), titleVisibility: .visible) {
+            Button(L("삭제", "Delete"), role: .destructive) { if let id = notes.askDelete { notes.delete(id) }; notes.askDelete = nil }
+            Button(L("취소", "Cancel"), role: .cancel) { notes.askDelete = nil }
+        }
+        .confirmationDialog(L("보관함의 노트 \(notes.book?.archived.count ?? 0)개를 모두 지울까요? 되돌릴 수 없어요.", "Delete all \(notes.book?.archived.count ?? 0) archived notes? This can't be undone."),
+                            isPresented: $notes.askEmpty, titleVisibility: .visible) {
+            Button(L("보관함 비우기", "Empty archive"), role: .destructive) { notes.emptyArchive(); notes.askEmpty = false }
+            Button(L("취소", "Cancel"), role: .cancel) { notes.askEmpty = false }
+        }
+    }
+    private var deleteTitle: String {
+        let title = notes.askDelete.flatMap { notes.book?.note($0)?.title } ?? ""
+        return L("「\(title)」 노트를 지울까요? 되돌릴 수 없어요.", "Delete the note “\(title)”? This can't be undone.")
     }
 }
 
@@ -77,6 +90,7 @@ private struct NoteList: View {
                 if notes.showArchive {
                     Button(action: { notes.showArchive = false }) { Label(L("목록", "Notes"), systemImage: "chevron.left") }.buttonStyle(.link)
                     Text(L("보관함 \(list.count)개", "Archive: \(list.count)")).font(.system(size: 12)).foregroundColor(.secondary)
+                    Button(L("보관함 비우기", "Empty archive")) { notes.askEmpty = true }.buttonStyle(.link).foregroundColor(.red).disabled(list.isEmpty)
                 } else {
                     Text(L("이 대화의 노트 \(book.live.count)", "Notes in this chat: \(book.live.count)")).font(.system(size: 12)).foregroundColor(.secondary)
                 }
@@ -177,6 +191,8 @@ private struct NoteMenu: View {
         } else {
             Button(L("보관함에서 꺼내기", "Restore")) { notes.apply { try $0.setStatus(note.id, .active, by: nil) } }
         }
+        Divider()
+        Button(L("삭제…", "Delete…"), role: .destructive) { notes.askDelete = note.id }
     }
 }
 

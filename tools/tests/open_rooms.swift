@@ -719,7 +719,46 @@ func testCopyAutoMerge() {
     expect(undone == nil && !file("one.txt") && r.f.git(["rev-parse", "HEAD^"]) == before && r.f.git(["log", "-1", "--format=%s"]).hasPrefix("Revert"),
            "Undo made a revert commit: \(String(describing: undone))")
     if case .reverted = run(1)?.review {} else { expect(false, "the card says reverted: \(String(describing: run(1)?.review))") }
-    print("PASS: copy auto merge (clean copy merged after its test and the coordinator told, failing test / dirty main / no test command / switch off keep the card, inbox and phone Merge, conflicts back to the same AI then merged, Undo as a revert)")
+    // Failed tests rerun alone (CopyAutoMerge.rerun): a fake test that fails first and passes when AI_ILLUMINATI_TEST_ONLY names it
+    // merges and is noted flaky; one that fails again, and a failure that names no test, keep the card.
+    func testCommand(_ script: String) {
+        let config: [String: Any] = ["version": 1, "commands": ["test": ["executable": "/bin/sh", "args": ["-c", script]]]]
+        try! JSONSerialization.data(withJSONObject: config).write(to: URL(fileURLWithPath: main + "/.ai-illuminati.json"))
+        _ = r.f.git(["add", "-A"]); _ = r.f.git(["commit", "-qm", "Fake test"]); _ = r.f.git(["push", "-q", "origin", "main"])
+    }
+    func rerunJob(_ n: Int, _ name: String) -> CopyAutoMerge.Job {
+        let tree = try! SubWork.create(r.f.project, split: "R\(n)", n: n)
+        try! "r\n".write(toFile: tree.path + "/" + name, atomically: true, encoding: .utf8)
+        _ = r.f.git(["add", name], at: URL(fileURLWithPath: tree.path)); _ = r.f.git(["commit", "-qm", name], at: URL(fileURLWithPath: tree.path))
+        return CopyAutoMerge.Job(source: .part(SubRoomLink(room: r.f.room, split: "R\(n)", n: n)), project: r.f.project, tree: tree, owned: [], retried: false)
+    }
+    let noted = NSLock(); var flaky: [String] = []
+    let savedRecorder = CopyAutoMerge.flakyRecorder
+    CopyAutoMerge.flakyRecorder = { _, test, why in noted.lock(); flaky.append(test + ": " + why); noted.unlock() }
+    defer { CopyAutoMerge.flakyRecorder = savedRecorder }
+    func stages(_ seen: [MergeProgress.Update]) -> [String] { seen.compactMap { if case .test(.stage(_, _, let name)) = $0 { return name }; return nil } }
+    testCommand("echo '▶ testFlaky'; if [ -n \"$AI_ILLUMINATI_TEST_ONLY\" ]; then [ \"$AI_ILLUMINATI_TEST_JOBS\" = 1 ] && [ \"$AI_ILLUMINATI_TEST_ONLY\" = testFlaky ] && echo '  testFlaky: 0.1 s'; exit $?; fi; exit 1")
+    var seen: [MergeProgress.Update] = []
+    let flakyJob = rerunJob(1, "flaky.txt")
+    if case .merged = CopyAutoMerge.steps(flakyJob, report: { seen.append($0) }) {
+        expect(file("flaky.txt") && flaky == ["testFlaky: passed on automatic rerun"] && stages(seen).contains(L("실패한 테스트 다시 실행", "Rerunning failed tests")),
+               "a flaky failure passed on the rerun alone (jobs 1, only its name): merged, noted flaky, shown as a stage: \(flaky) \(seen)")
+    } else { expect(false, "a flaky failure merges after the rerun") }
+    testCommand("echo '▶ testReal'; exit 1")
+    flaky = []; seen = []
+    if case .held(let why) = CopyAutoMerge.steps(rerunJob(2, "real.txt"), report: { seen.append($0) }) {
+        expect(why.contains("testReal") && !file("real.txt") && flaky.isEmpty && stages(seen).count == 1, "a real failure fails again: held, not merged, not noted flaky: \(why)")
+    } else { expect(false, "a real failure stays held") }
+    testCommand("echo 'compile error'; exit 1")
+    flaky = []; seen = []
+    if case .held = CopyAutoMerge.steps(rerunJob(3, "none.txt"), report: { seen.append($0) }) {
+        expect(!file("none.txt") && flaky.isEmpty && stages(seen).isEmpty, "no test name in the output: no rerun, held as before")
+    } else { expect(false, "a failure naming no test stays held") }
+    let trace = CopyAutoMerge.TestTrace()
+    for event in [CopyTestEvent.current("testA"), .line("testA: 1.0 s"), .current("testB"), .current("shard 1 testB"), .line("shard 1:"), .current("testC"), .line("testC: 1.0 s"),
+                  .line("shard 2 (its checks outside runTest as in shard 1):"), .current("testD"), .line("FAIL: shard 1 (exit 1); alone: x")] { trace.feed(event) }
+    expect(trace.failed == nil && trace.started == ["testA", "testB", "testC", "testD"], "a sharded run with no open test in its failed shard is not parseable")
+    print("PASS: copy auto merge (clean copy merged after its test and the coordinator told, failing test / dirty main / no test command / switch off keep the card, inbox and phone Merge, conflicts back to the same AI then merged, Undo as a revert, failed tests rerun alone: flaky merges and is noted, real failure held)")
 }
 
 // Rounds, a word during work, stopping, a failed one before, and a named AI without usage.

@@ -65,6 +65,26 @@ struct SidebarChild: Identifiable {
     }
 }
 
+// A coordinator's blank rooms: the ones with an order running or waiting, or a result nobody has seen yet, stay on top;
+// the others fold into one row, newest first.
+enum SidebarRooms {
+    // Rooms of orders still open, or ended with a result neither the coordinator nor the user (opened) has read.
+    // `opened` holds "project#order", as OpenRooms keeps it.
+    static func active(_ books: [String: OrderBook], opened: Set<String>) -> Set<UUID> {
+        var rooms = Set<UUID>()
+        for (project, book) in books {
+            for order in book.orders where !order.state.ended || (!order.told && !opened.contains("\(project)#\(order.id)")) { rooms.insert(order.room) }
+        }
+        return rooms
+    }
+    // `rooms` minus the finished blank rooms (not active, not the open chat), which come back newest first.
+    static func split(_ rooms: [Conversation], active: Set<UUID>, open: UUID?) -> (top: [Conversation], finished: [Conversation]) {
+        func isFinished(_ room: Conversation) -> Bool { room.openRoom != nil && !active.contains(room.id) && room.id != open }
+        return (rooms.filter { !isFinished($0) }, rooms.filter(isFinished).sorted { $0.updatedAt > $1.updatedAt })
+    }
+    static func foldKey(_ coordinator: UUID) -> String { "finished-rooms." + coordinator.uuidString }
+}
+
 public enum SidebarProjects {
     private static let finishedStates: Set<TodoItem.State> = [.done, .cancelled]
 
@@ -294,6 +314,8 @@ public final class SidebarFold: ObservableObject {
     func togglePieces(_ parent: UUID, automatically: Bool) { pieceVisibility[parent] = !piecesShown(parent, automatically: automatically) }
 
     public func isFolded(_ key: String) -> Bool { folded.contains(key) }
+    // A row that starts closed (finished rooms): its key in the same saved set means it was opened.
+    func isOpened(_ key: String) -> Bool { folded.contains(key) }
     func toggle(_ key: String) {
         if folded.contains(key) { folded.remove(key) } else { folded.insert(key) }
         defaults.set(folded.sorted(), forKey: Self.foldedKey)

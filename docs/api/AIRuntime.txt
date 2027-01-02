@@ -1194,7 +1194,7 @@ SteerChannel | final class SteerChannel
 SteerChannel.close() | func close() -> [String]
 SteerChannel.init() | init()
 SteerChannel.live | var live: Bool { get }
-SteerChannel.offer(_:) | func offer(_ text: String) -> Bool
+SteerChannel.offer(_:immediate:) | func offer(_ text: String, immediate: Bool = false) -> Bool
 SteerChannel.onRead | var onRead: ((String) -> Void)?
 TokenCounts | struct TokenCounts
 TokenCounts.+(_:_:) | static func + (a: TokenCounts, b: TokenCounts) -> TokenCounts

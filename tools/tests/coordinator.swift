@@ -824,6 +824,17 @@ private func testCoordinatorPriority() {
         try! FileManager.default.createSymbolicLink(at: folder, withDestinationURL: coordinatorFolder("outside"))
         expect((try? redirected.deliverableRoot()) == nil, "a symlink cannot redirect the agent's writable root")
     }
+    // A turn that can take the message now (its tool runs) gets it live: no restart, nothing queued.
+    if let channel = f.chat.scheduler.steeringChannel(for: f.room), channel.attach() {
+        var written: [String] = []
+        channel.tools { written.append($0); return true }
+        f.chat.enqueue(QueuedMessage(text: "Hand it to a room"), room: f.room)
+        expect(written.count == 1 && written[0].contains("Hand it to a room") && !old.isCancelled && f.chat.conversation(f.room).queued == nil
+               && f.chat.steering[f.room]?.count == 1, "the coordinator's message goes into the running turn, not the queue: \(written)")
+        if let first = written.first { channel.read(first) }
+        channel.tools(nil); channel.detach()
+        expect(coordinatorSpin(10) { f.chat.conversation(f.room).turns.last?.followUps == ["Hand it to a room"] }, "read live, it is that turn's follow-up")
+    } else { expect(false, "the coordinator's turn has a steering channel") }
     f.chat.enqueue(QueuedMessage(text: "Change direction now"), room: f.room)
     expect(old.isCancelled && !running.isCancelled, "the user interrupts only the coordinator")
     expect(coordinatorSpin(10) { prompts.count >= 2 && !f.chat.runningRooms.contains(f.room) }, "the queued turn starts without waiting for agents")

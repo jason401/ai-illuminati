@@ -36,3 +36,28 @@ enum ChosenSpent {
                           "\(name) has used its 5-hour limit. It resets at \(time). Switch to Auto or pick another AI.")
     }
 }
+
+// An order the coordinator named with `to` (RoomOrder.byUser false): unlike the user's own pick it keeps Auto's floor, so it
+// does not spend the user's last 10% or run on an account out of credits (OrderModelAccess.blocked). Another with enough
+// left stands in, the same provider first (the coordinator likely chose that kind), then any provider.
+enum NamedPick {
+    // The stand-in, or nil: the named one is fine, or nobody has enough (it runs as named; at 0% ChosenSpent stops it).
+    static func standIn(_ named: Account, among: [Account], usage: [String: AIUsage], blocked: Set<String>, now: Date = Date()) -> Account? {
+        guard blocked.contains(named.id) || !AutoPick.enough(usage[named.id], purpose: .chat, now: now) else { return nil }
+        let ready = among.filter { $0.id != named.id && $0.isCloud && !blocked.contains($0.id) && AutoPick.enough(usage[$0.id], purpose: .chat, now: now) }
+        func best(_ list: [Account]) -> Account? { AutoPick.choose(list, usage: usage, lock: nil, current: nil, rank: .resetPace, now: now) }
+        return best(ready.filter { $0.provider == named.provider }) ?? best(ready)
+    }
+
+    // Who may take over when the named account runs out mid-order: its provider's other accounts with enough left, else all.
+    static func handOver(_ eligible: [Account], from gone: Account, usage: [String: AIUsage], now: Date = Date()) -> [Account] {
+        let same = eligible.filter { $0.provider == gone.provider && AutoPick.enough(usage[$0.id], purpose: .chat, now: now) }
+        return same.isEmpty ? eligible : same
+    }
+
+    static func note(_ named: String, _ standIn: String, credits: Bool) -> String {
+        let pct = Int(AutoPick.threshold)
+        return credits ? L("\(named) 크레딧 없음 → \(standIn)가 대신 맡아요", "\(named) is out of credits → \(standIn) takes this order")
+                       : L("\(named) 잔량 \(pct)% 미만 → \(standIn)가 대신 맡아요", "\(named) under \(pct)% left → \(standIn) takes this order")
+    }
+}

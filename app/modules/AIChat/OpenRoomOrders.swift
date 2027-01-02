@@ -132,6 +132,7 @@ final class SeatRuns {
         var copy: Bool
         var see: RoomOrder.See
         var upTo: Int                 // the room's newest post when it started (`see` posts and later ones it may not read)
+        var named = false             // the coordinator named the account: a hand-over tries its provider first
 
         // A shared destination only for the live order. Never follow a redirected .work or files folder.
         func deliverableRoot() throws -> WorkspaceRoot {

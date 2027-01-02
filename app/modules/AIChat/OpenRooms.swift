@@ -390,7 +390,8 @@ final class OpenRooms: ObservableObject {
         let all = seats(order.room).filter { $0.seatOf?.discarded != true }
         // Before the automatic picks, so those take someone else.
         for slot in order.slots { if let account = slot.account { used.insert(account) } }
-        for (n, slot) in order.slots.enumerated() {
+        for (n, named) in order.slots.enumerated() {
+            var slot = named
             var run = RoomOrder.Run(account: slot.account, model: slot.model, tier: order.nextTier ?? order.tier)
             var wantedTree: SubWork.Tree?, inMain = order.place == .main, lost = false
             if case .of(let other) = order.place {
@@ -414,6 +415,16 @@ final class OpenRooms: ObservableObject {
                 let last = all.filter { fits($0) && account(of: $0).map(may.contains) == true }.max { $0.updatedAt < $1.updatedAt }.flatMap(account)
                 run.account = AutoPick.choose(host.model.accounts.filter { may.contains($0.id) }, usage: host.model.latestUsage, lock: nil, current: last, rank: .resetPace)?.id
                 if let picked = run.account { used.insert(picked) }
+            } else if !order.byUser, let named = host.model.accounts.first(where: { $0.id == run.account }) {
+                // Named by the coordinator, not the user: Auto's 10% floor and the credit memory apply (NamedPick).
+                let everyone = automatic(order), may = everyone.subtracting(used).isEmpty ? everyone : everyone.subtracting(used)
+                let blocked = OrderModelAccess.blocked()
+                if let stand = NamedPick.standIn(named, among: host.model.accounts.filter { may.contains($0.id) }, usage: host.model.latestUsage, blocked: blocked) {
+                    let line = NamedPick.note(host.label(named), host.label(stand), credits: blocked.contains(named.id))
+                    run.account = stand.id; run.reason = line; used.insert(stand.id)
+                    if stand.provider != named.provider { slot.model = nil; run.model = nil }
+                    post(order.room, RoomPost(kind: .note, by: "AI Illuminati", text: line, order: order.id))
+                }
             }
             guard let account = run.account.flatMap({ id in host.model.accounts.first { $0.id == id } }) else {
                 run.state = .failed; run.name = L("자동", "auto")
@@ -506,7 +517,8 @@ final class OpenRooms: ObservableObject {
         if let why { return runEnded(store, id, runID, .failed, error: why) }
         if let setup { post(order.room, RoomPost(kind: .note, by: "AI Illuminati", text: L("\(run.name)의 복사본 준비에 문제가 있었어요 (복사본은 그대로 두었어요).\n", "\(run.name)'s copy preparation had a problem (the copy was kept).\n") + setup, order: id)) }
         let posts = Self.log(order.room).posts, link = host.conversation(seat).seatOf
-        let allowed: Set<String> = order.slots.first(where: { $0.account == run.account }) != nil ? [run.account!] : automatic(order).union([run.account!])
+        // The user's own pick stays with it; an account the coordinator named may hand over like Auto's (NamedPick.handOver).
+        let allowed: Set<String> = order.byUser && order.slots.first(where: { $0.account == run.account }) != nil ? [run.account!] : automatic(order).union([run.account!])
         let fullAuto = host.conversation(order.coordinator).workspace?.fullAuto
         var config = host.configuration(of: seat)
         config.mode = 0; config.memberIDs = [run.account!]; config.leadID = run.account; config.soloAccountID = run.account
@@ -515,7 +527,8 @@ final class OpenRooms: ObservableObject {
         let brief = OpenRoomBrief.agent(order, room: Self.name(host.conversation(order.room)), posts: posts, seen: link?.seen ?? 0, seat: seat, run: run)
             + (setup.map { "\n\n" + $0 } ?? "")
         let live = SeatRuns.Run(id: runID, order: id, room: order.room, coordinator: order.coordinator,
-                                allowed: allowed, copy: tree != nil, see: order.see, upTo: posts.last?.id ?? 0)
+                                allowed: allowed, copy: tree != nil, see: order.see, upTo: posts.last?.id ?? 0,
+                                named: !order.byUser && order.runs.firstIndex { $0.id == runID }.map { order.slots.indices.contains($0) && order.slots[$0].account != nil } == true)
         SeatRuns.shared.begin(live, seat: seat, pick: run.tier == nil ? nil : picker(store, live))
         if let why = host.startTurn(room: seat, question: brief, forced: .work, extra: OpenRoomBrief.agentNote(files: live.files.path)) {
             SeatRuns.shared.end(seat: seat, run: runID)

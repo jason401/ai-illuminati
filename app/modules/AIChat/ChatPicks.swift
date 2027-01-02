@@ -84,7 +84,10 @@ struct ChatPicks {
 
     // Accounts the app may not pick by itself (Settings by AI, "Picked automatically"); picking one by hand still works.
     var autoOff: Set<String> { Self.autoOff(model) }
-    static func autoOff(_ model: any ChatSettings) -> Set<String> { Set(model.accounts.filter { !Discussion.autoPicked($0, picks: model.autoTeamPicks) }.map(\.id)) }
+    // Also an account out of credits for a few hours (OrderModelAccess.blocked): nothing shows it in the usage readings.
+    static func autoOff(_ model: any ChatSettings) -> Set<String> {
+        Set(model.accounts.filter { !Discussion.autoPicked($0, picks: model.autoTeamPicks) }.map(\.id)).union(OrderModelAccess.blocked())
+    }
 
     // Members who take part in the next message: only when two or more are checked, skipping accounts that need
     // sign-in or have no usage left (if fewer than two remain, the usual single answer runs).

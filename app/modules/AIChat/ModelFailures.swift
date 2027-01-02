@@ -31,7 +31,25 @@ enum ModelFailures {
     static func isOutOfUsage(_ failure: ModelFailure) -> Bool {
         let text = describe(failure).lowercased()
         return ["429", "resource_exhausted", "quota", "usage limit", "usage_limit", "rate limit", "rate_limit", "limit reached",
-                "session limit", "weekly limit", "hour limit", "hit your limit"].contains { text.contains($0) }
+                "session limit", "weekly limit", "hour limit", "hit your limit"].contains { text.contains($0) } || outOfCredits(text)
+    }
+
+    // The account's (or its workspace's) paid balance is empty: like a usage limit, but no reading shows it, so auto picks skip
+    // the account for a while (OrderModelAccess.blockAccount). "Fable 5.1 requires usage credits" or "Web search requires usage
+    // credits" is one model or tool: OrderTier.modelUnavailable, or an ordinary failure.
+    static func outOfCredits(_ message: String) -> Bool {
+        let s = message.lowercased()
+        if s.range(of: #"out of (?:usage )?credits|(?:ran|run) out of credits|insufficient (?:usage )?credits?|credit balance|no (?:usage )?credits (?:left|remaining)|credits? (?:are |is )?(?:exhausted|depleted|used up)"#,
+                   options: .regularExpression) != nil { return true }
+        guard s.contains("requires usage credits") || s.contains("needs usage credits"), !OrderTier.modelUnavailable(s) else { return false }
+        return s.range(of: #"\b(?:your|this|the) (?:account|workspace|organization|org|plan|subscription)\b|\bbalance\b|to continue"#, options: .regularExpression) != nil
+    }
+
+    // A credit failure: remembered for the account so auto picks pass it by (ChatPicks.autoOff). Main thread for the save.
+    static func noteCredits(_ failure: ModelFailure, account: String) {
+        guard outOfCredits(describe(failure)) else { return }
+        let save = { OrderModelAccess.blockAccount(account) }
+        if Thread.isMainThread { save() } else { DispatchQueue.main.sync(execute: save) }
     }
 
     // Any other failure (a crash, a timeout, the network, a refused permission) goes to another AI too, at most errorHandoffs

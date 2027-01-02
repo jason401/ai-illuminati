@@ -220,6 +220,10 @@ struct TurnView: View, Equatable {
                     .font(.system(size: 11)).foregroundColor(check.errors > 0 ? .orange : .secondary).lineLimit(2)
                     .help(check.lines.prefix(12).joined(separator: "\n"))
             }
+            // The chat's notes this answer wrote (ChatNoteTools): the app's card for each, with Open and Undo.
+            ForEach(Array((turn.noteWrites ?? []).enumerated()), id: \.offset) { k, write in
+                NoteWriteCard(write: write, open: { discussion.openNote(write.note) }, undo: { discussion.undoNoteWrite(turn.id, k) })
+            }
             // Jobs this answer started (job_start) that ended later, one line each.
             ForEach(Array((turn.jobNotes ?? []).enumerated()), id: \.offset) { _, line in
                 Label(line, systemImage: "clock.badge.checkmark").font(.system(size: 11)).foregroundColor(.secondary)

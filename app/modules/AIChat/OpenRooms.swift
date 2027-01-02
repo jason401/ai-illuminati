@@ -38,9 +38,15 @@ final class OpenRooms: ObservableObject {
     static var tidyGap: TimeInterval = 10
     private var tidied: [String: Date] = [:], tidying: Set<String> = []
     private var pushes: NSObjectProtocol?
-    // Copies the app is checking, testing or merging now (CopyAutoMerge): their cards wait, their orders' news too.
-    @Published private(set) var merging: Set<String> = []
-    func setMerging(_ path: String, _ on: Bool) { if on { merging.insert(path) } else { merging.remove(path) } }
+    // Copies the app is checking, testing or merging now, or has in line for it (CopyAutoMerge), by copy path: their cards
+    // wait, their orders' news too, and each holds the update back (activities). `coordinator`: the order's, nil for a
+    // sub-room part or a copy the order store does not know.
+    struct MergeJob: Equatable { var project: String, coordinator: UUID? }
+    @Published private(set) var mergeJobs: [String: MergeJob] = [:] { didSet { changed() } }
+    var merging: Set<String> { Set(mergeJobs.keys) }
+    var mergeCount: Int { mergeJobs.count }
+    func begin(_ path: String, project: String, coordinator: UUID?) { mergeJobs[path] = MergeJob(project: project, coordinator: coordinator) }
+    func end(_ path: String) { mergeJobs[path] = nil }
     private(set) lazy var merges = CopyAutoMerge(host: host, rooms: self)
 
     init(host: Discussion) {
@@ -116,6 +122,11 @@ final class OpenRooms: ObservableObject {
                 if !one.none { all.coordinators[coordinator] = one; a = a + one }
             }
             if !a.none { all.projects[project] = a }
+        }
+        // Auto merges need no order store (a sub-room part has none) and count while queued, so a swap cannot cut the line.
+        for job in mergeJobs.values {
+            all.projects[job.project, default: ProjectActivity()].merges += 1
+            if let coordinator = job.coordinator { all.coordinators[coordinator, default: ProjectActivity()].merges += 1 }
         }
         return all
     }
@@ -257,6 +268,8 @@ final class OpenRooms: ObservableObject {
             let floor = OrderTier.floor(ask.kind == .review ? .review : order.kind, source: prior)
             order.floor = floor
             order.tier = max(floor, asked ?? OrderTier.suggested(order.kind))
+            // The app's conflict fix keeps the tier of the order it fixes (CopyAutoMerge.sendBack).
+            if byApp, let tier = ask.tier { order.floor = tier; order.tier = tier }
         }
         order.replyTo = ask.replyTo
         order.originRefs = ask.originRefs ?? host.conversation(coordinator).turns.first { $0.id == batch }?.orderOrigins
@@ -877,7 +890,7 @@ final class OpenRooms: ObservableObject {
         facts.working = orders.filter { !$0.state.ended }.map(status)
         facts.rooms = rooms(coordinator).suffix(30).map(roomLine)
         facts.recent = orders.filter { $0.state.ended && !ended.contains($0) }.suffix(8).map { "#\($0.id) \($0.state.rawValue)\($0.byUser ? " (given by the user)" : ""), \(roomTag($0.room)): \(OpenRoomBrief.line($0.text, 160))" }
-        facts.plan = store.book.plan
+        (facts.plan, facts.notes) = planNote(coordinator, store: store)
         facts.main = mains[project.root]
         readMain(project.root)   // for the next turn
         facts.mistakes = Array(store.mistakes.suffix(20))
@@ -893,6 +906,26 @@ final class OpenRooms: ObservableObject {
             }
         }
         return prompt
+    }
+
+    // The coordinator's plan is the pinned 계획 note of its own chat (ChatNoteBook), so a project's second coordinator chat keeps
+    // its own. The project's plan in rooms.json moves into a chat that never had one, once, and stays a copy of the latest
+    // (a user's edit included) for a coordinator chat made after this one is deleted. An archived plan note reads as no plan.
+    func planNote(_ coordinator: UUID, store: OrderStore) -> (plan: String, notes: String) {
+        let old = store.book.plan.trimmingCharacters(in: .whitespacesAndNewlines)
+        ChatNotes.settle(coordinator)
+        let moved = (try? NoteStore.modify(coordinator) { book -> Bool in
+            guard book.planMoved != true else { return false }
+            if book.plan == nil, !old.isEmpty { guard (try? book.writePlan(old, by: L("이전 계획", "Earlier plan"))) != nil else { return false } }
+            book.planMoved = true
+            return true
+        }) ?? false
+        if moved { ChatNotes.written(coordinator) }
+        guard var book = NoteStore.load(coordinator) else { return (old, "") }
+        let plan = book.plan.flatMap { $0.status == .archived ? nil : $0.text } ?? (book.planMoved == true ? "" : old)
+        if book.plan != nil, plan != store.book.plan { try? store.update { $0.plan = plan } }
+        book.notes.removeAll { $0.isPlan }
+        return (plan, ChatNotes.rule(book))
     }
 
     private func roomTag(_ room: UUID) -> String { host?.conversations.first { $0.id == room }.map { "R\($0.openRoom?.number ?? 0)" } ?? "(deleted room)" }

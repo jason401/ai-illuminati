@@ -1271,6 +1271,10 @@ Public names and why (everything else stays internal: `ProjectError`, `ProjectTo
   (2026-12-31, docs/OPEN_ROOM_PLAN.md): the switch (Settings), and what a blank room's agent in AIChat works with: which Git tools it
   has, pushing the main folder's branch, and copies while main has uncommitted changes. AIChatRecords `RoomLog`/`RoomPost`: a blank room's
   record, written and shown by AIChat. AIChat `OpenRoomTools`: ToolHub (App) lists it.
+- AIChat `ChatNoteTools` (`shared`, `active`, `tools`, `tools(context:)`, `call`) and AIProjects `ProjectApproval.denyLabel` (2027-01-01,
+  sticky notes): the chat's note tools (note_list/read/create/append/update) are AIChat's, listed by ToolHub (App) for every AI and
+  in the coordinator's tool-only session too. An AI changing lines the user wrote waits on the chat's approval card, whose Deny
+  says what a no does instead ("Save as a new note"); every card that shows Deny reads it.
 - `ProjectRun.coordinatorRun` and `CoordinatorCenter` (`shared`, `enabledKey`, `enabled`) (2026-12-30, docs/COORDINATOR.md stage 1): AIChat's
   RunPolicy marks a coordinator's agent run so GitLink leaves out its remote tools; `enabled` is always true since 2026-12-31 (the Settings switch is gone, the key stays).
   Stage 2: `CoordinatorCenter` `Running`, `register`/`run(room:)`/`registered`/`cancel`/`finished(room:run:)` (AIChat registers an agent's
@@ -1975,7 +1979,10 @@ also returns; `send` and `create` take the accounts picked from the @ list as `m
 `fold(_:folded:)` (2026-11-26: `POST /api/fold`, the page's section and folder folds kept in the Mac's `SidebarFold`, which `list`
 reports as "fold"/"folded", so a browser losing its storage, or another browser of the same Mac, no longer opens everything) and
 `saveNotes(_:room:text:)` (2026-11-26: `POST /api/chat/<id>/notes`, the chat's 메모 edited on the page, into `ChatNotes`' open panel
-when it shows that chat, else its file; `chat` returns them as "notes") and `projectInfo(_:project:)` (2026-11-26:
+when it shows that chat, else its file; `chat` returns them as "notes"; since 2027-01-01 the first of the chat's sticky notes, and
+`chat` also returns "noteList", which `noteList(_:)` gives alone for `GET /api/chat/<id>/notes`) and `note(_:room:id:)`/`changeNote(_:room:id:body:)` (2027-01-01: `GET /api/chat/<id>/notes/<n>` and
+`POST /api/chat/<id>/notes/<n|new>[/undo]`, one sticky note with its AI-written lines and history, and the user's edit, new note,
+done/archive/pin or undo from the page, through `ChatNotes` so the Mac's open note follows) and `projectInfo(_:project:)` (2026-11-26:
 `GET /api/project?id=`, a project folder's Project info as JSON only to read: repository, rules file names (not their text), folders and files, links,
 how many memory notes are in use per kind, chat-only folders, lock and the TODOs left; nothing on the page changes a project) and
 `dismissRequest(_:room:)`/`restoreRequest(_:room:)` (2026-12-02: `POST /api/inbox/<room>/dismiss` and `/restore`, the page's swipe on
@@ -2012,6 +2019,7 @@ steps): `docs/modules-history.md`, section "Moved from docs/MODULES.md (2026-11-
 - AIProjects exposes `Ledger.pendingOperation` so the chat can flag interrupted merges or pushes. `CoordinatorCenter.saveFailures` and `retry(project:)` surface a failed ledger write and allow an explicit recovery check from the plan panel.
 - `CoordinatorShip.busy` and `cancel(_:)` give the app and chat controls visibility and cancellation for pending pushes across answer boundaries.
 - AIChat exposes `Discussion.pendingSaveCount(retry:)` for the app's update and quit checks. It reports outstanding writes without exporting conversation contents.
+- AIChat exposes `Discussion.mergeCount` (auto merges running or in line, for the quit warning), `updateInstalling` (the App says a swap is installing so a new auto merge waits) and `cancelMerges()` (quitting ends the copies' tests with their child processes); `ProjectActivity.merges` counts those merges for the update hold.
 - AIChat exposes `ProjectActivity` (`all(in:)` by project, counts, `total`, `isEmpty`, `+`, `summary`) for the app's update check: blank-room orders between chats (folder being made, waiting on `after`, coordinator wake, unread results) hold the app swap back and name themselves on the wait line. Counts only, no order contents.
 - AIProjects adds `shared: Bool = false` to `ProjectWork.acquire(_:shared:)` so multiple main-folder blank-room agents can run concurrently in one folder while still staying mutually exclusive with exclusive writers (TODOs and chats).
 - CoordinatorChats.attach now takes an inspected ProjectBinding. AIProjects checks the work tree and branch before crossing to AIChat on the main queue. The agent always needs a separate writable checkout.

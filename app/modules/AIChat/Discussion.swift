@@ -787,6 +787,13 @@ public final class Discussion: ObservableObject, RunSchedulerHost, AnswerHost, S
         return store.unsaved.count + CoordinatorCenter.shared.saveFailures.count
     }
 
+    /// Auto merges running or in line (CopyAutoMerge), for the quit warning. 0 in a worker, which has none.
+    public var mergeCount: Int { isWorker ? 0 : openRooms.mergeCount }
+    /// Set by the App: an update swap is being installed, so a new auto merge waits instead of racing it.
+    public var updateInstalling: () -> Bool = { false }
+    /// Quitting: ends the auto merges' tests with their child processes (they start again from the next launch).
+    public func cancelMerges() { if !isWorker { openRooms.merges.cancelAll() } }
+
     public func cancelAll() {
         for room in runningRooms { change(room) { c in if let i = c.turns.indices.last { c.turns[i].stoppedBy = "quit" } } }
         if !isWorker { CoordinatorShip.cancel(); scheduler.cancelAll(); store.retrySaves() }

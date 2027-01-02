@@ -103,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         model.updater.activeWork = { [weak self] in self?.heldWork().count ?? 0 }
         model.updater.busyReason = { [weak self] in self?.heldWork().reason ?? "" }
         model.updater.isBusy = { [weak self] in (self?.model.updater.activeWork() ?? 0) > 0 }
+        discussion.updateInstalling = { [weak self] in self?.model.updater.installing ?? false }   // a new auto merge waits for a swap
         // Published values arrive before assignment; deliver on the main queue to read the new state.
         updateIdleObservation = Publishers.CombineLatest(discussion.$runningRooms, discussion.$importingMaterials)
             .receive(on: DispatchQueue.main)
@@ -208,11 +209,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let pending = discussion.pendingSaveCount(retry: true)
-        guard pending > 0 || CoordinatorShip.busy else { return .terminateNow }
+        let merges = discussion.mergeCount
+        guard pending > 0 || CoordinatorShip.busy || merges > 0 else { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = L("종료 전에 확인하세요", "Check before quitting")
-        alert.informativeText = L("미저장 항목 \(pending)개. 종료하면 저장하지 못한 변경을 잃을 수 있고 진행 중인 Push의 결과를 확인해야 해요.",
-                                  "\(pending) unsaved items. Quitting may lose changes. Verify any push in progress before retrying.")
+        var text = L("미저장 항목 \(pending)개. 종료하면 저장하지 못한 변경을 잃을 수 있고 진행 중인 Push의 결과를 확인해야 해요.",
+                     "\(pending) unsaved items. Quitting may lose changes. Verify any push in progress before retrying.")
+        if merges > 0 {
+            text += "\n" + L("자동 merge \(merges)개 진행 중: 종료하면 사본의 테스트가 중단돼요. 다음 실행에서 다시 해야 해요.",
+                            "\(merges) auto merge(s) in progress: quitting interrupts the copies' tests. They must be redone on the next launch.")
+        }
+        alert.informativeText = text
         alert.addButton(withTitle: L("돌아가기", "Go Back"))
         alert.addButton(withTitle: L("종료", "Quit Anyway"))
         return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
@@ -226,6 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, PhoneUsage {
         if let unmountObservation { NSWorkspace.shared.notificationCenter.removeObserver(unmountObservation) }
         TodoScheduler.shared?.closeClocks()
         discussion.cancelAll()
+        discussion.cancelMerges()   // tests of copies being auto-merged end with their child processes
         discussion.saveDrafts()   // unsent message boxes and their pictures wait for the next launch
         ModelHubApp.shared.stop()
         ExternalMCP.shared.stopAll()

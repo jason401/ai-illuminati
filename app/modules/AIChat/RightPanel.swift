@@ -266,7 +266,7 @@ struct PanelTabRow: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let widths = Self.widths(subviews.map { $0.sizeThatFits(.unspecified).width }, room: bounds.width)
+        let widths = Self.widths(subviews.map { $0.sizeThatFits(.unspecified).width }, room: proposal.width)
         var x = bounds.minX
         for (view, width) in zip(subviews, widths) {
             view.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(width: width, height: bounds.height))
